@@ -21,3 +21,5 @@ export H3_BASE_IMAGE="${H3_BASE_IMAGE:-lmsysorg/sglang:latest}"
 export H3_SGLANG_REF="${H3_SGLANG_REF:-v0.5.21}"
 
 export H3BENCH_CONTAINER_PREFIX="${H3BENCH_CONTAINER_PREFIX:-h3bench}"
+
+export H3BENCH_SSH_USER="${H3BENCH_SSH_USER:-ubuntu}"

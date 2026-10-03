@@ -60,6 +60,53 @@ cache, so that login is found.
 The server's source of truth for GPU ids, SGLang ports, image, and limits is
 `config/settings.json`; `env.sh` only holds paths and build knobs.
 
+## Host hardening (recommended)
+
+After bootstrap, harden the host's SSH access. This step is **manual and
+destructive**: it restricts SSH to public-key authentication, allows only a
+single account, and disables every other human account on the host. It is never
+run automatically.
+
+```bash
+sudo bash scripts/05-harden-ssh.sh
+```
+
+Run it from an account that will survive the change, i.e. the target account
+itself (default `ubuntu`, override with `H3BENCH_SSH_USER`). The target user
+must already have a non-empty `~/.ssh/authorized_keys`, or the script aborts:
+it refuses to disable password authentication when no key can log in.
+
+Useful flags:
+
+- `--list` prints the human accounts that would be disabled, makes no changes,
+  and needs no root. This is the safe way to preview the blast radius.
+- `--dry-run` prints every planned action (backups, config writes, account
+  changes, sshd reload) without making changes.
+- `--yes` skips the interactive confirmation, which otherwise asks you to type
+  the target username.
+- `--purge` deletes accounts with `userdel -r` instead of the default, which
+  disables them with `usermod -L -s /usr/sbin/nologin`.
+
+Before changing anything the script backs up `sshd_config`, the
+`sshd_config.d/*.conf` drop-ins, and `/etc/passwd`, `/etc/shadow`,
+`/etc/group` into a timestamped directory under `secrets/` (mode 0700). It
+writes `sshd_config.d/00-h3bench-hardening.conf`, removes cloud-init's
+`50-cloud-init.conf`, and disables cloud-init password auth via
+`/etc/cloud/cloud.cfg.d/99-h3bench-ssh.cfg`. It validates the result with
+`sshd -t`/`sshd -T` and restores the backups if validation fails.
+
+Disabling an account does not stop an already-running service: the
+`h3bench-web` systemd unit keeps running after its user can no longer log in.
+
+**Keep your current session open.** Before disconnecting, verify a brand-new
+key-based login as the target account from a second terminal:
+
+```bash
+ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no ubuntu@<host>
+```
+
+Only close the current session once that login succeeds.
+
 ## Web UI
 
 Served at `https://<primary-ip>:8443`. The listen port is `H3BENCH_PORT`
@@ -117,7 +164,8 @@ outputs/<arm>/<case>/run-<n>.mp4
 ```
 
 `scripts/` in order: `00-preflight.sh`, `01-install-deps.sh`,
-`02-fetch-models.sh`, `03-build-image.sh`, `04-verify-flags.sh`. The CLI
+`02-fetch-models.sh`, `03-build-image.sh`, `04-verify-flags.sh`,
+`05-harden-ssh.sh`. The CLI
 fallback `10-run-benchmark.sh` starts a run through the web API when the UI is
 not convenient.
 

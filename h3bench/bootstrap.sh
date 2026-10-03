@@ -253,6 +253,8 @@ else
 fi
 echo "  logs     : $WEB_LOG"
 echo "  HF auth  : $HF_AUTH_STATUS"
+echo "  harden   : recommended next step: sudo bash $H3BENCH_ROOT/scripts/05-harden-ssh.sh"
+echo "             manual and destructive; run it from the account you will keep."
 echo "  next     : open the URL, accept the self-signed certificate warning, log in."
 echo "             Docker/NVIDIA setup already ran during bootstrap; watch it under"
 echo "             'Setup log' in the UI (logs/install-deps.log). Then run 'download"
