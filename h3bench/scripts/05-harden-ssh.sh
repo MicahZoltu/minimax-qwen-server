@@ -3,7 +3,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../env.sh"
 
-TARGET_USER="ubuntu"
+TARGET_USER="Ubuntu"
 DROPIN="/etc/ssh/sshd_config.d/00-h3bench-hardening.conf"
 CLOUD_INIT_DROPIN="/etc/ssh/sshd_config.d/50-cloud-init.conf"
 CLOUD_CFG="/etc/cloud/cloud.cfg.d/99-h3bench-ssh.cfg"

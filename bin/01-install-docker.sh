@@ -33,8 +33,8 @@ sudo usermod -aG docker "$USER" || true
 
 echo
 echo "=== verifying GPU access from a container ==="
-sudo docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu24.04 nvidia-smi
+sudo docker run --rm --gpus all nvidia/cuda:13.4.2-base-ubuntu24.04 nvidia-smi
 
 echo
 echo "DONE. Log out and back in for the docker group to take effect,"
-echo "then verify with:  docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu24.04 nvidia-smi"
+echo "then verify with:  docker run --rm --gpus all nvidia/cuda:13.4.2-base-ubuntu24.04 nvidia-smi"
