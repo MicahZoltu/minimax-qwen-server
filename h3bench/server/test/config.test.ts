@@ -68,7 +68,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
-	delete process.env.H3BENCH_PORT;
 });
 
 describe("resolvePaths", () => {
@@ -95,18 +94,6 @@ describe("loadSettings", () => {
 		expect(settings.web.port).toBe(8443);
 		expect(settings.sglang.ports.ref2va).toBe(30011);
 		expect(settings.security.maxLoginAttempts).toBe(5);
-	});
-
-	test("H3BENCH_PORT overrides the configured port", () => {
-		writeConfig({ "settings.json": SETTINGS });
-		process.env.H3BENCH_PORT = "9443";
-		expect(loadSettings(root).web.port).toBe(9443);
-	});
-
-	test("rejects a non-numeric H3BENCH_PORT", () => {
-		writeConfig({ "settings.json": SETTINGS });
-		process.env.H3BENCH_PORT = "https";
-		expect(() => loadSettings(root)).toThrow(/H3BENCH_PORT/);
 	});
 
 	test("throws a descriptive error for a missing key", () => {

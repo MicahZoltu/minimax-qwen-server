@@ -4,9 +4,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../env.sh"
 mkdir -p "$H3BENCH_LOGS"
 
-HELP="$(docker run --rm --gpus all "$H3_IMAGE" sglang serve --help 2>&1 || true)"
-
-if [ -z "$HELP" ]; then
+if ! HELP="$(docker run --rm --gpus all "$H3_IMAGE" sglang serve --help 2>&1)"; then
 	echo "ERROR: could not get 'sglang serve --help' from $H3_IMAGE." >&2
 	exit 1
 fi

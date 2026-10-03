@@ -1,3 +1,7 @@
+Benchmark harness: `h3bench/` measures MiniMax H3 quantization/acceleration arms.
+From your machine run `./deploy.sh user@host`, then follow `h3bench/README.md`.
+The rest of this file documents the root co-resident deployment.
+
 # Massed Compute 2x H200 NVL -- MiniMax H3 (INT8/FP8) + Qwen-Image 2.1 (FP8)
 
 Two near-lossless quantized diffusion models, both resident in VRAM, on one
@@ -84,8 +88,7 @@ untracked and ignored paths -- `quality-tests/`, `node_modules/`, `secrets/`,
 `data/`, `logs/`, `models/`, `outputs/` -- never leave your machine and `.git`
 is never sent. Run it from the repository root:
 
-    ./deploy.sh user@host              # default remote dir massed-h3-qi21 (in $HOME)
-    ./deploy.sh --list                 # list committed files, no transfer
+    ./deploy.sh user@host
 
 The raw equivalent is:
 

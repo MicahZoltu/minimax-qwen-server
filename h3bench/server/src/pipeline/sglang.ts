@@ -51,11 +51,6 @@ async function spawnRun(argv: string[]): Promise<CommandResult> {
 	return { code, stdout, stderr };
 }
 
-function containerPrefix(): string {
-	const value = process.env.H3BENCH_CONTAINER_PREFIX;
-	return value !== undefined && value.trim().length > 0 ? value.trim() : "h3bench";
-}
-
 function wireRequest(body: BenchmarkRequest): Record<string, unknown> {
 	return {
 		...body,
@@ -84,7 +79,7 @@ export class DockerSglangController implements SglangController {
 	}
 
 	private name(armId: string, partition: Partition): string {
-		return `${containerPrefix()}-${armId}-${partition}`;
+		return `h3bench-${armId}-${partition}`;
 	}
 
 	async launch(spec: SglangLaunchSpecWithArm): Promise<void> {

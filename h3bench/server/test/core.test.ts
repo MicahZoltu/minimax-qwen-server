@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Auth } from "../src/auth.ts";
@@ -128,6 +128,33 @@ describe("core login and session", () => {
 
 		const after = await router.handle(authedRequest("/api/session", token), "1.2.3.4");
 		expect(after.status).toBe(401);
+	});
+});
+
+describe("core setup models", () => {
+	test("starts the model download with no body and no environment overlay", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+		mkdirSync(join(dir, "scripts"), { recursive: true });
+		writeFileSync(join(dir, "scripts", "02-fetch-models.sh"), "exit 0\n", "utf8");
+
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		const token = tokenFrom(login);
+		const res = await router.handle(
+			authedRequest("/api/setup/models", token, { method: "POST", headers: { "x-h3bench": "1" } }),
+			"1.2.3.4",
+		);
+		expect(res.status).toBe(202);
+		const { jobId } = (await res.json()) as { jobId: string };
+		expect(store.getJob(jobId)?.kind).toBe("setup-models");
+		expect(store.getJob(jobId)?.params).toEqual({});
+
+		const deadline = Date.now() + 5_000;
+		while (["queued", "running"].includes(store.getJob(jobId)?.status ?? "")) {
+			if (Date.now() > deadline) break;
+			await Bun.sleep(20);
+		}
+		expect(store.getJob(jobId)?.status).toBe("completed");
 	});
 });
 

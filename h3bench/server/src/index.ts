@@ -59,8 +59,6 @@ async function loadBenchmarkEngine(deps: EngineDeps, logger: Logger): Promise<Be
 }
 
 function resolveTlsHost(): string {
-	const fromEnv = process.env.H3BENCH_TLS_HOST;
-	if (fromEnv !== undefined && fromEnv.trim().length > 0) return fromEnv.trim();
 	for (const entries of Object.values(networkInterfaces())) {
 		for (const entry of entries ?? []) {
 			if (entry.family === "IPv4" && !entry.internal) return entry.address;

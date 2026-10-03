@@ -111,10 +111,9 @@ h3bench/
 ```
 
 All keys are required except `security.trustProxy`, which defaults to `false`.
-`H3BENCH_PORT` overrides `web.port` and `H3BENCH_TLS_HOST` overrides the host
-used for the TLS certificate (see §13). This file is the server's source of
-truth for GPU ids, SGLang ports, image, and limits; the knobs in `env.sh`
-configure host provisioning and the shell scripts, not the server.
+This file is the server's source of truth for GPU ids, SGLang ports, image, and
+limits; the knobs in `env.sh` configure host provisioning and the shell scripts,
+not the server.
 
 `scripts/02-fetch-models.sh` downloads model files into `models/` with
 `hf download --local-dir` and uses the default Hugging Face cache
@@ -257,7 +256,7 @@ All routes are under `/api` and require an authenticated session except
 | GET | `/api/events` | SSE | `event: <type>\ndata: <json>` |
 | GET | `/api/setup/log` | `?name=install-deps\|build` | `{ name, text }`, last 64 KB of `logs/<name>.log`; 404 if absent |
 | POST | `/api/setup/host` | — | starts host provisioning job; 409 with guidance unless the service has passwordless sudo |
-| POST | `/api/setup/models` | `{ only?: "h3"\|"qwen"\|"loras" }` | starts download job; `only` maps to `H3BENCH_MODELS_ONLY` |
+| POST | `/api/setup/models` | — | starts download job |
 | POST | `/api/setup/image` | — | starts image build job |
 | GET | `/api/cases` | — | manifest |
 | POST | `/api/cases/upload` | multipart `files[]` | uploaded zip names |
@@ -390,10 +389,9 @@ idempotent: a `completed` run is skipped on resume unless `force` is set.
   spoofable.
 - TLS: `ensureTls(secretsDir, host)` generates a self-signed cert at
   `secrets/tls.crt` + `secrets/tls.key` (0600) with `openssl` and reuses it if
-  present. The SAN covers `DNS:localhost` and `IP:127.0.0.1` plus the configured
-  host as an `IP:` or `DNS:` entry. The host comes from `H3BENCH_TLS_HOST` when
-  set, otherwise the first non-internal IPv4 address, otherwise `127.0.0.1`.
-  The UI shows a one-time trust notice.
+  present. The SAN covers `DNS:localhost` and `IP:127.0.0.1` plus the first
+  non-loopback IPv4 address (or `127.0.0.1` when none exists) as an `IP:` or
+  `DNS:` entry. The UI shows a one-time trust notice.
 - No secret is ever logged or returned by the API.
 
 ## 14. Resumability

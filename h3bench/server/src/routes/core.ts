@@ -75,16 +75,9 @@ async function readLines(stream: ReadableStream<Uint8Array> | null, name: "stdou
 const DEFAULT_SCRIPT_TIMEOUT_MS = 3_600_000;
 const MODEL_DOWNLOAD_TIMEOUT_MS = 21_600_000;
 
-async function runScript(
-	handle: JobHandle,
-	ctx: AppContext,
-	script: string,
-	timeoutMs: number,
-	env?: Record<string, string>,
-): Promise<void> {
+async function runScript(handle: JobHandle, ctx: AppContext, script: string, timeoutMs: number): Promise<void> {
 	const scriptPath = join(ctx.paths.root, "scripts", script);
-	const spawnEnv = env === undefined ? process.env : { ...process.env, ...env };
-	const proc = Bun.spawn(["bash", scriptPath], { cwd: ctx.paths.root, stdout: "pipe", stderr: "pipe", env: spawnEnv });
+	const proc = Bun.spawn(["bash", scriptPath], { cwd: ctx.paths.root, stdout: "pipe", stderr: "pipe" });
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
@@ -109,10 +102,9 @@ function startSetup(
 	script: string,
 	params: Record<string, unknown>,
 	timeoutMs: number,
-	env?: Record<string, string>,
 ): Response {
 	try {
-		const id = ctx.jobs.start(kind, params, (handle) => runScript(handle, ctx, script, timeoutMs, env));
+		const id = ctx.jobs.start(kind, params, (handle) => runScript(handle, ctx, script, timeoutMs));
 		return json({ jobId: id }, 202);
 	} catch (err) {
 		return json({ error: errorMessage(err) }, 409);
@@ -247,12 +239,7 @@ export function registerCoreRoutes(router: Router, ctx: AppContext, deps: CoreDe
 		return startSetup(ctx, "setup-host", "01-install-deps.sh", {}, DEFAULT_SCRIPT_TIMEOUT_MS);
 	});
 
-	router.add("POST", "/api/setup/models", async (req) => {
-		const payload = await body<{ only?: unknown }>(req);
-		const only = typeof payload?.only === "string" && payload.only.trim().length > 0 ? payload.only.trim() : undefined;
-		const env = only === undefined ? undefined : { H3BENCH_MODELS_ONLY: only };
-		return startSetup(ctx, "setup-models", "02-fetch-models.sh", only === undefined ? {} : { only }, MODEL_DOWNLOAD_TIMEOUT_MS, env);
-	});
+	router.add("POST", "/api/setup/models", () => startSetup(ctx, "setup-models", "02-fetch-models.sh", {}, MODEL_DOWNLOAD_TIMEOUT_MS));
 
 	router.add("POST", "/api/setup/image", () => startSetup(ctx, "setup-image", "03-build-image.sh", {}, DEFAULT_SCRIPT_TIMEOUT_MS));
 

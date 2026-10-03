@@ -132,10 +132,7 @@ export function loadSettings(root: string): LoadedSettings {
 	const benchmark = requireRecord(raw.benchmark, "settings.benchmark");
 	const security = requireRecord(raw.security, "settings.security");
 
-	const envPort = process.env.H3BENCH_PORT;
-	const port = envPort !== undefined && envPort.trim().length > 0
-		? requirePort(Number(envPort), "H3BENCH_PORT")
-		: requirePort(web.port, "settings.web.port");
+	const port = requirePort(web.port, "settings.web.port");
 
 	return {
 		web: {
