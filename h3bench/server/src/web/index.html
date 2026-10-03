@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>h3bench</title>
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<div id="loginView" class="view login-view">
+		<form id="loginForm" class="login-card" autocomplete="off">
+			<h1>h3bench</h1>
+			<p class="muted">MiniMax H3 benchmark control plane</p>
+			<label for="password">Password</label>
+			<input id="password" name="password" type="password" autocomplete="current-password" required>
+			<button type="submit">Sign in</button>
+			<p id="loginError" class="inline-error" aria-live="polite" hidden></p>
+		</form>
+	</div>
+
+	<div id="dashboardView" class="view" hidden>
+		<header class="topbar">
+			<div class="brand">h3bench</div>
+			<div class="topbar-actions">
+				<span id="connection" class="conn conn-off" role="status" aria-live="polite" aria-label="Connection status: connecting">connecting</span>
+				<button id="logoutBtn" type="button" class="ghost">Log out</button>
+			</div>
+		</header>
+
+		<div id="certNotice" class="notice" hidden>
+			<span>This server uses a self-signed certificate. Your browser may warn about the certificate; accept the warning to continue.</span>
+			<button id="dismissCert" type="button" class="ghost small">Dismiss</button>
+		</div>
+
+		<main>
+			<section class="panel" id="panel-system">
+				<div class="panel-head">
+					<h2>System</h2>
+					<button id="refreshStatus" type="button" class="ghost small">Refresh</button>
+				</div>
+				<div id="systemError" class="inline-error" hidden></div>
+				<div id="gpuGrid" class="gpu-grid"></div>
+				<dl id="hostInfo" class="kv"></dl>
+				<div class="subhead">Models</div>
+				<ul id="modelList" class="chip-list"></ul>
+				<div class="subhead">Image</div>
+				<div id="imageInfo" class="muted">unknown</div>
+				<div class="subhead">Active job</div>
+				<div id="activeJob" class="muted">None</div>
+			</section>
+
+			<section class="panel" id="panel-setup">
+				<div class="panel-head">
+					<h2>Setup</h2>
+				</div>
+				<div class="button-row">
+					<button type="button" data-setup="host">Install host</button>
+					<button type="button" data-setup="models">Download models</button>
+					<button type="button" data-setup="image">Build image</button>
+				</div>
+				<div id="setupError" class="inline-error" aria-live="polite" hidden></div>
+				<div id="setupStatus" class="muted" aria-live="polite"></div>
+				<div class="subhead">Setup log</div>
+				<div class="log-controls">
+					<label>Log <select id="setupLogName">
+						<option value="install-deps">install-deps.log</option>
+						<option value="build">build.log</option>
+					</select></label>
+					<label class="toggle"><input id="setupLogAuto" type="checkbox" checked> Auto-refresh</label>
+				</div>
+				<pre id="setupLogView" class="log-view"></pre>
+			</section>
+
+			<section class="panel wide" id="panel-cases">
+				<div class="panel-head">
+					<h2>Test cases</h2>
+					<div class="button-row">
+						<label class="file-btn">Upload .zip<input id="caseFiles" type="file" accept=".zip,application/zip" multiple hidden></label>
+						<button id="rescanCases" type="button" class="ghost small">Rescan</button>
+					</div>
+				</div>
+				<div id="casesError" class="inline-error" hidden></div>
+				<div id="casesStatus" class="muted"></div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>ID</th>
+								<th>Task / partition</th>
+								<th>Duration</th>
+								<th>Aspect</th>
+								<th>#media</th>
+								<th>#conditions</th>
+								<th>Notes</th>
+							</tr>
+						</thead>
+						<tbody id="casesBody"></tbody>
+					</table>
+				</div>
+			</section>
+
+			<section class="panel" id="panel-benchmark">
+				<div class="panel-head">
+					<h2>Benchmark</h2>
+				</div>
+				<div class="subhead">Arms</div>
+				<div id="armChoices" class="check-grid"></div>
+				<div class="subhead">Cases</div>
+				<div id="caseChoices" class="check-grid"></div>
+				<div class="form-row">
+					<label>Runs per case <input id="runsPerCase" type="number" min="1" max="50" value="3"></label>
+				</div>
+				<div class="button-row">
+					<button id="startBenchmark" type="button">Start</button>
+					<button id="stopBenchmark" type="button" class="danger">Stop</button>
+				</div>
+				<div id="benchmarkError" class="inline-error" aria-live="polite" hidden></div>
+				<div id="benchmarkStatus" class="muted" aria-live="polite"></div>
+			</section>
+
+			<section class="panel wide" id="panel-runs">
+				<div class="panel-head">
+					<h2>Runs &amp; results</h2>
+					<div class="filters">
+						<label>Arm <select id="filterArm"></select></label>
+						<label>Case <select id="filterCase"></select></label>
+					</div>
+				</div>
+				<div id="runsError" class="inline-error" hidden></div>
+				<div class="subhead">Runs</div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Arm</th>
+								<th>Case</th>
+								<th>Partition</th>
+								<th>Run</th>
+								<th>Status</th>
+								<th>Duration</th>
+								<th>VRAM peak</th>
+								<th>Output</th>
+							</tr>
+						</thead>
+						<tbody id="runsBody"></tbody>
+					</table>
+				</div>
+				<div id="summaryError" class="inline-error" hidden></div>
+				<div class="subhead">Summary</div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Arm</th>
+								<th>Case</th>
+								<th>Partition</th>
+								<th>Runs</th>
+								<th>Completed</th>
+								<th>Failed</th>
+								<th>Median</th>
+								<th>Min</th>
+								<th>Max</th>
+								<th>VRAM peak</th>
+							</tr>
+						</thead>
+						<tbody id="summaryBody"></tbody>
+					</table>
+				</div>
+			</section>
+
+			<section class="panel wide" id="panel-logs">
+				<div class="panel-head">
+					<h2>Logs</h2>
+					<div class="log-controls">
+						<label>Job <select id="logJobSelect"></select></label>
+						<label class="toggle"><input id="autoScroll" type="checkbox" checked> Auto-scroll</label>
+						<button id="clearLog" type="button" class="ghost small">Clear</button>
+					</div>
+				</div>
+				<div id="logView" class="log-view"></div>
+			</section>
+		</main>
+	</div>
+
+	<div id="videoModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="videoTitle" hidden>
+		<div class="modal-body" tabindex="-1">
+			<div class="modal-head">
+				<span id="videoTitle"></span>
+				<button id="videoClose" type="button" class="ghost small">Close</button>
+			</div>
+			<video id="videoPlayer" controls playsinline preload="metadata"></video>
+		</div>
+	</div>
+
+	<script src="app.js"></script>
+</body>
+</html>

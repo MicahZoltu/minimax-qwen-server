@@ -1,0 +1,897 @@
+const CSRF_HEADER = "X-H3Bench";
+
+const FALLBACK_ARMS = [
+	{ id: "bf16", label: "H3 BF16 (native)" },
+	{ id: "fp8", label: "H3 FP8 (near-lossless)" },
+	{ id: "bf16_8step", label: "H3 BF16 @ 8 steps (control)" },
+	{ id: "lightx2v_8step", label: "LightX2V Turbo 8-step" }
+];
+
+const state = {
+	authenticated: false,
+	connected: false,
+	noticeShown: false,
+	eventSource: null,
+	activeJobId: null,
+	lastFocused: null,
+	status: null,
+	arms: FALLBACK_ARMS.slice(),
+	cases: [],
+	jobs: [],
+	runs: [],
+	summaries: [],
+	setupLogTimer: null,
+	filters: { arm: "", case: "" }
+};
+
+function $(id) {
+	return document.getElementById(id);
+}
+
+function make(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text !== undefined && text !== null) node.textContent = String(text);
+	return node;
+}
+
+function clear(node) {
+	while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function option(value, label) {
+	const node = document.createElement("option");
+	node.value = value;
+	node.textContent = label;
+	return node;
+}
+
+function setError(id, message) {
+	const node = $(id);
+	if (!node) return;
+	if (message) {
+		node.textContent = message;
+		node.hidden = false;
+	} else {
+		node.textContent = "";
+		node.hidden = true;
+	}
+}
+
+function readJson(res) {
+	return res.text().then(function (text) {
+		if (!text) return null;
+		try {
+			return JSON.parse(text);
+		} catch (err) {
+			return { error: text };
+		}
+	});
+}
+
+function api(path, options) {
+	const opts = options || {};
+	const method = (opts.method || "GET").toUpperCase();
+	const headers = Object.assign({}, opts.headers || {});
+	if (method !== "GET" && method !== "HEAD") headers[CSRF_HEADER] = "1";
+	const init = { method: method, headers: headers, credentials: "same-origin" };
+	if (opts.json !== undefined) {
+		headers["Content-Type"] = "application/json";
+		init.body = JSON.stringify(opts.json);
+	}
+	if (opts.body !== undefined) init.body = opts.body;
+	return fetch(path, init).then(function (res) {
+		if (res.status === 401 && !opts.public) {
+			handleUnauthorized();
+			throw new Error("Session expired");
+		}
+		return readJson(res).then(function (data) {
+			if (!res.ok) {
+				const message = data && typeof data.error === "string" ? data.error : "HTTP " + res.status;
+				throw new Error(message);
+			}
+			return data;
+		});
+	});
+}
+
+function itemsOf(data, key) {
+	if (Array.isArray(data)) return data;
+	if (data && Array.isArray(data.items)) return data.items;
+	if (key && data && Array.isArray(data[key])) return data[key];
+	return [];
+}
+
+function extractJobId(data) {
+	if (!data) return null;
+	if (typeof data === "string") return data;
+	if (typeof data.id === "string") return data.id;
+	if (typeof data.jobId === "string") return data.jobId;
+	if (typeof data.job === "string") return data.job;
+	if (data.job && typeof data.job.id === "string") return data.job.id;
+	return null;
+}
+
+function humanMs(ms) {
+	if (ms === null || ms === undefined || Number.isNaN(ms)) return "—";
+	if (ms < 1000) return ms + " ms";
+	const seconds = ms / 1000;
+	if (seconds < 60) return seconds.toFixed(2) + " s";
+	const minutes = Math.floor(seconds / 60);
+	return minutes + "m " + (seconds - minutes * 60).toFixed(1) + "s";
+}
+
+function humanMb(mb) {
+	if (mb === null || mb === undefined || Number.isNaN(mb)) return "—";
+	if (mb >= 1024) return (mb / 1024).toFixed(1) + " GB";
+	return mb + " MB";
+}
+
+function shortId(id) {
+	return id ? String(id).slice(0, 8) : "—";
+}
+
+function setConnection(connected) {
+	state.connected = connected;
+	const node = $("connection");
+	const label = connected ? "connected" : "disconnected";
+	node.textContent = label;
+	node.className = "conn " + (connected ? "conn-on" : "conn-off");
+	node.setAttribute("aria-label", "Connection status: " + label);
+}
+
+function cell(value, className) {
+	return make("td", className, value === null || value === undefined ? "—" : value);
+}
+
+function emptyRow(colspan, text) {
+	const tr = make("tr");
+	const td = make("td", "muted", text);
+	td.colSpan = colspan;
+	tr.appendChild(td);
+	return tr;
+}
+
+function statusCell(status) {
+	return make("td", "status status-" + status, status || "—");
+}
+
+function renderGpus(gpus) {
+	const grid = $("gpuGrid");
+	clear(grid);
+	if (!gpus.length) {
+		grid.appendChild(make("div", "muted", "No GPU data."));
+		return;
+	}
+	gpus.forEach(function (gpu) {
+		const card = make("div", "gpu-card");
+		card.appendChild(make("div", "gpu-name", (gpu.name || "GPU") + " #" + gpu.index));
+		const pct = gpu.totalMb ? Math.min(100, Math.round((gpu.usedMb / gpu.totalMb) * 100)) : 0;
+		const bar = make("div", "bar");
+		const fill = make("div", "bar-fill");
+		fill.style.width = pct + "%";
+		bar.appendChild(fill);
+		card.appendChild(bar);
+		card.appendChild(make("div", "mono gpu-meta", humanMb(gpu.usedMb) + " / " + humanMb(gpu.totalMb) + " · " + (gpu.utilization || 0) + "% util"));
+		grid.appendChild(card);
+	});
+}
+
+function addKv(dl, key, value, ok) {
+	dl.appendChild(make("dt", null, key));
+	dl.appendChild(make("dd", ok ? "ok" : "bad", value));
+}
+
+function renderHost(host) {
+	const dl = $("hostInfo");
+	clear(dl);
+	addKv(dl, "Docker", host.docker ? "present" : "missing", !!host.docker);
+	addKv(dl, "NVIDIA", host.nvidia ? "present" : "missing", !!host.nvidia);
+	addKv(dl, "Bun", host.bun || "unknown", true);
+}
+
+function renderModels(models) {
+	const list = $("modelList");
+	clear(list);
+	const keys = Object.keys(models || {});
+	if (!keys.length) {
+		list.appendChild(make("li", "muted", "No model data."));
+		return;
+	}
+	keys.forEach(function (key) {
+		const present = !!models[key];
+		list.appendChild(make("li", "chip " + (present ? "ok" : "bad"), key + " — " + (present ? "present" : "missing")));
+	});
+}
+
+function renderImage(image) {
+	const node = $("imageInfo");
+	clear(node);
+	const present = !!(image && image.present);
+	node.textContent = present ? "present" : "missing";
+	node.className = present ? "ok" : "bad";
+}
+
+function renderActiveJob(job) {
+	const node = $("activeJob");
+	clear(node);
+	if (!job) {
+		node.textContent = "None";
+		node.className = "muted";
+		return;
+	}
+	node.textContent = job.kind + " · " + job.status + " · " + shortId(job.id);
+	node.className = "mono";
+}
+
+function renderStatus(snapshot) {
+	if (!snapshot) return;
+	renderGpus(Array.isArray(snapshot.gpus) ? snapshot.gpus : []);
+	renderHost(snapshot.host || {});
+	renderModels(snapshot.models || {});
+	renderImage(snapshot.image || {});
+	renderActiveJob(snapshot.activeJob || null);
+}
+
+function renderCases() {
+	const body = $("casesBody");
+	clear(body);
+	if (!state.cases.length) {
+		body.appendChild(emptyRow(7, "No cases. Upload .zip files or rescan."));
+		return;
+	}
+	state.cases.forEach(function (item) {
+		const tr = make("tr");
+		tr.appendChild(cell(item.id));
+		tr.appendChild(cell((item.task || "—") + " / " + (item.partition || "—")));
+		tr.appendChild(cell((item.durationSeconds === null || item.durationSeconds === undefined ? "—" : item.durationSeconds) + "s"));
+		tr.appendChild(cell(item.aspectRatio || "—"));
+		tr.appendChild(cell((item.media || []).length));
+		tr.appendChild(cell((item.conditions || []).length));
+		tr.appendChild(cell(item.notes || ""));
+		body.appendChild(tr);
+	});
+}
+
+function renderArmChoices() {
+	const box = $("armChoices");
+	clear(box);
+	if (!state.arms.length) {
+		box.appendChild(make("span", "muted", "No arms available."));
+		return;
+	}
+	state.arms.forEach(function (arm) {
+		const label = make("label", "check");
+		const input = make("input");
+		input.type = "checkbox";
+		input.value = arm.id;
+		input.dataset.armId = arm.id;
+		label.appendChild(input);
+		label.appendChild(make("span", null, arm.label || arm.id));
+		box.appendChild(label);
+	});
+}
+
+function renderCaseChoices() {
+	const box = $("caseChoices");
+	clear(box);
+	if (!state.cases.length) {
+		box.appendChild(make("span", "muted", "No cases loaded."));
+		return;
+	}
+	state.cases.forEach(function (item) {
+		const label = make("label", "check");
+		const input = make("input");
+		input.type = "checkbox";
+		input.value = item.id;
+		input.dataset.caseId = item.id;
+		label.appendChild(input);
+		label.appendChild(make("span", null, item.id));
+		box.appendChild(label);
+	});
+}
+
+function renderArmFilter() {
+	const select = $("filterArm");
+	clear(select);
+	select.appendChild(option("", "All arms"));
+	state.arms.forEach(function (arm) {
+		select.appendChild(option(arm.id, arm.label || arm.id));
+	});
+	select.value = state.filters.arm;
+}
+
+function renderCaseFilter() {
+	const select = $("filterCase");
+	clear(select);
+	select.appendChild(option("", "All cases"));
+	state.cases.forEach(function (item) {
+		select.appendChild(option(item.id, item.id));
+	});
+	select.value = state.filters.case;
+}
+
+function renderRuns() {
+	const body = $("runsBody");
+	clear(body);
+	if (!state.runs.length) {
+		body.appendChild(emptyRow(8, "No runs."));
+		return;
+	}
+	state.runs.forEach(function (run) {
+		const tr = make("tr");
+		tr.appendChild(cell(run.armId));
+		tr.appendChild(cell(run.caseId));
+		tr.appendChild(cell(run.partition));
+		tr.appendChild(cell(run.runIndex));
+		tr.appendChild(statusCell(run.status));
+		tr.appendChild(cell(humanMs(run.durationMs), "mono"));
+		tr.appendChild(cell(humanMb(run.vramPeakMb), "mono"));
+		const out = make("td");
+		if (run.outputPath || run.status === "completed") {
+			const play = make("button", "link", "Play");
+			play.type = "button";
+			play.addEventListener("click", function () {
+				openVideo(run.id, run.armId + " / " + run.caseId + " run " + run.runIndex);
+			});
+			out.appendChild(play);
+			out.appendChild(document.createTextNode(" "));
+			const download = make("a", "link", "Download");
+			download.href = "/api/runs/" + run.id + "/output";
+			download.setAttribute("download", "");
+			out.appendChild(download);
+		} else {
+			out.appendChild(make("span", "muted", "—"));
+		}
+		tr.appendChild(out);
+		body.appendChild(tr);
+	});
+}
+
+function renderSummary() {
+	const body = $("summaryBody");
+	clear(body);
+	const rows = state.summaries.filter(function (row) {
+		if (state.filters.arm && row.armId !== state.filters.arm) return false;
+		if (state.filters.case && row.caseId !== state.filters.case) return false;
+		return true;
+	});
+	if (!rows.length) {
+		body.appendChild(emptyRow(10, "No summary data."));
+		return;
+	}
+	rows.forEach(function (row) {
+		const tr = make("tr");
+		tr.appendChild(cell(row.armId));
+		tr.appendChild(cell(row.caseId));
+		tr.appendChild(cell(row.partition));
+		tr.appendChild(cell(row.runs));
+		tr.appendChild(cell(row.completed));
+		tr.appendChild(cell(row.failed));
+		tr.appendChild(cell(humanMs(row.medianMs), "mono"));
+		tr.appendChild(cell(humanMs(row.minMs), "mono"));
+		tr.appendChild(cell(humanMs(row.maxMs), "mono"));
+		tr.appendChild(cell(humanMb(row.vramPeakMb), "mono"));
+		body.appendChild(tr);
+	});
+}
+
+function renderJobSelect() {
+	const select = $("logJobSelect");
+	const current = select.value || state.activeJobId || "";
+	clear(select);
+	select.appendChild(option("", "All jobs"));
+	state.jobs.forEach(function (job) {
+		select.appendChild(option(job.id, job.kind + " · " + shortId(job.id) + " · " + job.status));
+	});
+	if (state.activeJobId && !state.jobs.some(function (job) { return job.id === state.activeJobId; })) {
+		select.appendChild(option(state.activeJobId, "active · " + shortId(state.activeJobId)));
+	}
+	select.value = current;
+	if (!select.value && state.activeJobId) select.value = state.activeJobId;
+}
+
+function appendLog(entry) {
+	const view = $("logView");
+	const line = make("div", "log-line " + (entry.stream === "stderr" ? "log-stderr" : "log-stdout"));
+	line.appendChild(make("span", "log-stream", entry.stream === "stderr" ? "err" : "out"));
+	line.appendChild(make("span", "log-text", entry.line));
+	view.appendChild(line);
+	while (view.childElementCount > 2000) view.removeChild(view.firstChild);
+	if ($("autoScroll").checked) view.scrollTop = view.scrollHeight;
+}
+
+function openVideo(runId, title) {
+	state.lastFocused = document.activeElement;
+	$("videoTitle").textContent = title;
+	const player = $("videoPlayer");
+	player.src = "/api/runs/" + runId + "/output";
+	const modal = $("videoModal");
+	modal.hidden = false;
+	const body = modal.querySelector(".modal-body");
+	if (body) body.focus();
+	const play = player.play();
+	if (play && typeof play.catch === "function") play.catch(function () {});
+}
+
+function closeVideo() {
+	const player = $("videoPlayer");
+	player.pause();
+	player.removeAttribute("src");
+	player.load();
+	$("videoModal").hidden = true;
+	const previous = state.lastFocused;
+	state.lastFocused = null;
+	if (previous && typeof previous.focus === "function") previous.focus();
+}
+
+function showLogin() {
+	state.authenticated = false;
+	$("loginView").hidden = false;
+	$("dashboardView").hidden = true;
+	if (state.eventSource) {
+		state.eventSource.close();
+		state.eventSource = null;
+	}
+	stopSetupLogPoll();
+	setConnection(false);
+	const password = $("password");
+	if (password) password.value = "";
+}
+
+function showDashboard() {
+	state.authenticated = true;
+	$("loginView").hidden = true;
+	$("dashboardView").hidden = false;
+	setError("loginError", "");
+	if (!state.noticeShown) {
+		state.noticeShown = true;
+		$("certNotice").hidden = false;
+	}
+	return refreshAll().then(function () {
+		connectEvents();
+		startSetupLogPoll();
+	});
+}
+
+function handleUnauthorized() {
+	if (!state.authenticated) return;
+	showLogin();
+	setError("loginError", "Session expired. Sign in again.");
+}
+
+function refreshAll() {
+	return Promise.all([
+		loadArms(),
+		loadCases(),
+		loadJobs(),
+		loadStatus(),
+		loadRuns(),
+		loadSummary()
+	]);
+}
+
+function loadArms() {
+	return api("/api/arms").then(function (data) {
+		const arms = itemsOf(data, "arms");
+		if (arms.length) {
+			state.arms = arms.map(function (arm) {
+				return { id: arm.id, label: arm.label || arm.id };
+			});
+		}
+		renderArmChoices();
+		renderArmFilter();
+	}).catch(function () {
+		state.arms = FALLBACK_ARMS.slice();
+		renderArmChoices();
+		renderArmFilter();
+	});
+}
+
+function loadCases() {
+	return api("/api/cases").then(function (data) {
+		setError("casesError", "");
+		state.cases = itemsOf(data, "cases");
+		renderCases();
+		renderCaseChoices();
+		renderCaseFilter();
+	}).catch(function (err) {
+		setError("casesError", err.message);
+	});
+}
+
+function loadJobs() {
+	return api("/api/jobs").then(function (data) {
+		state.jobs = itemsOf(data, "jobs");
+		renderJobSelect();
+	}).catch(function () {
+		state.jobs = [];
+		renderJobSelect();
+	});
+}
+
+function loadStatus() {
+	return api("/api/status").then(function (data) {
+		setError("systemError", "");
+		state.status = data;
+		renderStatus(data);
+		setConnection(true);
+	}).catch(function (err) {
+		if (state.authenticated) setError("systemError", err.message);
+	});
+}
+
+function loadRuns() {
+	const params = new URLSearchParams();
+	if (state.filters.arm) params.set("arm", state.filters.arm);
+	if (state.filters.case) params.set("case", state.filters.case);
+	const query = params.toString();
+	return api("/api/runs" + (query ? "?" + query : "")).then(function (data) {
+		setError("runsError", "");
+		state.runs = itemsOf(data, "runs");
+		renderRuns();
+	}).catch(function (err) {
+		setError("runsError", err.message);
+	});
+}
+
+function loadSummary() {
+	return api("/api/results/summary").then(function (data) {
+		setError("summaryError", "");
+		state.summaries = itemsOf(data, "summary");
+		renderSummary();
+	}).catch(function (err) {
+		if (state.authenticated) setError("summaryError", err.message);
+	});
+}
+
+function connectEvents() {
+	if (state.eventSource) state.eventSource.close();
+	const source = new EventSource("/api/events");
+	state.eventSource = source;
+	source.onopen = function () {
+		setConnection(true);
+	};
+	source.onerror = function () {
+		setConnection(false);
+	};
+	source.addEventListener("log", function (event) {
+		handleLog(JSON.parse(event.data));
+	});
+	source.addEventListener("job", function (event) {
+		handleJob(JSON.parse(event.data));
+	});
+	source.addEventListener("run", function (event) {
+		handleRun(JSON.parse(event.data));
+	});
+	source.addEventListener("status", function (event) {
+		handleStatus(JSON.parse(event.data));
+	});
+}
+
+function handleLog(entry) {
+	const select = $("logJobSelect");
+	if (entry.jobId && select.value && select.value !== entry.jobId) return;
+	if (entry.jobId && !state.jobs.some(function (job) { return job.id === entry.jobId; })) {
+		state.jobs.unshift({ id: entry.jobId, kind: "job", status: "running", params: {}, error: null, startedAt: null, finishedAt: null, createdAt: null });
+		renderJobSelect();
+		select.value = entry.jobId;
+	}
+	appendLog(entry);
+}
+
+function handleJob(event) {
+	const patch = {
+		id: event.jobId,
+		kind: event.kind,
+		status: event.status,
+		params: {},
+		error: event.error,
+		startedAt: event.startedAt,
+		finishedAt: event.finishedAt,
+		createdAt: null
+	};
+	const index = state.jobs.findIndex(function (job) { return job.id === event.jobId; });
+	if (index >= 0) {
+		state.jobs[index] = Object.assign({}, state.jobs[index], patch);
+	} else {
+		state.jobs.unshift(patch);
+	}
+	if (event.status === "queued" || event.status === "running") state.activeJobId = event.jobId;
+	renderJobSelect();
+	renderActiveJob({ id: event.jobId, kind: event.kind, status: event.status });
+	if (event.status === "completed" || event.status === "failed" || event.status === "cancelled" || event.status === "interrupted") {
+		loadStatus();
+		loadRuns();
+		loadSummary();
+	}
+}
+
+function handleRun(event) {
+	if (state.filters.arm && event.armId !== state.filters.arm) return;
+	if (state.filters.case && event.caseId !== state.filters.case) return;
+	const index = state.runs.findIndex(function (run) { return run.id === event.runId; });
+	if (index >= 0) {
+		const existing = state.runs[index];
+		state.runs[index] = Object.assign({}, existing, {
+			status: event.status,
+			durationMs: event.durationMs
+		});
+	} else {
+		state.runs.push({
+			id: event.runId,
+			armId: event.armId,
+			caseId: event.caseId,
+			partition: event.partition,
+			runIndex: event.runIndex,
+			seed: null,
+			status: event.status,
+			durationMs: event.durationMs,
+			vramPeakMb: null,
+			loadMs: null,
+			outputPath: null,
+			error: null,
+			startedAt: null,
+			finishedAt: null
+		});
+	}
+	renderRuns();
+	if (event.status === "completed" || event.status === "failed") {
+		loadRuns();
+		loadSummary();
+	}
+}
+
+function handleStatus(event) {
+	setConnection(true);
+	state.status = Object.assign({}, state.status || {}, event);
+	if (typeof event.docker === "boolean") {
+		state.status.host = Object.assign({}, state.status.host || {}, { docker: event.docker });
+	}
+	renderStatus(state.status);
+}
+
+function selectedValues(containerId, dataKey) {
+	const values = [];
+	$(containerId).querySelectorAll("input[type=checkbox]").forEach(function (input) {
+		if (input.checked) values.push(input.dataset[dataKey]);
+	});
+	return values;
+}
+
+function loadJobLog(jobId) {
+	const view = $("logView");
+	clear(view);
+	if (!jobId) return Promise.resolve();
+	return api("/api/jobs/" + encodeURIComponent(jobId) + "/log?offset=0").then(function (data) {
+		itemsOf(data, "lines").forEach(function (line) {
+			appendLog({ jobId: jobId, stream: line.stream, line: line.line });
+		});
+	}).catch(function () {});
+}
+
+function loadSetupLog() {
+	const name = $("setupLogName").value || "install-deps";
+	const view = $("setupLogView");
+	return api("/api/setup/log?name=" + encodeURIComponent(name)).then(function (data) {
+		const text = data && typeof data.text === "string" ? data.text : "";
+		view.textContent = text.length ? text : "(empty)";
+		if ($("setupLogAuto").checked) view.scrollTop = view.scrollHeight;
+	}).catch(function (err) {
+		if (err && err.message === "not found") {
+			view.textContent = name + ".log is not available yet.";
+		} else {
+			view.textContent = "Cannot load " + name + ".log: " + (err && err.message ? err.message : "error");
+		}
+	});
+}
+
+function startSetupLogPoll() {
+	stopSetupLogPoll();
+	loadSetupLog();
+	state.setupLogTimer = setInterval(function () {
+		if (state.authenticated) loadSetupLog();
+	}, 4000);
+}
+
+function stopSetupLogPoll() {
+	if (state.setupLogTimer) {
+		clearInterval(state.setupLogTimer);
+		state.setupLogTimer = null;
+	}
+}
+
+function runSetup(kind) {
+	const paths = { host: "/api/setup/host", models: "/api/setup/models", image: "/api/setup/image" };
+	setError("setupError", "");
+	$("setupStatus").textContent = "Starting " + kind + " job…";
+	const options = { method: "POST" };
+	if (kind === "models") options.json = {};
+	return api(paths[kind], options).then(function (data) {
+		const jobId = extractJobId(data);
+		if (jobId) {
+			state.activeJobId = jobId;
+			$("setupStatus").textContent = "Started " + kind + " (" + shortId(jobId) + "). Live log below.";
+		} else {
+			$("setupStatus").textContent = "Started " + kind + ". Live log below.";
+		}
+		return loadJobs().then(function () {
+			renderJobSelect();
+			if (jobId) {
+				$("logJobSelect").value = jobId;
+				return loadJobLog(jobId);
+			}
+		}).then(function () {
+			if (kind === "image") $("setupLogName").value = "build";
+			return loadSetupLog();
+		});
+	}).catch(function (err) {
+		setError("setupError", err.message);
+		$("setupStatus").textContent = "";
+	});
+}
+
+function uploadCases(fileList) {
+	if (!fileList || !fileList.length) return Promise.resolve();
+	const form = new FormData();
+	for (let i = 0; i < fileList.length; i++) {
+		form.append("files", fileList[i], fileList[i].name);
+	}
+	setError("casesError", "");
+	$("casesStatus").textContent = "Uploading " + fileList.length + " file(s)…";
+	return api("/api/cases/upload", { method: "POST", body: form }).then(function (data) {
+		const names = itemsOf(data, "files");
+		$("casesStatus").textContent = "Uploaded " + (names.length || fileList.length) + " file(s). Rescanning…";
+		return api("/api/cases/rescan", { method: "POST" }).then(function () {
+			$("casesStatus").textContent = "Uploaded and scanned " + (names.length || fileList.length) + " file(s).";
+			return loadCases();
+		});
+	}).catch(function (err) {
+		setError("casesError", err.message);
+		$("casesStatus").textContent = "";
+	}).then(function () {
+		$("caseFiles").value = "";
+	});
+}
+
+function rescanCases() {
+	setError("casesError", "");
+	$("casesStatus").textContent = "Rescanning…";
+	return api("/api/cases/rescan", { method: "POST" }).then(function () {
+		$("casesStatus").textContent = "Rescan complete.";
+		return loadCases();
+	}).catch(function (err) {
+		setError("casesError", err.message);
+		$("casesStatus").textContent = "";
+	});
+}
+
+function startBenchmark() {
+	const arms = selectedValues("armChoices", "armId");
+	const cases = selectedValues("caseChoices", "caseId");
+	const runs = parseInt($("runsPerCase").value, 10);
+	if (!arms.length) {
+		setError("benchmarkError", "Select at least one arm.");
+		return Promise.resolve();
+	}
+	setError("benchmarkError", "");
+	$("benchmarkStatus").textContent = "Starting benchmark…";
+	const body = { arms: arms, runs: Number.isFinite(runs) && runs > 0 ? runs : 3 };
+	if (cases.length) body.cases = cases;
+	return api("/api/benchmark/start", { method: "POST", json: body }).then(function (data) {
+		const jobId = extractJobId(data);
+		state.activeJobId = jobId;
+		$("benchmarkStatus").textContent = "Benchmark started" + (jobId ? " (" + shortId(jobId) + ")" : "") + ".";
+		return loadJobs().then(function () {
+			renderJobSelect();
+			if (jobId) {
+				$("logJobSelect").value = jobId;
+				return loadJobLog(jobId);
+			}
+		});
+	}).catch(function (err) {
+		setError("benchmarkError", err.message);
+		$("benchmarkStatus").textContent = "";
+	});
+}
+
+function stopBenchmark() {
+	setError("benchmarkError", "");
+	return api("/api/benchmark/stop", { method: "POST" }).then(function () {
+		$("benchmarkStatus").textContent = "Stop requested.";
+	}).catch(function (err) {
+		setError("benchmarkError", err.message);
+	});
+}
+
+function logout() {
+	api("/api/logout", { method: "POST" }).catch(function () {}).then(function () {
+		showLogin();
+	});
+}
+
+function onLogin(event) {
+	event.preventDefault();
+	const password = $("password").value;
+	const button = $("loginForm").querySelector("button[type=submit]");
+	setError("loginError", "");
+	button.disabled = true;
+	api("/api/login", { method: "POST", json: { password: password }, public: true }).then(function () {
+		return showDashboard();
+	}).catch(function (err) {
+		setError("loginError", err.message);
+	}).then(function () {
+		button.disabled = false;
+	});
+}
+
+function wireEvents() {
+	$("loginForm").addEventListener("submit", onLogin);
+	$("logoutBtn").addEventListener("click", logout);
+	$("dismissCert").addEventListener("click", function () {
+		$("certNotice").hidden = true;
+	});
+	$("refreshStatus").addEventListener("click", loadStatus);
+	document.querySelectorAll("[data-setup]").forEach(function (button) {
+		button.addEventListener("click", function () {
+			runSetup(button.dataset.setup);
+		});
+	});
+	$("caseFiles").addEventListener("change", function (event) {
+		uploadCases(event.target.files);
+	});
+	$("rescanCases").addEventListener("click", rescanCases);
+	$("setupLogName").addEventListener("change", loadSetupLog);
+	$("startBenchmark").addEventListener("click", startBenchmark);
+	$("stopBenchmark").addEventListener("click", stopBenchmark);
+	$("filterArm").addEventListener("change", function (event) {
+		state.filters.arm = event.target.value;
+		loadRuns();
+		renderSummary();
+	});
+	$("filterCase").addEventListener("change", function (event) {
+		state.filters.case = event.target.value;
+		loadRuns();
+		renderSummary();
+	});
+	$("logJobSelect").addEventListener("change", function (event) {
+		loadJobLog(event.target.value);
+	});
+	$("clearLog").addEventListener("click", function () {
+		clear($("logView"));
+	});
+	$("videoClose").addEventListener("click", closeVideo);
+	$("videoModal").addEventListener("click", function (event) {
+		if (event.target === $("videoModal")) closeVideo();
+	});
+	document.addEventListener("keydown", function (event) {
+		if (event.key === "Escape" && !$("videoModal").hidden) closeVideo();
+	});
+}
+
+function checkSession() {
+	fetch("/api/session", { credentials: "same-origin" }).then(function (res) {
+		return readJson(res).then(function (data) {
+			if (res.ok && data && data.authenticated) return showDashboard();
+			showLogin();
+		});
+	}).catch(function (err) {
+		showLogin();
+		setError("loginError", "Cannot reach server: " + err.message);
+	});
+}
+
+function boot() {
+	wireEvents();
+	renderArmChoices();
+	renderArmFilter();
+	renderCaseChoices();
+	renderCaseFilter();
+	renderJobSelect();
+	checkSession();
+	setInterval(function () {
+		if (state.authenticated && !state.connected) loadStatus();
+	}, 15000);
+}
+
+boot();

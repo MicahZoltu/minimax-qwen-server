@@ -1,0 +1,9 @@
+secrets/
+logs/
+data/
+models/
+outputs/
+cache/
+hf/
+node_modules/
+*.log

@@ -1,0 +1,33 @@
+{
+	"web": {
+		"host": "0.0.0.0",
+		"port": 8443,
+		"sessionHours": 12
+	},
+	"gpus": {
+		"h3": "0,1",
+		"ngpus": 2
+	},
+	"sglang": {
+		"ports": {
+			"fl2va": 30010,
+			"ref2va": 30011
+		},
+		"image": "h3bench/sglang:h3",
+		"healthTimeoutSec": 1200,
+		"requestTimeoutSec": 3600,
+		"mediaMount": "/data/media"
+	},
+	"benchmark": {
+		"runsPerCase": 3,
+		"seed": 1101,
+		"defaultShortEdge": 768,
+		"defaultDurationSec": 5.0,
+		"defaultAspect": "auto",
+		"vramSampleMs": 500
+	},
+	"security": {
+		"maxLoginAttempts": 5,
+		"lockoutMinutes": 15
+	}
+}

@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Auth } from "../src/auth.ts";
+import type { Paths } from "../src/config.ts";
+import type { AppContext } from "../src/context.ts";
+import { Store } from "../src/db.ts";
+import { JobManager } from "../src/pipeline/jobs.ts";
+import { Router } from "../src/router.ts";
+import { registerCoreRoutes } from "../src/routes/core.ts";
+import { SseHub } from "../src/sse.ts";
+import type { CasesOverrides, Settings } from "../src/types.ts";
+
+function testPaths(root: string): Paths {
+	return {
+		root,
+		config: join(root, "config"),
+		data: join(root, "data"),
+		logs: join(root, "logs"),
+		secrets: root,
+		models: join(root, "models"),
+		outputs: join(root, "outputs"),
+		cases: join(root, "quality-tests"),
+		media: join(root, "data", "media"),
+		dbPath: join(root, "h3bench.sqlite"),
+		manifestPath: join(root, "data", "manifest.json"),
+	};
+}
+
+function makeSettings(overrides: { maxLoginAttempts?: number; lockoutMinutes?: number } = {}): Settings {
+	return {
+		web: { host: "0.0.0.0", port: 8443, sessionHours: 12 },
+		gpus: { h3: "0,1", ngpus: 2 },
+		sglang: {
+			ports: { fl2va: 30010, ref2va: 30011 },
+			image: "h3bench/sglang:h3",
+			healthTimeoutSec: 1200,
+			requestTimeoutSec: 3600,
+			mediaMount: "/data/media",
+		},
+		benchmark: {
+			runsPerCase: 1,
+			seed: 1101,
+			defaultShortEdge: 768,
+			defaultDurationSec: 5.0,
+			defaultAspect: "auto",
+			vramSampleMs: 500,
+		},
+		security: { maxLoginAttempts: overrides.maxLoginAttempts ?? 5, lockoutMinutes: overrides.lockoutMinutes ?? 15 },
+	};
+}
+
+let dir: string;
+let store: Store;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "h3bench-core-"));
+	store = Store.open(join(dir, "test.sqlite"));
+});
+
+afterEach(() => {
+	store.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function build(password: string, settings: Settings): { router: Router; auth: Auth } {
+	const auth = new Auth(store, settings, dir);
+	const overrides: CasesOverrides = { cases: {} };
+	const ctx: AppContext = {
+		settings,
+		arms: [],
+		overrides,
+		paths: testPaths(dir),
+		store,
+		auth,
+		sse: new SseHub(),
+		jobs: new JobManager(store, new SseHub()),
+		cases: null,
+		engine: null,
+	};
+	const router = new Router(ctx);
+	registerCoreRoutes(router, ctx);
+	return { router, auth };
+}
+
+function loginRequest(password: string, forwarded?: string): Request {
+	const headers: Record<string, string> = { "content-type": "application/json" };
+	if (forwarded !== undefined) headers["x-forwarded-for"] = forwarded;
+	return new Request("https://localhost/api/login", {
+		method: "POST",
+		headers,
+		body: JSON.stringify({ password }),
+	});
+}
+
+function tokenFrom(res: Response): string {
+	const cookie = res.headers.get("set-cookie") ?? "";
+	const match = cookie.match(/h3bench_session=([^;]+)/);
+	if (match === null) throw new Error("expected a session cookie");
+	return decodeURIComponent(match[1] as string);
+}
+
+function authedRequest(path: string, token: string, init: RequestInit = {}): Request {
+	const headers = new Headers(init.headers);
+	headers.set("cookie", `h3bench_session=${token}`);
+	return new Request(`https://localhost${path}`, { ...init, headers });
+}
+
+describe("core login and session", () => {
+	test("logs in, reports the session, and logs out", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		expect(login.status).toBe(200);
+		const token = tokenFrom(login);
+
+		const session = await router.handle(authedRequest("/api/session", token), "1.2.3.4");
+		expect(session.status).toBe(200);
+		expect(await session.json()).toMatchObject({ authenticated: true });
+
+		const logout = await router.handle(
+			authedRequest("/api/logout", token, { method: "POST", headers: { "x-h3bench": "1" } }),
+			"1.2.3.4",
+		);
+		expect(logout.status).toBe(200);
+
+		const after = await router.handle(authedRequest("/api/session", token), "1.2.3.4");
+		expect(after.status).toBe(401);
+	});
+});
+
+describe("core lockout keyed by socket ip", () => {
+	test("locks out an ip after the maximum failures and ignores X-Forwarded-For", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings({ maxLoginAttempts: 3 }));
+
+		expect((await router.handle(loginRequest("wrong-1", "1.1.1.1"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-2", "1.1.1.1"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-3", "1.1.1.1"), "9.9.9.9")).status).toBe(401);
+
+		const locked = await router.handle(loginRequest("wrong-4", "1.1.1.1"), "9.9.9.9");
+		expect(locked.status).toBe(429);
+
+		const rotatedHeader = await router.handle(loginRequest("wrong-5", "2.2.2.2"), "9.9.9.9");
+		expect(rotatedHeader.status).toBe(429);
+
+		const correctWithRotatedHeader = await router.handle(loginRequest(password as string, "2.2.2.2"), "9.9.9.9");
+		expect(correctWithRotatedHeader.status).toBe(429);
+	});
+
+	test("does not lock out a different socket ip", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings({ maxLoginAttempts: 2 }));
+
+		expect((await router.handle(loginRequest("wrong-1"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-2"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-3"), "9.9.9.9")).status).toBe(429);
+
+		const otherIp = await router.handle(loginRequest(password as string), "8.8.8.8");
+		expect(otherIp.status).toBe(200);
+	});
+
+	test("honours X-Forwarded-For when trustProxy is enabled", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const base = makeSettings({ maxLoginAttempts: 2 });
+		const trusted = { ...base, security: { ...base.security, trustProxy: true } } as unknown as Settings;
+		const { router } = build(password as string, trusted);
+
+		expect((await router.handle(loginRequest("wrong-1", "1.1.1.1"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-2", "1.1.1.1"), "9.9.9.9")).status).toBe(401);
+		expect((await router.handle(loginRequest("wrong-3", "1.1.1.1"), "9.9.9.9")).status).toBe(429);
+		expect((await router.handle(loginRequest("wrong-3", "2.2.2.2"), "9.9.9.9")).status).toBe(401);
+	});
+});
+
+describe("sse hub", () => {
+	test("emits a heartbeat and replays events after Last-Event-ID", async () => {
+		const hub = new SseHub(20);
+		hub.emit({ type: "log", jobId: "job-1", stream: "stdout", line: "one" });
+		hub.emit({ type: "log", jobId: "job-1", stream: "stdout", line: "two" });
+
+		const res = hub.stream(new Request("https://localhost/api/events", { headers: { "last-event-id": "1" } }));
+		if (res.body === null) throw new Error("expected a stream body");
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let text = "";
+		const deadline = Date.now() + 2_000;
+		while (Date.now() < deadline) {
+			const result = await reader.read();
+			if (result.done) break;
+			text += decoder.decode(result.value, { stream: true });
+			if (text.includes(": ping") && text.includes('"line":"two"')) break;
+		}
+		await reader.cancel();
+
+		expect(text).toContain(": ping");
+		expect(text).toContain('"line":"two"');
+		expect(text).not.toContain('"line":"one"');
+	});
+});

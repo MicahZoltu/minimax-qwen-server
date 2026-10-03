@@ -1,0 +1,151 @@
+{
+	"cases": {
+		"baby_dragon_sigh": {
+			"partition": "fl2va",
+			"task": "fl2va",
+			"durationSeconds": 5.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Start.png", "role": "keyframe", "frameIndex": 0 },
+				{ "type": "image", "file": "End.png", "role": "keyframe", "frameIndex": -1 }
+			],
+			"notes": "first/last frame; prompt 'Image 1' maps to Start.png"
+		},
+		"blob_01": {
+			"partition": "fl2va",
+			"task": "t2va",
+			"durationSeconds": 15.0,
+			"aspectRatio": "16:9",
+			"conditions": [],
+			"notes": "prompt-only zip; no reference media exists despite REF2VA label"
+		},
+		"capybara_01": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 5.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "video", "file": "Video 01.mp4", "role": "reference", "startTimeSeconds": 0 }
+			],
+			"notes": "prompt 'Video 1' maps to Video 01.mp4"
+		},
+		"drone_seemab_05": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 10.0,
+			"aspectRatio": "9:16",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" }
+			],
+			"notes": "single image carries subjects 1-3"
+		},
+		"forest_guardian_01": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 15.0,
+			"aspectRatio": "16:9",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" }
+			],
+			"notes": "prompt uses Picture 1 as the 0.00s first frame; kept as reference for ref2va validity"
+		},
+		"hair_05": {
+			"partition": "fl2va",
+			"task": "fl2va",
+			"durationSeconds": 8.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Start.png", "role": "keyframe", "frameIndex": 0 },
+				{ "type": "image", "file": "End.png", "role": "keyframe", "frameIndex": -1 }
+			],
+			"notes": "loop; Start/End byte-identical"
+		},
+		"intro_01": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 10.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" },
+				{ "type": "video", "file": "Video 1.mp4", "role": "reference", "startTimeSeconds": 0 }
+			],
+			"notes": "prompt order: Picture 1 then Video 1"
+		},
+		"jellyfish_02": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 10.0,
+			"aspectRatio": "1:1",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 2.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 3.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 4.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 5.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 6.png", "role": "reference" }
+			],
+			"notes": "six ordered keyframe-like images; keyframes capped at 2 so sent as ordered references"
+		},
+		"porcupine_09": {
+			"partition": "fl2va",
+			"task": "fl2va",
+			"durationSeconds": 5.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "keyframe", "frameIndex": 0 },
+				{ "type": "image", "file": "Picture 7.png", "role": "keyframe", "frameIndex": -1 }
+			],
+			"notes": "labeled FL2VA but is a 7-image storyboard; first/last used, middle 5 images dropped (FL2VA allows max 2 frames)"
+		},
+		"raven_03": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 10.0,
+			"aspectRatio": "1:1",
+			"conditions": [
+				{ "type": "image", "file": "Picture 01.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 02.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 03.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 04.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 05.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 06.png", "role": "reference" }
+			],
+			"notes": "prompt <Picture N> maps to zero-padded Picture 0N.png"
+		},
+		"sliding_bye": {
+			"partition": "fl2va",
+			"task": "fl2va",
+			"durationSeconds": 5.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Start.png", "role": "keyframe", "frameIndex": 0 },
+				{ "type": "image", "file": "End.png", "role": "keyframe", "frameIndex": -1 }
+			],
+			"notes": "first/last frame; prompt 'Image 1' maps to Start.png"
+		},
+		"street_seemab_16": {
+			"partition": "ref2va",
+			"task": "ref2va",
+			"durationSeconds": 12.0,
+			"aspectRatio": "16:9",
+			"conditions": [
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 02.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 3.png", "role": "reference" },
+				{ "type": "video", "file": "Video 1.mp4", "role": "reference", "startTimeSeconds": 0 }
+			],
+			"notes": "prompt <Picture 2> maps to zero-padded Picture 02.png; Video 1 last per prompt order"
+		},
+		"wave_ocean_fl2va_07": {
+			"partition": "fl2va",
+			"task": "fl2va",
+			"durationSeconds": 5.0,
+			"aspectRatio": "auto",
+			"conditions": [
+				{ "type": "image", "file": "Start.png", "role": "keyframe", "frameIndex": 0 },
+				{ "type": "image", "file": "End.png", "role": "keyframe", "frameIndex": -1 }
+			],
+			"notes": "seamless loop; Start/End byte-identical"
+		}
+	}
+}
