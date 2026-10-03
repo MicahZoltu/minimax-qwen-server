@@ -1,0 +1,9 @@
+{
+  "_comment": "Editing uses multipart/form-data, NOT JSON. Example curl:",
+  "_curl": "curl -X POST http://127.0.0.1:30011/v1/images/edits -F image=@in.png -F 'prompt=Make the sky a warm sunset' -F model=Qwen/Qwen-Image-2.1 -F size=2752x1536 -F num_inference_steps=40 -F seed=42",
+  "model": "Qwen/Qwen-Image-2.1",
+  "prompt": "Make the sky a warm sunset",
+  "size": "2752x1536",
+  "num_inference_steps": 40,
+  "seed": 42
+}

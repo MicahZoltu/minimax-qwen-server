@@ -1,0 +1,20 @@
+{
+  "_comment": "Omni-reference request. conditions[] order is semantic and must match the one-based material tags in the prompt. Server-local file:// URIs must be visible inside the container (mount a media dir read-only).",
+  "model": "MiniMaxAI/MiniMax-H3",
+  "prompt": "subject_definitions:\n<Subject 1> is the young man in <Video 1>.\n<Video 1> is the source video.\n<Audio 1> is the background music from <Video 1>.\n\nsummary:\n[video editing] The target is an edited version of <Video 1>, reusing <Audio 1>.\n\ndetailed_description:\n[Shot 1] The scene continues from <Video 1> with the same framing and lighting.",
+  "seconds": 5,
+  "task": "ref2va",
+  "conditions": [
+    { "type": "video", "uri": "file:///media/ref01.mp4", "start_time_seconds": 0 }
+  ],
+  "target": {
+    "short_edge": 768,
+    "aspect_ratio": "auto",
+    "duration_seconds": 5.0
+  },
+  "num_inference_steps": 50,
+  "flow_shift": 12.0,
+  "audio_flow_shift": 3.0,
+  "seed": 1101,
+  "quality": "lossless"
+}

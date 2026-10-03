@@ -1,0 +1,7 @@
+{
+  "model": "Qwen/Qwen-Image-2.1",
+  "prompt": "A neon shop sign that reads \"QWEN IMAGE 2.1\", rainy night, reflections on wet pavement",
+  "size": "2752x1536",
+  "num_inference_steps": 40,
+  "seed": 42
+}
