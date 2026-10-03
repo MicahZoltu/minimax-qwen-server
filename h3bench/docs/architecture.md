@@ -102,7 +102,7 @@ h3bench/
     "mediaMount": "/data/media"
   },
   "benchmark": {
-    "runsPerCase": 3, "seed": 1101,
+    "runsPerCase": 3, "seed": 1,
     "defaultShortEdge": 768, "defaultDurationSec": 5.0, "defaultAspect": "auto",
     "vramSampleMs": 500
   },
@@ -354,6 +354,10 @@ For each selected arm, for each partition that has selected cases:
    from the server log.
 6. Stop the container; move to the next pass.
 
+Run `i` (0-based) uses `seed = benchmark.seed + i`, so the seed depends only on
+the run index and is identical across arms and cases; this is what makes the
+runs comparable.
+
 Results are written to `outputs/<arm>/<case>/run-<n>.mp4`. The engine is
 idempotent: a `completed` run is skipped on resume unless `force` is set.
 
@@ -487,7 +491,8 @@ class CaseService {
   manifest(): CaseManifest
   uploadZips(files: { name: string; bytes: Uint8Array }[]): Promise<string[]>
 }
-function buildRequest(c: Case, arm: Arm, settings: Settings, seed: number, runIndex: number): BenchmarkRequest
+function runSeed(settings: Settings, runIndex: number): number
+function buildRequest(c: Case, arm: Arm, seed: number): BenchmarkRequest
 
 // pipeline/sglang.ts
 interface SglangLaunchSpec {

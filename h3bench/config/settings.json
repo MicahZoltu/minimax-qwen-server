@@ -20,7 +20,7 @@
 	},
 	"benchmark": {
 		"runsPerCase": 3,
-		"seed": 1101,
+		"seed": 1,
 		"defaultShortEdge": 768,
 		"defaultDurationSec": 5.0,
 		"defaultAspect": "auto",

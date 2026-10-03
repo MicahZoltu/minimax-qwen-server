@@ -56,7 +56,7 @@ function testSettings(overrides: { runsPerCase?: number; healthTimeoutSec?: numb
 		},
 		benchmark: {
 			runsPerCase: overrides.runsPerCase ?? 1,
-			seed: 1101,
+			seed: 1,
 			defaultShortEdge: 768,
 			defaultDurationSec: 5.0,
 			defaultAspect: "auto",
@@ -209,6 +209,40 @@ describe("BenchmarkEngine", () => {
 		expect(info.size).toBeGreaterThan(0);
 		expect(p.mock.requests).toHaveLength(1);
 		expect(p.events.some((event) => event.type === "run" && event.status === "completed")).toBe(true);
+	});
+
+	test("seeds depend only on the run index, identical across arms and cases", async () => {
+		const p = await prepare({ withRef2va: true, runsPerCase: 3 });
+		const armA = bf16Arm();
+		const armB: Arm = { ...bf16Arm(), id: "bf16_8step", numInferenceSteps: 9 };
+		const engine = makeEngine(p, { arms: [armA, armB], sglang: dockerController(p) });
+
+		await engine.run({ arms: [armA.id, armB.id], cases: ["blob_01", "raven_01"], runs: 3 }, handle());
+
+		const runs = p.store.listRuns({});
+		expect(runs).toHaveLength(12);
+		for (let runIndex = 0; runIndex < 3; runIndex++) {
+			const seeds = new Set(runs.filter((run) => run.runIndex === runIndex).map((run) => run.seed));
+			expect(seeds).toEqual(new Set([runIndex + 1]));
+		}
+		const sentSeeds = new Set(p.mock.requests.map((request) => request.seed));
+		expect(sentSeeds).toEqual(new Set([1, 2, 3]));
+	});
+
+	test("reused run rows store the seed actually sent", async () => {
+		const p = await prepare();
+		const engine = makeEngine(p, { sglang: dockerController(p) });
+
+		await engine.run({ arms: ["bf16"], cases: ["blob_01"], runs: 1 }, handle());
+		expect(p.store.listRuns({})[0]!.seed).toBe(1);
+
+		p.settings.benchmark.seed = 5;
+		await engine.run({ arms: ["bf16"], cases: ["blob_01"], runs: 1, force: true }, handle());
+
+		const runs = p.store.listRuns({});
+		expect(runs).toHaveLength(1);
+		expect(runs[0]!.seed).toBe(5);
+		expect(p.mock.requests[1]!.seed).toBe(5);
 	});
 
 	test("a failing run does not abort the benchmark and is recorded failed", async () => {

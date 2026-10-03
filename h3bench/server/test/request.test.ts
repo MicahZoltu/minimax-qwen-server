@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildRequest, buildSglangArgs } from "../src/pipeline/request.ts";
+import { buildRequest, buildSglangArgs, runSeed } from "../src/pipeline/request.ts";
 import type { Arm, Case, SglangLaunchSpec, Settings } from "../src/types.ts";
 import { startMockSglang } from "./mock-sglang.ts";
 
@@ -113,7 +113,7 @@ function spec(
 
 describe("buildRequest", () => {
 	test("builds the full bf16 request with rounded seconds", () => {
-		const request = buildRequest(makeCase(), bf16, testSettings(), 1101, 0);
+		const request = buildRequest(makeCase(), bf16, 1101);
 
 		expect(request).toEqual({
 			model: "MiniMaxAI/MiniMax-H3",
@@ -134,14 +134,14 @@ describe("buildRequest", () => {
 	});
 
 	test("uses the case step override when present", () => {
-		const request = buildRequest(makeCase({ numInferenceSteps: 8 }), bf16, testSettings(), 42, 1);
+		const request = buildRequest(makeCase({ numInferenceSteps: 8 }), bf16, 42);
 		expect(request.num_inference_steps).toBe(8);
 		expect(request.seed).toBe(42);
 	});
 
 	test("uses partition-specific flow shifts for lightx2v", () => {
-		const fl2va = buildRequest(makeCase({ partition: "fl2va" }), lightx2v, testSettings(), 7, 0);
-		const ref2va = buildRequest(makeCase({ partition: "ref2va" }), lightx2v, testSettings(), 7, 0);
+		const fl2va = buildRequest(makeCase({ partition: "fl2va" }), lightx2v, 7);
+		const ref2va = buildRequest(makeCase({ partition: "ref2va" }), lightx2v, 7);
 
 		expect(fl2va.flow_shift).toBe(6.0);
 		expect(fl2va.audio_flow_shift).toBe(3.0);
@@ -149,9 +149,9 @@ describe("buildRequest", () => {
 		expect(ref2va.flow_shift).toBe(12.0);
 	});
 
-	test("derives the per-run seed from the benchmark base seed and runIndex", () => {
-		const request = buildRequest(makeCase(), bf16, testSettings(), 1101, 2);
-		expect(request.seed).toBe(1103);
+	test("runSeed adds the run index to the benchmark base seed", () => {
+		expect(runSeed(testSettings(), 0)).toBe(1101);
+		expect(runSeed(testSettings(), 2)).toBe(1103);
 	});
 
 	test("rejects a case whose conditions violate the server rules", () => {
@@ -159,7 +159,7 @@ describe("buildRequest", () => {
 			partition: "fl2va",
 			conditions: [{ type: "image", uri: "file:///x.png", role: "keyframe", frameIndex: 5 }],
 		});
-		expect(() => buildRequest(bad, bf16, testSettings(), 1101, 0)).toThrow(/signature/);
+		expect(() => buildRequest(bad, bf16, 1101)).toThrow(/signature/);
 	});
 });
 
@@ -250,7 +250,7 @@ describe("startMockSglang", () => {
 			expect(health.status).toBe(200);
 			expect(await health.json()).toEqual({ status: "ok" });
 
-			const body = buildRequest(makeCase(), bf16, testSettings(), 1101, 0);
+			const body = buildRequest(makeCase(), bf16, 1101);
 			const submitted = await fetch(`${mock.url}/v1/videos`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },

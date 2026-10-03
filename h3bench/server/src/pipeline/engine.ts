@@ -18,7 +18,7 @@ import type {
 import { CancelledError, type JobHandle, type JobManager } from "./jobs.ts";
 import { MetricsCollector, parseGpuIds, type MetricsCollectorLike } from "./metrics.ts";
 import { assertPrerequisites } from "./provision.ts";
-import { buildRequest } from "./request.ts";
+import { buildRequest, runSeed } from "./request.ts";
 import { DockerSglangController, type SglangController, type SglangLaunchSpecWithArm } from "./sglang.ts";
 
 export interface EngineDeps {
@@ -173,7 +173,7 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 	): Promise<void> {
 		const existing = this.store.findRun(arm.id, entry.id, runIndex);
 		if (existing !== null && existing.status === "completed" && !force) return;
-		const seed = this.settings.benchmark.seed + runIndex;
+		const seed = runSeed(this.settings, runIndex);
 		let runId: number;
 		if (existing === null) {
 			runId = this.store.createRun({
@@ -195,6 +195,7 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 			runId = existing.id;
 			this.store.updateRun(runId, {
 				status: "running",
+				seed,
 				loadMs,
 				outputPath: null,
 				error: null,
@@ -207,7 +208,7 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 		let durationMs: number | null = null;
 		try {
 			this.checkpoint(h);
-			const request: BenchmarkRequest = buildRequest(entry, arm, this.settings, seed, runIndex);
+			const request: BenchmarkRequest = buildRequest(entry, arm, seed);
 			const submitStart = performance.now();
 			const id = await controller.submit(port, request);
 			const result = await this.pollUntilDone(controller, port, id, h);

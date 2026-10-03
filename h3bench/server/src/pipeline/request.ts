@@ -1,11 +1,13 @@
 import type { Arm, BenchmarkRequest, Case, SglangLaunchSpec, Settings } from "../types.ts";
 import { validateConditions } from "./cases.ts";
 
-export function buildRequest(c: Case, arm: Arm, settings: Settings, seed: number, runIndex: number): BenchmarkRequest {
+export function runSeed(settings: Settings, runIndex: number): number {
+	return settings.benchmark.seed + runIndex;
+}
+
+export function buildRequest(c: Case, arm: Arm, seed: number): BenchmarkRequest {
 	validateConditions(c);
 	const partition = arm.partitions[c.partition];
-	const baseSeed = settings.benchmark.seed;
-	const requestSeed = seed === baseSeed ? baseSeed + runIndex : seed;
 	return {
 		model: "MiniMaxAI/MiniMax-H3",
 		prompt: c.promptText,
@@ -20,7 +22,7 @@ export function buildRequest(c: Case, arm: Arm, settings: Settings, seed: number
 		num_inference_steps: c.numInferenceSteps ?? arm.numInferenceSteps,
 		flow_shift: partition.flowShift,
 		audio_flow_shift: partition.audioFlowShift,
-		seed: requestSeed,
+		seed,
 		num_outputs_per_prompt: 1,
 		quality: "lossless",
 	};

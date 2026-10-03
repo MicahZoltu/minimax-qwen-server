@@ -315,7 +315,7 @@ function renderRuns() {
 	const body = $("runsBody");
 	clear(body);
 	if (!state.runs.length) {
-		body.appendChild(emptyRow(8, "No runs."));
+		body.appendChild(emptyRow(9, "No runs."));
 		return;
 	}
 	state.runs.forEach(function (run) {
@@ -324,6 +324,7 @@ function renderRuns() {
 		tr.appendChild(cell(run.caseId));
 		tr.appendChild(cell(run.partition));
 		tr.appendChild(cell(run.runIndex));
+		tr.appendChild(cell(run.seed, "mono"));
 		tr.appendChild(statusCell(run.status));
 		tr.appendChild(cell(humanMs(run.durationMs), "mono"));
 		tr.appendChild(cell(humanMb(run.vramPeakMb), "mono"));
