@@ -46,8 +46,9 @@ Both fit. Override with `H3_TOPO=ulysses|tp` if you disagree with the detection.
 
 ## Runbook
 
-    # 0. get the files onto the box
-    scp -r massed-h3-qi21 user@host:~/
+    # 0. get the files onto the box (committed files only)
+    ./deploy.sh user@host
+    ssh user@host
     cd massed-h3-qi21
     chmod +x bin/*.sh
 
@@ -77,6 +78,22 @@ Both fit. Override with `H3_TOPO=ulysses|tp` if you disagree with the detection.
 
     # 8. prove it works end to end
     bash bin/50-smoke-test.sh
+
+`deploy.sh` transfers only the files committed to git (`git archive HEAD`), so
+untracked and ignored paths -- `quality-tests/`, `node_modules/`, `secrets/`,
+`data/`, `logs/`, `models/`, `outputs/` -- never leave your machine and `.git`
+is never sent. Run it from the repository root:
+
+    ./deploy.sh user@host              # default remote dir massed-h3-qi21 (in $HOME)
+    ./deploy.sh --list                 # list committed files, no transfer
+
+The raw equivalent is:
+
+    git archive --format=tar.gz HEAD | ssh user@host \
+        'mkdir -p ~/massed-h3-qi21 && tar -xzf - -C ~/massed-h3-qi21'
+
+`node_modules/` is installed on the host by bootstrap (`bun install`), and
+benchmark case archives under `quality-tests/` are uploaded through the web UI.
 
 ## Keeping the GPUs hot
 

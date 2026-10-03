@@ -4,7 +4,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../env.sh"
 
-TARGET_USER="${H3BENCH_SSH_USER:-ubuntu}"
+TARGET_USER="${H3BENCH_SSH_USER:-Ubuntu}"
 PASSWD_FILE="${H3BENCH_PASSWD_FILE:-/etc/passwd}"
 DROPIN="/etc/ssh/sshd_config.d/00-h3bench-hardening.conf"
 CLOUD_INIT_DROPIN="/etc/ssh/sshd_config.d/50-cloud-init.conf"

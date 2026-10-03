@@ -21,10 +21,25 @@ route, config key, path, or DB column.
 
 ## Bootstrap
 
-Copy the repository to the host and run one command:
+Get the committed files onto the host with `deploy.sh` (repository root), then
+run one command:
 
 ```bash
-bash bootstrap.sh
+./deploy.sh user@host
+ssh user@host 'cd massed-h3-qi21/h3bench && bash bootstrap.sh'
+```
+
+`deploy.sh` transfers only the files committed to git (`git archive HEAD`), so
+untracked and ignored paths are never sent. Case archives under `quality-tests/`
+are uploaded later through the web UI, `node_modules/` is installed on the host
+by `bootstrap.sh` (`bun install`), and `secrets/`, `data/`, `logs/`, `models/`,
+and `outputs/` are generated on the host.
+
+The equivalent raw transfer is:
+
+```bash
+git archive --format=tar.gz HEAD | ssh user@host \
+    'mkdir -p ~/massed-h3-qi21 && tar -xzf - -C ~/massed-h3-qi21'
 ```
 
 It is idempotent and resumable. It checks the host, installs minimal apt
