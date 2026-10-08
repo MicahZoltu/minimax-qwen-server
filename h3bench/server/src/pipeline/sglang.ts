@@ -11,7 +11,7 @@ export interface SglangLaunchSpecWithArm extends SglangLaunchSpec {
 
 export interface SglangController {
 	launch(spec: SglangLaunchSpecWithArm): Promise<void>;
-	waitHealthy(port: number, signal?: AbortSignal): Promise<void>;
+	waitHealthy(port: number, signal?: AbortSignal, onWait?: (elapsedMs: number) => void): Promise<void>;
 	submit(port: number, body: BenchmarkRequest): Promise<string>;
 	poll(port: number, id: string): Promise<{ status: string; error?: string }>;
 	fetchContent(port: number, id: string, destPath: string): Promise<number>;
@@ -132,8 +132,9 @@ export class DockerSglangController implements SglangController {
 		return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
 	}
 
-	async waitHealthy(port: number, signal?: AbortSignal): Promise<void> {
-		const deadline = Date.now() + this.settings.sglang.healthTimeoutSec * 1000;
+	async waitHealthy(port: number, signal?: AbortSignal, onWait?: (elapsedMs: number) => void): Promise<void> {
+		const start = Date.now();
+		const deadline = start + this.settings.sglang.healthTimeoutSec * 1000;
 		const url = `${this.baseUrl(port)}/health`;
 		for (;;) {
 			if (signal?.aborted) throw new CancelledError();
@@ -154,6 +155,7 @@ export class DockerSglangController implements SglangController {
 			if (Date.now() >= deadline) {
 				throw new Error(`sglang on port ${port} did not become healthy within ${this.settings.sglang.healthTimeoutSec}s`);
 			}
+			onWait?.(Date.now() - start);
 			await Bun.sleep(Math.max(0, Math.min(2000, deadline - Date.now())));
 		}
 	}

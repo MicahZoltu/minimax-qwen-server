@@ -227,6 +227,8 @@ describe("BenchmarkEngine", () => {
 		const last = updates.at(-1);
 		expect(last?.total).toBe(4);
 		expect(last?.current).toBe(4);
+		expect(updates.some((update) => update.step !== null && update.step.includes("starting container"))).toBe(true);
+		expect(updates.some((update) => update.step !== null && update.step.includes("run 1/2"))).toBe(true);
 	});
 
 	test("seeds depend only on the run index, identical across arms and cases", async () => {

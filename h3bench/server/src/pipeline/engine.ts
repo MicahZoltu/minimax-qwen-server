@@ -132,9 +132,14 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 		const startedAt = performance.now();
 		let loadMs: number;
 		try {
+			h.log("stdout", `${arm.id}/${partition}: launching SGLang on port ${port}`);
+			this.reportProgress(h, `${arm.id}/${partition}: starting container`);
 			await controller.launch(spec);
 			if (this.stopping) throw new CancelledError();
-			await controller.waitHealthy(port, abort.signal);
+			h.log("stdout", `${arm.id}/${partition}: waiting for health (model load can take minutes)`);
+			await controller.waitHealthy(port, abort.signal, (elapsedMs) => {
+				this.reportProgress(h, `${arm.id}/${partition}: loading model (${Math.round(elapsedMs / 1000)}s)`);
+			});
 			loadMs = Math.round(performance.now() - startedAt);
 		} catch (err) {
 			await this.safeStop(controller, arm.id, partition);
@@ -148,9 +153,10 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 			for (const entry of cases) {
 				for (let runIndex = 0; runIndex < runs; runIndex++) {
 					this.checkpoint(h);
+					this.reportProgress(h, `${arm.id}/${partition} · ${entry.id} (run ${runIndex + 1}/${runs})`);
 					await this.runOne(controller, port, arm, entry, runIndex, loadMs, force, h);
 					this.doneRuns += 1;
-					this.reportProgress(h, `${arm.id}/${partition} · ${entry.id}`);
+					this.reportProgress(h, `${arm.id}/${partition} · ${entry.id} complete`);
 				}
 			}
 		} finally {

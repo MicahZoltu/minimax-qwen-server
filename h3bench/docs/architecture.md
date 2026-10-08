@@ -315,7 +315,10 @@ and surfaced on every `job` SSE event and in `GET /api/status` as
   stage markers into `current`/`total`/`step`; other setup scripts contribute a
   `step` label from their `=== label ===` headers with an unknown total.
 - `benchmark`: `BenchmarkEngine` reports completed runs against the planned
-  `arms x cases x runs` total as each run finishes.
+  `arms x cases x runs` total. The `step` moves through `starting container`,
+  then `loading model (Ns)` (heartbeat from `waitHealthy`'s `onWait`), then
+  `case (run i/n)` before each run and `case complete` after it, so the panel
+  shows motion during the multi-minute model load, not only between runs.
 
 A `null` or `total: null` progress is indeterminate and the UI shows a spinner
 instead of a percentage.
@@ -529,7 +532,7 @@ interface SglangLaunchSpec {
 }
 interface SglangController {
   launch(spec: SglangLaunchSpec): Promise<void>
-  waitHealthy(port: number, signal?: AbortSignal): Promise<void>
+  waitHealthy(port: number, signal?: AbortSignal, onWait?: (elapsedMs: number) => void): Promise<void>
   submit(port: number, body: BenchmarkRequest): Promise<string>
   poll(port: number, id: string): Promise<{ status: string; error?: string }>
   fetchContent(port: number, id: string, destPath: string): Promise<number>
