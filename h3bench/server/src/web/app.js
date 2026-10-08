@@ -816,27 +816,97 @@ function runSetup(kind) {
 	});
 }
 
-function uploadCases(fileList) {
-	if (!fileList || !fileList.length) return Promise.resolve();
-	const form = new FormData();
-	for (let i = 0; i < fileList.length; i++) {
-		form.append("files", fileList[i], fileList[i].name);
-	}
-	setError("casesError", "");
-	$("casesStatus").textContent = "Uploading " + fileList.length + " file(s)…";
-	return api("/api/cases/upload", { method: "POST", body: form }).then(function (data) {
-		const names = itemsOf(data, "files");
-		$("casesStatus").textContent = "Uploaded " + (names.length || fileList.length) + " file(s). Rescanning…";
-		return api("/api/cases/rescan", { method: "POST" }).then(function () {
-			$("casesStatus").textContent = "Uploaded and scanned " + (names.length || fileList.length) + " file(s).";
-			return loadCases();
-		});
-	}).catch(function (err) {
-		setError("casesError", err.message);
-		$("casesStatus").textContent = "";
-	}).then(function () {
-		$("caseFiles").value = "";
+function uploadOneFile(file, statusNode, fillNode) {
+	return new Promise(function (resolve, reject) {
+		const xhr = new XMLHttpRequest();
+		xhr.open("POST", "/api/cases/upload");
+		xhr.withCredentials = true;
+		xhr.setRequestHeader(CSRF_HEADER, "1");
+		xhr.upload.onprogress = function (event) {
+			if (!event.lengthComputable) return;
+			const pct = Math.round((event.loaded / event.total) * 100);
+			fillNode.style.width = pct + "%";
+			statusNode.className = "upload-pct";
+			statusNode.textContent = pct + "%";
+		};
+		xhr.onload = function () {
+			if (xhr.status >= 200 && xhr.status < 300) {
+				fillNode.style.width = "100%";
+				statusNode.className = "upload-pct ok";
+				statusNode.textContent = "done";
+				resolve();
+				return;
+			}
+			if (xhr.status === 401) {
+				handleUnauthorized();
+				reject(new Error("Session expired"));
+				return;
+			}
+			let message = "HTTP " + xhr.status;
+			try {
+				const data = JSON.parse(xhr.responseText);
+				if (data && typeof data.error === "string") message = data.error;
+			} catch (err) {}
+			fillNode.classList.add("bad");
+			statusNode.className = "upload-pct bad";
+			statusNode.textContent = "failed";
+			reject(new Error(message));
+		};
+		xhr.onerror = function () {
+			fillNode.classList.add("bad");
+			statusNode.className = "upload-pct bad";
+			statusNode.textContent = "failed";
+			reject(new Error("network error"));
+		};
+		const form = new FormData();
+		form.append("files", file, file.name);
+		xhr.send(form);
 	});
+}
+
+function uploadCases(fileList) {
+	const files = Array.prototype.slice.call(fileList || []);
+	if (!files.length) return Promise.resolve();
+	setError("casesError", "");
+	const list = $("uploadList");
+	clear(list);
+	const rows = files.map(function (file) {
+		const row = make("div", "upload-item");
+		const head = make("div", "upload-head");
+		head.appendChild(make("span", "upload-name", file.name));
+		const status = make("span", "upload-pct muted", "waiting");
+		head.appendChild(status);
+		const track = make("div", "upload-track");
+		const fill = make("div", "upload-fill");
+		track.appendChild(fill);
+		row.appendChild(head);
+		row.appendChild(track);
+		list.appendChild(row);
+		return { file: file, status: status, fill: fill };
+	});
+	$("casesStatus").textContent = "Uploading " + files.length + " file(s)…";
+	let chain = Promise.resolve();
+	rows.forEach(function (row) {
+		chain = chain.then(function () {
+			return uploadOneFile(row.file, row.status, row.fill);
+		});
+	});
+	return chain
+		.then(function () {
+			$("casesStatus").textContent = "Scanning…";
+			return api("/api/cases/rescan", { method: "POST" });
+		})
+		.then(function () {
+			$("casesStatus").textContent = "Uploaded and scanned " + files.length + " file(s).";
+			return loadCases();
+		})
+		.catch(function (err) {
+			setError("casesError", err.message);
+			$("casesStatus").textContent = "";
+		})
+		.then(function () {
+			$("caseFiles").value = "";
+		});
 }
 
 function rescanCases() {
