@@ -24,6 +24,7 @@ const state = {
 	activeJob: null,
 	lastFocused: null,
 	status: null,
+	gpuHistory: {},
 	arms: FALLBACK_ARMS.slice(),
 	cases: [],
 	jobs: [],
@@ -165,6 +166,42 @@ function statusCell(status) {
 	return make("td", "status status-" + status, status || "—");
 }
 
+function progressBar(pct) {
+	const track = make("div", "bar");
+	const fill = make("div", "bar-fill");
+	fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+	track.appendChild(fill);
+	return track;
+}
+
+function sparkline(values) {
+	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+	svg.setAttribute("viewBox", "0 0 100 24");
+	svg.setAttribute("preserveAspectRatio", "none");
+	svg.setAttribute("class", "spark");
+	if (values.length >= 2) {
+		const step = 100 / (values.length - 1);
+		const points = values.map(function (value, index) {
+			const y = 24 - (Math.max(0, Math.min(100, value)) / 100) * 24;
+			return (index * step).toFixed(1) + "," + y.toFixed(1);
+		}).join(" ");
+		const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+		poly.setAttribute("points", points);
+		poly.setAttribute("class", "spark-line");
+		svg.appendChild(poly);
+	}
+	return svg;
+}
+
+function pushGpuHistory(gpus) {
+	gpus.forEach(function (gpu) {
+		const key = String(gpu.index);
+		if (!state.gpuHistory[key]) state.gpuHistory[key] = [];
+		state.gpuHistory[key].push(gpu.utilization || 0);
+		while (state.gpuHistory[key].length > 60) state.gpuHistory[key].shift();
+	});
+}
+
 function renderGpus(gpus) {
 	const grid = $("gpuGrid");
 	clear(grid);
@@ -175,15 +212,49 @@ function renderGpus(gpus) {
 	gpus.forEach(function (gpu) {
 		const card = make("div", "gpu-card");
 		card.appendChild(make("div", "gpu-name", (gpu.name || "GPU") + " #" + gpu.index));
-		const pct = gpu.totalMb ? Math.min(100, Math.round((gpu.usedMb / gpu.totalMb) * 100)) : 0;
-		const bar = make("div", "bar");
-		const fill = make("div", "bar-fill");
-		fill.style.width = pct + "%";
-		bar.appendChild(fill);
-		card.appendChild(bar);
-		card.appendChild(make("div", "mono gpu-meta", humanMb(gpu.usedMb) + " / " + humanMb(gpu.totalMb) + " · " + (gpu.utilization || 0) + "% util"));
+		const utilPct = gpu.utilization || 0;
+		card.appendChild(make("div", "util-label", "GPU " + utilPct + "%"));
+		card.appendChild(progressBar(utilPct));
+		card.appendChild(sparkline(state.gpuHistory[String(gpu.index)] || []));
+		const memPct = gpu.totalMb ? Math.round((gpu.usedMb / gpu.totalMb) * 100) : 0;
+		card.appendChild(make("div", "util-label", "VRAM " + memPct + "%"));
+		card.appendChild(progressBar(memPct));
+		card.appendChild(make("div", "mono gpu-meta", humanMb(gpu.usedMb) + " / " + humanMb(gpu.totalMb)));
+		const extras = [];
+		if (gpu.temperatureC !== null && gpu.temperatureC !== undefined) extras.push(gpu.temperatureC + "°C");
+		if (gpu.powerDrawW !== null && gpu.powerDrawW !== undefined) {
+			let power = Math.round(gpu.powerDrawW) + "W";
+			if (gpu.powerLimitW) power += " / " + Math.round(gpu.powerLimitW) + "W";
+			extras.push(power);
+		}
+		if (extras.length) card.appendChild(make("div", "gpu-meta muted", extras.join(" · ")));
 		grid.appendChild(card);
 	});
+}
+
+function utilRow(label, pct, text) {
+	const row = make("div", "util-row");
+	row.appendChild(make("span", "util-name", label));
+	const body = make("div", "util-body");
+	body.appendChild(progressBar(pct === null ? 0 : pct));
+	body.appendChild(make("span", "util-text muted", text));
+	row.appendChild(body);
+	return row;
+}
+
+function renderHostUtil(host) {
+	const box = $("hostUtil");
+	clear(box);
+	if (!host) {
+		box.appendChild(make("div", "muted", "No host data."));
+		return;
+	}
+	const cpuPct = typeof host.cpuPercent === "number" ? host.cpuPercent : null;
+	const load = typeof host.load1 === "number" ? host.load1.toFixed(2) : "—";
+	box.appendChild(utilRow("CPU", cpuPct, (cpuPct === null ? "—" : cpuPct + "%") + " · " + (host.cpuCores || 0) + " cores · load " + load));
+	const memPct = host.memTotalMb ? Math.round((host.memUsedMb / host.memTotalMb) * 100) : null;
+	const memText = host.memTotalMb ? humanMb(host.memUsedMb) + " / " + humanMb(host.memTotalMb) + " (" + memPct + "%)" : "—";
+	box.appendChild(utilRow("RAM", memPct, memText));
 }
 
 function addKv(dl, key, value, ok) {
@@ -275,11 +346,16 @@ function renderProgress() {
 
 function renderStatus(snapshot) {
 	if (!snapshot) return;
-	renderGpus(Array.isArray(snapshot.gpus) ? snapshot.gpus : []);
+	const gpus = Array.isArray(snapshot.gpus) ? snapshot.gpus : [];
+	pushGpuHistory(gpus);
+	renderGpus(gpus);
+	renderHostUtil(snapshot.host || {});
 	renderHost(snapshot.host || {});
 	renderModels(snapshot.models || {});
 	renderImage(snapshot.image || {});
 	renderActiveJob(snapshot.activeJob || null);
+	const updated = $("utilUpdated");
+	if (updated) updated.textContent = "updated " + new Date().toLocaleTimeString();
 	if (snapshot.activeJob || !jobIsRunning(state.activeJob)) state.activeJob = snapshot.activeJob || null;
 	renderProgress();
 }
@@ -724,9 +800,6 @@ function handleRun(event) {
 function handleStatus(event) {
 	setConnection(true);
 	state.status = Object.assign({}, state.status || {}, event);
-	if (typeof event.docker === "boolean") {
-		state.status.host = Object.assign({}, state.status.host || {}, { docker: event.docker });
-	}
 	renderStatus(state.status);
 }
 

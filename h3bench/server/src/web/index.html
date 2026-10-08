@@ -44,13 +44,22 @@
 		</div>
 
 		<main>
+			<section class="panel wide" id="panel-util">
+				<div class="panel-head">
+					<h2>Host utilization</h2>
+					<span id="utilUpdated" class="muted"></span>
+				</div>
+				<div id="gpuGrid" class="gpu-grid"></div>
+				<div class="subhead">Host</div>
+				<div id="hostUtil" class="util-host"></div>
+			</section>
+
 			<section class="panel" id="panel-system">
 				<div class="panel-head">
 					<h2>System</h2>
 					<button id="refreshStatus" type="button" class="ghost small">Refresh</button>
 				</div>
 				<div id="systemError" class="inline-error" hidden></div>
-				<div id="gpuGrid" class="gpu-grid"></div>
 				<dl id="hostInfo" class="kv"></dl>
 				<div class="subhead">Models</div>
 				<ul id="modelList" class="chip-list"></ul>
