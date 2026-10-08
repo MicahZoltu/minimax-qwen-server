@@ -5,17 +5,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE_DIR="massed-h3-qi21"
 
 if [ "$#" -ne 1 ]; then
-	echo "usage: $0 user@host" >&2
+	echo "usage: $0 [user@]host" >&2
 	exit 2
 fi
 
 REMOTE="$1"
 
 case "$REMOTE" in
-	*@*)
-		;;
-	*)
-		echo "error: remote must look like <user@host>" >&2
+	-*|"")
+		echo "error: remote must be a host or <user@host>, not an option" >&2
 		exit 2
 		;;
 esac

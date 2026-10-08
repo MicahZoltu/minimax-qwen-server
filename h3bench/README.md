@@ -3,7 +3,7 @@
 From your machine:
 
 ```bash
-./deploy.sh user@host
+./deploy.sh [user@]host
 ```
 
 On the host:
@@ -11,8 +11,8 @@ On the host:
 ```bash
 ssh user@host
 cd massed-h3-qi21/h3bench
-export HF_TOKEN=hf_xxx        # the only input required
-bash bootstrap.sh             # prints a one-time web password
+read -rp 'HF_TOKEN: ' HF_TOKEN && export HF_TOKEN    # visible, not saved to history
+bash bootstrap.sh                                    # prints a one-time web password
 ```
 
 Open `https://<host>:8443`, log in, then in the browser:

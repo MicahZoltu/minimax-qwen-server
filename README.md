@@ -1,5 +1,5 @@
 Benchmark harness: `h3bench/` measures MiniMax H3 quantization/acceleration arms.
-From your machine run `./deploy.sh user@host`, then follow `h3bench/README.md`.
+From your machine run `./deploy.sh [user@]host`, then follow `h3bench/README.md`.
 The rest of this file documents the root co-resident deployment.
 
 # Massed Compute 2x H200 NVL -- MiniMax H3 (INT8/FP8) + Qwen-Image 2.1 (FP8)
@@ -51,7 +51,7 @@ Both fit. Override with `H3_TOPO=ulysses|tp` if you disagree with the detection.
 ## Runbook
 
     # 0. get the files onto the box (committed files only)
-    ./deploy.sh user@host
+    ./deploy.sh [user@]host
     ssh user@host
     cd massed-h3-qi21
     chmod +x bin/*.sh
@@ -63,7 +63,7 @@ Both fit. Override with `H3_TOPO=ulysses|tp` if you disagree with the detection.
     bash bin/01-install-docker.sh
 
     # 3. authenticate and pull models (~110 GB, tens of minutes)
-    export HF_TOKEN=hf_xxx
+    read -rp 'HF_TOKEN: ' HF_TOKEN && export HF_TOKEN
     bash bin/02-fetch-models.sh
 
     # 4. build the runtime image
@@ -88,7 +88,7 @@ untracked and ignored paths -- `quality-tests/`, `node_modules/`, `secrets/`,
 `data/`, `logs/`, `models/`, `outputs/` -- never leave your machine and `.git`
 is never sent. Run it from the repository root:
 
-    ./deploy.sh user@host
+    ./deploy.sh [user@]host
 
 The raw equivalent is:
 
