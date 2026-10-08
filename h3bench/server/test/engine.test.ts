@@ -551,4 +551,11 @@ describe("assertPrerequisites", () => {
 		await rm(join(paths.models, "MiniMax-H3", "Ref2VA"), { recursive: true, force: true });
 		await expect(assertPrerequisites(paths, [bf16Arm()])).rejects.toThrow(/Ref2VA/);
 	});
+
+	test("points at the case uploader, not the model fetch, when the manifest is missing", async () => {
+		const paths = await basePaths();
+		await rm(paths.manifestPath, { force: true });
+		await expect(assertPrerequisites(paths, [bf16Arm()])).rejects.toThrow(/upload case/);
+		await expect(assertPrerequisites(paths, [bf16Arm()])).rejects.not.toThrow(/02-fetch-models/);
+	});
 });
