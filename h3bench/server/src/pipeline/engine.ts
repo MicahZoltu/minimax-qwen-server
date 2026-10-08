@@ -133,12 +133,12 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 		let loadMs: number;
 		try {
 			h.log("stdout", `${arm.id}/${partition}: launching SGLang on port ${port}`);
-			this.reportProgress(h, `${arm.id}/${partition}: starting container`);
+			this.reportLoading(h, `${arm.id}/${partition}: starting container`);
 			await controller.launch(spec);
 			if (this.stopping) throw new CancelledError();
 			h.log("stdout", `${arm.id}/${partition}: waiting for health (model load can take minutes)`);
 			await controller.waitHealthy(port, abort.signal, (elapsedMs) => {
-				this.reportProgress(h, `${arm.id}/${partition}: loading model (${Math.round(elapsedMs / 1000)}s)`);
+				this.reportLoading(h, `${arm.id}/${partition}: loading model (${Math.round(elapsedMs / 1000)}s)`);
 			});
 			loadMs = Math.round(performance.now() - startedAt);
 		} catch (err) {
@@ -298,6 +298,10 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 
 	private reportProgress(h: JobHandle, step: string): void {
 		h.progress({ current: this.doneRuns, total: this.totalRuns, step });
+	}
+
+	private reportLoading(h: JobHandle, step: string): void {
+		h.progress({ current: this.doneRuns, total: null, step });
 	}
 
 	private requireManifest(): CaseManifest {
