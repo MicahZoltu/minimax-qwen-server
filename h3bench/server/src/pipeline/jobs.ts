@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Store } from "../db.ts";
 import type { SseHub } from "../sse.ts";
-import type { Job, JobKind, JobStatus } from "../types.ts";
+import type { Job, JobKind, JobProgress, JobStatus } from "../types.ts";
 
 export class CancelledError extends Error {
 	constructor() {
@@ -13,8 +13,11 @@ export class CancelledError extends Error {
 export interface JobHandle {
 	id: string;
 	log(stream: "stdout" | "stderr", line: string): void;
+	progress(patch: Partial<JobProgress>): void;
 	throwIfCancelled(): void;
 }
+
+const INITIAL_PROGRESS: JobProgress = { current: 0, total: null, step: null };
 
 export type JobRunner = (handle: JobHandle) => Promise<void>;
 
@@ -26,6 +29,7 @@ export class JobManager {
 	private readonly store: Store;
 	private readonly sse: SseHub;
 	private readonly cancelled = new Set<string>();
+	private readonly progress = new Map<string, JobProgress>();
 	private runningId: string | null = null;
 
 	constructor(store: Store, sse: SseHub) {
@@ -47,9 +51,14 @@ export class JobManager {
 		};
 		this.store.createJob(job);
 		this.runningId = job.id;
+		this.progress.set(job.id, { ...INITIAL_PROGRESS });
 		this.emitJob(job);
 		void this.run(job, runner);
 		return job.id;
+	}
+
+	progressOf(id: string): JobProgress | null {
+		return this.progress.get(id) ?? null;
 	}
 
 	cancel(id: string): void {
@@ -80,6 +89,12 @@ export class JobManager {
 				this.store.appendJobLog(job.id, stream, line);
 				this.sse.emit({ type: "log", jobId: job.id, stream, line });
 			},
+			progress: (patch) => {
+				const current = this.progress.get(job.id) ?? { ...INITIAL_PROGRESS };
+				this.progress.set(job.id, { ...current, ...patch });
+				const fresh = this.store.getJob(job.id);
+				if (fresh !== null) this.emitJob(fresh);
+			},
 			throwIfCancelled: () => {
 				if (this.cancelled.has(job.id)) throw new CancelledError();
 			},
@@ -95,6 +110,7 @@ export class JobManager {
 			}
 		} finally {
 			this.cancelled.delete(job.id);
+			this.progress.delete(job.id);
 			this.runningId = null;
 		}
 	}
@@ -118,6 +134,7 @@ export class JobManager {
 			startedAt: job.startedAt,
 			finishedAt: job.finishedAt,
 			error: job.error,
+			progress: this.progress.get(job.id) ?? null,
 		});
 	}
 }

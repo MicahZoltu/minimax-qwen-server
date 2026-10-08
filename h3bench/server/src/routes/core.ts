@@ -4,7 +4,7 @@ import type { AppContext } from "../context.ts";
 import type { JobHandle } from "../pipeline/jobs.ts";
 import { body, COOKIE_NAME, cookieValue, json, type Router } from "../router.ts";
 import { errorMessage } from "../logger.ts";
-import type { GpuStatus, JobKind, StatusSnapshot } from "../types.ts";
+import type { GpuStatus, JobKind, JobProgress, StatusSnapshot } from "../types.ts";
 
 export interface CommandResult {
 	exitCode: number;
@@ -39,6 +39,23 @@ function sessionCookie(token: string, maxAgeSeconds: number): string {
 
 const CLEAR_COOKIE = `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`;
 
+export function parseProgressLine(line: string): Partial<JobProgress> | null {
+	const trimmed = line.trim();
+	const staged = trimmed.match(/^===\s*\[(\d+)\/(\d+)\]\s*(.*?)\s*===$/);
+	if (staged !== null) {
+		const current = Number(staged[1]);
+		const total = Number(staged[2]);
+		const step = staged[3] ?? "";
+		return { current, total, step: step.length > 0 ? step : null };
+	}
+	const section = trimmed.match(/^===\s*(.*?)\s*===$/);
+	if (section !== null) {
+		const step = section[1] ?? "";
+		return { step: step.length > 0 ? step : null };
+	}
+	return null;
+}
+
 async function readLines(stream: ReadableStream<Uint8Array> | null, name: "stdout" | "stderr", handle: JobHandle): Promise<void> {
 	if (stream === null) return;
 	const reader = stream.getReader();
@@ -57,14 +74,25 @@ async function readLines(stream: ReadableStream<Uint8Array> | null, name: "stdou
 			buffer += decoder.decode(result.value, { stream: true });
 			let index = buffer.indexOf("\n");
 			while (index >= 0) {
-				handle.log(name, buffer.slice(0, index));
+				const line = buffer.slice(0, index);
+				handle.log(name, line);
+				if (name === "stdout") {
+					const progress = parseProgressLine(line);
+					if (progress !== null) handle.progress(progress);
+				}
 				buffer = buffer.slice(index + 1);
 				index = buffer.indexOf("\n");
 			}
 		}
 	} finally {
 		buffer += decoder.decode();
-		if (buffer.length > 0) handle.log(name, buffer);
+		if (buffer.length > 0) {
+			handle.log(name, buffer);
+			if (name === "stdout") {
+				const progress = parseProgressLine(buffer);
+				if (progress !== null) handle.progress(progress);
+			}
+		}
 		try {
 			await reader.cancel();
 		} catch {
@@ -175,7 +203,10 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 		gpus,
 		models: probeModels(ctx),
 		image: { present: imageResult.exitCode === 0 },
-		activeJob: active === null ? null : { id: active.id, kind: active.kind, status: active.status },
+		activeJob:
+			active === null
+				? null
+				: { id: active.id, kind: active.kind, status: active.status, startedAt: active.startedAt, progress: ctx.jobs.progressOf(active.id) },
 	};
 	statusCache = { at: now, value };
 	return value;
@@ -255,6 +286,14 @@ export function registerCoreRoutes(router: Router, ctx: AppContext, deps: CoreDe
 		const raw = Number(url.searchParams.get("offset") ?? "0");
 		const offset = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
 		const { lines, nextOffset } = ctx.store.getJobLogs(params.id ?? "", offset);
+		return json({ offset: nextOffset, lines });
+	});
+
+	router.add("GET", "/api/logs", (req) => {
+		const url = new URL(req.url);
+		const raw = Number(url.searchParams.get("offset") ?? "0");
+		const offset = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+		const { lines, nextOffset } = ctx.store.getJobLogsAll(offset);
 		return json({ offset: nextOffset, lines });
 	});
 }

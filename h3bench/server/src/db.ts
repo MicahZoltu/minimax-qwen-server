@@ -97,6 +97,14 @@ interface LogRow {
 	ts: string;
 }
 
+interface LogRowAll extends LogRow {
+	job_id: string;
+}
+
+export interface JobLogLineAll extends JobLogLine {
+	jobId: string;
+}
+
 interface SessionRow {
 	expires_at: string;
 }
@@ -232,6 +240,15 @@ export class Store {
 			.query("SELECT id, stream, line, ts FROM job_logs WHERE job_id = ? AND id > ? ORDER BY id ASC LIMIT ?")
 			.all(jobId, offset, limit) as LogRow[];
 		const lines = rows.map((row) => ({ stream: row.stream, line: row.line, ts: row.ts }));
+		const last = rows.at(-1);
+		return { lines, nextOffset: last === undefined ? offset : last.id };
+	}
+
+	getJobLogsAll(offset: number, limit = 500): { lines: JobLogLineAll[]; nextOffset: number } {
+		const rows = this.db
+			.query("SELECT id, job_id, stream, line, ts FROM job_logs WHERE id > ? ORDER BY id ASC LIMIT ?")
+			.all(offset, limit) as LogRowAll[];
+		const lines = rows.map((row) => ({ jobId: row.job_id, stream: row.stream, line: row.line, ts: row.ts }));
 		const last = rows.at(-1);
 		return { lines, nextOffset: last === undefined ? offset : last.id };
 	}

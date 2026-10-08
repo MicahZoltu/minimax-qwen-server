@@ -1,4 +1,5 @@
 const CSRF_HEADER = "X-H3Bench";
+const ALL_JOBS = "__all__";
 
 const FALLBACK_ARMS = [
 	{ id: "bf16", label: "H3 BF16 (native)" },
@@ -7,12 +8,20 @@ const FALLBACK_ARMS = [
 	{ id: "lightx2v_8step", label: "LightX2V Turbo 8-step" }
 ];
 
+const JOB_LABELS = {
+	"setup-host": "Installing host prerequisites",
+	"setup-models": "Downloading models",
+	"setup-image": "Building the runtime image",
+	benchmark: "Running benchmark"
+};
+
 const state = {
 	authenticated: false,
 	connected: false,
 	noticeShown: false,
 	eventSource: null,
 	activeJobId: null,
+	activeJob: null,
 	lastFocused: null,
 	status: null,
 	arms: FALLBACK_ARMS.slice(),
@@ -224,6 +233,46 @@ function renderActiveJob(job) {
 	node.className = "mono";
 }
 
+function jobIsRunning(job) {
+	return !!job && (job.status === "queued" || job.status === "running");
+}
+
+function elapsedText(startedAt) {
+	if (!startedAt) return "";
+	const ms = Date.now() - Date.parse(startedAt);
+	if (!Number.isFinite(ms) || ms < 0) return "";
+	const seconds = Math.floor(ms / 1000);
+	const minutes = Math.floor(seconds / 60);
+	return minutes > 0 ? minutes + "m " + (seconds % 60) + "s" : seconds + "s";
+}
+
+function renderProgress() {
+	const node = $("progress");
+	const job = state.activeJob;
+	if (!jobIsRunning(job)) {
+		node.hidden = true;
+		return;
+	}
+	node.hidden = false;
+	$("progressLabel").textContent = JOB_LABELS[job.kind] || "Working";
+	const progress = job.progress || null;
+	const parts = [];
+	if (progress && progress.step) parts.push(progress.step);
+	if (progress && typeof progress.total === "number" && progress.total > 0) {
+		const pct = Math.min(100, Math.round((progress.current / progress.total) * 100));
+		parts.push(progress.current + " of " + progress.total + " (" + pct + "%)");
+		$("progressFill").style.width = pct + "%";
+		node.classList.remove("indeterminate");
+	} else {
+		parts.push("working…");
+		$("progressFill").style.width = "";
+		node.classList.add("indeterminate");
+	}
+	const elapsed = elapsedText(job.startedAt);
+	if (elapsed) parts.push(elapsed);
+	$("progressDetail").textContent = parts.join(" · ");
+}
+
 function renderStatus(snapshot) {
 	if (!snapshot) return;
 	renderGpus(Array.isArray(snapshot.gpus) ? snapshot.gpus : []);
@@ -231,6 +280,8 @@ function renderStatus(snapshot) {
 	renderModels(snapshot.models || {});
 	renderImage(snapshot.image || {});
 	renderActiveJob(snapshot.activeJob || null);
+	if (snapshot.activeJob || !jobIsRunning(state.activeJob)) state.activeJob = snapshot.activeJob || null;
+	renderProgress();
 }
 
 function renderCases() {
@@ -379,9 +430,9 @@ function renderSummary() {
 
 function renderJobSelect() {
 	const select = $("logJobSelect");
-	const current = select.value || state.activeJobId || "";
+	const current = select.value || state.activeJobId || ALL_JOBS;
 	clear(select);
-	select.appendChild(option("", "All jobs"));
+	select.appendChild(option(ALL_JOBS, "All jobs"));
 	state.jobs.forEach(function (job) {
 		select.appendChild(option(job.id, job.kind + " · " + shortId(job.id) + " · " + job.status));
 	});
@@ -389,12 +440,15 @@ function renderJobSelect() {
 		select.appendChild(option(state.activeJobId, "active · " + shortId(state.activeJobId)));
 	}
 	select.value = current;
-	if (!select.value && state.activeJobId) select.value = state.activeJobId;
+	if (!select.value) select.value = ALL_JOBS;
 }
 
 function appendLog(entry) {
 	const view = $("logView");
 	const line = make("div", "log-line " + (entry.stream === "stderr" ? "log-stderr" : "log-stdout"));
+	if ($("logJobSelect").value === ALL_JOBS && entry.jobId) {
+		line.appendChild(make("span", "log-job", shortId(entry.jobId)));
+	}
 	line.appendChild(make("span", "log-stream", entry.stream === "stderr" ? "err" : "out"));
 	line.appendChild(make("span", "log-text", entry.line));
 	view.appendChild(line);
@@ -436,6 +490,8 @@ function showLogin() {
 	}
 	stopSetupLogPoll();
 	setConnection(false);
+	state.activeJob = null;
+	$("progress").hidden = true;
 	const password = $("password");
 	if (password) password.value = "";
 }
@@ -452,6 +508,7 @@ function showDashboard() {
 	return refreshAll().then(function () {
 		connectEvents();
 		startSetupLogPoll();
+		return loadJobLog($("logJobSelect").value);
 	});
 }
 
@@ -572,11 +629,12 @@ function connectEvents() {
 
 function handleLog(entry) {
 	const select = $("logJobSelect");
-	if (entry.jobId && select.value && select.value !== entry.jobId) return;
+	if (entry.jobId && select.value !== ALL_JOBS && select.value !== entry.jobId) return;
 	if (entry.jobId && !state.jobs.some(function (job) { return job.id === entry.jobId; })) {
+		const wasAll = select.value === ALL_JOBS;
 		state.jobs.unshift({ id: entry.jobId, kind: "job", status: "running", params: {}, error: null, startedAt: null, finishedAt: null, createdAt: null });
 		renderJobSelect();
-		select.value = entry.jobId;
+		if (!wasAll) select.value = entry.jobId;
 	}
 	appendLog(entry);
 }
@@ -598,9 +656,22 @@ function handleJob(event) {
 	} else {
 		state.jobs.unshift(patch);
 	}
-	if (event.status === "queued" || event.status === "running") state.activeJobId = event.jobId;
+	const active = {
+		id: event.jobId,
+		kind: event.kind,
+		status: event.status,
+		startedAt: event.startedAt,
+		progress: event.progress || null
+	};
+	if (event.status === "queued" || event.status === "running") {
+		state.activeJobId = event.jobId;
+		state.activeJob = active;
+	} else if (state.activeJob && state.activeJob.id === event.jobId) {
+		state.activeJob = active;
+	}
 	renderJobSelect();
 	renderActiveJob({ id: event.jobId, kind: event.kind, status: event.status });
+	renderProgress();
 	if (event.status === "completed" || event.status === "failed" || event.status === "cancelled" || event.status === "interrupted") {
 		loadStatus();
 		loadRuns();
@@ -663,10 +734,16 @@ function selectedValues(containerId, dataKey) {
 function loadJobLog(jobId) {
 	const view = $("logView");
 	clear(view);
-	if (!jobId) return Promise.resolve();
-	return api("/api/jobs/" + encodeURIComponent(jobId) + "/log?offset=0").then(function (data) {
+	if (jobId && jobId !== ALL_JOBS) {
+		return api("/api/jobs/" + encodeURIComponent(jobId) + "/log?offset=0").then(function (data) {
+			itemsOf(data, "lines").forEach(function (line) {
+				appendLog({ jobId: jobId, stream: line.stream, line: line.line });
+			});
+		}).catch(function () {});
+	}
+	return api("/api/logs?offset=0").then(function (data) {
 		itemsOf(data, "lines").forEach(function (line) {
-			appendLog({ jobId: jobId, stream: line.stream, line: line.line });
+			appendLog({ jobId: line.jobId, stream: line.stream, line: line.line });
 		});
 	}).catch(function () {});
 }
@@ -893,6 +970,9 @@ function boot() {
 	setInterval(function () {
 		if (state.authenticated && !state.connected) loadStatus();
 	}, 15000);
+	setInterval(function () {
+		if (state.authenticated && jobIsRunning(state.activeJob)) renderProgress();
+	}, 1000);
 }
 
 boot();

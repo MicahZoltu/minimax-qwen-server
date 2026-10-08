@@ -221,14 +221,97 @@ select {
 	font-size: 0.85rem;
 }
 
+.progress {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: 12px 16px 0;
+	padding: 10px 14px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg-alt);
+}
+
+.spinner {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 auto;
+	border: 2px solid var(--border);
+	border-top-color: var(--accent);
+	border-radius: 50%;
+	animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.progress-body {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.progress-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	font-size: 0.85rem;
+}
+
+.progress-label {
+	font-weight: 600;
+}
+
+.progress-detail {
+	font-size: 0.78rem;
+	text-align: right;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.progress-track {
+	margin-top: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--panel-2);
+	overflow: hidden;
+}
+
+.progress-fill {
+	height: 100%;
+	width: 0;
+	background: linear-gradient(90deg, var(--accent), var(--ok));
+	transition: width 0.3s ease;
+}
+
+.progress.indeterminate .progress-fill {
+	width: 30% !important;
+	animation: indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes indeterminate {
+	0% {
+		margin-left: -30%;
+	}
+	100% {
+		margin-left: 100%;
+	}
+}
+
 main {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 16px;
 	padding: 16px;
-	max-width: 1400px;
-	margin: 0 auto;
 	align-items: start;
+}
+
+#panel-benchmark {
+	grid-column: 1 / -1;
 }
 
 .panel {
@@ -487,6 +570,12 @@ td.mono {
 	user-select: none;
 }
 
+.log-job {
+	color: var(--accent);
+	margin-right: 8px;
+	user-select: none;
+}
+
 .log-stderr .log-text {
 	color: var(--bad);
 }
@@ -525,6 +614,12 @@ td.mono {
 	border-radius: var(--radius);
 }
 
+@media (max-width: 760px) {
+	main {
+		grid-template-columns: 1fr;
+	}
+}
+
 @media (max-width: 560px) {
 	main {
 		padding: 10px;
@@ -535,8 +630,12 @@ td.mono {
 		padding: 12px;
 	}
 
-	.notice {
+	.notice,
+	.progress {
 		margin: 10px 10px 0;
+	}
+
+	.notice {
 		flex-direction: column;
 		align-items: flex-start;
 	}

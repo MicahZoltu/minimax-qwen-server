@@ -27,6 +27,17 @@
 			</div>
 		</header>
 
+		<div id="progress" class="progress" role="status" aria-live="polite" hidden>
+			<span class="spinner" aria-hidden="true"></span>
+			<div class="progress-body">
+				<div class="progress-head">
+					<span id="progressLabel" class="progress-label">Working…</span>
+					<span id="progressDetail" class="progress-detail muted"></span>
+				</div>
+				<div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+			</div>
+		</div>
+
 		<div id="certNotice" class="notice" hidden>
 			<span>This server uses a self-signed certificate. Your browser may warn about the certificate; accept the warning to continue.</span>
 			<button id="dismissCert" type="button" class="ghost small">Dismiss</button>

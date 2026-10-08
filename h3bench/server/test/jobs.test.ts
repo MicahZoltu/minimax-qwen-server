@@ -150,6 +150,24 @@ describe("JobManager", () => {
 		expect(store.getJob(id)?.status).toBe("completed");
 	});
 
+	test("tracks progress while running and emits it on job events", async () => {
+		const id = jobs.start("benchmark", {}, async (handle) => {
+			handle.progress({ current: 1, total: 4, step: "bf16/fl2va" });
+		});
+		await waitFor(() => !jobs.isRunning());
+		expect(jobs.progressOf(id)).toBeNull();
+		const frames = await drain(hub.stream(new Request("http://localhost/api/events")));
+		expect(
+			frames.some(
+				(frame) =>
+					frame.includes("event: job") &&
+					frame.includes('"current":1') &&
+					frame.includes('"total":4') &&
+					frame.includes('"step":"bf16/fl2va"'),
+			),
+		).toBe(true);
+	});
+
 	test("marks interrupted jobs and runs on boot without rerunning them", () => {
 		store.createJob(makeRunningJob("job-boot"));
 		store.createRun(makeRunningRun());

@@ -13,7 +13,7 @@ import { assertPrerequisites } from "../src/pipeline/provision.ts";
 import { buildSglangArgs } from "../src/pipeline/request.ts";
 import { DockerSglangController, type CommandRunner, type SglangController } from "../src/pipeline/sglang.ts";
 import { SseHub } from "../src/sse.ts";
-import type { Arm, Case, CasesOverrides, Settings, SseEvent } from "../src/types.ts";
+import type { Arm, Case, CasesOverrides, JobProgress, Settings, SseEvent } from "../src/types.ts";
 import { makeZip } from "./fixtures.ts";
 import { startMockSglang, type MockSglang } from "./mock-sglang.ts";
 
@@ -82,7 +82,7 @@ function bf16Arm(): Arm {
 }
 
 function handle(): JobHandle {
-	return { id: "test-job", log: () => {}, throwIfCancelled: () => {} };
+	return { id: "test-job", log: () => {}, progress: () => {}, throwIfCancelled: () => {} };
 }
 
 interface Prepared {
@@ -209,6 +209,24 @@ describe("BenchmarkEngine", () => {
 		expect(info.size).toBeGreaterThan(0);
 		expect(p.mock.requests).toHaveLength(1);
 		expect(p.events.some((event) => event.type === "run" && event.status === "completed")).toBe(true);
+	});
+
+	test("reports run progress against the planned total", async () => {
+		const p = await prepare({ withRef2va: true, runsPerCase: 2 });
+		const engine = makeEngine(p, { sglang: dockerController(p) });
+		const updates: JobProgress[] = [];
+		const h: JobHandle = {
+			id: "test-job",
+			log: () => {},
+			progress: (patch) => updates.push({ current: 0, total: null, step: null, ...patch }),
+			throwIfCancelled: () => {},
+		};
+
+		await engine.run({ arms: ["bf16"], cases: ["blob_01", "raven_01"], runs: 2 }, h);
+
+		const last = updates.at(-1);
+		expect(last?.total).toBe(4);
+		expect(last?.current).toBe(4);
 	});
 
 	test("seeds depend only on the run index, identical across arms and cases", async () => {

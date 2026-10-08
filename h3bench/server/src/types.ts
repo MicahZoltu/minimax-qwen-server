@@ -128,6 +128,12 @@ export type JobKind = "setup-host" | "setup-models" | "setup-image" | "benchmark
 
 export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
+export interface JobProgress {
+	current: number;
+	total: number | null;
+	step: string | null;
+}
+
 export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
 export interface Job {
@@ -222,11 +228,20 @@ export interface StatusSnapshot {
 	gpus: GpuStatus[];
 	models: Record<string, boolean>;
 	image: { present: boolean };
-	activeJob: { id: string; kind: JobKind; status: JobStatus } | null;
+	activeJob: { id: string; kind: JobKind; status: JobStatus; startedAt: string | null; progress: JobProgress | null } | null;
 }
 
 export type SseEvent =
 	| { type: "log"; jobId: string; stream: "stdout" | "stderr"; line: string }
-	| { type: "job"; jobId: string; kind: JobKind; status: JobStatus; startedAt: string | null; finishedAt: string | null; error: string | null }
+	| {
+			type: "job";
+			jobId: string;
+			kind: JobKind;
+			status: JobStatus;
+			startedAt: string | null;
+			finishedAt: string | null;
+			error: string | null;
+			progress: JobProgress | null;
+		}
 	| { type: "run"; runId: number; armId: string; caseId: string; partition: Partition; runIndex: number; status: RunStatus; durationMs: number | null }
 	| { type: "status"; gpus: GpuStatus[]; docker: boolean; models: Record<string, boolean>; activeJob: StatusSnapshot["activeJob"] };

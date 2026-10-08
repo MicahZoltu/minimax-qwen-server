@@ -265,7 +265,8 @@ All routes are under `/api` and require an authenticated session except
 | POST | `/api/benchmark/stop` | — | `{ ok }` |
 | GET | `/api/jobs` | — | job list |
 | GET | `/api/jobs/:id` | — | job detail |
-| GET | `/api/jobs/:id/log` | `?offset=` | `{ offset, lines[] }` |
+| GET | `/api/jobs/:id/log` | `?offset=` | `{ offset, lines[] }` for one job |
+| GET | `/api/logs` | `?offset=` | `{ offset, lines[] }` across all jobs, each line carries `jobId` |
 | GET | `/api/runs` | `?arm=&case=&partition=` | run rows |
 | GET | `/api/runs/:id/output` | — | MP4 stream |
 | GET | `/api/results/summary` | — | per arm x case aggregates |
@@ -293,11 +294,31 @@ handle client-side routing.
 `GET /api/events` emits newline-delimited `event:`/`data:` frames:
 
 - `log`   `{ jobId, stream: "stdout"|"stderr", line }`
-- `job`   `{ jobId, kind, status, startedAt, finishedAt, error }`
+- `job`   `{ jobId, kind, status, startedAt, finishedAt, error, progress }`,
+  where `progress` is `{ current, total, step }` or `null`
 - `run`   `{ runId, armId, caseId, partition, runIndex, status, durationMs }`
 - `status` `{ gpus, docker, models, activeJob }`, emitted every 10 seconds
   while the server runs and backed by the same 2-second status cache as
-  `GET /api/status`
+  `GET /api/status`; `activeJob` is
+  `{ id, kind, status, startedAt, progress }` or `null`
+
+### Job progress
+
+Every job exposes a coarse progress value so the UI can show what is running
+without interpreting logs. `JobProgress` is `{ current, total, step }`, where
+`total` and `step` may be `null` when the fraction is unknown. It is held
+in-memory by `JobManager` (not persisted), reported through `JobHandle.progress`,
+and surfaced on every `job` SSE event and in `GET /api/status` as
+`activeJob.progress`. Sources:
+
+- `setup-models`: `readLines` parses the scripts' own `=== [n/N] label ===`
+  stage markers into `current`/`total`/`step`; other setup scripts contribute a
+  `step` label from their `=== label ===` headers with an unknown total.
+- `benchmark`: `BenchmarkEngine` reports completed runs against the planned
+  `arms x cases x runs` total as each run finishes.
+
+A `null` or `total: null` progress is indeterminate and the UI shows a spinner
+instead of a percentage.
 
 The client reconnects with `Last-Event-ID`; the server replays from a ring
 buffer of the last 500 events. The stream opens with a `: connected` comment
@@ -438,6 +459,7 @@ class Store {
   markRunningInterrupted(): number
   appendJobLog(jobId: string, stream: string, line: string): void
   getJobLogs(jobId: string, offset: number, limit?: number): { lines: {stream;line;ts}[]; nextOffset: number }
+  getJobLogsAll(offset: number, limit?: number): { lines: {jobId;stream;line;ts}[]; nextOffset: number }
   createRun(run: Omit<Run, "id">): number; updateRun(id: number, patch: Partial<Run>): void
   getRun(id: number): Run | null
   listRuns(filter: { armId?; caseId?; partition? }): Run[]
@@ -472,8 +494,14 @@ class JobManager {
   active(): Job | null
   isRunning(): boolean
   resumeOnBoot(): void
+  progressOf(id: string): JobProgress | null
 }
-interface JobHandle { id: string; log(stream: "stdout" | "stderr", line: string): void; throwIfCancelled(): void }
+interface JobHandle {
+  id: string
+  log(stream: "stdout" | "stderr", line: string): void
+  progress(patch: Partial<JobProgress>): void
+  throwIfCancelled(): void
+}
 
 // router.ts
 interface RequestInfo { clientIp: string }

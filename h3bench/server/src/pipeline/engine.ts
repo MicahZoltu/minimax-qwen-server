@@ -57,6 +57,8 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 	private stopping = false;
 	private passAbort: AbortController | null = null;
 	private active: { controller: SglangController; armId: string; partition: Partition } | null = null;
+	private totalRuns = 0;
+	private doneRuns = 0;
 
 	constructor(deps: EngineDeps) {
 		this.paths = deps.paths;
@@ -77,6 +79,9 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 		const manifest = this.requireManifest();
 		const resolved = this.resolveSelection(selection, manifest.cases);
 		await assertPrerequisites(this.paths, resolved.selectedArms);
+		this.totalRuns = resolved.selectedArms.length * resolved.selectedCases.length * resolved.runs;
+		this.doneRuns = 0;
+		h.progress({ current: 0, total: this.totalRuns, step: null });
 		h.log(
 			"stdout",
 			`benchmark start: ${resolved.selectedArms.length} arm(s), ${resolved.selectedCases.length} case(s), ${resolved.runs} run(s)`,
@@ -104,6 +109,8 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 
 	private async runPass(arm: Arm, partition: Partition, cases: Case[], runs: number, force: boolean, h: JobHandle): Promise<void> {
 		if (!force && this.allRunsCompleted(arm, cases, runs)) {
+			this.doneRuns += cases.length * runs;
+			this.reportProgress(h, `${arm.id}/${partition} · already complete`);
 			h.log("stdout", `${arm.id}/${partition}: all selected runs are already completed; skipping`);
 			return;
 		}
@@ -142,6 +149,8 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 				for (let runIndex = 0; runIndex < runs; runIndex++) {
 					this.checkpoint(h);
 					await this.runOne(controller, port, arm, entry, runIndex, loadMs, force, h);
+					this.doneRuns += 1;
+					this.reportProgress(h, `${arm.id}/${partition} · ${entry.id}`);
 				}
 			}
 		} finally {
@@ -279,6 +288,10 @@ export class BenchmarkEngine implements BenchmarkEngineLike {
 	private checkpoint(h: JobHandle): void {
 		h.throwIfCancelled();
 		if (this.stopping) throw new CancelledError();
+	}
+
+	private reportProgress(h: JobHandle, step: string): void {
+		h.progress({ current: this.doneRuns, total: this.totalRuns, step });
 	}
 
 	private requireManifest(): CaseManifest {

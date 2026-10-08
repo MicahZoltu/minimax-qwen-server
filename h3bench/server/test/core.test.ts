@@ -8,7 +8,7 @@ import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { JobManager } from "../src/pipeline/jobs.ts";
 import { Router } from "../src/router.ts";
-import { registerCoreRoutes } from "../src/routes/core.ts";
+import { parseProgressLine, registerCoreRoutes } from "../src/routes/core.ts";
 import { SseHub } from "../src/sse.ts";
 import type { CasesOverrides, Settings } from "../src/types.ts";
 
@@ -155,6 +155,38 @@ describe("core setup models", () => {
 			await Bun.sleep(20);
 		}
 		expect(store.getJob(jobId)?.status).toBe("completed");
+	});
+});
+
+describe("parseProgressLine", () => {
+	test("extracts staged counts and plain section markers", () => {
+		expect(parseProgressLine("=== [2/3] Qwen3-VL-32B-Instruct-FP8 (text encoder) ===")).toEqual({
+			current: 2,
+			total: 3,
+			step: "Qwen3-VL-32B-Instruct-FP8 (text encoder)",
+		});
+		expect(parseProgressLine("=== Docker Engine ===")).toEqual({ step: "Docker Engine" });
+		expect(parseProgressLine("   === NVIDIA Container Toolkit ===  ")).toEqual({ step: "NVIDIA Container Toolkit" });
+		expect(parseProgressLine("just a log line")).toBeNull();
+	});
+});
+
+describe("core aggregate logs", () => {
+	test("GET /api/logs returns lines from every job with their job ids", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		const token = tokenFrom(login);
+
+		store.appendJobLog("job-a", "stdout", "alpha");
+		store.appendJobLog("job-b", "stderr", "beta");
+
+		const res = await router.handle(authedRequest("/api/logs?offset=0", token), "1.2.3.4");
+		expect(res.status).toBe(200);
+		const data = (await res.json()) as { offset: number; lines: { jobId: string; stream: string; line: string }[] };
+		expect(data.lines.map((line) => line.jobId)).toEqual(["job-a", "job-b"]);
+		expect(data.lines.map((line) => line.line)).toEqual(["alpha", "beta"]);
+		expect(data.lines[1]!.stream).toBe("stderr");
 	});
 });
 
