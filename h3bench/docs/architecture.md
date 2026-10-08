@@ -297,10 +297,17 @@ handle client-side routing.
 - `job`   `{ jobId, kind, status, startedAt, finishedAt, error, progress }`,
   where `progress` is `{ current, total, step }` or `null`
 - `run`   `{ runId, armId, caseId, partition, runIndex, status, durationMs }`
-- `status` `{ gpus, docker, models, activeJob }`, emitted every 10 seconds
+- `status` `{ gpus, host, models, activeJob }`, emitted every 10 seconds
   while the server runs and backed by the same 2-second status cache as
   `GET /api/status`; `activeJob` is
   `{ id, kind, status, startedAt, progress }` or `null`
+
+`gpus` carries per-device `utilization`, `memoryUtilization`, `usedMb`,
+`totalMb`, `temperatureC`, `powerDrawW`, and `powerLimitW` (the last three may be
+`null` when the driver reports `[N/A]`). `host` carries `docker`, `nvidia`,
+`bun`, plus `cpuPercent` (delta of `os.cpus()` times, `null` on the first
+sample), `cpuCores`, `load1`, `memUsedMb`, and `memTotalMb` from `node:os`. This
+is what the Host utilization panel renders.
 
 ### Job progress
 

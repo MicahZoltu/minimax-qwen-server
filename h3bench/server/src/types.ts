@@ -220,11 +220,26 @@ export interface GpuStatus {
 	usedMb: number;
 	totalMb: number;
 	utilization: number;
+	memoryUtilization: number;
+	temperatureC: number | null;
+	powerDrawW: number | null;
+	powerLimitW: number | null;
+}
+
+export interface HostStatus {
+	docker: boolean;
+	nvidia: boolean;
+	bun: string;
+	cpuPercent: number | null;
+	cpuCores: number;
+	load1: number;
+	memUsedMb: number;
+	memTotalMb: number;
 }
 
 export interface StatusSnapshot {
 	web: { authenticated: boolean };
-	host: { docker: boolean; nvidia: boolean; bun: string };
+	host: HostStatus;
 	gpus: GpuStatus[];
 	models: Record<string, boolean>;
 	image: { present: boolean };
@@ -244,4 +259,4 @@ export type SseEvent =
 			progress: JobProgress | null;
 		}
 	| { type: "run"; runId: number; armId: string; caseId: string; partition: Partition; runIndex: number; status: RunStatus; durationMs: number | null }
-	| { type: "status"; gpus: GpuStatus[]; docker: boolean; models: Record<string, boolean>; activeJob: StatusSnapshot["activeJob"] };
+	| { type: "status"; gpus: GpuStatus[]; host: HostStatus; models: Record<string, boolean>; activeJob: StatusSnapshot["activeJob"] };

@@ -127,7 +127,7 @@ async function main(): Promise<void> {
 				sse.emit({
 					type: "status",
 					gpus: snapshot.gpus,
-					docker: snapshot.host.docker,
+					host: snapshot.host,
 					models: snapshot.models,
 					activeJob: snapshot.activeJob,
 				});

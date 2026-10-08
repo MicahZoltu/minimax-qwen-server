@@ -8,7 +8,7 @@ import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { JobManager } from "../src/pipeline/jobs.ts";
 import { Router } from "../src/router.ts";
-import { parseProgressLine, registerCoreRoutes } from "../src/routes/core.ts";
+import { parseGpus, parseProgressLine, registerCoreRoutes } from "../src/routes/core.ts";
 import { SseHub } from "../src/sse.ts";
 import type { CasesOverrides, Settings } from "../src/types.ts";
 
@@ -168,6 +168,29 @@ describe("parseProgressLine", () => {
 		expect(parseProgressLine("=== Docker Engine ===")).toEqual({ step: "Docker Engine" });
 		expect(parseProgressLine("   === NVIDIA Container Toolkit ===  ")).toEqual({ step: "NVIDIA Container Toolkit" });
 		expect(parseProgressLine("just a log line")).toBeNull();
+	});
+});
+
+describe("parseGpus", () => {
+	test("parses utilization, memory, temperature, and power, tolerating N/A", () => {
+		const stdout = [
+			"0, NVIDIA H200 NVL, 1024, 143771, 87, 42, 61, 412.5, 700.0",
+			"1, NVIDIA H200 NVL, 2048, 143771, 0, 0, [N/A], [N/A], [N/A]",
+		].join("\n");
+		const gpus = parseGpus(stdout);
+		expect(gpus).toHaveLength(2);
+		expect(gpus[0]).toMatchObject({
+			index: 0,
+			name: "NVIDIA H200 NVL",
+			usedMb: 1024,
+			totalMb: 143771,
+			utilization: 87,
+			memoryUtilization: 42,
+			temperatureC: 61,
+			powerDrawW: 412.5,
+			powerLimitW: 700,
+		});
+		expect(gpus[1]).toMatchObject({ index: 1, utilization: 0, memoryUtilization: 0, temperatureC: null, powerDrawW: null, powerLimitW: null });
 	});
 });
 

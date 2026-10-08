@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { cpus, freemem, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import type { AppContext } from "../context.ts";
 import type { JobHandle } from "../pipeline/jobs.ts";
@@ -151,7 +152,12 @@ async function readSetupLog(ctx: AppContext, name: string): Promise<string | nul
 	return file.slice(start).text();
 }
 
-function parseGpus(stdout: string): GpuStatus[] {
+function numberOrNull(value: string): number | null {
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function parseGpus(stdout: string): GpuStatus[] {
 	const gpus: GpuStatus[] = [];
 	for (const raw of stdout.split("\n")) {
 		const line = raw.trim();
@@ -163,9 +169,46 @@ function parseGpus(stdout: string): GpuStatus[] {
 		const total = Number(parts[3]);
 		const utilization = Number(parts[4]);
 		if (![index, used, total, utilization].every(Number.isFinite)) continue;
-		gpus.push({ index, name: parts[1] as string, usedMb: used, totalMb: total, utilization });
+		gpus.push({
+			index,
+			name: parts[1] as string,
+			usedMb: used,
+			totalMb: total,
+			utilization,
+			memoryUtilization: numberOrNull(parts[5] ?? "") ?? 0,
+			temperatureC: numberOrNull(parts[6] ?? ""),
+			powerDrawW: numberOrNull(parts[7] ?? ""),
+			powerLimitW: numberOrNull(parts[8] ?? ""),
+		});
 	}
 	return gpus;
+}
+
+let lastCpuTimes: { idle: number; total: number } | null = null;
+
+function readCpu(): { cpuPercent: number | null; cpuCores: number; load1: number } {
+	const cores = cpus();
+	let idle = 0;
+	let total = 0;
+	for (const core of cores) {
+		idle += core.times.idle;
+		total += core.times.user + core.times.nice + core.times.sys + core.times.idle + core.times.irq;
+	}
+	let cpuPercent: number | null = null;
+	if (lastCpuTimes !== null) {
+		const idleDelta = idle - lastCpuTimes.idle;
+		const totalDelta = total - lastCpuTimes.total;
+		if (totalDelta > 0) cpuPercent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 100)));
+	}
+	lastCpuTimes = { idle, total };
+	return { cpuPercent, cpuCores: cores.length, load1: loadavg()[0] ?? 0 };
+}
+
+function readMemory(): { memUsedMb: number; memTotalMb: number } {
+	const total = totalmem();
+	const totalMb = Math.round(total / 1024 / 1024);
+	const usedMb = Math.round((total - freemem()) / 1024 / 1024);
+	return { memUsedMb: usedMb, memTotalMb: totalMb };
 }
 
 function probeModels(ctx: AppContext): Record<string, boolean> {
@@ -187,11 +230,17 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 	const now = Date.now();
 	if (statusCache !== null && now - statusCache.at < STATUS_CACHE_MS) return statusCache.value;
 	const [gpuResult, dockerResult] = await Promise.all([
-		run(["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"]),
+		run([
+			"nvidia-smi",
+			"--query-gpu=index,name,memory.used,memory.total,utilization.gpu,utilization.memory,temperature.gpu,power.draw,power.limit",
+			"--format=csv,noheader,nounits",
+		]),
 		run(["docker", "info"]),
 	]);
 	const imageResult = await run(["docker", "image", "inspect", ctx.settings.sglang.image]);
 	const gpus = gpuResult.exitCode === 0 ? parseGpus(gpuResult.stdout) : [];
+	const cpu = readCpu();
+	const memory = readMemory();
 	const active = ctx.jobs.active();
 	const value: StatusSnapshot = {
 		web: { authenticated: true },
@@ -199,6 +248,11 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 			docker: dockerResult.exitCode === 0,
 			nvidia: gpuResult.exitCode === 0 && gpus.length > 0,
 			bun: Bun.version,
+			cpuPercent: cpu.cpuPercent,
+			cpuCores: cpu.cpuCores,
+			load1: cpu.load1,
+			memUsedMb: memory.memUsedMb,
+			memTotalMb: memory.memTotalMb,
 		},
 		gpus,
 		models: probeModels(ctx),
