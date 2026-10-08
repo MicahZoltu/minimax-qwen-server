@@ -136,6 +136,7 @@ describe("JobManager", () => {
 		const job = store.getJob(id);
 		expect(job?.status).toBe("failed");
 		expect(job?.error).toBe("download failed");
+		expect(store.getJobLogs(id, 0).lines.map((line) => line.line)).toContain("job failed: download failed");
 	});
 
 	test("emits job and log events to the SSE hub", async () => {

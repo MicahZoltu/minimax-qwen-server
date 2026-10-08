@@ -104,9 +104,12 @@ export class JobManager {
 			this.finish(job.id, this.cancelled.has(job.id) ? "cancelled" : "completed", null);
 		} catch (err) {
 			if (err instanceof CancelledError || this.cancelled.has(job.id)) {
+				handle.log("stdout", "job cancelled");
 				this.finish(job.id, "cancelled", null);
 			} else {
-				this.finish(job.id, "failed", err instanceof Error ? err.message : String(err));
+				const message = err instanceof Error ? err.message : String(err);
+				handle.log("stderr", `job failed: ${message}`);
+				this.finish(job.id, "failed", message);
 			}
 		} finally {
 			this.cancelled.delete(job.id);

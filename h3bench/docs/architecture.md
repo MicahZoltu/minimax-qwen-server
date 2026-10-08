@@ -356,7 +356,9 @@ ring buffer is only a live convenience.
 
 `status` values: `queued | running | completed | failed | cancelled |
 interrupted`. On startup any `running` job/run becomes `interrupted` so it can
-be resumed or retried.
+be resumed or retried. A job that fails writes `job failed: <message>` to its
+own log (stderr) in addition to storing the message in `jobs.error`, so the
+Logs panel is never empty when a job dies before producing output.
 
 ## 11. Benchmark engine
 

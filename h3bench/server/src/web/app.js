@@ -441,6 +441,13 @@ function renderJobSelect() {
 	}
 	select.value = current;
 	if (!select.value) select.value = ALL_JOBS;
+	renderLogError();
+}
+
+function renderLogError() {
+	const select = $("logJobSelect");
+	const job = state.jobs.find(function (item) { return item.id === select.value; });
+	setError("logError", job && job.error ? job.error : "");
 }
 
 function appendLog(entry) {
