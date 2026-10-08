@@ -98,7 +98,7 @@ export class DockerSglangController implements SglangController {
 			"--restart",
 			"no",
 			"--gpus",
-			`device=${this.settings.gpus.h3}`,
+			`"device=${this.settings.gpus.h3}"`,
 			"--ipc=host",
 			"--shm-size=32g",
 			"-p",

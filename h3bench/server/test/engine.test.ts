@@ -493,7 +493,7 @@ describe("DockerSglangController.launch", () => {
 		expect(publishIndex).toBeGreaterThanOrEqual(0);
 		expect(argv[publishIndex + 1]).toBe(`${spec.port}:${spec.port}`);
 		expect(argv).toContain("--gpus");
-		expect(argv[argv.indexOf("--gpus") + 1]).toBe(`device=${p.settings.gpus.h3}`);
+		expect(argv[argv.indexOf("--gpus") + 1]).toBe(`"device=${p.settings.gpus.h3}"`);
 		expect(argv).toContain(`${p.paths.models}:/models:ro`);
 		expect(argv).toContain(`${p.paths.media}:${p.settings.sglang.mediaMount}:ro`);
 		expect(argv.slice(argv.indexOf("sglang"))).toEqual(buildSglangArgs(spec, arm, p.settings));
