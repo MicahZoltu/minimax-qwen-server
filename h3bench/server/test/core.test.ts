@@ -8,7 +8,7 @@ import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { JobManager } from "../src/pipeline/jobs.ts";
 import { Router } from "../src/router.ts";
-import { parseGpus, parseProgressLine, registerCoreRoutes } from "../src/routes/core.ts";
+import { buildStatus, parseGpus, parseProgressLine, registerCoreRoutes, type CommandRunner } from "../src/routes/core.ts";
 import { SseHub } from "../src/sse.ts";
 import type { CasesOverrides, Settings } from "../src/types.ts";
 
@@ -64,7 +64,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function build(password: string, settings: Settings): { router: Router; auth: Auth } {
+function build(password: string, settings: Settings): { router: Router; auth: Auth; ctx: AppContext } {
 	const auth = new Auth(store, settings, dir);
 	const overrides: CasesOverrides = { cases: {} };
 	const ctx: AppContext = {
@@ -81,7 +81,7 @@ function build(password: string, settings: Settings): { router: Router; auth: Au
 	};
 	const router = new Router(ctx);
 	registerCoreRoutes(router, ctx);
-	return { router, auth };
+	return { router, auth, ctx };
 }
 
 function loginRequest(password: string, forwarded?: string): Request {
@@ -282,6 +282,38 @@ describe("core hugging face token", () => {
 		}
 		expect(store.getJob(jobId)?.status).toBe("completed");
 		expect(readFileSync(join(dir, "token.out"), "utf8")).toBe("hf_env_token");
+	});
+});
+
+describe("buildStatus active job", () => {
+	test("reflects the active job even inside the status cache window", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { ctx } = build(password as string, makeSettings());
+		const run: CommandRunner = async () => ({ exitCode: 0, stdout: "", stderr: "" });
+
+		await buildStatus(ctx, run);
+
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const id = ctx.jobs.start("setup-image", {}, async (handle) => {
+			handle.progress({ step: "building" });
+			await gate;
+		});
+
+		const during = await buildStatus(ctx, run);
+		expect(during.activeJob?.id).toBe(id);
+
+		release();
+		const deadline = Date.now() + 2_000;
+		while (ctx.jobs.isRunning()) {
+			if (Date.now() > deadline) break;
+			await Bun.sleep(5);
+		}
+
+		const after = await buildStatus(ctx, run);
+		expect(after.activeJob).toBeNull();
 	});
 });
 

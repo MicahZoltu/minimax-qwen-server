@@ -263,9 +263,17 @@ function probeModels(ctx: AppContext): Record<string, boolean> {
 const STATUS_CACHE_MS = 2_000;
 let statusCache: { at: number; value: StatusSnapshot } | null = null;
 
+function activeJobOf(ctx: AppContext): StatusSnapshot["activeJob"] {
+	const active = ctx.jobs.active();
+	if (active === null) return null;
+	return { id: active.id, kind: active.kind, status: active.status, startedAt: active.startedAt, progress: ctx.jobs.progressOf(active.id) };
+}
+
 export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultRun): Promise<StatusSnapshot> {
 	const now = Date.now();
-	if (statusCache !== null && now - statusCache.at < STATUS_CACHE_MS) return statusCache.value;
+	if (statusCache !== null && now - statusCache.at < STATUS_CACHE_MS) {
+		return { ...statusCache.value, activeJob: activeJobOf(ctx), hfTokenSet: readHfToken(ctx) !== null };
+	}
 	const [gpuResult, dockerResult] = await Promise.all([
 		run([
 			"nvidia-smi",
@@ -278,7 +286,6 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 	const gpus = gpuResult.exitCode === 0 ? parseGpus(gpuResult.stdout) : [];
 	const cpu = readCpu();
 	const memory = readMemory();
-	const active = ctx.jobs.active();
 	const value: StatusSnapshot = {
 		web: { authenticated: true },
 		host: {
@@ -295,10 +302,7 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 		models: probeModels(ctx),
 		image: { present: imageResult.exitCode === 0 },
 		hfTokenSet: readHfToken(ctx) !== null,
-		activeJob:
-			active === null
-				? null
-				: { id: active.id, kind: active.kind, status: active.status, startedAt: active.startedAt, progress: ctx.jobs.progressOf(active.id) },
+		activeJob: activeJobOf(ctx),
 	};
 	statusCache = { at: now, value };
 	return value;

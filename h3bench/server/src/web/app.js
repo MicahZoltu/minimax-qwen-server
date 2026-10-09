@@ -358,7 +358,7 @@ function renderStatus(snapshot) {
 	renderActiveJob(snapshot.activeJob || null);
 	const updated = $("utilUpdated");
 	if (updated) updated.textContent = "updated " + new Date().toLocaleTimeString();
-	if (snapshot.activeJob || !jobIsRunning(state.activeJob)) state.activeJob = snapshot.activeJob || null;
+	state.activeJob = snapshot.activeJob || null;
 	renderProgress();
 }
 

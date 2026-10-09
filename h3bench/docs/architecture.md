@@ -305,7 +305,10 @@ handle client-side routing.
 - `status` `{ gpus, host, models, hfTokenSet, activeJob }`, emitted every 10 seconds
   while the server runs and backed by the same 2-second status cache as
   `GET /api/status`; `activeJob` is
-  `{ id, kind, status, startedAt, progress }` or `null`
+  `{ id, kind, status, startedAt, progress }` or `null`. `activeJob` and
+  `hfTokenSet` are recomputed on every call even when the rest of the snapshot
+  is served from the 2-second cache, so a job that starts or finishes is
+  reflected immediately.
 
 `gpus` carries per-device `utilization`, `memoryUtilization`, `usedMb`,
 `totalMb`, `temperatureC`, `powerDrawW`, and `powerLimitW` (the last three may be
