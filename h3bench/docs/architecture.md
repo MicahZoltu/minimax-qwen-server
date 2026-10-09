@@ -15,7 +15,7 @@ outputs.
 
 ## 2. Arms
 
-Four arms are defined in `config/arms.json`. Every arm is served through the
+Five arms are defined in `config/arms.json`. Every arm is served through the
 same SGLang-Diffusion HTTP API, so the engine is uniform.
 
 | id | label | base | quantization | steps (NFE) | LoRA |
@@ -23,6 +23,7 @@ same SGLang-Diffusion HTTP API, so the engine is uniform.
 | `bf16` | H3 BF16 (native) | H3 BF16 | none | 50 | — |
 | `fp8` | H3 FP8 (near-lossless) | H3 BF16 | fp8 + FP8 text encoder | 50 | — |
 | `bf16_8step` | H3 BF16 @ 8 steps (control) | H3 BF16 | none | 8 | — |
+| `fp8_8step` | H3 FP8 @ 8 steps | H3 BF16 | fp8 + FP8 text encoder | 8 | — |
 | `lightx2v_8step` | LightX2V Turbo 8-step | H3 BF16 | none | 8 | LightX2V |
 
 FastH3 and INT8 were evaluated and **excluded**:

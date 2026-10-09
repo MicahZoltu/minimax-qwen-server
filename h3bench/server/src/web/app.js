@@ -5,6 +5,7 @@ const FALLBACK_ARMS = [
 	{ id: "bf16", label: "H3 BF16 (native)" },
 	{ id: "fp8", label: "H3 FP8 (near-lossless)" },
 	{ id: "bf16_8step", label: "H3 BF16 @ 8 steps (control)" },
+	{ id: "fp8_8step", label: "H3 FP8 @ 8 steps" },
 	{ id: "lightx2v_8step", label: "LightX2V Turbo 8-step" }
 ];
 

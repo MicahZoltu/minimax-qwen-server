@@ -27,8 +27,9 @@ sudo bash scripts/05-harden-ssh.sh
 ## Reference
 
 Arms (`config/arms.json`): `bf16` (native, 50 steps), `fp8` (fp8 + FP8 text
-encoder, 50 steps), `bf16_8step` (native, 8 steps), `lightx2v_8step` (native,
-8 steps, LightX2V LoRA). FastH3 and INT8 were evaluated and excluded.
+encoder, 50 steps), `bf16_8step` (native, 8 steps), `fp8_8step` (fp8 + FP8 text
+encoder, 8 steps), `lightx2v_8step` (native, 8 steps, LightX2V LoRA). FastH3 and
+INT8 were evaluated and excluded.
 
 H3 ships two task partitions served separately: `fl2va` (t2va + fl2va) and
 `ref2va` (ref2va). Each arm runs two sequential passes so the two model copies

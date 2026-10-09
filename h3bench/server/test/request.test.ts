@@ -52,6 +52,19 @@ const fp8: Arm = {
 	},
 };
 
+const fp8_8step: Arm = {
+	id: "fp8_8step",
+	label: "H3 FP8 @ 8 steps",
+	quantization: "fp8",
+	textEncoderFp8: true,
+	numInferenceSteps: 9,
+	lora: null,
+	partitions: {
+		fl2va: { flowShift: 12.0, audioFlowShift: 3.0 },
+		ref2va: { flowShift: 12.0, audioFlowShift: 3.0 },
+	},
+};
+
 const lightx2v: Arm = {
 	id: "lightx2v_8step",
 	label: "LightX2V Turbo 8-step",
@@ -149,6 +162,13 @@ describe("buildRequest", () => {
 		expect(ref2va.flow_shift).toBe(12.0);
 	});
 
+	test("uses the arm steps for the fp8 8-step scenario", () => {
+		const request = buildRequest(makeCase(), fp8_8step, 1101);
+		expect(request.num_inference_steps).toBe(9);
+		expect(request.flow_shift).toBe(12.0);
+		expect(request.audio_flow_shift).toBe(3.0);
+	});
+
 	test("runSeed adds the run index to the benchmark base seed", () => {
 		expect(runSeed(testSettings(), 0)).toBe(1101);
 		expect(runSeed(testSettings(), 2)).toBe(1103);
@@ -197,6 +217,15 @@ describe("buildSglangArgs", () => {
 		expect(args).toContain("--component-paths.text_encoder");
 		expect(args[args.indexOf("--component-paths.text_encoder") + 1]).toBe("/models/Qwen3-VL-32B-FP8");
 		expect(args[args.indexOf("--port") + 1]).toBe("30011");
+	});
+
+	test("builds fp8 8-step args with quantization and no LoRA", () => {
+		const args = buildSglangArgs(spec("fp8_8step", "fl2va", 30010, null, "fp8", true), fp8_8step, testSettings());
+
+		expect(args[args.indexOf("--quantization") + 1]).toBe("fp8");
+		expect(args[args.indexOf("--component-paths.text_encoder") + 1]).toBe("/models/Qwen3-VL-32B-FP8");
+		expect(args).not.toContain("--lora-path");
+		expect(args[args.indexOf("--port") + 1]).toBe("30010");
 	});
 
 	test("adds LoRA flags per partition", () => {
