@@ -78,6 +78,11 @@
 					<button type="button" data-setup="models">Download models</button>
 					<button type="button" data-setup="image">Build image</button>
 				</div>
+				<div class="form-row">
+					<span class="muted">Hugging Face token</span>
+					<span id="hfTokenStatus" class="muted">unknown</span>
+					<button id="setHfToken" type="button" class="ghost small">Set token</button>
+				</div>
 				<div id="setupError" class="inline-error" aria-live="polite" hidden></div>
 				<div id="setupStatus" class="muted" aria-live="polite"></div>
 				<div class="subhead">Setup log</div>
@@ -203,6 +208,22 @@
 				<div id="logView" class="log-view"></div>
 			</section>
 		</main>
+	</div>
+
+	<div id="hfTokenModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="hfTokenTitle" hidden>
+		<form id="hfTokenForm" class="modal-body narrow" autocomplete="off">
+			<div class="modal-head">
+				<span id="hfTokenTitle">Hugging Face token</span>
+				<button id="hfTokenClose" type="button" class="ghost small">Cancel</button>
+			</div>
+			<p class="muted">Needed to download the gated MiniMax-H3 models. Stored on the host in secrets/hf.env (mode 0600) and never shown again.</p>
+			<label for="hfTokenInput" class="muted">Token</label>
+			<input id="hfTokenInput" name="hfToken" type="password" autocomplete="off" spellcheck="false" placeholder="hf_..." required>
+			<p id="hfTokenError" class="inline-error" aria-live="polite" hidden></p>
+			<div class="button-row">
+				<button id="hfTokenSave" type="submit">Save</button>
+			</div>
+		</form>
 	</div>
 
 	<div id="videoModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="videoTitle" hidden>

@@ -22,6 +22,7 @@ const state = {
 	eventSource: null,
 	activeJobId: null,
 	activeJob: null,
+	hfTokenPending: null,
 	lastFocused: null,
 	status: null,
 	gpuHistory: {},
@@ -353,6 +354,7 @@ function renderStatus(snapshot) {
 	renderHost(snapshot.host || {});
 	renderModels(snapshot.models || {});
 	renderImage(snapshot.image || {});
+	renderHfTokenStatus();
 	renderActiveJob(snapshot.activeJob || null);
 	const updated = $("utilUpdated");
 	if (updated) updated.textContent = "updated " + new Date().toLocaleTimeString();
@@ -859,6 +861,58 @@ function stopSetupLogPoll() {
 	}
 }
 
+function hfTokenSet() {
+	return !!(state.status && state.status.hfTokenSet);
+}
+
+function renderHfTokenStatus() {
+	const node = $("hfTokenStatus");
+	if (!node) return;
+	const set = hfTokenSet();
+	node.textContent = set ? "set" : "not set";
+	node.className = set ? "ok" : "muted";
+}
+
+function openHfTokenModal(pending) {
+	state.hfTokenPending = pending || null;
+	setError("hfTokenError", "");
+	const input = $("hfTokenInput");
+	input.value = "";
+	$("hfTokenModal").hidden = false;
+	input.focus();
+}
+
+function closeHfTokenModal() {
+	$("hfTokenModal").hidden = true;
+	state.hfTokenPending = null;
+}
+
+function onHfTokenSubmit(event) {
+	event.preventDefault();
+	const token = $("hfTokenInput").value.trim();
+	if (!token) {
+		setError("hfTokenError", "Enter a token.");
+		return Promise.resolve();
+	}
+	const pending = state.hfTokenPending;
+	const button = $("hfTokenSave");
+	button.disabled = true;
+	setError("hfTokenError", "");
+	return api("/api/setup/hf-token", { method: "POST", json: { token: token } })
+		.then(function () {
+			if (state.status) state.status.hfTokenSet = true;
+			renderHfTokenStatus();
+			closeHfTokenModal();
+			if (pending === "models") return runSetup("models");
+		})
+		.catch(function (err) {
+			setError("hfTokenError", err.message);
+		})
+		.then(function () {
+			button.disabled = false;
+		});
+}
+
 function runSetup(kind) {
 	const paths = { host: "/api/setup/host", models: "/api/setup/models", image: "/api/setup/image" };
 	setError("setupError", "");
@@ -1062,8 +1116,21 @@ function wireEvents() {
 	$("refreshStatus").addEventListener("click", loadStatus);
 	document.querySelectorAll("[data-setup]").forEach(function (button) {
 		button.addEventListener("click", function () {
-			runSetup(button.dataset.setup);
+			const kind = button.dataset.setup;
+			if (kind === "models" && !hfTokenSet()) {
+				openHfTokenModal("models");
+				return;
+			}
+			runSetup(kind);
 		});
+	});
+	$("setHfToken").addEventListener("click", function () {
+		openHfTokenModal(null);
+	});
+	$("hfTokenForm").addEventListener("submit", onHfTokenSubmit);
+	$("hfTokenClose").addEventListener("click", closeHfTokenModal);
+	$("hfTokenModal").addEventListener("click", function (event) {
+		if (event.target === $("hfTokenModal")) closeHfTokenModal();
 	});
 	$("caseFiles").addEventListener("change", function (event) {
 		uploadCases(event.target.files);
@@ -1093,7 +1160,9 @@ function wireEvents() {
 		if (event.target === $("videoModal")) closeVideo();
 	});
 	document.addEventListener("keydown", function (event) {
-		if (event.key === "Escape" && !$("videoModal").hidden) closeVideo();
+		if (event.key !== "Escape") return;
+		if (!$("hfTokenModal").hidden) closeHfTokenModal();
+		else if (!$("videoModal").hidden) closeVideo();
 	});
 }
 
