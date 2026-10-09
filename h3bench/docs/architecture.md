@@ -120,7 +120,11 @@ not the server.
 (`~/.cache/huggingface`), so an `hf auth login` performed by the service user
 is found. The systemd unit loads `secrets/hf.env` (optional) via
 `EnvironmentFile=-`; bootstrap writes it with `HF_TOKEN=...` (mode 0600) when
-`HF_TOKEN` is set in its environment.
+`HF_TOKEN` is set in its environment. The Setup panel can also write it at
+runtime via `POST /api/setup/hf-token`; `POST /api/setup/models` reads the file
+at request time and spawns the download script with `HF_TOKEN` in its
+environment, so a token set from the UI takes effect without restarting the
+service. The token is never returned by the API.
 
 ### `config/arms.json`
 
@@ -256,7 +260,8 @@ All routes are under `/api` and require an authenticated session except
 | GET | `/api/events` | SSE | `event: <type>\ndata: <json>` |
 | GET | `/api/setup/log` | `?name=install-deps\|build` | `{ name, text }`, last 64 KB of `logs/<name>.log`; 404 if absent |
 | POST | `/api/setup/host` | — | starts host provisioning job; 409 with guidance unless the service has passwordless sudo |
-| POST | `/api/setup/models` | — | starts download job |
+| POST | `/api/setup/models` | — | starts download job, passing the stored `HF_TOKEN` to the script |
+| POST | `/api/setup/hf-token` | `{ token }` | writes `secrets/hf.env` (mode 0600); returns `{ ok, hfTokenSet }` |
 | POST | `/api/setup/image` | — | starts image build job |
 | GET | `/api/cases` | — | manifest |
 | POST | `/api/cases/upload` | multipart `files[]` | uploaded zip names |
@@ -297,7 +302,7 @@ handle client-side routing.
 - `job`   `{ jobId, kind, status, startedAt, finishedAt, error, progress }`,
   where `progress` is `{ current, total, step }` or `null`
 - `run`   `{ runId, armId, caseId, partition, runIndex, status, durationMs }`
-- `status` `{ gpus, host, models, activeJob }`, emitted every 10 seconds
+- `status` `{ gpus, host, models, hfTokenSet, activeJob }`, emitted every 10 seconds
   while the server runs and backed by the same 2-second status cache as
   `GET /api/status`; `activeJob` is
   `{ id, kind, status, startedAt, progress }` or `null`

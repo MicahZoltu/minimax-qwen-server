@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AppContext } from "../context.ts";
 import type { JobHandle } from "../pipeline/jobs.ts";
 import { body, COOKIE_NAME, cookieValue, json, type Router } from "../router.ts";
@@ -104,9 +104,20 @@ async function readLines(stream: ReadableStream<Uint8Array> | null, name: "stdou
 const DEFAULT_SCRIPT_TIMEOUT_MS = 3_600_000;
 const MODEL_DOWNLOAD_TIMEOUT_MS = 21_600_000;
 
-async function runScript(handle: JobHandle, ctx: AppContext, script: string, timeoutMs: number): Promise<void> {
+async function runScript(
+	handle: JobHandle,
+	ctx: AppContext,
+	script: string,
+	timeoutMs: number,
+	extraEnv?: Record<string, string>,
+): Promise<void> {
 	const scriptPath = join(ctx.paths.root, "scripts", script);
-	const proc = Bun.spawn(["bash", scriptPath], { cwd: ctx.paths.root, stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(["bash", scriptPath], {
+		cwd: ctx.paths.root,
+		stdout: "pipe",
+		stderr: "pipe",
+		env: extraEnv === undefined ? undefined : { ...process.env, ...extraEnv },
+	});
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
@@ -131,9 +142,10 @@ function startSetup(
 	script: string,
 	params: Record<string, unknown>,
 	timeoutMs: number,
+	extraEnv?: Record<string, string>,
 ): Response {
 	try {
-		const id = ctx.jobs.start(kind, params, (handle) => runScript(handle, ctx, script, timeoutMs));
+		const id = ctx.jobs.start(kind, params, (handle) => runScript(handle, ctx, script, timeoutMs, extraEnv));
 		return json({ jobId: id }, 202);
 	} catch (err) {
 		return json({ error: errorMessage(err) }, 409);
@@ -150,6 +162,31 @@ async function readSetupLog(ctx: AppContext, name: string): Promise<string | nul
 	const file = Bun.file(path);
 	const start = Math.max(0, file.size - SETUP_LOG_MAX_BYTES);
 	return file.slice(start).text();
+}
+
+function hfTokenPath(ctx: AppContext): string {
+	return join(ctx.paths.secrets, "hf.env");
+}
+
+export function readHfToken(ctx: AppContext): string | null {
+	const path = hfTokenPath(ctx);
+	if (existsSync(path)) {
+		for (const line of readFileSync(path, "utf8").split("\n")) {
+			if (line.startsWith("HF_TOKEN=")) {
+				const value = line.slice("HF_TOKEN=".length).trim();
+				if (value.length > 0) return value;
+			}
+		}
+	}
+	const fromEnv = process.env.HF_TOKEN;
+	return fromEnv !== undefined && fromEnv.length > 0 ? fromEnv : null;
+}
+
+export function writeHfToken(ctx: AppContext, token: string): void {
+	const path = hfTokenPath(ctx);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `HF_TOKEN=${token}\n`, { mode: 0o600 });
+	chmodSync(path, 0o600);
 }
 
 function numberOrNull(value: string): number | null {
@@ -257,6 +294,7 @@ export async function buildStatus(ctx: AppContext, run: CommandRunner = defaultR
 		gpus,
 		models: probeModels(ctx),
 		image: { present: imageResult.exitCode === 0 },
+		hfTokenSet: readHfToken(ctx) !== null,
 		activeJob:
 			active === null
 				? null
@@ -324,7 +362,18 @@ export function registerCoreRoutes(router: Router, ctx: AppContext, deps: CoreDe
 		return startSetup(ctx, "setup-host", "01-install-deps.sh", {}, DEFAULT_SCRIPT_TIMEOUT_MS);
 	});
 
-	router.add("POST", "/api/setup/models", () => startSetup(ctx, "setup-models", "02-fetch-models.sh", {}, MODEL_DOWNLOAD_TIMEOUT_MS));
+	router.add("POST", "/api/setup/hf-token", async (req) => {
+		const payload = await body<{ token?: unknown }>(req);
+		const token = typeof payload?.token === "string" ? payload.token.trim() : "";
+		if (token.length === 0) return json({ error: "token is required" }, 400);
+		writeHfToken(ctx, token);
+		return json({ ok: true, hfTokenSet: true });
+	});
+
+	router.add("POST", "/api/setup/models", () => {
+		const token = readHfToken(ctx);
+		return startSetup(ctx, "setup-models", "02-fetch-models.sh", {}, MODEL_DOWNLOAD_TIMEOUT_MS, token === null ? undefined : { HF_TOKEN: token });
+	});
 
 	router.add("POST", "/api/setup/image", () => startSetup(ctx, "setup-image", "03-build-image.sh", {}, DEFAULT_SCRIPT_TIMEOUT_MS));
 

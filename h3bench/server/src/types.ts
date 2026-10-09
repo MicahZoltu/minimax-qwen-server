@@ -243,6 +243,7 @@ export interface StatusSnapshot {
 	gpus: GpuStatus[];
 	models: Record<string, boolean>;
 	image: { present: boolean };
+	hfTokenSet: boolean;
 	activeJob: { id: string; kind: JobKind; status: JobStatus; startedAt: string | null; progress: JobProgress | null } | null;
 }
 
@@ -259,4 +260,11 @@ export type SseEvent =
 			progress: JobProgress | null;
 		}
 	| { type: "run"; runId: number; armId: string; caseId: string; partition: Partition; runIndex: number; status: RunStatus; durationMs: number | null }
-	| { type: "status"; gpus: GpuStatus[]; host: HostStatus; models: Record<string, boolean>; activeJob: StatusSnapshot["activeJob"] };
+	| {
+			type: "status";
+			gpus: GpuStatus[];
+			host: HostStatus;
+			models: Record<string, boolean>;
+			hfTokenSet: boolean;
+			activeJob: StatusSnapshot["activeJob"];
+		};

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Auth } from "../src/auth.ts";
@@ -210,6 +210,78 @@ describe("core aggregate logs", () => {
 		expect(data.lines.map((line) => line.jobId)).toEqual(["job-a", "job-b"]);
 		expect(data.lines.map((line) => line.line)).toEqual(["alpha", "beta"]);
 		expect(data.lines[1]!.stream).toBe("stderr");
+	});
+});
+
+describe("core hugging face token", () => {
+	test("stores a token at 0600 and never returns it", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		const token = tokenFrom(login);
+
+		const res = await router.handle(
+			authedRequest("/api/setup/hf-token", token, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-h3bench": "1" },
+				body: JSON.stringify({ token: "hf_secret_value" }),
+			}),
+			"1.2.3.4",
+		);
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ ok: true, hfTokenSet: true });
+
+		const file = join(dir, "hf.env");
+		expect(readFileSync(file, "utf8")).toBe("HF_TOKEN=hf_secret_value\n");
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+	});
+
+	test("rejects an empty token", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		const token = tokenFrom(login);
+		const res = await router.handle(
+			authedRequest("/api/setup/hf-token", token, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-h3bench": "1" },
+				body: JSON.stringify({ token: "   " }),
+			}),
+			"1.2.3.4",
+		);
+		expect(res.status).toBe(400);
+	});
+
+	test("passes the stored token to the download script", async () => {
+		const { password } = Auth.ensurePassword(dir);
+		const { router } = build(password as string, makeSettings());
+		mkdirSync(join(dir, "scripts"), { recursive: true });
+		writeFileSync(join(dir, "scripts", "02-fetch-models.sh"), "printf '%s' \"$HF_TOKEN\" > token.out\n", "utf8");
+
+		const login = await router.handle(loginRequest(password as string), "1.2.3.4");
+		const token = tokenFrom(login);
+		await router.handle(
+			authedRequest("/api/setup/hf-token", token, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-h3bench": "1" },
+				body: JSON.stringify({ token: "hf_env_token" }),
+			}),
+			"1.2.3.4",
+		);
+
+		const res = await router.handle(
+			authedRequest("/api/setup/models", token, { method: "POST", headers: { "x-h3bench": "1" } }),
+			"1.2.3.4",
+		);
+		expect(res.status).toBe(202);
+		const { jobId } = (await res.json()) as { jobId: string };
+		const deadline = Date.now() + 5_000;
+		while (["queued", "running"].includes(store.getJob(jobId)?.status ?? "")) {
+			if (Date.now() > deadline) break;
+			await Bun.sleep(20);
+		}
+		expect(store.getJob(jobId)?.status).toBe("completed");
+		expect(readFileSync(join(dir, "token.out"), "utf8")).toBe("hf_env_token");
 	});
 });
 

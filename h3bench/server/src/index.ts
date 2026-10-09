@@ -129,6 +129,7 @@ async function main(): Promise<void> {
 					gpus: snapshot.gpus,
 					host: snapshot.host,
 					models: snapshot.models,
+					hfTokenSet: snapshot.hfTokenSet,
 					activeJob: snapshot.activeJob,
 				});
 			})
