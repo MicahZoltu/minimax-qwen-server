@@ -87,15 +87,20 @@
 			"notes": "six ordered keyframe-like images; keyframes capped at 2 so sent as ordered references"
 		},
 		"porcupine_09": {
-			"partition": "fl2va",
-			"task": "fl2va",
+			"partition": "ref2va",
+			"task": "ref2va",
 			"durationSeconds": 5.0,
 			"aspectRatio": "auto",
 			"conditions": [
-				{ "type": "image", "file": "Picture 1.png", "role": "keyframe", "frameIndex": 0 },
-				{ "type": "image", "file": "Picture 7.png", "role": "keyframe", "frameIndex": -1 }
+				{ "type": "image", "file": "Picture 1.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 2.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 3.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 4.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 5.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 6.png", "role": "reference" },
+				{ "type": "image", "file": "Picture 7.png", "role": "reference" }
 			],
-			"notes": "labeled FL2VA but is a 7-image storyboard; first/last used, middle 5 images dropped (FL2VA allows max 2 frames)"
+			"notes": "7-image storyboard sent as ordered references"
 		},
 		"raven_03": {
 			"partition": "ref2va",
