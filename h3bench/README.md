@@ -35,6 +35,11 @@ H3 ships two task partitions served separately: `fl2va` (t2va + fl2va) and
 `ref2va` (ref2va). Each arm runs two sequential passes so the two model copies
 never coexist in VRAM.
 
+GPUs are auto-detected with `nvidia-smi` and all visible GPUs are used, so a
+single H200 works without config: it serves `--num-gpus 1` with no sequence
+parallelism. Override with `H3BENCH_GPUS=0` or an optional `gpus` block in
+`config/settings.json` (e.g. `{ "h3": "0", "ngpus": 1 }`).
+
 Outputs: `outputs/<arm>/<case>/run-<n>.mp4`. Logs: `logs/` (`web.log`,
 `build.log`, `install-deps.log`, `sglang-serve-help.txt`). State:
 `data/h3bench.sqlite`, `data/media/`, `data/uploads/`.

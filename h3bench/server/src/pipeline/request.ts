@@ -31,6 +31,7 @@ export function buildRequest(c: Case, arm: Arm, seed: number): BenchmarkRequest 
 export function buildSglangArgs(spec: SglangLaunchSpec, arm: Arm, settings: Settings): string[] {
 	const quantization = spec.quantization ?? arm.quantization;
 	const textEncoderFp8 = spec.textEncoderFp8 ?? arm.textEncoderFp8;
+	const ngpus = settings.gpus.ngpus;
 	const args: string[] = [
 		"sglang",
 		"serve",
@@ -39,14 +40,12 @@ export function buildSglangArgs(spec: SglangLaunchSpec, arm: Arm, settings: Sett
 		"--model-variant",
 		spec.modelVariant,
 		"--num-gpus",
-		String(settings.gpus.ngpus),
-		"--ulysses-degree",
-		String(settings.gpus.ngpus),
-		"--performance-mode",
-		"speed",
-		"--encoder-parallel",
-		"auto",
+		String(ngpus),
 	];
+	if (ngpus > 1) {
+		args.push("--ulysses-degree", String(ngpus));
+	}
+	args.push("--performance-mode", "speed", "--encoder-parallel", "auto");
 	if (quantization === "fp8") {
 		args.push("--quantization", "fp8");
 	}

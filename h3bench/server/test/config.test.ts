@@ -138,6 +138,49 @@ describe("loadSettings", () => {
 	});
 });
 
+describe("loadSettings gpu detection", () => {
+	function withoutGpus(): Record<string, unknown> {
+		const copy = structuredClone(SETTINGS) as Record<string, unknown>;
+		delete copy.gpus;
+		return copy;
+	}
+
+	test("auto-detects all visible GPUs when gpus is omitted", () => {
+		writeConfig({ "settings.json": withoutGpus() });
+		const settings = loadSettings(root, { detectedGpuIds: [0, 1] });
+		expect(settings.gpus).toEqual({ h3: "0,1", ngpus: 2 });
+	});
+
+	test("supports a single detected GPU", () => {
+		writeConfig({ "settings.json": withoutGpus() });
+		const settings = loadSettings(root, { detectedGpuIds: [0] });
+		expect(settings.gpus).toEqual({ h3: "0", ngpus: 1 });
+	});
+
+	test("falls back to one GPU when none are detected", () => {
+		writeConfig({ "settings.json": withoutGpus() });
+		const settings = loadSettings(root, { detectedGpuIds: [] });
+		expect(settings.gpus).toEqual({ h3: "0", ngpus: 1 });
+	});
+
+	test("an explicit gpus block overrides detection", () => {
+		writeConfig({ "settings.json": SETTINGS });
+		const settings = loadSettings(root, { detectedGpuIds: [0, 1, 2, 3] });
+		expect(settings.gpus).toEqual({ h3: "0,1", ngpus: 2 });
+	});
+
+	test("H3BENCH_GPUS overrides detection when gpus is omitted", () => {
+		writeConfig({ "settings.json": withoutGpus() });
+		process.env.H3BENCH_GPUS = "1";
+		try {
+			const settings = loadSettings(root, { detectedGpuIds: [0, 1] });
+			expect(settings.gpus).toEqual({ h3: "1", ngpus: 1 });
+		} finally {
+			delete process.env.H3BENCH_GPUS;
+		}
+	});
+});
+
 describe("loadArms", () => {
 	test("parses arms and their partition params", () => {
 		writeConfig({ "arms.json": ARMS });

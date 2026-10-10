@@ -219,6 +219,14 @@ describe("buildSglangArgs", () => {
 		expect(args[args.indexOf("--port") + 1]).toBe("30011");
 	});
 
+	test("omits ulysses-degree for a single GPU", () => {
+		const single = { ...testSettings(), gpus: { h3: "0", ngpus: 1 } };
+		const args = buildSglangArgs(spec("bf16", "fl2va", 30010, null), bf16, single);
+
+		expect(args[args.indexOf("--num-gpus") + 1]).toBe("1");
+		expect(args).not.toContain("--ulysses-degree");
+	});
+
 	test("builds fp8 8-step args with quantization and no LoRA", () => {
 		const args = buildSglangArgs(spec("fp8_8step", "fl2va", 30010, null, "fp8", true), fp8_8step, testSettings());
 

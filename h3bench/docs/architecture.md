@@ -94,7 +94,7 @@ h3bench/
 ```jsonc
 {
   "web":     { "host": "0.0.0.0", "port": 8443, "sessionHours": 12 },
-  "gpus":    { "h3": "0,1", "ngpus": 2 },
+  // "gpus": { "h3": "0,1", "ngpus": 2 },   // optional; auto-detected when omitted
   "sglang":  {
     "ports": { "fl2va": 30010, "ref2va": 30011 },
     "image": "h3bench/sglang:h3",
@@ -111,10 +111,15 @@ h3bench/
 }
 ```
 
-All keys are required except `security.trustProxy`, which defaults to `false`.
-This file is the server's source of truth for GPU ids, SGLang ports, image, and
-limits; the knobs in `env.sh` configure host provisioning and the shell scripts,
-not the server.
+All keys are required except `security.trustProxy` (defaults to `false`) and
+`gpus`. When `gpus` is omitted the server auto-detects the visible GPUs with
+`nvidia-smi --query-gpu=index` and uses all of them (`h3` = their comma-joined
+ids, `ngpus` = the count); a single GPU is supported and yields `--num-gpus 1`
+with no `--ulysses-degree`. An explicit `gpus` block, or the `H3BENCH_GPUS`
+environment variable (a comma list such as `0` or `0,1`), overrides detection.
+This file is the server's source of truth for SGLang ports, image, and limits;
+the knobs in `env.sh` configure host provisioning and the shell scripts, not the
+server.
 
 `scripts/02-fetch-models.sh` downloads model files into `models/` with
 `hf download --local-dir` and uses the default Hugging Face cache
@@ -465,7 +470,8 @@ in `src/types.ts`.
 // config.ts
 interface Paths { root; config; data; logs; secrets; models; outputs; cases; media; dbPath; manifestPath }
 function resolvePaths(root: string): Paths
-function loadSettings(root: string): LoadedSettings
+function loadSettings(root: string, options?: { detectedGpuIds?: number[] }): LoadedSettings
+function detectGpuIds(): number[]   // nvidia-smi --query-gpu=index, [] on failure
 function loadArms(root: string): Arm[]
 function loadOverrides(root: string): CasesOverrides
 // LoadedSettings = Settings with security.trustProxy resolved to a boolean

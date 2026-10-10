@@ -122,11 +122,59 @@ function readJson(path: string): unknown {
 	}
 }
 
-export function loadSettings(root: string): LoadedSettings {
+function parseIdList(csv: string): number[] {
+	const ids: number[] = [];
+	for (const part of csv.split(",")) {
+		const value = Number(part.trim());
+		if (Number.isInteger(value) && value >= 0) ids.push(value);
+	}
+	return ids;
+}
+
+export function detectGpuIds(): number[] {
+	try {
+		const proc = Bun.spawnSync(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader,nounits"], {
+			stdout: "pipe",
+			stderr: "ignore",
+		});
+		if (proc.exitCode !== 0) return [];
+		const ids: number[] = [];
+		for (const line of proc.stdout.toString().split("\n")) {
+			const value = Number(line.trim());
+			if (Number.isInteger(value) && value >= 0) ids.push(value);
+		}
+		return ids;
+	} catch {
+		return [];
+	}
+}
+
+export interface LoadSettingsOptions {
+	detectedGpuIds?: number[];
+}
+
+function resolveGpus(raw: unknown, detected: number[] | undefined): { h3: string; ngpus: number } {
+	if (raw !== undefined && raw !== null) {
+		const rec = requireRecord(raw, "settings.gpus");
+		return {
+			h3: requireString(rec.h3, "settings.gpus.h3"),
+			ngpus: requirePositiveInt(rec.ngpus, "settings.gpus.ngpus"),
+		};
+	}
+	const fromEnv = process.env.H3BENCH_GPUS;
+	if (fromEnv !== undefined && fromEnv.trim().length > 0) {
+		const ids = parseIdList(fromEnv);
+		if (ids.length > 0) return { h3: ids.join(","), ngpus: ids.length };
+	}
+	const ids = detected ?? detectGpuIds();
+	if (ids.length === 0) return { h3: "0", ngpus: 1 };
+	return { h3: ids.join(","), ngpus: ids.length };
+}
+
+export function loadSettings(root: string, options: LoadSettingsOptions = {}): LoadedSettings {
 	const path = join(root, "config", "settings.json");
 	const raw = requireRecord(readJson(path), "settings.json");
 	const web = requireRecord(raw.web, "settings.web");
-	const gpus = requireRecord(raw.gpus, "settings.gpus");
 	const sglang = requireRecord(raw.sglang, "settings.sglang");
 	const ports = requireRecord(sglang.ports, "settings.sglang.ports");
 	const benchmark = requireRecord(raw.benchmark, "settings.benchmark");
@@ -140,10 +188,7 @@ export function loadSettings(root: string): LoadedSettings {
 			port,
 			sessionHours: requirePositiveInt(web.sessionHours, "settings.web.sessionHours"),
 		},
-		gpus: {
-			h3: requireString(gpus.h3, "settings.gpus.h3"),
-			ngpus: requirePositiveInt(gpus.ngpus, "settings.gpus.ngpus"),
-		},
+		gpus: resolveGpus(raw.gpus, options.detectedGpuIds),
 		sglang: {
 			ports: {
 				fl2va: requirePort(ports.fl2va, "settings.sglang.ports.fl2va"),

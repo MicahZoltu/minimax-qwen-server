@@ -4,10 +4,6 @@
 		"port": 8443,
 		"sessionHours": 12
 	},
-	"gpus": {
-		"h3": "0,1",
-		"ngpus": 2
-	},
 	"sglang": {
 		"ports": {
 			"fl2va": 30010,
