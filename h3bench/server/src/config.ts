@@ -125,10 +125,16 @@ function readJson(path: string): unknown {
 function parseIdList(csv: string): number[] {
 	const ids: number[] = [];
 	for (const part of csv.split(",")) {
-		const value = Number(part.trim());
+		const trimmed = part.trim();
+		if (trimmed.length === 0) continue;
+		const value = Number(trimmed);
 		if (Number.isInteger(value) && value >= 0) ids.push(value);
 	}
 	return ids;
+}
+
+export function parseGpuIndices(stdout: string): number[] {
+	return parseIdList(stdout.replace(/\n/g, ","));
 }
 
 export function detectGpuIds(): number[] {
@@ -138,12 +144,7 @@ export function detectGpuIds(): number[] {
 			stderr: "ignore",
 		});
 		if (proc.exitCode !== 0) return [];
-		const ids: number[] = [];
-		for (const line of proc.stdout.toString().split("\n")) {
-			const value = Number(line.trim());
-			if (Number.isInteger(value) && value >= 0) ids.push(value);
-		}
-		return ids;
+		return parseGpuIndices(proc.stdout.toString());
 	} catch {
 		return [];
 	}

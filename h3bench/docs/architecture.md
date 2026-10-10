@@ -472,6 +472,7 @@ interface Paths { root; config; data; logs; secrets; models; outputs; cases; med
 function resolvePaths(root: string): Paths
 function loadSettings(root: string, options?: { detectedGpuIds?: number[] }): LoadedSettings
 function detectGpuIds(): number[]   // nvidia-smi --query-gpu=index, [] on failure
+function parseGpuIndices(stdout: string): number[]   // newline list, skips blanks
 function loadArms(root: string): Arm[]
 function loadOverrides(root: string): CasesOverrides
 // LoadedSettings = Settings with security.trustProxy resolved to a boolean

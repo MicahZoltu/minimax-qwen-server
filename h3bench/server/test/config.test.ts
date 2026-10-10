@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadArms, loadOverrides, loadSettings, resolvePaths } from "../src/config.ts";
+import { loadArms, loadOverrides, loadSettings, parseGpuIndices, resolvePaths } from "../src/config.ts";
 
 const SETTINGS = {
 	web: { host: "0.0.0.0", port: 8443, sessionHours: 12 },
@@ -138,6 +138,15 @@ describe("loadSettings", () => {
 	});
 });
 
+describe("parseGpuIndices", () => {
+	test("does not turn the trailing newline into a phantom GPU", () => {
+		expect(parseGpuIndices("0\n")).toEqual([0]);
+		expect(parseGpuIndices("0\n1\n")).toEqual([0, 1]);
+		expect(parseGpuIndices("")).toEqual([]);
+		expect(parseGpuIndices("\n")).toEqual([]);
+	});
+});
+
 describe("loadSettings gpu detection", () => {
 	function withoutGpus(): Record<string, unknown> {
 		const copy = structuredClone(SETTINGS) as Record<string, unknown>;
@@ -175,6 +184,17 @@ describe("loadSettings gpu detection", () => {
 		try {
 			const settings = loadSettings(root, { detectedGpuIds: [0, 1] });
 			expect(settings.gpus).toEqual({ h3: "1", ngpus: 1 });
+		} finally {
+			delete process.env.H3BENCH_GPUS;
+		}
+	});
+
+	test("H3BENCH_GPUS ignores trailing separators", () => {
+		writeConfig({ "settings.json": withoutGpus() });
+		process.env.H3BENCH_GPUS = "0,";
+		try {
+			const settings = loadSettings(root, { detectedGpuIds: [0, 1] });
+			expect(settings.gpus).toEqual({ h3: "0", ngpus: 1 });
 		} finally {
 			delete process.env.H3BENCH_GPUS;
 		}
