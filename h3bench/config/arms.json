@@ -49,6 +49,42 @@
 			}
 		},
 		{
+			"id": "fp8_10step",
+			"label": "H3 FP8 @ 10 steps",
+			"quantization": "fp8",
+			"textEncoderFp8": true,
+			"numInferenceSteps": 11,
+			"lora": null,
+			"partitions": {
+				"fl2va": { "flowShift": 12.0, "audioFlowShift": 3.0 },
+				"ref2va": { "flowShift": 12.0, "audioFlowShift": 3.0 }
+			}
+		},
+		{
+			"id": "fp8_15step",
+			"label": "H3 FP8 @ 15 steps",
+			"quantization": "fp8",
+			"textEncoderFp8": true,
+			"numInferenceSteps": 16,
+			"lora": null,
+			"partitions": {
+				"fl2va": { "flowShift": 12.0, "audioFlowShift": 3.0 },
+				"ref2va": { "flowShift": 12.0, "audioFlowShift": 3.0 }
+			}
+		},
+		{
+			"id": "fp8_25step",
+			"label": "H3 FP8 @ 25 steps",
+			"quantization": "fp8",
+			"textEncoderFp8": true,
+			"numInferenceSteps": 26,
+			"lora": null,
+			"partitions": {
+				"fl2va": { "flowShift": 12.0, "audioFlowShift": 3.0 },
+				"ref2va": { "flowShift": 12.0, "audioFlowShift": 3.0 }
+			}
+		},
+		{
 			"id": "lightx2v_8step",
 			"label": "LightX2V Turbo 8-step",
 			"quantization": "none",

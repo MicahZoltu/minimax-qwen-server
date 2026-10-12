@@ -6,6 +6,9 @@ const FALLBACK_ARMS = [
 	{ id: "fp8", label: "H3 FP8 (near-lossless)" },
 	{ id: "bf16_8step", label: "H3 BF16 @ 8 steps (control)" },
 	{ id: "fp8_8step", label: "H3 FP8 @ 8 steps" },
+	{ id: "fp8_10step", label: "H3 FP8 @ 10 steps" },
+	{ id: "fp8_15step", label: "H3 FP8 @ 15 steps" },
+	{ id: "fp8_25step", label: "H3 FP8 @ 25 steps" },
 	{ id: "lightx2v_8step", label: "LightX2V Turbo 8-step" }
 ];
 
@@ -814,6 +817,12 @@ function selectedValues(containerId, dataKey) {
 	return values;
 }
 
+function setAllChecks(containerId, checked) {
+	$(containerId).querySelectorAll("input[type=checkbox]").forEach(function (input) {
+		input.checked = checked;
+	});
+}
+
 function loadJobLog(jobId) {
 	const view = $("logView");
 	clear(view);
@@ -1137,6 +1146,16 @@ function wireEvents() {
 		uploadCases(event.target.files);
 	});
 	$("rescanCases").addEventListener("click", rescanCases);
+	document.querySelectorAll("[data-check-all]").forEach(function (button) {
+		button.addEventListener("click", function () {
+			setAllChecks(button.dataset.checkAll, true);
+		});
+	});
+	document.querySelectorAll("[data-check-none]").forEach(function (button) {
+		button.addEventListener("click", function () {
+			setAllChecks(button.dataset.checkNone, false);
+		});
+	});
 	$("setupLogName").addEventListener("change", loadSetupLog);
 	$("startBenchmark").addEventListener("click", startBenchmark);
 	$("stopBenchmark").addEventListener("click", stopBenchmark);

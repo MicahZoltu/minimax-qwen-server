@@ -129,9 +129,21 @@
 				<div class="panel-head">
 					<h2>Benchmark</h2>
 				</div>
-				<div class="subhead">Arms</div>
+				<div class="subhead-row">
+					<span class="subhead">Arms</span>
+					<div class="button-row">
+						<button type="button" class="ghost small" data-check-all="armChoices">Select all</button>
+						<button type="button" class="ghost small" data-check-none="armChoices">Deselect all</button>
+					</div>
+				</div>
 				<div id="armChoices" class="check-grid"></div>
-				<div class="subhead">Cases</div>
+				<div class="subhead-row">
+					<span class="subhead">Cases</span>
+					<div class="button-row">
+						<button type="button" class="ghost small" data-check-all="caseChoices">Select all</button>
+						<button type="button" class="ghost small" data-check-none="caseChoices">Deselect all</button>
+					</div>
+				</div>
 				<div id="caseChoices" class="check-grid"></div>
 				<div class="form-row">
 					<label>Runs per case <input id="runsPerCase" type="number" min="1" max="50" value="3"></label>

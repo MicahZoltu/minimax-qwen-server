@@ -261,3 +261,21 @@ describe("loadOverrides", () => {
 		expect(() => loadOverrides(root)).toThrow(/task/);
 	});
 });
+
+describe("shipped arms.json", () => {
+	const shippedRoot = join(import.meta.dir, "..", "..");
+
+	test("defines the FP8 step sweep as endpoint-inclusive sigma counts", () => {
+		const arms = loadArms(shippedRoot);
+		const byId = new Map(arms.map((arm) => [arm.id, arm]));
+		const expected: Record<string, number> = { fp8_10step: 11, fp8_15step: 16, fp8_25step: 26 };
+		for (const [id, steps] of Object.entries(expected)) {
+			const arm = byId.get(id);
+			expect(arm).toBeDefined();
+			expect(arm?.quantization).toBe("fp8");
+			expect(arm?.textEncoderFp8).toBe(true);
+			expect(arm?.lora).toBeNull();
+			expect(arm?.numInferenceSteps).toBe(steps);
+		}
+	});
+});

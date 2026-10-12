@@ -15,7 +15,7 @@ outputs.
 
 ## 2. Arms
 
-Five arms are defined in `config/arms.json`. Every arm is served through the
+Eight arms are defined in `config/arms.json`. Every arm is served through the
 same SGLang-Diffusion HTTP API, so the engine is uniform.
 
 | id | label | base | quantization | steps (NFE) | LoRA |
@@ -24,7 +24,15 @@ same SGLang-Diffusion HTTP API, so the engine is uniform.
 | `fp8` | H3 FP8 (near-lossless) | H3 BF16 | fp8 + FP8 text encoder | 50 | — |
 | `bf16_8step` | H3 BF16 @ 8 steps (control) | H3 BF16 | none | 8 | — |
 | `fp8_8step` | H3 FP8 @ 8 steps | H3 BF16 | fp8 + FP8 text encoder | 8 | — |
+| `fp8_10step` | H3 FP8 @ 10 steps | H3 BF16 | fp8 + FP8 text encoder | 10 | — |
+| `fp8_15step` | H3 FP8 @ 15 steps | H3 BF16 | fp8 + FP8 text encoder | 15 | — |
+| `fp8_25step` | H3 FP8 @ 25 steps | H3 BF16 | fp8 + FP8 text encoder | 25 | — |
 | `lightx2v_8step` | LightX2V Turbo 8-step | H3 BF16 | none | 8 | LightX2V |
+
+The `fp8_*` arms form a step sweep on the FP8 path. `numInferenceSteps` stores
+the endpoint-inclusive sigma grid point count, so the NFE column is one less
+than the value in `arms.json` (8 → `9`, 10/15/25 → `11/16/26`; the 50-step
+native arms pass `50`).
 
 FastH3 and INT8 were evaluated and **excluded**:
 

@@ -342,6 +342,19 @@ main {
 	color: var(--muted);
 }
 
+.subhead-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+	margin: 14px 0 6px;
+}
+
+.subhead-row .subhead {
+	margin: 0;
+}
+
 .gpu-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
