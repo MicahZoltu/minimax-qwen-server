@@ -129,7 +129,9 @@ This file is the server's source of truth for SGLang ports, image, and limits;
 the knobs in `env.sh` configure host provisioning and the shell scripts, not the
 server.
 
-`scripts/02-fetch-models.sh` downloads model files into `models/` with
+`scripts/02-fetch-models.sh` downloads only the FP8 model set — the base
+`MiniMax-H3` weights (quantized to FP8 at serve time by `--quantization fp8`)
+and the `Qwen3-VL-32B-FP8` text encoder — into `models/` with
 `hf download --local-dir` and uses the default Hugging Face cache
 (`~/.cache/huggingface`), so an `hf auth login` performed by the service user
 is found. The systemd unit loads `secrets/hf.env` (optional) via
@@ -166,11 +168,13 @@ partition (LightX2V ships separate FL2VA and Ref2VA LoRAs with different flow
 shifts). `numInferenceSteps` is the number of sigma points, i.e. an 8-step
 adapter uses `9`.
 
-`lora.path` is the Hugging Face repo id. `scripts/02-fetch-models.sh` downloads
-that repo into `models/<lora.path>`; `models/` is bind-mounted read-only at
-`/models`, so the container is launched with `--lora-path /models/<lora.path>`.
-Keeping `lora.path` as the repo id means the download directory and the
-container path stay in sync.
+`lora.path` is the Hugging Face repo id. `scripts/02-fetch-models.sh` no longer
+fetches LoRA repos (the Setup button targets the FP8 arms only), so a LoRA arm
+such as `lightx2v_8step` needs its repo fetched manually into
+`models/<lora.path>`; `models/` is bind-mounted read-only at `/models`, so the
+container is launched with `--lora-path /models/<lora.path>`. Keeping
+`lora.path` as the repo id means the download directory and the container path
+stay in sync.
 
 ### `config/cases.overrides.json`
 
