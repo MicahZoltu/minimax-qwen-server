@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { AppContext } from "../context.ts";
 import { json, resolveStaticPath, type Router } from "../router.ts";
@@ -18,6 +18,7 @@ function addTree(
 	root: string,
 	prefix: string,
 ): void {
+	if (!existsSync(root)) return;
 	for (const file of collectFiles(root)) {
 		entries[`${prefix}/${relative(root, file).split(sep).join("/")}`] = new Blob([
 			readFileSync(file),
@@ -25,10 +26,15 @@ function addTree(
 	}
 }
 
-export function buildHostPayload(hostDir: string, comfyDir: string): Promise<Uint8Array> {
+export function buildHostPayload(
+	hostDir: string,
+	comfyDir: string,
+	examplesDir?: string,
+): Promise<Uint8Array> {
 	const entries: Record<string, Blob> = {};
 	addTree(entries, hostDir, "host");
 	addTree(entries, comfyDir, "tools/comfy");
+	if (examplesDir !== undefined) addTree(entries, examplesDir, "examples");
 	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
 }
 
@@ -37,6 +43,10 @@ function bearerToken(req: Request): string {
 	if (header === null) return "";
 	const match = /^Bearer\s+(.+)$/i.exec(header.trim());
 	return match === null ? "" : (match[1] as string).trim();
+}
+
+function authorized(ctx: AppContext, req: Request): boolean {
+	return ctx.launchSecrets.resolve(bearerToken(req)) !== null;
 }
 
 async function serveArtifact(ctx: AppContext, rel: string): Promise<Response> {
@@ -53,14 +63,19 @@ async function serveArtifact(ctx: AppContext, rel: string): Promise<Response> {
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
-		cached ??= buildHostPayload(ctx.paths.host, join(ctx.paths.tools, "comfy"));
+		cached ??= buildHostPayload(
+			ctx.paths.host,
+			join(ctx.paths.tools, "comfy"),
+			join(ctx.paths.root, "examples"),
+		);
 		return cached;
 	};
 
 	router.add(
 		"GET",
 		"/host/payload.tar.gz",
-		async (_req, _params, ctx) => {
+		async (req, _params, ctx) => {
+			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
 			try {
 				const bytes = await payload(ctx);
 				return new Response(bytes, {
@@ -80,7 +95,8 @@ export function registerHost(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/host/bootstrap.sh",
-		(_req, _params, ctx) => {
+		(req, _params, ctx) => {
+			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
 			const file = Bun.file(join(ctx.paths.host, "bootstrap.sh"));
 			return new Response(file, {
 				headers: { "content-type": "text/x-shellscript; charset=utf-8" },
@@ -103,15 +119,20 @@ export function registerHost(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/artifacts/:name",
-		(_req, params, ctx) => serveArtifact(ctx, params.name ?? ""),
+		(req, params, ctx) => {
+			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
+			return serveArtifact(ctx, params.name ?? "");
+		},
 		{ public: true },
 	);
 
 	router.add(
 		"GET",
 		"/artifacts/:kind/:name",
-		(_req, params, ctx) =>
-			serveArtifact(ctx, `${params.kind ?? ""}/${params.name ?? ""}`),
+		(req, params, ctx) => {
+			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
+			return serveArtifact(ctx, `${params.kind ?? ""}/${params.name ?? ""}`);
+		},
 		{ public: true },
 	);
 }

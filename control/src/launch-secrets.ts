@@ -12,6 +12,7 @@ export interface LaunchSecrets {
 
 export interface LaunchSecretsOptions {
 	hfToken?: string | null;
+	hfTokenProvider?: () => string | null;
 	ttlMs?: number;
 	clock?: () => number;
 	randomToken?: () => string;
@@ -25,17 +26,16 @@ interface Entry {
 }
 
 export class TokenLaunchSecrets implements LaunchSecrets {
-	private readonly secrets: Record<string, string>;
+	private readonly hfToken: string | null;
+	private readonly hfTokenProvider: (() => string | null) | null;
 	private readonly ttlMs: number;
 	private readonly clock: () => number;
 	private readonly randomToken: () => string;
 	private readonly entries = new Map<string, Entry>();
 
 	constructor(options: LaunchSecretsOptions = {}) {
-		const secrets: Record<string, string> = {};
-		const hfToken = options.hfToken ?? null;
-		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
-		this.secrets = secrets;
+		this.hfToken = options.hfToken ?? null;
+		this.hfTokenProvider = options.hfTokenProvider ?? null;
 		this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
 		this.clock = options.clock ?? Date.now;
 		this.randomToken = options.randomToken ?? (() => randomBytes(32).toString("hex"));
@@ -56,7 +56,10 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 			this.entries.delete(token);
 			return null;
 		}
-		return { sessionId: entry.sessionId, secrets: { ...this.secrets } };
+		const hfToken = this.hfTokenProvider !== null ? this.hfTokenProvider() : this.hfToken;
+		const secrets: Record<string, string> = {};
+		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
+		return { sessionId: entry.sessionId, secrets };
 	}
 
 	private prune(): void {

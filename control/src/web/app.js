@@ -90,6 +90,7 @@ function api(path, options) {
 		return readJson(res).then(function (data) {
 			if (!res.ok) {
 				const message = data && typeof data.error === "string" ? data.error : "HTTP " + res.status;
+				if (res.status === 403 && message === "password change required") showChange();
 				throw new Error(message);
 			}
 			return data;
@@ -139,6 +140,18 @@ function setConnection(connected) {
 function showLogin() {
 	state.user = null;
 	$("loginView").hidden = false;
+	$("changeView").hidden = true;
+	$("appView").hidden = true;
+	if (state.eventSource) {
+		state.eventSource.close();
+		state.eventSource = null;
+	}
+	setConnection(false);
+}
+
+function showChange() {
+	$("loginView").hidden = true;
+	$("changeView").hidden = false;
 	$("appView").hidden = true;
 	if (state.eventSource) {
 		state.eventSource.close();
@@ -148,7 +161,12 @@ function showLogin() {
 }
 
 function showApp() {
+	if (state.user && state.user.mustChangePassword) {
+		showChange();
+		return Promise.resolve();
+	}
 	$("loginView").hidden = true;
+	$("changeView").hidden = true;
 	$("appView").hidden = false;
 	$("whoami").textContent = state.user ? state.user.username + (state.user.isAdmin ? " (admin)" : "") : "";
 	document.querySelectorAll(".admin-only").forEach(function (node) {
@@ -176,6 +194,7 @@ function selectTab(name) {
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
 	if (name === "tools") loadTools();
+	if (name === "settings") loadSettings();
 	if (name === "logs") loadStatus();
 }
 
@@ -616,6 +635,173 @@ function onLogin(event) {
 	});
 }
 
+function onChangePassword(event) {
+	event.preventDefault();
+	setError("changeError", "");
+	const next = $("newPassword").value;
+	if (next !== $("confirmPassword").value) {
+		setError("changeError", "New passwords do not match.");
+		return;
+	}
+	if (next.length < 8) {
+		setError("changeError", "New password must be at least 8 characters.");
+		return;
+	}
+	api("/api/auth/change-password", {
+		method: "POST",
+		json: { currentPassword: $("currentPassword").value, newPassword: next }
+	}).then(function (data) {
+		if (data && data.user) state.user = data.user;
+		else if (state.user) state.user.mustChangePassword = false;
+		$("currentPassword").value = "";
+		$("newPassword").value = "";
+		$("confirmPassword").value = "";
+		return showApp();
+	}).catch(function (err) {
+		setError("changeError", err.message);
+	});
+}
+
+function renderDeployment(deployment) {
+	const dl = $("deploymentInfo");
+	clear(dl);
+	dl.appendChild(make("dt", null, "Listen host"));
+	dl.appendChild(make("dd", "mono", deployment.host));
+	dl.appendChild(make("dt", null, "Listen port"));
+	dl.appendChild(make("dd", "mono", deployment.port));
+	dl.appendChild(make("dt", null, "Trust proxy"));
+	dl.appendChild(make("dd", null, deployment.trustProxy ? "yes" : "no"));
+}
+
+function renderSettings(settings) {
+	$("setPublicOrigin").value = settings.web.publicOrigin;
+	$("setMassedBaseUrl").value = settings.massed.baseUrl;
+	$("setMassedRegion").value = settings.massed.regionName;
+	$("setMassedProduct").value = settings.massed.productName;
+	$("setMassedImageName").value = settings.massed.imageName || "";
+	$("setMassedVolume").value = settings.massed.volumeName;
+	$("setMassedInstancePrefix").value = settings.massed.instanceNamePrefix;
+	$("setMassedSshKeyName").value = settings.massed.sshKeyName || "";
+	$("setMassedInventoryPoll").value = settings.massed.inventoryPollSec;
+	$("setMassedLaunchTimeout").value = settings.massed.launchTimeoutSec;
+	$("setSshUser").value = settings.ssh.user;
+	$("setSshPort").value = settings.ssh.port;
+	$("setSshKnownHosts").value = settings.ssh.knownHostsPath || "";
+	$("setModelsSource").value = settings.artifacts.models.source;
+	$("setImageSource").value = settings.artifacts.image.source;
+	$("setCasesSource").value = settings.artifacts.cases.source;
+	$("setQueueMaxDepth").value = settings.queue.maxDepth;
+	$("setQueueMaxAttempts").value = settings.queue.maxAttempts;
+	$("setWatchdogIdle").value = settings.watchdog.idleMinutes;
+	$("setWatchdogReminders").value = (settings.watchdog.reminderMinutes || []).join(",");
+	$("setWatchdogPoll").value = settings.watchdog.pollIntervalSec;
+}
+
+function collectSettings() {
+	const reminders = $("setWatchdogReminders").value
+		.split(",")
+		.map(function (value) { return parseInt(value.trim(), 10); })
+		.filter(function (value) { return !Number.isNaN(value); });
+	return {
+		web: { publicOrigin: $("setPublicOrigin").value.trim() },
+		massed: {
+			baseUrl: $("setMassedBaseUrl").value.trim(),
+			regionName: $("setMassedRegion").value.trim(),
+			productName: $("setMassedProduct").value.trim(),
+			imageName: $("setMassedImageName").value.trim() || null,
+			volumeName: $("setMassedVolume").value.trim(),
+			instanceNamePrefix: $("setMassedInstancePrefix").value.trim(),
+			sshKeyName: $("setMassedSshKeyName").value.trim() || null,
+			inventoryPollSec: Number($("setMassedInventoryPoll").value),
+			launchTimeoutSec: Number($("setMassedLaunchTimeout").value)
+		},
+		ssh: {
+			user: $("setSshUser").value.trim(),
+			port: Number($("setSshPort").value),
+			knownHostsPath: $("setSshKnownHosts").value.trim() || null
+		},
+		artifacts: {
+			models: { source: $("setModelsSource").value },
+			image: { source: $("setImageSource").value },
+			cases: { source: $("setCasesSource").value }
+		},
+		queue: {
+			maxDepth: Number($("setQueueMaxDepth").value),
+			maxAttempts: Number($("setQueueMaxAttempts").value)
+		},
+		watchdog: {
+			idleMinutes: Number($("setWatchdogIdle").value),
+			reminderMinutes: reminders,
+			pollIntervalSec: Number($("setWatchdogPoll").value)
+		}
+	};
+}
+
+function loadSecrets() {
+	return api("/api/settings/secrets").then(function (data) {
+		const status = data.secrets || {};
+		["massedToken", "sshPrivateKey", "hfToken"].forEach(function (name) {
+			const node = $("secretStatus-" + name);
+			const isSet = status[name] === true;
+			node.textContent = isSet ? "set" : "not set";
+			node.className = isSet ? "ok" : "muted";
+		});
+	});
+}
+
+function loadSettings() {
+	return api("/api/settings").then(function (data) {
+		setError("settingsError", "");
+		renderDeployment(data.deployment);
+		renderSettings(data.runtime);
+		return loadSecrets();
+	}).catch(function (err) {
+		setError("settingsError", err.message);
+	});
+}
+
+function saveSettings(event) {
+	event.preventDefault();
+	setError("settingsError", "");
+	return api("/api/settings", { method: "PUT", json: collectSettings() })
+		.then(function (data) {
+			notice("Settings saved.");
+			if (data && data.runtime) renderSettings(data.runtime);
+		})
+		.catch(function (err) {
+			setError("settingsError", err.message);
+		});
+}
+
+function saveSecret(name) {
+	const input = $("secretValue-" + name);
+	const value = input.value;
+	if (!value) {
+		setError("settingsError", "Enter a value for " + name + ".");
+		return Promise.resolve();
+	}
+	return api("/api/settings/secrets/" + name, { method: "PUT", json: { value: value } })
+		.then(function () {
+			input.value = "";
+			notice(name + " saved.");
+			return loadSecrets();
+		})
+		.catch(function (err) {
+			setError("settingsError", err.message);
+		});
+}
+
+function deleteSecret(name) {
+	return api("/api/settings/secrets/" + name, { method: "DELETE" })
+		.then(function () {
+			notice(name + " deleted.");
+			return loadSecrets();
+		})
+		.catch(function (err) {
+			setError("settingsError", err.message);
+		});
+}
+
 function checkSession() {
 	return fetch("/api/auth/session", { credentials: "same-origin" }).then(function (res) {
 		return readJson(res).then(function (data) {
@@ -632,6 +818,19 @@ function checkSession() {
 
 function wire() {
 	$("loginForm").addEventListener("submit", onLogin);
+	$("changeForm").addEventListener("submit", onChangePassword);
+	$("settingsForm").addEventListener("submit", saveSettings);
+	$("refreshSettings").addEventListener("click", loadSettings);
+	document.querySelectorAll("[data-secret-save]").forEach(function (button) {
+		button.addEventListener("click", function () {
+			saveSecret(button.dataset.secretSave);
+		});
+	});
+	document.querySelectorAll("[data-secret-delete]").forEach(function (button) {
+		button.addEventListener("click", function () {
+			deleteSecret(button.dataset.secretDelete);
+		});
+	});
 	$("logoutBtn").addEventListener("click", logout);
 	$("tabs").addEventListener("click", function (event) {
 		const tab = event.target.closest(".tab");

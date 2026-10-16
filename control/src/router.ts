@@ -42,6 +42,13 @@ interface Route<C extends RouterContext> {
 	handler: Handler<C>;
 	public: boolean;
 	admin: boolean;
+	passwordChangeAllowed: boolean;
+}
+
+export interface RouteOptions {
+	public?: boolean;
+	admin?: boolean;
+	passwordChangeAllowed?: boolean;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -201,7 +208,7 @@ export class Router<C extends RouterContext = RouterContext> {
 		method: string,
 		pattern: string,
 		handler: Handler<C>,
-		opts: { public?: boolean; admin?: boolean } = {},
+		opts: RouteOptions = {},
 	): void {
 		this.routes.push({
 			method: method.toUpperCase(),
@@ -209,6 +216,7 @@ export class Router<C extends RouterContext = RouterContext> {
 			handler,
 			public: opts.public === true,
 			admin: opts.admin === true,
+			passwordChangeAllowed: opts.passwordChangeAllowed === true,
 		});
 	}
 
@@ -249,6 +257,9 @@ export class Router<C extends RouterContext = RouterContext> {
 				const user = await this.ctx.auth.validate(token);
 				if (user === null) return json({ error: "unauthorized" }, 401);
 				info.user = user;
+				if (user.mustChangePassword && !route.passwordChangeAllowed) {
+					return json({ error: "password change required" }, 403);
+				}
 				if (route.admin && !user.isAdmin) return json({ error: "forbidden" }, 403);
 				if (isMutating(req.method) && req.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
 					return json({ error: "forbidden" }, 403);

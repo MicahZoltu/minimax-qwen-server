@@ -67,12 +67,7 @@ export CASES_SOURCE="${CASES_SOURCE:-$ARTIFACT_SOURCE}"
 export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
 export MASSED_CP_URL="${MASSED_CP_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
-export HOST_INSECURE_TLS="${HOST_INSECURE_TLS:-0}"
-
-CURL_TLS_ARGS=()
-if [ "$HOST_INSECURE_TLS" = "1" ]; then
-	CURL_TLS_ARGS=(-k)
-fi
+export CASES_SEED_SOURCE="${CASES_SEED_SOURCE:-}"
 
 export GPU_WARN_MB="${GPU_WARN_MB:-120000}"
 export MIN_FREE_GB="${MIN_FREE_GB:-200}"
@@ -81,3 +76,47 @@ export WARMUP_TIMEOUT_SEC="${WARMUP_TIMEOUT_SEC:-1800}"
 export STOP_TIMEOUT_SEC="${STOP_TIMEOUT_SEC:-60}"
 export FETCH_RETRIES="${FETCH_RETRIES:-3}"
 export FETCH_RETRY_SLEEP_SEC="${FETCH_RETRY_SLEEP_SEC:-15}"
+
+volume_manifest_valid() {
+	local manifest="$PERSISTENT_MOUNT/manifest.json"
+	[ -s "$manifest" ] || return 1
+	if command -v jq >/dev/null 2>&1; then
+		jq -e . "$manifest" >/dev/null 2>&1
+		return $?
+	fi
+	grep -q '{' "$manifest" 2>/dev/null
+}
+
+volume_model_dirs_present() {
+	[ -d "$PERSISTENT_MOUNT/models/MiniMax-H3" ] || return 1
+	[ -d "$PERSISTENT_MOUNT/models/Qwen-Image-2.1" ] || return 1
+	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
+		[ -d "$PERSISTENT_MOUNT/models/Qwen3-VL-32B-FP8" ] || return 1
+	fi
+	return 0
+}
+
+volume_image_tarballs_present() {
+	[ -f "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" ] || return 1
+	[ -f "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" ] || return 1
+	return 0
+}
+
+volume_is_populated() {
+	volume_manifest_valid || return 1
+	volume_model_dirs_present || return 1
+	volume_image_tarballs_present || return 1
+	return 0
+}
+
+dir_has_entries() {
+	[ -d "$1" ] || return 1
+	[ -n "$(ls -A "$1" 2>/dev/null)" ] || return 1
+	return 0
+}
+
+read_manifest_populated_at() {
+	local manifest="$PERSISTENT_MOUNT/manifest.json"
+	[ -f "$manifest" ] || return 0
+	sed -n 's/.*"populated_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1
+}

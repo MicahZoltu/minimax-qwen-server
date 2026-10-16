@@ -101,7 +101,7 @@ keys are `storage.persistentMount` and `massed.volumeName`
 
 ```
 /persistent/<name>/
-	manifest.json              # volume manifest marker; asserted by bootstrap
+	manifest.json              # volume manifest marker; written last by population, asserted by bootstrap
 	models/                    # reproducible model weights (H3, Qwen-Image)
 	images/                    # saved runtime image tarball(s)
 	cases/                     # benchmark / work cases (inputs of record)
@@ -112,7 +112,8 @@ Rationale:
 
 - `manifest.json` is the volume marker `bootstrap.sh` asserts before it trusts
   the mount (`bootstrap.md` §3b); its absence means the volume is unmounted or
-  unpopulated.
+  unpopulated. It is written **last** by the POPULATE phase, so its presence
+  implies every artifact exists.
 - `models/` and `images/` are the two heavy, fully reproducible inputs; boot
   copy-in reads only these.
 - `cases/` is small, authored, and the only *input* that is not regenerable
@@ -122,6 +123,35 @@ Rationale:
 - `outputs/<session>/` is partitioned by session so copy-out is a single
   directory move and so a failed session can be garbage-collected without
   touching others.
+
+### Volume population
+
+A brand-new volume is empty. `bootstrap.sh` detects that and populates it on
+first run, so no manual pre-seeding is required (`bootstrap.md` §3b, §3b.1).
+The host-side definition of **populated** is fixed and single-sourced in
+`host/env.sh` (`volume_is_populated`):
+
+> A volume is populated when it contains a valid `manifest.json`, the model
+> directories `up.sh` mounts (`models/MiniMax-H3`, `models/Qwen-Image-2.1`, and
+> `models/Qwen3-VL-32B-FP8` when `H3_TEXT_ENCODER_FP8=1`), and the image
+> tarballs `env.sh` names (`images/$IMAGE_TARBALL`,
+> `images/$COMFY_IMAGE_TARBALL`).
+
+Population proceeds models → images → cases → manifest, and each step is
+skipped when its artifact is already present. Two properties follow:
+
+- **Idempotent.** Re-running bootstrap converges: an already-populated volume is
+  used directly, and a partially-populated one re-enters POPULATE and skips the
+  completed steps.
+- **Resumable.** `manifest.json` is written **last**, only after every artifact
+  exists, and image tarballs are written through a temporary file and renamed.
+  A crash or interruption therefore leaves either a manifest (populated) or no
+  manifest (re-populate), never a volume that is falsely reported as complete.
+
+`status.sh` reports the state as `host.volume.state`
+(`empty | populating | populated | error`) plus a coarse `progress` marker, so
+the control plane and UI can show first-run progress without treating an empty
+volume as an error.
 
 ### Single-writer constraint
 
@@ -240,10 +270,12 @@ The four strategies:
 - The control plane serves read-only files from `storage.artifactsDir` at
   `GET /artifacts/*` (path traversal rejected). `ARTIFACT_BASE_URL` is
   `<publicOrigin>/artifacts` and is carried in the launch `command`
-  (`architecture.md` §7, `provisioning.md` §4.3). The host scripts download with
-  `curl "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`models.tar`,
-  `sglang-diffusion-h3-qi21.tar`, `cases.tar`) and a kind-prefixed path
-  (`models/<archive>`) resolve to files under the artifacts directory.
+  (`architecture.md` §7, `provisioning.md` §4.3). The route is session-free but
+  launch-token-gated, so the host scripts download with
+  `curl -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`;
+  both a flat name (`models.tar`, `sglang-diffusion-h3-qi21.tar`, `cases.tar`)
+  and a kind-prefixed path (`models/<archive>`) resolve to files under the
+  artifacts directory.
 - **Model:** HTTP download to `$WORK_DIR/models`, then extract.
 - **Image:** HTTP download of the saved tarball then `docker load`, or
   `docker pull` from a registry the control-server exposes.
@@ -271,7 +303,8 @@ same short-lived secret channel as the host (`GET /host/secrets`).
 - **Image:** not applicable; the image is built or pulled elsewhere.
   **(inference.)**
 - **Why:** disaster fallback when the volume is unavailable or corrupt, and the
-  original path used to seed `massed-persistent`.
+  path the POPULATE phase uses to seed an empty `massed-persistent` volume on
+  first run (`bootstrap.md` §3b.1).
 
 ### Why a registry *on the volume* is the worst case
 
@@ -297,15 +330,19 @@ Artifact source is chosen per artifact kind (`models`, `image`, `cases`) by
 
 1. Verify the volume is `active` and attached (`ensureActive`,
    `attachForLaunch`), and that the launch reported no `warning`.
-2. Copy each artifact from `/persistent/<name>` into `$WORK_DIR` with
+2. If the volume is mounted but not populated, run the POPULATE phase first
+   (`bootstrap.md` §3b.1): models are downloaded to local NVMe and whole-file
+   copied into the volume, images are built and `docker save`d, and
+   `manifest.json` is written last.
+3. Copy each artifact from `/persistent/<name>` into `$WORK_DIR` with
    `rsync --whole-file` (delta computation is pointless and expensive against
    object storage). For tarballs, stream with `tar -C $WORK_DIR -xf` or
    `rsync --whole-file` then extract.
-3. **Never mount the volume live into containers.** Containers bind-mount local
+4. **Never mount the volume live into containers.** Containers bind-mount local
    NVMe paths only; the volume is not a container filesystem. The volume's
    partial POSIX (fixed `0777` dirs / `0666` files, no hard links, 15 s
    timeouts) is not a container-grade filesystem.
-4. Run `docker load` on the image tarball once, before the workload starts.
+5. Run `docker load` on the image tarball once, before the workload starts.
 
 ### Copy-out at teardown
 
@@ -384,6 +421,20 @@ A full boot copies in ~150 GB of artifacts:
 
 Copy-out to the volume is an **upload**, so the output safety net adds no
 transfer cost; it only adds stored GB.
+
+### First-run population cost
+
+The very first boot against an empty volume pays a one-time population cost
+instead of a volume copy-in: the ~110 GB of weights come from Hugging Face
+(cold, network-bound) and both runtime images are built from their Dockerfiles
+before being saved. Writing them to the volume is an **upload**, which is free,
+and the HF download does not consume the volume's download allowance. Every
+subsequent boot reads the now-populated volume and pays the ordinary copy-in
+described below. Because population is resumable and skips completed artifacts,
+an interrupted first boot does not restart the whole download. The practical
+consequence is that the first launch of a fresh volume is slower and is not
+representative of steady-state boot time; provisioners should not treat a long
+first boot as a failure.
 
 ### Why this favors longer sessions
 

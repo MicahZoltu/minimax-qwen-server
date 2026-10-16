@@ -1,4 +1,5 @@
 import { errorMessage } from "../logger.ts";
+import type { SettingsProvider } from "../settings.ts";
 import type {
 	MassedClient,
 	PrerequisiteItem,
@@ -26,13 +27,15 @@ export class MutablePrerequisiteState implements PrerequisiteState {
 export interface PrerequisiteProbeDeps {
 	massed: MassedClient;
 	settings: Settings;
+	settingsProvider?: SettingsProvider;
 	clock?: () => number;
 }
 
 export async function runPrerequisiteProbe(
 	deps: PrerequisiteProbeDeps,
 ): Promise<PrerequisiteReport> {
-	const { massed, settings } = deps;
+	const massed = deps.massed;
+	const settings = deps.settingsProvider !== undefined ? deps.settingsProvider.get() : deps.settings;
 	const clock = deps.clock ?? Date.now;
 	const items: PrerequisiteItem[] = [];
 

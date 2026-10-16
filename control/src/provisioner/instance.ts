@@ -14,9 +14,14 @@ import {
 	MassedValidationError,
 } from "../massed/types.ts";
 import { defaultSleep, shellQuote, type Sleep } from "../remote/ssh.ts";
+import type { SettingsProvider } from "../settings.ts";
 import type {
 	ArtifactsSettings,
 	GpuSku,
+	HostModelState,
+	HostState,
+	HostVolumeProgress,
+	HostVolumeState,
 	InstanceRecord,
 	InstanceStatus,
 	InstanceView,
@@ -34,6 +39,8 @@ import type {
 	VmImage,
 	VolumeStore,
 } from "../types.ts";
+
+export type { HostModelState, HostState, HostVolumeProgress, HostVolumeState } from "../types.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -78,40 +85,18 @@ export interface ProvisionerDeps {
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	settings: Settings;
+	settingsProvider?: SettingsProvider;
 	hub?: InstanceEventSink;
 	logger?: Logger;
 	clock?: () => number;
 	sleep?: Sleep;
 	random?: () => number;
-	controlUrl?: string;
 	sessionId?: string;
-	sshKeyName?: string | null;
 	instanceName?: string;
 	pollIntervalMs?: number;
 	maxLaunchAttempts?: number;
 	maxTeardownAttempts?: number;
 	launchSecrets?: LaunchSecrets;
-}
-
-export interface HostModelState {
-	name: string;
-	running: boolean;
-	health: "ok" | "starting" | "down";
-}
-
-export interface HostVolumeState {
-	name: string;
-	mounted: boolean;
-	populated: boolean;
-	syncedAt: string | null;
-}
-
-export interface HostState {
-	phase: string;
-	ready: boolean;
-	error: string | null;
-	models: HostModelState[];
-	volume?: HostVolumeState | null;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -129,7 +114,6 @@ export interface LaunchCommandOptions {
 	bootstrapScript?: string;
 	env?: Record<string, string>;
 	launchToken?: string | null;
-	insecureTls?: boolean;
 }
 
 export function buildLaunchCommand(
@@ -144,14 +128,10 @@ export function buildLaunchCommand(
 		...options.env,
 		MASSED_CP_URL: base,
 		HOST_SESSION_ID: sessionId,
+		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
-	if (options.launchToken !== undefined && options.launchToken !== null) {
-		env.HOST_LAUNCH_TOKEN = options.launchToken;
-	}
-	if (options.insecureTls === true) env.HOST_INSECURE_TLS = "1";
-	const curlFlags = options.insecureTls === true ? "-fsSLk" : "-fsSL";
 	const inner =
-		`set -euo pipefail; curl ${curlFlags} "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
+		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
 	const prefix = Object.entries(env)
 		.map(([key, value]) => `${key}=${shellQuote(value)}`)
 		.join(" ");
@@ -183,14 +163,42 @@ export function parseHostState(text: string): HostState {
 	};
 }
 
+function isoOrNull(value: unknown): string | null {
+	return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function parseHostVolumeProgress(value: unknown): HostVolumeProgress | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+	const record = value as Record<string, unknown>;
+	if (typeof record.step !== "string" || record.step.length === 0) return null;
+	return {
+		step: record.step,
+		index: typeof record.index === "number" ? record.index : 0,
+		total: typeof record.total === "number" ? record.total : 0,
+	};
+}
+
 function parseHostVolume(value: unknown): HostVolumeState | null {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
 	const record = value as Record<string, unknown>;
+	const populated = record.populated === true;
+	const state =
+		record.state === "empty" ||
+		record.state === "populating" ||
+		record.state === "populated" ||
+		record.state === "error"
+			? record.state
+			: populated
+				? "populated"
+				: "empty";
 	return {
 		name: typeof record.name === "string" ? record.name : "",
 		mounted: record.mounted === true,
-		populated: record.populated === true,
-		syncedAt: typeof record.synced_at === "string" && record.synced_at.length > 0 ? record.synced_at : null,
+		populated,
+		state,
+		populatedAt: isoOrNull(record.populated_at),
+		syncedAt: isoOrNull(record.synced_at),
+		progress: parseHostVolumeProgress(record.progress),
 	};
 }
 
@@ -301,16 +309,14 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly volumes: VolumeStore;
 	private readonly ssh: SshTransport;
 	private readonly tunnels: Tunnel;
-	private readonly settings: Settings;
-	private readonly artifacts: ArtifactsSettings;
+	private readonly baseSettings: Settings;
+	private readonly settingsProvider: SettingsProvider | null;
 	private readonly hub: InstanceEventSink | null;
 	private readonly log: Logger;
 	private readonly clock: () => number;
 	private readonly sleep: Sleep;
 	private readonly random: () => number;
-	private readonly controlUrl: string;
 	private readonly sessionId: string;
-	private readonly sshKeyName: string | null;
 	private readonly instanceNameOverride: string | null;
 	private readonly pollIntervalMs: number;
 	private readonly maxLaunchAttempts: number;
@@ -320,6 +326,7 @@ export class InstanceProvisioner implements Provisioner {
 
 	private record: InstanceRecord | null = null;
 	private regionOverride: string | null = null;
+	private lastHostState: HostState | null = null;
 
 	constructor(deps: ProvisionerDeps) {
 		this.store = deps.store;
@@ -327,16 +334,14 @@ export class InstanceProvisioner implements Provisioner {
 		this.volumes = deps.volumes;
 		this.ssh = deps.ssh;
 		this.tunnels = deps.tunnels;
-		this.settings = deps.settings;
-		this.artifacts = deps.settings.artifacts;
+		this.baseSettings = deps.settings;
+		this.settingsProvider = deps.settingsProvider ?? null;
 		this.hub = deps.hub ?? null;
 		this.log = deps.logger ?? new Logger("error", () => {});
 		this.clock = deps.clock ?? (() => Date.now());
 		this.sleep = deps.sleep ?? defaultSleep;
 		this.random = deps.random ?? Math.random;
-		this.controlUrl = deps.controlUrl ?? deps.settings.web.publicOrigin;
 		this.sessionId = deps.sessionId ?? newId();
-		this.sshKeyName = deps.sshKeyName ?? deps.settings.massed.sshKeyName;
 		this.instanceNameOverride = deps.instanceName ?? null;
 		this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
@@ -344,11 +349,19 @@ export class InstanceProvisioner implements Provisioner {
 		this.launchSecrets = deps.launchSecrets ?? null;
 	}
 
+	private get settings(): Settings {
+		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
+	}
+
 	current(): InstanceRecord | null {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null) return null;
 		this.record = record;
 		return record.status === "terminated" ? null : record;
+	}
+
+	hostState(): HostState | null {
+		return this.lastHostState;
 	}
 
 	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
@@ -494,7 +507,7 @@ export class InstanceProvisioner implements Provisioner {
 				allowInstance,
 			);
 		} catch (err) {
-			if (hasPersistentSource(this.artifacts)) {
+			if (hasPersistentSource(this.settings.artifacts)) {
 				return this.failRecord(`volume unavailable: ${errorMessage(err)}`);
 			}
 			this.log.warn("launching degraded without persistent volume", {
@@ -521,12 +534,11 @@ export class InstanceProvisioner implements Provisioner {
 			productName: this.settings.massed.productName,
 			regionName,
 			instanceName,
-			command: buildLaunchCommand(this.controlUrl, this.sessionId, {
+			command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
 				payloadDir: this.settings.host.payloadDir,
 				bootstrapScript: this.settings.host.bootstrapScript,
 				env: this.launchEnv(),
 				launchToken,
-				insecureTls: this.settings.web.bootstrapInsecureTls,
 			}),
 			sshKeys: [sshKeyName],
 		};
@@ -556,7 +568,7 @@ export class InstanceProvisioner implements Provisioner {
 		});
 
 		if (result.warning !== undefined) {
-			if (hasPersistentSource(this.artifacts)) {
+			if (hasPersistentSource(this.settings.artifacts)) {
 				return this.failRecord(`volume failed to attach: ${result.warning}`);
 			}
 			this.persist({ degraded: true });
@@ -603,11 +615,9 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async resolveSshKey(): Promise<string> {
-		if (this.sshKeyName === null || this.sshKeyName.length === 0) {
-			throw new ProvisionError(
-				"ssh-key",
-				"no SSH key name configured (set massed.sshKeyName or MASSED_SSH_KEY_NAME)",
-			);
+		const sshKeyName = this.settings.massed.sshKeyName;
+		if (sshKeyName === null || sshKeyName.length === 0) {
+			throw new ProvisionError("ssh-key", "no SSH key name configured (set massed.sshKeyName)");
 		}
 		let keys: SshKey[];
 		try {
@@ -618,13 +628,10 @@ export class InstanceProvisioner implements Provisioner {
 				cause: err,
 			});
 		}
-		if (!keys.some((key) => key.name === this.sshKeyName)) {
-			throw new ProvisionError(
-				"ssh-key",
-				`SSH key not registered with Massed: ${this.sshKeyName}`,
-			);
+		if (!keys.some((key) => key.name === sshKeyName)) {
+			throw new ProvisionError("ssh-key", `SSH key not registered with Massed: ${sshKeyName}`);
 		}
-		return this.sshKeyName;
+		return sshKeyName;
 	}
 
 	private async launchWithRetry(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }> {
@@ -783,7 +790,9 @@ export class InstanceProvisioner implements Provisioner {
 		if (result.code !== 0) {
 			throw new ProvisionError("ssh", `status.sh exit ${result.code}`);
 		}
-		return parseHostState(result.stdout);
+		const state = parseHostState(result.stdout);
+		this.lastHostState = state;
+		return state;
 	}
 
 	private launchEnv(): Record<string, string> {

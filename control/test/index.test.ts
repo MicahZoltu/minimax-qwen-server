@@ -70,7 +70,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		provisioner,
 		watchdog,
 		fetch: fetch.fetch,
-		adminCredentials: null,
+		adminPassword: "pw",
 		...overrides,
 	};
 	return { deps, dispatcher, watchdog, tunnels, provisioner, sse };
@@ -111,15 +111,16 @@ describe("buildApp wiring", () => {
 		expect(store.getJob(job.id)?.status).toBe("interrupted");
 	});
 
-	test("creates the first admin only once", async () => {
-		const first = makeDeps({ adminCredentials: { username: "root", password: "pw" } });
+	test("creates the first admin only once and forces a password change", async () => {
+		const first = makeDeps({ adminPassword: "pw" });
 		await buildApp(first.deps);
-		expect(store.listUsers().map((user) => user.username)).toEqual(["root"]);
-		expect(store.getUserByUsername("root")?.isAdmin).toBe(true);
+		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
+		expect(store.getUserByUsername("admin")?.isAdmin).toBe(true);
+		expect(store.getUserByUsername("admin")?.mustChangePassword).toBe(true);
 
-		const second = makeDeps({ adminCredentials: { username: "other", password: "pw" } });
+		const second = makeDeps({ adminPassword: "other" });
 		await buildApp(second.deps);
-		expect(store.listUsers().map((user) => user.username)).toEqual(["root"]);
+		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
 	});
 
 	test("refreshes a live instance on boot but not when absent", async () => {

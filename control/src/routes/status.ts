@@ -64,6 +64,7 @@ export function registerStatus(router: Router<AppContext>): void {
 		const snapshot: StatusSnapshot = {
 			instance: toInstanceView(record, derived),
 			models: await readModels(ctx),
+			volume: ctx.provisioner.hostState()?.volume ?? null,
 			queueDepth: ctx.queue.depth(),
 			spendCents: computeSpendCents(record, ctx.now()),
 			prerequisites: ctx.prerequisites.current(),

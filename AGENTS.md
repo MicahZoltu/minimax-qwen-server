@@ -14,8 +14,8 @@ lifecycles.
 Repository layout:
 
 - `control/` — Bun service on the always-on host
-  (`src/{index,config,db,auth,sse,router,tls,logger}.ts`, plus `src/massed/`,
-  `src/provisioner/`, `src/remote/`, `src/queue/`, `src/models/`,
+  (`src/{index,config,settings,secrets,db,auth,sse,router,logger}.ts`, plus
+  `src/massed/`, `src/provisioner/`, `src/remote/`, `src/queue/`, `src/models/`,
   `src/storage/`, `src/routes/`, `src/web/`, `test/`).
 - `host/` — slim payload copied onto the transient instance
   (`bootstrap.sh`, `up.sh`, `down.sh`, `teardown.sh`, `status.sh`, `warmup.sh`,

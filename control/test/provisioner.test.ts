@@ -268,7 +268,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			sessionHours: 168,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
-			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
@@ -378,7 +377,6 @@ describe("buildLaunchCommand", () => {
 				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
 			},
 			launchToken: "launch-token",
-			insecureTls: false,
 		});
 		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
@@ -388,19 +386,19 @@ describe("buildLaunchCommand", () => {
 		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
 		expect(command).toContain("curl -fsSL");
+		expect(command).toContain("Authorization: Bearer $HOST_LAUNCH_TOKEN");
 		expect(command).toContain("/host/payload.tar.gz");
 		expect(command).toContain("exec bash");
 		expect(command).toContain("/opt/massed/host/bootstrap.sh");
 		expect(command.includes("\n")).toBe(false);
 	});
 
-	test("uses an insecure curl and propagates the flag for pre-trust testing", () => {
+	test("never requests TLS bypass flags", () => {
 		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
 			payloadDir: "/opt/massed",
-			insecureTls: true,
 		});
-		expect(command).toContain("curl -fsSLk");
-		expect(command).toContain("HOST_INSECURE_TLS='1'");
+		expect(command).not.toContain("curl -fsSLk");
+		expect(command).not.toContain("HOST_INSECURE_TLS");
 	});
 
 	test("never embeds an HF token", () => {
@@ -423,6 +421,72 @@ describe("parseHostState", () => {
 		expect(state.ready).toBe(true);
 		expect(state.phase).toBe("ready");
 		expect(state.models[0]?.health).toBe("ok");
+	});
+
+	test("reads the volume state, populated_at, and progress", () => {
+		const state = parseHostState(
+			JSON.stringify({
+				host: {
+					phase: "bootstrapping",
+					ready: false,
+					error: null,
+					volume: {
+						name: "h3-artifacts",
+						mounted: true,
+						populated: false,
+						state: "populating",
+						populated_at: null,
+						synced_at: null,
+						progress: { step: "models", index: 1, total: 4 },
+					},
+				},
+				models: [],
+			}),
+		);
+		expect(state.volume?.state).toBe("populating");
+		expect(state.volume?.populated).toBe(false);
+		expect(state.volume?.populatedAt).toBeNull();
+		expect(state.volume?.progress).toEqual({ step: "models", index: 1, total: 4 });
+	});
+
+	test("reads a populated volume with populated_at", () => {
+		const state = parseHostState(
+			JSON.stringify({
+				host: {
+					phase: "ready",
+					ready: true,
+					error: null,
+					volume: {
+						name: "h3-artifacts",
+						mounted: true,
+						populated: true,
+						state: "populated",
+						populated_at: "2026-01-01T00:01:00Z",
+						synced_at: null,
+						progress: null,
+					},
+				},
+				models: [],
+			}),
+		);
+		expect(state.volume?.state).toBe("populated");
+		expect(state.volume?.populatedAt).toBe("2026-01-01T00:01:00Z");
+		expect(state.volume?.progress).toBeNull();
+	});
+
+	test("derives state from populated when state is absent", () => {
+		const state = parseHostState(
+			JSON.stringify({
+				host: {
+					phase: "ready",
+					ready: true,
+					error: null,
+					volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: null },
+				},
+				models: [],
+			}),
+		);
+		expect(state.volume?.state).toBe("populated");
 	});
 });
 
@@ -593,7 +657,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		});
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("MASSED_SSH_KEY_NAME");
+		expect(record.lastError).toContain("no SSH key name configured");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 

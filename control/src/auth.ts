@@ -35,8 +35,8 @@ export interface AuthConfig {
 	now?: () => number;
 }
 
-export interface AdminCredentials {
-	username: string;
+export interface AdminBootstrap {
+	user: AuthUser;
 	password: string;
 }
 
@@ -74,16 +74,14 @@ export function toAuthUser(user: User): AuthUser {
 		username: user.username,
 		isAdmin: user.isAdmin,
 		disabled: user.disabled,
+		mustChangePassword: user.mustChangePassword,
 	};
 }
 
-export function adminCredentialsFromEnv(): AdminCredentials | null {
-	const username = process.env.CONTROL_ADMIN_USER;
-	const password = process.env.CONTROL_ADMIN_PASSWORD;
-	if (username === undefined || password === undefined) return null;
-	const trimmed = username.trim();
-	if (trimmed.length === 0 || password.length === 0) return null;
-	return { username: trimmed, password };
+const ADMIN_USERNAME = "admin";
+
+export function generatePassword(): string {
+	return randomBytes(18).toString("base64url");
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -140,7 +138,12 @@ export class Auth {
 		return this.semaphore.activeCount;
 	}
 
-	async createUser(username: string, password: string, isAdmin = false): Promise<AuthUser> {
+	async createUser(
+		username: string,
+		password: string,
+		isAdmin = false,
+		mustChangePassword = false,
+	): Promise<AuthUser> {
 		const name = username.trim();
 		if (name.length === 0) throw new Error("username must not be empty");
 		if (password.length === 0) throw new Error("password must not be empty");
@@ -148,16 +151,30 @@ export class Auth {
 			throw new Error("username already exists");
 		}
 		const passwordHash = await this.withSlot(() => hashPassword(password));
-		const input: NewUser = { username: name, passwordHash, isAdmin };
+		const input: NewUser = { username: name, passwordHash, isAdmin, mustChangePassword };
 		return toAuthUser(this.store.createUser(input));
 	}
 
-	async ensureAdmin(
-		credentials: AdminCredentials | null = adminCredentialsFromEnv(),
-	): Promise<AuthUser | null> {
-		if (credentials === null) return null;
+	async bootstrapAdmin(password?: string): Promise<AdminBootstrap | null> {
 		if (this.store.listUsers().length > 0) return null;
-		return this.createUser(credentials.username, credentials.password, true);
+		const initial = password !== undefined && password.length > 0 ? password : generatePassword();
+		const user = await this.createUser(ADMIN_USERNAME, initial, true, true);
+		return { user, password: initial };
+	}
+
+	async changePassword(
+		userId: number,
+		currentPassword: string,
+		newPassword: string,
+	): Promise<{ ok: true } | { error: "invalid" | "weak" }> {
+		if (newPassword.length < 8) return { error: "weak" };
+		const user = this.store.getUser(userId);
+		if (user === null || user.disabled) return { error: "invalid" };
+		const valid = await this.withSlot(() => verifyPassword(currentPassword, user.passwordHash));
+		if (!valid) return { error: "invalid" };
+		const passwordHash = await this.withSlot(() => hashPassword(newPassword));
+		this.store.updateUser(userId, { passwordHash, mustChangePassword: false });
+		return { ok: true };
 	}
 
 	async verifyLogin(

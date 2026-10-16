@@ -34,6 +34,11 @@ HOST_VOLUME_NAME="$VOLUME_NAME"
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
 HOST_VOLUME_SYNCED_AT=""
+HOST_VOLUME_STATE=""
+HOST_VOLUME_POPULATED_AT=""
+HOST_VOLUME_POPULATE_STEP=""
+HOST_VOLUME_POPULATE_INDEX=""
+HOST_VOLUME_POPULATE_TOTAL=""
 HOST_DEGRADED=false
 HOST_BUSY=false
 
@@ -114,9 +119,22 @@ MOUNTED=false
 POPULATED=false
 if command -v mountpoint >/dev/null 2>&1 && [ -n "$PERSISTENT_MOUNT" ] && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
 	MOUNTED=true
-	if [ -f "$PERSISTENT_MOUNT/manifest.json" ]; then
+	if volume_is_populated; then
 		POPULATED=true
 	fi
+fi
+
+VOLUME_STATE="$HOST_VOLUME_STATE"
+if [ -z "$VOLUME_STATE" ]; then
+	if [ "$POPULATED" = true ]; then
+		VOLUME_STATE=populated
+	else
+		VOLUME_STATE=empty
+	fi
+fi
+VOLUME_POPULATED_AT="$HOST_VOLUME_POPULATED_AT"
+if [ -z "$VOLUME_POPULATED_AT" ] && [ "$POPULATED" = true ]; then
+	VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
 fi
 
 DOCKER_AVAILABLE=false
@@ -181,6 +199,16 @@ if [ -n "$HOST_VOLUME_SYNCED_AT" ]; then
 else
 	SYNCED_JSON=null
 fi
+if [ -n "$VOLUME_POPULATED_AT" ]; then
+	POPULATED_AT_JSON="\"$(json_escape "$VOLUME_POPULATED_AT")\""
+else
+	POPULATED_AT_JSON=null
+fi
+if [ -n "$HOST_VOLUME_POPULATE_STEP" ] && [ -n "$HOST_VOLUME_POPULATE_TOTAL" ]; then
+	PROGRESS_JSON="{ \"step\": \"$(json_escape "$HOST_VOLUME_POPULATE_STEP")\", \"index\": ${HOST_VOLUME_POPULATE_INDEX:-0}, \"total\": ${HOST_VOLUME_POPULATE_TOTAL:-0} }"
+else
+	PROGRESS_JSON=null
+fi
 
 ADMIT=false
 if [ "$HOST_READY" = true ] && [ "$GUARD_OK" = true ]; then
@@ -199,7 +227,7 @@ if [ "$MODE" = pretty ]; then
 	printf 'step:       %s\n' "$HOST_BOOTSTRAP_STEP"
 	printf 'guard_ok:   %s\n' "$GUARD_OK"
 	printf 'admit:      %s\n' "$ADMIT"
-	printf 'volume:     %s mounted=%s populated=%s\n' "$HOST_VOLUME_NAME" "$MOUNTED" "$POPULATED"
+	printf 'volume:     %s mounted=%s populated=%s state=%s\n' "$HOST_VOLUME_NAME" "$MOUNTED" "$POPULATED" "$VOLUME_STATE"
 	printf 'disk:       %s GB free / %s GB total\n' "$FREE_GB" "$TOTAL_GB"
 	printf '%-12s %-12s %-6s %-7s %s\n' NAME CONTAINER PORT RUNNING HEALTH
 	printf '%-12s %-12s %-6s %-7s %s\n' h3 "$H3_CONTAINER" "$H3_PORT" "$H3_RUNNING" "$H3_HEALTH"
@@ -222,7 +250,7 @@ cat <<EOF
 		"updated_at": "$(json_escape "$HOST_UPDATED_AT")",
 		"bootstrap_step": "$(json_escape "$HOST_BOOTSTRAP_STEP")",
 		"error": $ERROR_JSON,
-		"volume": { "name": "$(json_escape "$HOST_VOLUME_NAME")", "mounted": $MOUNTED, "populated": $POPULATED, "synced_at": $SYNCED_JSON },
+		"volume": { "name": "$(json_escape "$HOST_VOLUME_NAME")", "mounted": $MOUNTED, "populated": $POPULATED, "state": "$(json_escape "$VOLUME_STATE")", "populated_at": $POPULATED_AT_JSON, "synced_at": $SYNCED_JSON, "progress": $PROGRESS_JSON },
 		"docker": { "available": $DOCKER_AVAILABLE, "runtime": "$(json_escape "$DOCKER_RUNTIME")", "containers_running": $CONTAINERS_RUNNING },
 		"disk": { "local_free_gb": $FREE_GB, "local_total_gb": $TOTAL_GB },
 		"queue": { "guard_ok": $GUARD_OK, "busy": $HOST_BUSY, "admit": $ADMIT },

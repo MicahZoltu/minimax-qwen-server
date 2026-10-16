@@ -17,8 +17,27 @@ import {
 } from "../src/router.ts";
 import type { AuthGate, RouterContext } from "../src/router.ts";
 
-const ADMIN: AuthUser = { id: 1, username: "admin", isAdmin: true, disabled: false };
-const MEMBER: AuthUser = { id: 2, username: "member", isAdmin: false, disabled: false };
+const ADMIN: AuthUser = {
+	id: 1,
+	username: "admin",
+	isAdmin: true,
+	disabled: false,
+	mustChangePassword: false,
+};
+const MEMBER: AuthUser = {
+	id: 2,
+	username: "member",
+	isAdmin: false,
+	disabled: false,
+	mustChangePassword: false,
+};
+const MUST_CHANGE: AuthUser = {
+	id: 3,
+	username: "admin",
+	isAdmin: true,
+	disabled: false,
+	mustChangePassword: true,
+};
 
 function fakeAuth(user: AuthUser | null): AuthGate {
 	return { validate: async () => user };
@@ -87,6 +106,34 @@ describe("authentication gate", () => {
 		const adminRouter = buildRouter(ADMIN);
 		adminRouter.add("GET", "/api/users", () => json({ users: [] }), { admin: true });
 		expect((await adminRouter.handle(authed("/api/users"))).status).toBe(200);
+	});
+
+	test("blocks authenticated actions until the password is changed", async () => {
+		const router = buildRouter(MUST_CHANGE);
+		router.add("GET", "/api/status", () => json({ ok: true }));
+		router.add("POST", "/api/auth/change-password", () => json({ ok: true }), {
+			passwordChangeAllowed: true,
+		});
+		router.add("POST", "/api/auth/logout", () => json({ ok: true }), {
+			passwordChangeAllowed: true,
+		});
+
+		const blocked = await router.handle(authed("/api/status"));
+		expect(blocked.status).toBe(403);
+		expect(await blocked.json()).toEqual({ error: "password change required" });
+
+		const allowed = await router.handle(
+			authed("/api/auth/change-password", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(allowed.status).toBe(200);
+
+		const logout = await router.handle(
+			authed("/api/auth/logout", { method: "POST", headers: { [CSRF_HEADER]: "1" } }),
+		);
+		expect(logout.status).toBe(200);
 	});
 });
 

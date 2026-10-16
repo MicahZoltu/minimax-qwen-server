@@ -40,13 +40,14 @@ visibility, and automatically tears the instance down when idle.
 ## 2. System context
 
 ```
-                        HTTPS (TLS), session cookie, SSE
+                        HTTPS (TLS terminated at reverse proxy)
    +----------------+                                      +--------------------------------------------------+
    |  User browser  | <----------------------------------> |  CONTROL PLANE  (always-on host, Bun + systemd)   |
    | (trusted users)|   UI, ComfyUI proxy, SGLang proxy    |                                                  |
    +----------------+                                      |  +-----------+  +-----------+  +--------------+  |
-                                                           |  | routes/*  |  |  SPA      |  | tls, auth,   |  |
-                                                           |  +-----+-----+  +-----------+  | logger, sse  |  |
+                                                           |  | routes/*  |  |  SPA      |  | auth,        |  |
+                                                           |  +-----+-----+  +-----------+  | settings,    |  |
+                                                           |        |                     | logger, sse  |  |
                                                            |        |                     +--------------+  |
                                                            |  +-----v-------------------------------------+    |
                                                            |  |            router (auth + CSRF)           |    |
@@ -104,15 +105,16 @@ Control plane (`control/`, Bun service on the always-on host):
 
 | Module | Responsibility |
 |---|---|
-| `src/index.ts` | Process entry: load config, open DB, build clients, start HTTP server, wire shutdown. |
-| `src/config.ts` | Parse and validate `control/config/settings.json` (JSONC) and env overrides into a typed `Settings`. |
+| `src/index.ts` | Process entry: load deployment config, open DB, build the settings store, build clients, start the plain-HTTP server, wire shutdown. |
+| `src/config.ts` | Load the deployment settings (listen host/port, trust proxy) and the seeded runtime settings from `control/config/settings.json` (JSONC) plus deployment env overrides. |
+| `src/settings.ts` | Built-in runtime defaults, runtime validation, `DbSettingsStore` (persisted in `kv`), and the `SettingsProvider` modules read at use-time. |
+| `src/secrets.ts` | `SecretsStore`: read/write the UI-supplied secrets (`massed.token`, `ssh_key`, `hf_token`) as mode-`0600` files. |
 | `src/db.ts` | Open `bun:sqlite`, apply migrations, expose typed row accessors. |
-| `src/auth.ts` | Password hashing (scrypt), session issue/validate/revoke, login lockout. |
+| `src/auth.ts` | Password hashing (scrypt), session issue/validate/revoke, login lockout, first-boot admin bootstrap, forced password change. |
 | `src/sse.ts` | Server-sent-events hub: ring buffer, per-subscriber fanout, heartbeat, `Last-Event-ID` replay. |
-| `src/router.ts` | HTTP routing, static SPA serving, session check, mutating-route CSRF header enforcement. |
-| `src/tls.ts` | Ensure/load the TLS cert and key for the origin. |
-| `src/logger.ts` | Structured JSON logging to stdout; redacts secrets. |
-| `src/launch-secrets.ts` | Short-lived, per-launch token broker: issues the token embedded in the launch `command` and resolves it to the runtime secrets (`HF_TOKEN`) at `GET /host/secrets`. |
+| `src/router.ts` | HTTP routing, static SPA serving, session check, forced-password-change gate, mutating-route CSRF header enforcement. |
+| `src/logger.ts` | Structured JSON logging to stdout; redacts secrets (except the one-time bootstrap credential). |
+| `src/launch-secrets.ts` | Short-lived, per-launch capability-token broker: issues the token embedded in the launch `command` and resolves it to the runtime secrets (`HF_TOKEN`, read live from `SecretsStore`) at `GET /host/secrets`. |
 | `src/massed/client.ts` | `MassedClient`: Massed HTTP client for inventory, images, instance, launch/restart/terminate, ssh-keys, and token validation. No storage-volume or billing methods. |
 | `src/massed/billing.ts` | `BillingClient`: balance and prerequisite (`billingConfigured`) checks. Accrued session spend is derived from the instance record in `src/routes/shared.ts`. |
 | `src/massed/types.ts` | Wire types for Massed requests/responses. |
@@ -129,10 +131,11 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/models/comfy.ts` | ComfyUI adapter: a ComfyUI job is a queue entry; drives the ComfyUI API. |
 | `src/storage/artifacts.ts` | Pluggable artifact sources: massed-persistent, control-server, registry, hf-download. |
 | `src/storage/volumes.ts` | `VolumeStore`: Massed storage-volume endpoints and the `volumes` table. |
-| `src/routes/auth.ts` | Login/logout/session endpoints. |
+| `src/routes/auth.ts` | Login/logout/session and authenticated `change-password` endpoints. |
+| `src/routes/settings.ts` | Admin runtime-settings read/write and secret list/set/delete endpoints. |
 | `src/routes/users.ts` | Admin user management endpoints. |
 | `src/routes/instance.ts` | Instance status/launch/restart/terminate endpoints. |
-| `src/routes/host.ts` | Unauthenticated host-payload endpoints (`/host/payload.tar.gz`, `/host/bootstrap.sh`), the tokenized `GET /host/secrets`, and the `GET /artifacts/*` control-server artifact route. The payload tarball contains `host/` and `tools/comfy/`. |
+| `src/routes/host.ts` | Session-free, launch-token-gated host endpoints: `/host/payload.tar.gz`, `/host/bootstrap.sh`, `GET /host/secrets`, and `GET /artifacts/*`. The payload tarball contains `host/` and `tools/comfy/`. |
 | `src/routes/queue.ts` | Queue list/submit/reorder/cancel endpoints. |
 | `src/routes/outputs.ts` | Output listing, metadata, download, delete. |
 | `src/routes/tools.ts` | Tool catalog and ComfyUI proxy. |
@@ -144,7 +147,7 @@ Host payload (`host/`, slim, pushed to the transient instance):
 
 | Script | Responsibility |
 |---|---|
-| `bootstrap.sh` | One-shot entry invoked as the Massed launch `command`: install Docker if needed, materialize artifacts, mount the persistent volume, start the stack. |
+| `bootstrap.sh` | One-shot entry invoked as the Massed launch `command`: install Docker if needed, verify and (on first run) populate the persistent volume, materialize artifacts, start the stack. |
 | `up.sh` | Start SGLang H3, SGLang Qwen-Image, and ComfyUI containers on the single GPU. |
 | `down.sh` | Stop the containers only (no output copy, no sync); used for container-level restarts. |
 | `teardown.sh` | Full teardown: drain, stop containers, copy outputs, `sync /persistent/<name>`, write the completion marker, signal the control plane (`bootstrap.md` §6). |
@@ -213,51 +216,51 @@ ReadWritePaths=/var/lib/control
 WantedBy=multi-user.target
 ```
 
-**TLS.** The control plane terminates TLS itself using a cert and key resolved by
-`src/tls.ts`. The key is readable only by the service user. An operator may
-supply a cert/key with `CONTROL_TLS_CERT`/`CONTROL_TLS_KEY`; otherwise a
-self-signed cert is generated for the host of `web.publicOrigin` (that host is
-included in the SAN, alongside `localhost`/`127.0.0.1`). The cert must be trusted
-by users (a real CA cert or a pinned self-signed cert); the origin is the only
-endpoint users reach. For pre-trust testing against a self-signed cert,
-`web.bootstrapInsecureTls` (default `false`) makes the launch command and host
-artifact fetches use `curl -k`; the secure path is to install a trusted cert and
-leave the flag `false`.
+**Reverse proxy.** The control plane speaks plain HTTP and never terminates TLS
+itself. It binds a private interface (default `127.0.0.1:8080`) and sits behind a
+TLS-terminating reverse proxy. `web.publicOrigin` is the external HTTPS URL; the
+user-facing links and the host fetch base URL (`<publicOrigin>/host/...`,
+`<publicOrigin>/artifacts/...`) are built from it, and the host fetches over
+HTTPS with normal certificate validation. TLS, certificates, and trust are the
+proxy's job; there is no cert generation, no `CONTROL_TLS_*`, and no TLS bypass.
 
-**Config file.** `control/config/settings.json` (JSONC) is the runtime default;
-env vars override it (§10). Config is validated at startup; invalid config is a
-fatal error.
+**Config file.** `control/config/settings.json` (JSONC) is optional. It holds
+only deployment settings (`deployment.host`, `deployment.port`,
+`deployment.trustProxy`) and a `runtime` block that seeds the DB-backed runtime
+settings on first boot (§10). When the file is absent the app starts with
+built-in defaults and the prerequisite probe reports what is still missing.
 
-**Secrets and env vars** (`/etc/control/control.env`, mode `0600`, never in the
+**Deployment env vars** (`/etc/control/control.env`, mode `0600`, never in the
 repo). Names only; values are supplied by the operator. This is the only
 control-plane env-var table; other documents point here. Host-script env vars
 are listed separately in `bootstrap.md` §9.
 
 | Variable | Purpose |
 |---|---|
-| `MASSED_API_TOKEN` | Massed Compute bearer token (`user_uuid.api_key`), full-access scope for launch/terminate/volume ops. |
-| `MASSED_SSH_KEY_FILE` | Path to the private key the control plane uses for SSH to the instance. |
-| `MASSED_SSH_KEY_NAME` | Name of the SSH key **registered with Massed** that the launch supplies in `sshKeys[]`. Overrides `massed.sshKeyName`; if neither is set the launch fails with a prerequisite error (there is no `keys[0]` fallback). |
-| `MASSED_API_BASE` | Optional override of the Massed API base URL (default `https://vm.massedcompute.com/api/v1`). |
-| `CONTROL_SSH_KNOWN_HOSTS` | Path to a pinned known-hosts file for host-key verification. |
-| `CONTROL_TLS_CERT` / `CONTROL_TLS_KEY` | TLS material paths. |
-| `CONTROL_SECRETS_DIR` | Directory for generated password hashes and certs. |
-| `CONTROL_DB_PATH` | SQLite database path. |
-| `CONTROL_CONFIG` | Path to `settings.json` when not the default. |
 | `CONTROL_ROOT` | Repository root. Settings live at `<CONTROL_ROOT>/control/config/settings.json`; `host/` and `tools/` resolve to `<CONTROL_ROOT>/host` and `<CONTROL_ROOT>/tools`. Defaults to the repository root derived from the module location. |
-| `CONTROL_ADMIN_USER` / `CONTROL_ADMIN_PASSWORD` | First-boot admin bootstrap only; password must be rotated. |
+| `CONTROL_CONFIG` | Path to `settings.json` when not the default. |
+| `CONTROL_DB_PATH` | SQLite database path. |
+| `CONTROL_SECRETS_DIR` | Directory for UI-supplied secrets, mode `0600` (default `<CONTROL_ROOT>/control/secrets`). |
+| `CONTROL_HOST` / `CONTROL_PORT` | Listen host/port for the plain-HTTP server (default `127.0.0.1:8080`). |
 | `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
 | `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
-| `HF_TOKEN` | Optional Hugging Face token. It is never written to `settings.json`, the database, or logs; it is delivered to the instance only through the tokenized `GET /host/secrets` endpoint (see §7) and only for the `hf-download` artifact source. |
+
+**Secrets.** The Massed API token, the SSH private key, and the Hugging Face
+token are supplied **only** through the admin UI (`PUT /api/settings/secrets/:name`)
+and stored as mode-`0600` files under `CONTROL_SECRETS_DIR` (`massed.token`,
+`ssh_key`, `hf_token`). There are no env vars or Docker secrets for them; they
+are read at use-time by the Massed client, the SSH transport, and the artifact
+sources. They are never written to `settings.json`, the database, logs, or any
+API response.
 
 **Bootstrapping the control plane.** Install Bun and the pinned dependencies,
 place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB
-migration on first start, create the first admin from `CONTROL_ADMIN_USER` /
-`CONTROL_ADMIN_PASSWORD`, then `systemctl enable --now control`. `src/index.ts`
-reads those two variables through `adminCredentialsFromEnv()` and calls
-`Auth.ensureAdmin()`; they are consulted only while the `users` table is empty
-and must be rotated after first boot. On restart the service reconnects to any
-live instance and resumes the queue (§12).
+migration on first start, then `systemctl enable --now control`. On first boot,
+while the `users` table is empty, the service creates the hardcoded `admin` user
+with a randomly generated password, prints it once to stdout as a structured
+log, and marks the account `mustChangePassword`; the API rejects every other
+authenticated action until the password is changed (§7). On restart the service
+reconnects to any live instance and resumes the queue (§12).
 
 ## 6. Security model
 
@@ -272,9 +275,16 @@ live instance and resumes the queue (§12).
   `SameSite=Strict` is the primary defence; the header is defence in depth.
 - **Login lockout.** Repeated failures for a client key increment a counter and
   lock the key for a configurable window.
+- **Forced password change.** The first-boot `admin` is created with
+  `mustChangePassword`; while it is set, every authenticated route except
+  `POST /api/auth/change-password`, `POST /api/auth/logout`, and
+  `GET /api/auth/session` is rejected with `403 { error: "password change
+  required" }`. The web UI forces the change screen. Enforcement is server-side.
 - **Secret custody.** The control plane is the sole holder of the Massed API
-  token and the SSH private key. Neither ever leaves the always-on host, and
-  neither is returned by any API or written to any log.
+  token, the SSH private key, and the Hugging Face token. They are supplied by an
+  admin through the UI, stored as mode-`0600` files under `CONTROL_SECRETS_DIR`,
+  read at use-time, and never leave the always-on host. They are never returned
+  by any API, written to `settings.json`, written to the database, or logged.
 - **No public GPU exposure.** The instance has no user-facing inbound port. All
   user traffic to ComfyUI/SGLang is proxied through the control-plane origin over
   reverse tunnels that the control plane initiates.
@@ -293,8 +303,14 @@ matching status code.
 | Method | Path | Auth | Request | Response | Notes |
 |---|---|---|---|---|---|
 | POST | `/api/auth/login` | public | `{username,password}` | `{user}` | Sets session cookie; lockout applies. |
-| POST | `/api/auth/logout` | auth | — | `{ok:true}` | Clears session. |
-| GET | `/api/auth/session` | auth | — | `{user}` | Current identity. |
+| POST | `/api/auth/logout` | auth | — | `{ok:true}` | Clears session; allowed while `mustChangePassword`. |
+| GET | `/api/auth/session` | auth | — | `{user}` | Current identity; allowed while `mustChangePassword`. |
+| POST | `/api/auth/change-password` | auth | `{currentPassword,newPassword}` | `{user}` | Allowed while `mustChangePassword`; verifies the current password, requires ≥8 chars, clears the flag. |
+| GET | `/api/settings` | admin | — | `{deployment,runtime}` | Deployment is read-only; runtime is the editable document. |
+| PUT | `/api/settings` | admin | partial runtime settings | `{runtime}` | Deep-merges and validates; rejected with `400` on any invalid field. |
+| GET | `/api/settings/secrets` | admin | — | `{secrets:{massedToken,sshPrivateKey,hfToken}:boolean}` | Presence only; never returns values. |
+| PUT | `/api/settings/secrets/:name` | admin | `{value}` | `{ok:true}` | `name` ∈ `massedToken`, `sshPrivateKey`, `hfToken`. |
+| DELETE | `/api/settings/secrets/:name` | admin | — | `{ok:true}` | Removes the secret file. |
 | GET | `/api/users` | admin | — | `{users:User[]}` | |
 | POST | `/api/users` | admin | `{username,password,isAdmin}` | `{user}` | |
 | PATCH | `/api/users/:id` | admin | `{isAdmin?,disabled?}` | `{user}` | |
@@ -324,10 +340,11 @@ matching status code.
 | GET | `/api/tools` | auth | — | `{tools:Tool[]}` | Available tools incl. ComfyUI. |
 | GET | `/api/status` | auth | — | `StatusSnapshot` | Instance, models, queue depth, spend. |
 | GET | `/api/events` | auth | — | SSE stream | `Last-Event-ID` replay; heartbeat. |
-| GET | `/host/payload.tar.gz` | public | — | gzip tarball | Host payload (`host/` + `tools/comfy/`); no session. |
-| GET | `/host/bootstrap.sh` | public | — | shell script | Convenience direct fetch; no session. |
+| GET | `/host/payload.tar.gz` | token | `Authorization: Bearer <launch token>` | gzip tarball | Host payload (`host/` + `tools/comfy/`); session-free but launch-token-gated. |
+| GET | `/host/bootstrap.sh` | token | `Authorization: Bearer <launch token>` | shell script | Convenience direct fetch; launch-token-gated. |
 | GET | `/host/secrets` | token | `Authorization: Bearer <launch token>` | `{...secrets}` | Short-lived per-launch token; returns `HF_TOKEN`. |
-| GET | `/artifacts/*` | public | — | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected. |
+| GET | `/artifacts/*` | token | `Authorization: Bearer <launch token>` | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected; launch-token-gated. |
+| GET | `/healthz` | public | — | `{ok:true}` | Unauthenticated liveness probe for the container/orchestrator; not under `/api`. |
 
 `JobSubmit` carries `{model, kind, params}` where `model` selects the adapter
 (H3, Qwen-Image, ComfyUI) and `params` is adapter-specific (see `examples/`).
@@ -362,17 +379,19 @@ ComfyUI websocket; see `tools/comfy/README.md`. The same HTTP-only pattern
 applies to any future tool mounted under `/api/tools/<tool>/*`.
 
 **Host payload and artifacts.** The instance fetches the bootstrap payload from
-the control-plane origin before any session exists, so `GET /host/payload.tar.gz`
-and `GET /host/bootstrap.sh` are unauthenticated. The tarball contains the
-repository `host/` directory at `host/` and the ComfyUI config at
-`tools/comfy/`; it is extracted into `host.payloadDir` (default `/opt/massed`),
-so the host scripts run from `<payloadDir>/host/` and the ComfyUI build context
-is at `<payloadDir>/tools/comfy/`. `GET /artifacts/*` serves read-only files
-from `storage.artifactsDir` (path traversal rejected) for the `control-server`
-artifact source; `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`.
-`GET /host/secrets` is unauthenticated but requires a short-lived per-launch
-`Authorization: Bearer <launch token>` and returns the runtime secrets
-(`HF_TOKEN`) as JSON. Every other route is gated by a session.
+the control-plane origin before any session exists, so the host routes are
+**session-free**. They are not open, however: every `/host/*` and `/artifacts/*`
+route requires the short-lived, per-launch capability token carried in the
+launch command as `Authorization: Bearer <launch token>`; an invalid or expired
+token is `401`. The tarball contains the repository `host/` directory at `host/`
+and the ComfyUI config at `tools/comfy/`; it is extracted into `host.payloadDir`
+(default `/opt/massed`), so the host scripts run from `<payloadDir>/host/` and
+the ComfyUI build context is at `<payloadDir>/tools/comfy/`.
+`GET /artifacts/*` serves read-only files from `storage.artifactsDir` (path
+traversal rejected) for the `control-server` artifact source;
+`ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves
+the same token and returns the runtime secrets (`HF_TOKEN`) as JSON. Every other
+route is gated by a session.
 
 ## 8. SQLite schema
 
@@ -395,6 +414,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   is_admin INTEGER NOT NULL DEFAULT 0,
   disabled INTEGER NOT NULL DEFAULT 0,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -512,6 +532,10 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT NOT NULL
 );
 ```
+
+Migration `2` adds `users.must_change_password` to a pre-existing database.
+The `kv` table stores the single runtime-settings document under the key
+`runtime.settings` (§10); it is the source of truth after first-boot seeding.
 
 **Status enums.**
 
@@ -985,85 +1009,84 @@ export type DispatcherPhase =
   | { phase: "collecting"; jobId: string };
 ```
 
-`MassedClient` and `BillingClient` are constructed from env-supplied
-credentials; `VolumeStore` owns the Massed storage-volume endpoints and persists
-to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
-`QueueStore` wraps SQLite; `ModelAdapter` instances are chosen per job by
-`model`. `ArtifactSource` implementations are selected per artifact kind by
+`MassedClient` and `BillingClient` read the base URL and the UI-supplied Massed
+token at use-time; `VolumeStore` owns the Massed storage-volume endpoints and
+persists to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child
+process and read the UI-supplied private key at connect time; `QueueStore` wraps
+SQLite; `ModelAdapter` instances are chosen per job by `model`.
+`ArtifactSource` implementations are selected per artifact kind by
 `artifacts.<kind>.source` (§10).
 
-## 10. Config shape
+## 10. Config and the settings store
 
-`control/config/settings.json` is JSONC. Every key is validated at startup.
+Configuration is split into two layers.
+
+**Deployment settings** are fixed at process start and are not editable from
+the UI:
+
+- `deployment.host` / `deployment.port` (env `CONTROL_HOST` / `CONTROL_PORT`,
+  default `127.0.0.1:8080`) — the plain-HTTP listen address.
+- `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) — honour
+  `X-Forwarded-For`.
+- `CONTROL_ROOT`, `CONTROL_CONFIG`, `CONTROL_DB_PATH`, `CONTROL_SECRETS_DIR`,
+  `CONTROL_LOG_LEVEL` — paths and logging (§5).
+
+`control/config/settings.json` is optional and holds `deployment` and a
+`runtime` seed block:
 
 ```jsonc
 {
-  "web": {
-    "host": "0.0.0.0",
-    "port": 8443,
-    "sessionHours": 168,
-    "publicOrigin": "https://CONTROL_HOST:8443",
-    "trustProxy": false,
-    "bootstrapInsecureTls": false
-  },
-  "massed": {
-    "baseUrl": "https://vm.massedcompute.com/api/v1",
-    "regionName": "any",
-    "productName": "MASSED_PRODUCT_NAME",
-    "imageId": null,
-    "imageName": null,
-    "volumeName": "h3-artifacts",
-    "instanceNamePrefix": "h3-control",
-    "sshKeyName": null,
-    "inventoryPollSec": 60,
-    "launchTimeoutSec": 300
-  },
-  "provision": {
-    "bootTimeoutSec": 240,
-    "sshTimeoutSec": 300,
-    "teardownTimeoutSec": 600
-  },
-  "watchdog": {
-    "idleMinutes": 20,
-    "reminderMinutes": [15, 10, 5],
-    "pollIntervalSec": 30,
-    "activityDebounceSec": 30
-  },
-  "storage": {
-    "localRoot": "/scratch",
-    "persistentMount": "/persistent",
-    "artifactsDir": "/var/lib/control/artifacts",
-    "outputCopyTimeoutSec": 900,
-    "syncTimeoutSec": 900
-  },
-  "artifacts": {
-    "models": { "source": "massed-persistent" },
-    "image": { "source": "massed-persistent" },
-    "cases": { "source": "massed-persistent" }
-  },
-  "queue": {
-    "concurrency": 1,
-    "maxDepth": 1000,
-    "defaultTimeoutSec": 3600,
-    "maxAttempts": 5
-  },
-  "security": {
-    "maxLoginAttempts": 5,
-    "lockoutMinutes": 15
-  },
-  "ssh": {
-    "user": "root",
-    "port": 22,
-    "connectTimeoutSec": 20,
-    "keepaliveSec": 15,
-    "tunnels": { "comfyui": 8188, "h3": 30010, "qwen": 30011 }
-  },
-  "host": {
-    "payloadDir": "/opt/massed",
-    "bootstrapScript": "host/bootstrap.sh",
-    "upScript": "host/up.sh",
-    "teardownScript": "host/teardown.sh",
-    "statusScript": "host/status.sh"
+  "deployment": { "host": "127.0.0.1", "port": 8080, "trustProxy": false },
+  "runtime": {
+    "web": { "publicOrigin": "https://CONTROL_HOST", "sessionHours": 168 },
+    "massed": {
+      "baseUrl": "https://vm.massedcompute.com/api/v1",
+      "regionName": "any",
+      "productName": "MASSED_PRODUCT_NAME",
+      "imageId": null,
+      "imageName": null,
+      "volumeName": "h3-artifacts",
+      "instanceNamePrefix": "h3-control",
+      "sshKeyName": null,
+      "inventoryPollSec": 60,
+      "launchTimeoutSec": 300
+    },
+    "provision": { "bootTimeoutSec": 240, "sshTimeoutSec": 300, "teardownTimeoutSec": 600 },
+    "watchdog": {
+      "idleMinutes": 20,
+      "reminderMinutes": [15, 10, 5],
+      "pollIntervalSec": 30,
+      "activityDebounceSec": 30
+    },
+    "storage": {
+      "localRoot": "/scratch",
+      "persistentMount": "/persistent",
+      "artifactsDir": "/var/lib/control/artifacts",
+      "outputCopyTimeoutSec": 900,
+      "syncTimeoutSec": 900
+    },
+    "artifacts": {
+      "models": { "source": "massed-persistent" },
+      "image": { "source": "massed-persistent" },
+      "cases": { "source": "massed-persistent" }
+    },
+    "queue": { "concurrency": 1, "maxDepth": 1000, "defaultTimeoutSec": 3600, "maxAttempts": 5 },
+    "security": { "maxLoginAttempts": 5, "lockoutMinutes": 15 },
+    "ssh": {
+      "user": "root",
+      "port": 22,
+      "knownHostsPath": null,
+      "connectTimeoutSec": 20,
+      "keepaliveSec": 15,
+      "tunnels": { "comfyui": 8188, "h3": 30010, "qwen": 30011 }
+    },
+    "host": {
+      "payloadDir": "/opt/massed",
+      "bootstrapScript": "host/bootstrap.sh",
+      "upScript": "host/up.sh",
+      "teardownScript": "host/teardown.sh",
+      "statusScript": "host/status.sh"
+    }
   }
 }
 ```
@@ -1073,42 +1096,52 @@ the control plane invokes every host script by its absolute remote path
 (`<payloadDir>/host/<script>`) and the payload's `tools/comfy/` lands at
 `<payloadDir>/tools/comfy/`. `down.sh`, `warmup.sh`, and `env.sh` remain in the
 payload but are invoked by `bootstrap.sh`/`teardown.sh`, not by the control
-plane, so they have no config key. `web.bootstrapInsecureTls` defaults to
-`false`; when `true`, the launch command fetches the payload (and the host
-scripts fetch artifacts) with `curl -k` for pre-trust testing against a
-self-signed cert.
+plane, so they have no config key.
 
-`massed.imageId` and `massed.imageName` are optional and their mutual
-exclusivity is **not** enforced at load time: the shipped template leaves both
-`null`, and `src/provisioner` resolves exactly one at launch (matching
-`imageName` against `images()`, or using `imageId` directly) and fails the launch
-if neither resolves or if both are set ambiguously. The control plane never
-guesses an image. `massed.productName`
-uses the placeholder literal `MASSED_PRODUCT_NAME` (default
+**Runtime settings store.** On first boot, `src/settings.ts` merges the built-in
+defaults with the `runtime` seed and writes the result to the `kv` table under
+the key `runtime.settings`. After that the DB document is authoritative and the
+file's `runtime` block is only a seed. Reads go through a `SettingsProvider`:
+`get()` returns the effective `Settings` (runtime merged with deployment and the
+secrets-derived `massed.token` / `ssh.privateKeyPath`), `runtime()` returns the
+editable document, and `update(patch)` deep-merges the patch, validates the
+merged document, and persists it. Every write is validated with the same rules
+as startup; an invalid field is rejected with its `settings.<path>` message.
+Unknown keys (for example `web.host`) are dropped, so a runtime patch can never
+change deployment.
+
+**Live application.** Modules read settings at use-time rather than capturing
+frozen values, so an admin edit takes effect without a restart:
+
+- Routes read `ctx.settings`, a getter backed by the provider.
+- The Massed client, volume store, and billing read `baseUrl` and `token` per
+  request through providers.
+- The provisioner, watchdog, tunnel controller, and prerequisite probe take a
+  `SettingsProvider` and call `get()` when they act, so launch-time values,
+  `ssh.user`, the SSH private key, and the artifact sources are live.
+- The SSH transport reads known-hosts/timeouts per command via a security
+  provider.
+
+Settings that only affect a started timer or a constructed dispatcher (for
+example `watchdog.pollIntervalSec` and the dispatcher job timeout) take effect
+on the next restart.
+
+**Derived values.** `massed.token` and `ssh.privateKeyPath` have no
+runtime-document key: they are derived at read time from the secrets store (§5).
+`massed.imageId` and `massed.imageName` remain mutually exclusive at launch
+(not at validation): the provisioner resolves exactly one and never guesses.
+`massed.productName` uses the placeholder literal `MASSED_PRODUCT_NAME` (default
 `"<h200-nvl-1x-product-name>"`, unconfirmed — §13). The single canonical names
 are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels`
 keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy`
 container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty,
 strictly descending list of positive integers, each strictly less than
-`watchdog.idleMinutes`; a violation is a startup validation error.
-
-**Env-only settings.** Three settings have no JSON key and are populated only
-from env, defaulting to `null`: `massed.token` from `MASSED_API_TOKEN`,
-`ssh.privateKeyPath` from `MASSED_SSH_KEY_FILE`, and `ssh.knownHostsPath` from
-`CONTROL_SSH_KNOWN_HOSTS` (a pinned known-hosts file for host-key verification).
-`MASSED_API_BASE`, when set, overrides `massed.baseUrl`; `MASSED_SSH_KEY_NAME`,
-when set, overrides `massed.sshKeyName` (the JSON value is the fallback in both
-cases), and both are trimmed before use. `massed.sshKeyName` names the key
-**registered with Massed** that the launch supplies; the control plane never
-falls back to the first key in the account. `CONTROL_TRUST_PROXY` overrides
-`web.trustProxy`; it parses `true`/`false` (or `1`/`0`) and any other value is a
-startup validation error. These carry secrets or deployment-specific overrides,
-so they are never written to `settings.json`.
+`watchdog.idleMinutes`; a violation is a validation error.
 
 **Host/env knobs.** Host-script environment variables (`WORK_DIR`,
 `PERSISTENT_MOUNT`, `H3_PORT`, `QWEN_PORT`, `GPU_WARN_MB`, container names, and
 the rest) are defined once in `bootstrap.md` §9; this document does not restate
-them. On the control host, env vars in §5 override the matching JSON keys.
+them.
 
 ## 11. Testing strategy
 
@@ -1189,12 +1222,18 @@ control plane must not corrupt state or lose completed runs.
 - Whether volume placement is region-constrained.
 - The exact `productName` for the H200 NVL 1x SKU (placeholder
   `MASSED_PRODUCT_NAME`, default `"<h200-nvl-1x-product-name>"`).
+- The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY`
+  should be enabled, which depends on the deployed proxy topology.
+- Whether operators want secret rotation to invalidate live sessions or
+  in-flight launches; today a rotated token/key is picked up on the next
+  use-time read without restarting the service.
 
 ## 14. Relationship to the legacy tree
 
 The legacy benchmark harness (`h3bench/`) and the root `env.sh`, `bin/`,
 `deploy.sh`, and root `docker/` have been removed. Their reusable pieces were
-carried into this system before removal: the HTTP router, TLS bootstrap, SSE
-hub, SQLite store, structured logger, GPU-free test infrastructure (mock
-SGLang, fixtures), and the pinned SGLang-Diffusion `Dockerfile`. New work lives
-in `control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.
+carried into this system before removal: the HTTP router, SSE hub, SQLite store,
+structured logger, GPU-free test infrastructure (mock SGLang, fixtures), and the
+pinned SGLang-Diffusion `Dockerfile`. TLS termination is no longer part of the
+control plane; it is delegated to the reverse proxy. New work lives in
+`control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.

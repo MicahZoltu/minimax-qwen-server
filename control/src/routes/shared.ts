@@ -64,6 +64,7 @@ export function userView(user: User): Omit<User, "passwordHash"> {
 		username: user.username,
 		isAdmin: user.isAdmin,
 		disabled: user.disabled,
+		mustChangePassword: user.mustChangePassword,
 		createdAt: user.createdAt,
 		updatedAt: user.updatedAt,
 	};

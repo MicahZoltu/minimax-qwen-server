@@ -22,6 +22,7 @@ import type {
 	ExecOptions,
 	ExecResult,
 	GpuSku,
+	HostState,
 	InstanceRecord,
 	Job,
 	MassedClient,
@@ -63,8 +64,6 @@ export function makePaths(tmp: string): Paths {
 		tools: join(CONTROL_DIR, "..", "tools"),
 		dbPath: join(tmp, "control.sqlite"),
 		settingsPath: join(tmp, "settings.json"),
-		tlsCert: join(tmp, "tls.crt"),
-		tlsKey: join(tmp, "tls.key"),
 	};
 }
 
@@ -76,7 +75,6 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			sessionHours: 1,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
-			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
@@ -374,9 +372,13 @@ export class FakeHostStatus implements HostStatusProvider {
 
 export class FakeProvisioner implements Provisioner {
 	record: InstanceRecord | null = null;
+	hostStateValue: HostState | null = null;
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
 	refreshCalls = 0;
+	hostState(): HostState | null {
+		return this.hostStateValue;
+	}
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
 		this.record ??= makeInstanceRecord();

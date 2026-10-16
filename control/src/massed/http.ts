@@ -32,6 +32,8 @@ const SECRET_KEY = /token|password|secret|authorization|api[_-]?key|private[_-]?
 export class MassedHttp {
 	private readonly baseUrl: string;
 	private readonly token: string | null;
+	private readonly baseUrlProvider: (() => string) | null;
+	private readonly tokenProvider: (() => string | null) | null;
 	private readonly timeoutMs: number;
 	private readonly maxAttempts: number;
 	private readonly fetchImpl: typeof fetch;
@@ -42,6 +44,8 @@ export class MassedHttp {
 	constructor(config: MassedHttpConfig, deps: MassedHttpDeps = {}) {
 		this.baseUrl = config.baseUrl.replace(/\/+$/, "");
 		this.token = config.token;
+		this.baseUrlProvider = config.baseUrlProvider ?? null;
+		this.tokenProvider = config.tokenProvider ?? null;
 		this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.maxAttempts = Math.max(1, deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
 		this.fetchImpl = deps.fetch ?? fetch;
@@ -50,16 +54,26 @@ export class MassedHttp {
 		this.logger = deps.logger;
 	}
 
+	private currentBaseUrl(): string {
+		const value = this.baseUrlProvider !== null ? this.baseUrlProvider() : this.baseUrl;
+		return value.replace(/\/+$/, "");
+	}
+
+	private currentToken(): string | null {
+		return this.tokenProvider !== null ? this.tokenProvider() : this.token;
+	}
+
 	async request<T = void>(
 		method: string,
 		path: string,
 		body?: unknown,
 		options: MassedRequestOptions = {},
 	): Promise<T> {
-		const url = `${this.baseUrl}${path}`;
+		const url = `${this.currentBaseUrl()}${path}`;
+		const token = this.currentToken();
 		const headers: Record<string, string> = { accept: "application/json" };
-		if (this.token !== null && this.token.length > 0) {
-			headers.authorization = `Bearer ${this.token}`;
+		if (token !== null && token.length > 0) {
+			headers.authorization = `Bearer ${token}`;
 		}
 		const payload = body === undefined ? undefined : JSON.stringify(body);
 		if (payload !== undefined) headers["content-type"] = "application/json";

@@ -51,8 +51,14 @@ export class Logger {
 		this.sink = sink;
 	}
 
-	private write(level: LogLevel, message: string, fields?: LogFields): void {
-		if (LEVEL_ORDER[level] < LEVEL_ORDER[this.minLevel]) return;
+	private write(
+		level: LogLevel,
+		message: string,
+		fields?: LogFields,
+		options: { redact?: boolean; force?: boolean } = {},
+	): void {
+		if (options.force !== true && LEVEL_ORDER[level] < LEVEL_ORDER[this.minLevel]) return;
+		const redact = options.redact !== false;
 		const record: Record<string, unknown> = {
 			ts: new Date().toISOString(),
 			level,
@@ -60,10 +66,14 @@ export class Logger {
 		};
 		if (fields !== undefined) {
 			for (const [key, value] of Object.entries(fields)) {
-				record[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(value, 0);
+				record[key] = redact && SECRET_KEY.test(key) ? REDACTED : redactValue(value, 0);
 			}
 		}
 		this.sink(`${JSON.stringify(record)}\n`);
+	}
+
+	credential(message: string, fields?: LogFields): void {
+		this.write("warn", message, fields, { redact: false, force: true });
 	}
 
 	debug(message: string, fields?: LogFields): void {

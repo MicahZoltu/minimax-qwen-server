@@ -453,20 +453,21 @@ describe("kv", () => {
 });
 
 describe("migrations", () => {
-	test("records migration v1 and is idempotent on reopen", () => {
+	test("records every migration and is idempotent on reopen", () => {
 		const path = join(dir, "migrate.sqlite");
 		Store.open(path).close();
 
 		const raw = new Database(path);
 		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
 			{ version: 1 },
+			{ version: 2 },
 		]);
 		raw.close();
 
 		Store.open(path).close();
 		const again = new Database(path);
 		expect(again.query("SELECT COUNT(*) AS count FROM schema_migrations").get()).toEqual({
-			count: 1,
+			count: 2,
 		});
 		again.close();
 	});

@@ -58,6 +58,19 @@ describe("Logger", () => {
 		const record = parseLine(lines()[0] as string);
 		expect(record.err).toBe("boom");
 	});
+
+	test("credential logs bypass redaction and the minimum level", () => {
+		const captured: string[] = [];
+		const logger = new Logger("error", (line) => captured.push(line));
+		logger.credential("initial admin password generated", {
+			username: "admin",
+			password: "generated-secret",
+		});
+		expect(captured).toHaveLength(1);
+		const record = parseLine(captured[0] as string);
+		expect(record.password).toBe("generated-secret");
+		expect(record.username).toBe("admin");
+	});
 });
 
 describe("errorMessage", () => {

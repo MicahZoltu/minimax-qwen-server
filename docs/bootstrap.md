@@ -36,7 +36,7 @@ Rules that apply to every host script:
 
 | Script | Responsibility |
 | --- | --- |
-| `bootstrap.sh` | Preflight, verify the persistent volume, fetch artifacts, load/build the image, start containers, warm up, signal readiness. |
+| `bootstrap.sh` | Preflight, verify and (on first run) populate the persistent volume, fetch artifacts, load/build the image, start containers, warm up, signal readiness. |
 | `up.sh` | Start or restart the model and ComfyUI containers from the local NVMe artifact set. Called by `bootstrap.sh` and by the control plane to recover a crashed container. |
 | `down.sh` | Gracefully stop the containers (no output copy, no sync). Used for a container-level restart, not for teardown. |
 | `teardown.sh` | Drain, stop containers, copy outputs to the volume, `sync` the volume, write the completion marker. |
@@ -64,12 +64,13 @@ VOLUME_NAME="$VOLUME_NAME" WORK_DIR="$WORK_DIR" \
 MODELS_SOURCE="$MODELS_SOURCE" IMAGE_SOURCE="$IMAGE_SOURCE" CASES_SOURCE="$CASES_SOURCE" \
 ARTIFACT_BASE_URL="$ARTIFACT_BASE_URL" MASSED_CP_URL="$MASSED_CP_URL" \
 HOST_SESSION_ID="$HOST_SESSION_ID" HOST_LAUNCH_TOKEN="$HOST_LAUNCH_TOKEN" \
-bash -lc 'set -euo pipefail; curl -fsSL "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed; exec bash /opt/massed/host/bootstrap.sh'
+bash -lc 'set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed; exec bash /opt/massed/host/bootstrap.sh'
 ```
 
-The payload tarball contains `host/` and `tools/comfy/`, so after extraction
-`HOST_ROOT` is `/opt/massed/host`, `COMFY_CONFIG_DIR` is
-`/opt/massed/tools/comfy`, and the ComfyUI build fallback can run.
+The payload tarball contains `host/`, `tools/comfy/`, and `examples/`, so after
+extraction `HOST_ROOT` is `/opt/massed/host`, `COMFY_CONFIG_DIR` is
+`/opt/massed/tools/comfy`, the ComfyUI build fallback can run, and the POPULATE
+phase can seed `cases/` from `/opt/massed/examples` (§3b.1).
 
 Contract points:
 
@@ -78,15 +79,20 @@ Contract points:
   remote path (`/opt/massed/host/<script>`) over SSH, so no working directory is
   assumed.
 - Only non-secret values appear inline: `MASSED_CP_URL`, `HOST_SESSION_ID`,
-  `VOLUME_NAME`, `WORK_DIR`, the artifact-source selectors (`§9`),
-  `ARTIFACT_BASE_URL`, and (for pre-trust testing) `HOST_INSECURE_TLS`. The
-  short-lived `HOST_LAUNCH_TOKEN` is a capability token, not the secret itself.
+  `VOLUME_NAME`, `WORK_DIR`, the artifact-source selectors (`§9`), and
+  `ARTIFACT_BASE_URL`. The short-lived `HOST_LAUNCH_TOKEN` is a capability
+  token, not the secret itself.
+- The payload fetch carries `Authorization: Bearer $HOST_LAUNCH_TOKEN`: the
+  control plane's `/host/*` and `/artifacts/*` routes are session-free but
+  launch-token-gated, so the instance can fetch before any session exists
+  without those routes being openly readable.
 - **Secrets never appear inline.** `bootstrap.sh` exchanges `HOST_LAUNCH_TOKEN`
   at `GET $MASSED_CP_URL/host/secrets` for the runtime secrets (`HF_TOKEN`) and
   holds them only in the process environment; they are never logged or written
   to the status JSON.
 - The payload is a versioned tarball served from the control plane, not from
-  the instance. The instance makes an outbound HTTPS fetch; it never listens.
+  the instance. The instance makes an outbound HTTPS fetch with normal
+  certificate validation; it never listens.
 - `bootstrap.sh` is safe to re-run. If the payload fetch or any later step was
   interrupted, the control plane may re-issue the same command or run the
   script again over SSH.
@@ -111,7 +117,7 @@ documented code. Re-running resumes from the first incomplete step.
 | `0` | Ready: containers healthy, warmup complete, readiness signaled. |
 | `2` | Usage/config error (missing required env, bad path). |
 | `10` | Preflight failed. |
-| `20` | Persistent volume not mounted or not populated. |
+| `20` | Persistent volume not mounted, or population of an empty volume failed. |
 | `30` | Artifact fetch failed. |
 | `40` | Image build or load failed. |
 | `50` | Container failed to start or never became healthy. |
@@ -136,7 +142,7 @@ Verify the machine is the expected shape before touching the volume. Fail with
 - Outbound network to the control plane origin and to the configured artifact
   source.
 
-### 3b. Verify the persistent volume
+### 3b. Verify and populate the persistent volume
 
 The launch response is not trustworthy on this point: a launch `warning` means
 a volume **failed to attach**, and the instance still bills. So bootstrap
@@ -145,16 +151,64 @@ volume-warning policy; `provisioning.md` §4.1 and `storage.md` point here.
 
 - Assert `$PERSISTENT_MOUNT` is a mountpoint (`mountpoint -q`); it equals
   `/persistent/<name>`.
-- Assert it is populated: the expected volume layout
-  `/persistent/<name>/{manifest.json,models,images,cases,outputs}` exists and
-  the `manifest.json` marker is present.
-- **Policy.** If **any** configured `ArtifactSource` is `massed-persistent` and
-  the volume did not mount or is empty, stop with `20`. The control plane alerts
-  the operator and offers a relaunch; a silent fallback to `hf-download` would
-  burn unbudgeted time and egress.
-- Otherwise (all configured sources are non-persistent) continue degraded: the
-  control plane sets `instances.degraded = 1`, and the volume is used only for
-  best-effort outputs.
+- Define **populated**: `manifest.json` is present and valid, the model
+  directories that `up.sh` mounts are present (`models/MiniMax-H3`,
+  `models/Qwen-Image-2.1`, and, when `H3_TEXT_ENCODER_FP8=1`,
+  `models/Qwen3-VL-32B-FP8`), and the image tarballs that `env.sh` names are
+  present (`images/$IMAGE_TARBALL`, `images/$COMFY_IMAGE_TARBALL`).
+  `host/env.sh` owns this predicate (`volume_is_populated`), so `bootstrap.sh`
+  and `status.sh` agree on it.
+- **Population (first run).** If the volume is mounted but not populated,
+  bootstrap enters the POPULATE phase (§3b.1) instead of failing, so the very
+  first run needs no pre-seeding. Population is idempotent and resumable.
+- **Policy.** If the volume did **not mount** and **any** configured
+  `ArtifactSource` is `massed-persistent`, stop with `20`; the control plane
+  alerts the operator and offers a relaunch. A missing mount is still fatal
+  because population requires the volume, and a silent fallback to
+  `hf-download` would burn unbudgeted time and egress.
+- If the volume mounted but population fails and **any** configured source is
+  `massed-persistent`, stop with `20`. If all configured sources are
+  non-persistent, population failure is not fatal: continue degraded (the
+  control plane sets `instances.degraded = 1`), and the volume is used only for
+  best-effort outputs. A non-persistent launch still attempts population when
+  the volume is mounted and empty, because the volume is the shared artifact
+  cache for later runs; it simply does not depend on the result.
+
+#### 3b.1 POPULATE phase
+
+Runs only when the volume is mounted and not populated. Each step is skipped
+when its artifact already exists, so re-running after an interruption resumes
+without redoing completed work.
+
+1. **Models.** Download the MiniMax H3 FP8 set and Qwen-Image 2.1 (plus the
+   `Qwen3-VL-32B-Instruct-FP8` text encoder when `H3_TEXT_ENCODER_FP8=1`) with
+   the HF CLI into `$SCRATCH_DIR/populate/<model>` on local NVMe, then
+   whole-file `rsync` each into `/persistent/<name>/models/<model>` and verify
+   the destination is non-empty. The token comes from `GET /host/secrets`
+   (the `hf-download` path, §2); it is never logged. A model whose destination
+   directory already has entries is skipped.
+2. **Images.** Build the SGLang-Diffusion runtime (`$IMAGE_TAG`) from
+   `host/docker/Dockerfile.sglang-diffusion` and the ComfyUI runtime
+   (`$COMFY_IMAGE`) from `$COMFY_CONFIG_DIR/Dockerfile`, then `docker save`
+   each to `/persistent/<name>/images/<tarball>` through a temporary file and
+   rename, so a crash cannot leave a partial tarball in place. A tarball that
+   already exists is skipped. If a prebuilt tarball is already present in
+   `$IMAGE_DIR`, it is loaded instead of rebuilt.
+3. **Cases.** Create `/persistent/<name>/cases` and seed it from
+   `$CASES_SEED_SOURCE` when that is set and exists, else from the payload's
+   `examples/` directory (`$HOST_PARENT/examples`); if neither exists, leave an
+   empty directory.
+4. **Manifest.** Write `/persistent/<name>/manifest.json` **last**, after
+   everything else succeeded, recording `version`, `populated_at`, the model
+   list, the image tarball list, and `cases`. Because the manifest is written
+   last, a crash mid-populate leaves no manifest and the next run re-enters
+   POPULATE.
+
+Population progress is recorded in the status JSON (`host.volume.state` and
+`host.volume.progress`, §3g) so the control plane and UI can show first-run
+progress. On failure the step stops the sequence: with a persistent source
+configured the exit is `20`; otherwise the launch continues degraded and the
+volume is reported with `state: "error"`.
 
 ### 3c. Fetch artifacts (ArtifactSource)
 
@@ -280,7 +334,7 @@ and `vram_used_gb`:
 		"updated_at": "2026-01-01T00:12:30Z",
 		"bootstrap_step": "ready",
 		"error": null,
-		"volume": { "name": "VOLUME_NAME", "mounted": true, "populated": true, "synced_at": null },
+		"volume": { "name": "VOLUME_NAME", "mounted": true, "populated": true, "state": "populated", "populated_at": "2026-01-01T00:01:00Z", "synced_at": null, "progress": null },
 		"docker": { "available": true, "runtime": "nvidia", "containers_running": 3 },
 		"disk": { "local_free_gb": 412, "local_total_gb": 750 },
 		"queue": { "guard_ok": true, "busy": false, "admit": true },
@@ -301,6 +355,15 @@ and `vram_used_gb`:
 `torn_down`, `failed`. `host.ready` is true only in `ready`. The file lives on
 local NVMe under `$HOST_STATE_DIR` and is not synced to the volume.
 
+`host.volume.state` is one of `empty`, `populating`, `populated`, `error`.
+`empty` means the mount is present but not populated (or not mounted) and is
+deliberately distinct from an error, so the control plane can show "volume not
+yet populated" without treating the launch as failed. `populating` carries a
+coarse `progress` marker (`step`, `index`, `total`) for first-run progress;
+`populated` carries `populated_at`; `error` means population was attempted and
+failed. `host.volume.synced_at` is written by teardown after a durable `sync`
+(§6).
+
 ## 4. `host/status.sh` contract
 
 `status.sh` emits the status JSON above on stdout, one object, and exits `0`
@@ -320,6 +383,13 @@ primitive and the queue's admission probe.
 - `host.outputs.pending_sessions` lists session ids whose outputs have been
   written to local NVMe but not yet copied to the volume, so the control plane
   can see whether a teardown would risk data.
+- `host.volume` reports the artifact-cache state. `mounted` and `populated`
+  are probed live with the same `volume_is_populated` predicate bootstrap uses;
+  `state` comes from the bootstrap state file (`empty`, `populating`,
+  `populated`, `error`), falling back to the live probe; `populated_at` is read
+  from the manifest; and `progress` is non-null only while `state` is
+  `populating`. `synced_at` is set by teardown. This is how the UI shows
+  first-run population progress.
 
 **`--guard` mode.** `status.sh --guard` is the queue admission check. It exits
 non-zero when VRAM is hot relative to the configured thresholds
@@ -403,7 +473,7 @@ and proceeds normally.
 | Failure | Detection | Response |
 | --- | --- | --- |
 | Volume not mounted | `mountpoint -q` fails, or launch `warning` present | Stop with `20`; do not trust the launch; report to the control plane, which terminates and relaunches, possibly on another host. |
-| Volume mounted but empty | Manifest marker absent | Stop with `20`; the control plane repairs the volume out-of-band before relaunching. |
+| Volume mounted but empty | `manifest.json` absent or incomplete | Enter POPULATE (§3b.1) and seed the volume; a persistent source that still cannot be populated stops with `20`. |
 | Artifact fetch fails | Copy/pull returns non-zero, or volume `EIO` after the 15s/3-retry window | Stop with `30`; retry the step. Volume I/O `EIO` usually means the volume detached — re-check `§3b`. |
 | Image build/load fails | `docker load`/`build` non-zero | Stop with `40`; prefer the prebuilt tarball on retry; a build failure may be a transient network or base-image issue. |
 | Container never healthy | Health poll timeout | Stop with `50`; record the container; the control plane may `up.sh` again once or give up and relaunch. |
@@ -418,9 +488,9 @@ and proceeds normally.
   service user is a member of the `docker` group rather than running the whole
   payload as root.
 - **No secrets in scripts or in the launch command string.** Model and HF
-  tokens are supplied at runtime: the control plane writes a root-owned,
-  mode-`0600` env file to the volume (or pushes it over SSH once connected),
-  and `bootstrap.sh` reads it only for the step that needs it. Tokens are never
+  tokens are supplied at runtime: `bootstrap.sh` exchanges the short-lived
+  `HOST_LAUNCH_TOKEN` at `GET $MASSED_CP_URL/host/secrets` and holds the result
+  only in the process environment for the step that needs it. Tokens are never
   echoed into logs or the status JSON.
 - SSH key auth only, using the key from `sshKeys[]`. Password auth is not used
   by the control plane.
@@ -449,6 +519,7 @@ canonical host env-var table; the control-plane env-var table is
 | `ARTIFACT_SOURCE` | `massed-persistent` | yes |
 | `MODELS_SOURCE` / `IMAGE_SOURCE` / `CASES_SOURCE` | `$ARTIFACT_SOURCE` | yes |
 | `ARTIFACT_BASE_URL` | — | yes (control-server source) |
+| `CASES_SEED_SOURCE` | unset | no (optional directory used to seed `cases/` during POPULATE; the payload's `examples/` is the fallback) |
 | `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
 | `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
 | `IMAGE_REF` | `$IMAGE_TAG` | no |
@@ -473,8 +544,7 @@ canonical host env-var table; the control-plane env-var table is
 | `STOP_TIMEOUT_SEC` | `60` | no |
 | `FETCH_RETRIES` / `FETCH_RETRY_SLEEP_SEC` | `3` / `15` | no |
 | `MASSED_CP_URL` | — | yes (launch command string) |
-| `HOST_LAUNCH_TOKEN` | — | yes (launch command string; short-lived capability token) |
-| `HOST_INSECURE_TLS` | `0` | yes (only when `web.bootstrapInsecureTls` is true) |
+| `HOST_LAUNCH_TOKEN` | — | yes (launch command string; short-lived capability token; also the `Authorization` bearer for `/host/*` and `/artifacts/*`) |
 | `HF_TOKEN` | unset | runtime secret, fetched from `GET /host/secrets` with `HOST_LAUNCH_TOKEN`; only for `hf-download` |
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the

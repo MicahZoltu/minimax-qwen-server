@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
+import { Logger } from "../src/logger.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import type { Settings } from "../src/types.ts";
@@ -107,8 +108,11 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 		ssh,
 		tunnels,
 		fetch: recordingFetch.fetch,
-		adminCredentials: { username: "admin", password: "secret" },
+		adminPassword: "secret",
+		logger: new Logger("error", () => {}),
 	});
+	const admin = store.getUserByUsername("admin");
+	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
 	return { dir, store, massed, sglang, ssh, tunnels, fetch: recordingFetch, settings, app };
 }
 

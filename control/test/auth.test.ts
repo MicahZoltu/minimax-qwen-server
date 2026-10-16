@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adminCredentialsFromEnv, Auth, hashToken, Semaphore } from "../src/auth.ts";
+import { Auth, hashToken, Semaphore } from "../src/auth.ts";
 import type { AuthConfig } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
 
@@ -150,33 +150,39 @@ describe("verifyLogin", () => {
 });
 
 describe("admin bootstrap", () => {
-	test("creates the first admin only once", async () => {
+	test("creates the hardcoded admin only once and forces a password change", async () => {
 		const auth = makeAuth();
-		expect(await auth.ensureAdmin(null)).toBeNull();
-		const created = await auth.ensureAdmin({ username: "root", password: "pw" });
-		expect(created).toMatchObject({ username: "root", isAdmin: true });
-		expect(await auth.ensureAdmin({ username: "other", password: "pw" })).toBeNull();
-		expect(store.listUsers().map((user) => user.username)).toEqual(["root"]);
+		const created = await auth.bootstrapAdmin("pw");
+		expect(created).toMatchObject({ user: { username: "admin", isAdmin: true } });
+		expect(store.getUserByUsername("admin")?.mustChangePassword).toBe(true);
+		expect(await auth.bootstrapAdmin("other")).toBeNull();
+		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
 	});
 
-	test("reads credentials from the environment", () => {
-		const prevUser = process.env.CONTROL_ADMIN_USER;
-		const prevPassword = process.env.CONTROL_ADMIN_PASSWORD;
-		try {
-			delete process.env.CONTROL_ADMIN_USER;
-			delete process.env.CONTROL_ADMIN_PASSWORD;
-			expect(adminCredentialsFromEnv()).toBeNull();
-			process.env.CONTROL_ADMIN_USER = " root ";
-			process.env.CONTROL_ADMIN_PASSWORD = "pw";
-			expect(adminCredentialsFromEnv()).toEqual({ username: "root", password: "pw" });
-			process.env.CONTROL_ADMIN_PASSWORD = "";
-			expect(adminCredentialsFromEnv()).toBeNull();
-		} finally {
-			if (prevUser === undefined) delete process.env.CONTROL_ADMIN_USER;
-			else process.env.CONTROL_ADMIN_USER = prevUser;
-			if (prevPassword === undefined) delete process.env.CONTROL_ADMIN_PASSWORD;
-			else process.env.CONTROL_ADMIN_PASSWORD = prevPassword;
-		}
+	test("generates a random password when none is supplied", async () => {
+		const auth = makeAuth();
+		const created = await auth.bootstrapAdmin();
+		expect(created).not.toBeNull();
+		expect((created?.password.length ?? 0)).toBeGreaterThanOrEqual(16);
+	});
+
+	test("changes the password and clears the must-change flag", async () => {
+		const auth = makeAuth();
+		await auth.bootstrapAdmin("initial-pw");
+		const admin = store.getUserByUsername("admin");
+		if (admin === null) throw new Error("admin missing");
+
+		expect(await auth.changePassword(admin.id, "wrong", "new-password")).toEqual({
+			error: "invalid",
+		});
+		expect(await auth.changePassword(admin.id, "initial-pw", "short")).toEqual({
+			error: "weak",
+		});
+		expect(await auth.changePassword(admin.id, "initial-pw", "new-password")).toEqual({
+			ok: true,
+		});
+		expect(store.getUser(admin.id)?.mustChangePassword).toBe(false);
+		expect("token" in (await auth.verifyLogin("admin", "new-password", "1.1.1.1"))).toBe(true);
 	});
 });
 

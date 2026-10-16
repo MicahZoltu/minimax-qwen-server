@@ -6,6 +6,8 @@ import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
+import { MemorySecretsStore } from "../src/secrets.ts";
+import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { handleComfyProxy } from "../src/routes/tools.ts";
 import { makeContext, grantSession, type Harness } from "./fakes.ts";
@@ -23,6 +25,11 @@ function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://localhost${path}`, init);
 }
 
+function hostRequest(path: string): Request {
+	const token = context.launchSecrets.issue("host-session");
+	return request(path, { headers: { authorization: `Bearer ${token}` } });
+}
+
 function authed(token: string, path: string, init: RequestInit = {}): Request {
 	const headers = new Headers(init.headers);
 	headers.set("cookie", `${COOKIE_NAME}=${token}`);
@@ -38,8 +45,12 @@ function mutate(token: string, path: string, body: unknown): Request {
 }
 
 function jsonPost(token: string, path: string, body: unknown): Request {
+	return jsonSend(token, "POST", path, body);
+}
+
+function jsonSend(token: string, method: string, path: string, body: unknown): Request {
 	return authed(token, path, {
-		method: "POST",
+		method,
 		headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
 		body: JSON.stringify(body),
 	});
@@ -608,6 +619,31 @@ describe("tools and status", () => {
 		expect(snapshot.prerequisites?.ok).toBe(false);
 		expect(snapshot.prerequisites?.items).toHaveLength(1);
 	});
+
+	test("surfaces the host volume state for first-run progress", async () => {
+		harness.provisioner.record = makeReady();
+		harness.provisioner.hostStateValue = {
+			phase: "bootstrapping",
+			ready: false,
+			error: null,
+			models: [],
+			volume: {
+				name: "h3-artifacts",
+				mounted: true,
+				populated: false,
+				state: "populating",
+				populatedAt: null,
+				syncedAt: null,
+				progress: { step: "models", index: 1, total: 4 },
+			},
+		};
+		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status"));
+		const snapshot = (await res.json()) as {
+			volume: { state: string; progress: { step: string; index: number; total: number } | null } | null;
+		};
+		expect(snapshot.volume?.state).toBe("populating");
+		expect(snapshot.volume?.progress).toEqual({ step: "models", index: 1, total: 4 });
+	});
 });
 
 function makeReady() {
@@ -637,8 +673,10 @@ function makeReady() {
 }
 
 describe("host payload routes", () => {
-	test("serves the host payload without authentication", async () => {
-		const res = await context.router.handle(request("/host/payload.tar.gz"));
+	test("requires a launch token for the host payload", async () => {
+		expect((await context.router.handle(request("/host/payload.tar.gz"))).status).toBe(401);
+
+		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toBe("application/gzip");
 		const bytes = new Uint8Array(await res.arrayBuffer());
@@ -647,29 +685,42 @@ describe("host payload routes", () => {
 		expect(bytes[1]).toBe(0x8b);
 	});
 
-	test("serves bootstrap.sh without authentication", async () => {
-		const res = await context.router.handle(request("/host/bootstrap.sh"));
+	test("requires a launch token for bootstrap.sh", async () => {
+		expect((await context.router.handle(request("/host/bootstrap.sh"))).status).toBe(401);
+		const res = await context.router.handle(hostRequest("/host/bootstrap.sh"));
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toContain("shellscript");
 	});
 
 	test("includes the comfy tooling in the payload", async () => {
-		const res = await context.router.handle(request("/host/payload.tar.gz"));
+		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
 		const archive = new Bun.Archive(new Uint8Array(await res.arrayBuffer()));
 		const names = [...(await archive.files()).keys()];
 		expect(names).toContain("host/bootstrap.sh");
 		expect(names.some((name) => name.startsWith("tools/comfy/"))).toBe(true);
 	});
+
+	test("includes the example cases in the payload", async () => {
+		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
+		const archive = new Bun.Archive(new Uint8Array(await res.arrayBuffer()));
+		const names = [...(await archive.files()).keys()];
+		expect(names.some((name) => name.startsWith("examples/"))).toBe(true);
+	});
 });
 
 describe("artifact routes", () => {
+	test("requires a launch token", async () => {
+		context.settings.storage.artifactsDir = join(dir, "artifacts");
+		expect((await context.router.handle(request("/artifacts/models.tar"))).status).toBe(401);
+	});
+
 	test("serves a configured artifact over HTTP", async () => {
 		const artifactsDir = join(dir, "artifacts");
 		mkdirSync(artifactsDir, { recursive: true });
 		writeFileSync(join(artifactsDir, "models.tar"), "MODELDATA", "utf8");
 		context.settings.storage.artifactsDir = artifactsDir;
 
-		const res = await context.router.handle(request("/artifacts/models.tar"));
+		const res = await context.router.handle(hostRequest("/artifacts/models.tar"));
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe("MODELDATA");
 	});
@@ -680,14 +731,14 @@ describe("artifact routes", () => {
 		writeFileSync(join(artifactsDir, "images", "runtime.tar"), "IMAGEDATA", "utf8");
 		context.settings.storage.artifactsDir = artifactsDir;
 
-		const res = await context.router.handle(request("/artifacts/images/runtime.tar"));
+		const res = await context.router.handle(hostRequest("/artifacts/images/runtime.tar"));
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe("IMAGEDATA");
 	});
 
 	test("rejects traversal outside the artifacts directory", async () => {
 		context.settings.storage.artifactsDir = join(dir, "artifacts");
-		const res = await context.router.handle(request("/artifacts/%2e%2e%2fsettings.json"));
+		const res = await context.router.handle(hostRequest("/artifacts/%2e%2e%2fsettings.json"));
 		expect(res.status).toBe(404);
 	});
 });
@@ -751,5 +802,146 @@ describe("comfy proxy", () => {
 		expect(res.status).toBe(200);
 		expect(harness.fetch.calls).toHaveLength(1);
 		expect(harness.fetch.calls[0]?.url).toBe("http://127.0.0.1:8188/queue?x=1");
+	});
+});
+
+describe("settings and secrets routes", () => {
+	let local: Harness;
+	let settingsStore: DbSettingsStore;
+	let secrets: MemorySecretsStore;
+	const SETTINGS_ADMIN = "settings-admin-token";
+
+	beforeEach(async () => {
+		secrets = new MemorySecretsStore();
+		settingsStore = new DbSettingsStore(
+			store,
+			{ host: "127.0.0.1", port: 8080, trustProxy: false },
+			secrets,
+			join(dir, "secrets"),
+			defaultRuntimeSettings(join(dir, "artifacts")),
+		);
+		local = makeContext(store, { settingsStore, secrets });
+		registerRoutes(local.context.router);
+		const admin = await local.context.auth.createUser("settings-admin", "secret", true);
+		grantSession(store, admin.id, SETTINGS_ADMIN);
+	});
+
+	test("returns deployment and runtime settings for admins", async () => {
+		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings"));
+		expect(res.status).toBe(200);
+		const data = (await res.json()) as {
+			deployment: { host: string; port: number; trustProxy: boolean };
+			runtime: { massed: { volumeName: string } };
+		};
+		expect(data.deployment).toEqual({ host: "127.0.0.1", port: 8080, trustProxy: false });
+		expect(data.runtime.massed.volumeName).toBe("h3-artifacts");
+	});
+
+	test("updates runtime settings and rejects invalid patches", async () => {
+		const ok = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				massed: { productName: "gpu_1x_h200_nvl" },
+				queue: { maxDepth: 10 },
+			}),
+		);
+		expect(ok.status).toBe(200);
+		expect(settingsStore.runtime().massed.productName).toBe("gpu_1x_h200_nvl");
+		expect(settingsStore.runtime().queue.maxDepth).toBe(10);
+
+		const bad = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { queue: { concurrency: 2 } }),
+		);
+		expect(bad.status).toBe(400);
+	});
+
+	test("lists, sets, and deletes secrets without ever returning values", async () => {
+		const initial = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/settings/secrets"),
+		);
+		expect(await initial.json()).toEqual({
+			secrets: { massedToken: false, sshPrivateKey: false, hfToken: false },
+		});
+
+		const set = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/massedToken", {
+				value: "user_uuid.api_key",
+			}),
+		);
+		expect(set.status).toBe(200);
+		expect(secrets.read("massedToken")).toBe("user_uuid.api_key");
+
+		const listed = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/settings/secrets"),
+		);
+		const listedText = await listed.text();
+		expect(listedText).not.toContain("user_uuid.api_key");
+		expect(JSON.parse(listedText)).toEqual({
+			secrets: { massedToken: true, sshPrivateKey: false, hfToken: false },
+		});
+
+		const unknown = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/nope", { value: "x" }),
+		);
+		expect(unknown.status).toBe(400);
+
+		const removed = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/settings/secrets/massedToken", {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(removed.status).toBe(200);
+		expect(secrets.has("massedToken")).toBe(false);
+	});
+
+	test("forbids non-admins", async () => {
+		const res = await local.context.router.handle(authed(MEMBER_TOKEN, "/api/settings"));
+		expect(res.status).toBe(403);
+		const secretsRes = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/settings/secrets"),
+		);
+		expect(secretsRes.status).toBe(403);
+	});
+});
+
+describe("forced password change", () => {
+	test("blocks other actions until the password is changed", async () => {
+		const forced = await context.auth.createUser("forced", "initial-pw", false, true);
+		grantSession(store, forced.id, "forced-token");
+
+		const blocked = await context.router.handle(authed("forced-token", "/api/status"));
+		expect(blocked.status).toBe(403);
+		expect(await blocked.json()).toEqual({ error: "password change required" });
+
+		const session = await context.router.handle(authed("forced-token", "/api/auth/session"));
+		expect(session.status).toBe(200);
+
+		const wrong = await context.router.handle(
+			jsonPost("forced-token", "/api/auth/change-password", {
+				currentPassword: "nope",
+				newPassword: "new-password",
+			}),
+		);
+		expect(wrong.status).toBe(401);
+
+		const changed = await context.router.handle(
+			jsonPost("forced-token", "/api/auth/change-password", {
+				currentPassword: "initial-pw",
+				newPassword: "new-password",
+			}),
+		);
+		expect(changed.status).toBe(200);
+		expect(store.getUser(forced.id)?.mustChangePassword).toBe(false);
+
+		const allowed = await context.router.handle(authed("forced-token", "/api/status"));
+		expect(allowed.status).toBe(200);
+	});
+});
+
+describe("liveness", () => {
+	test("serves /healthz without a session", async () => {
+		const res = await context.router.handle(request("/healthz"));
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ ok: true });
 	});
 });

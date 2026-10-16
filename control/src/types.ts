@@ -154,6 +154,7 @@ export interface Provisioner {
 	restart(): Promise<InstanceRecord>;
 	terminate(reason: string): Promise<void>;
 	markIdle(idleSince: string | null): void;
+	hostState(): HostState | null;
 }
 
 export interface ExclusiveGate {
@@ -336,6 +337,36 @@ export interface ModelStatus {
 	vramUsedGb: number;
 }
 
+export interface HostModelState {
+	name: string;
+	running: boolean;
+	health: "ok" | "starting" | "down";
+}
+
+export interface HostVolumeProgress {
+	step: string;
+	index: number;
+	total: number;
+}
+
+export interface HostVolumeState {
+	name: string;
+	mounted: boolean;
+	populated: boolean;
+	state: "empty" | "populating" | "populated" | "error";
+	populatedAt: string | null;
+	syncedAt: string | null;
+	progress: HostVolumeProgress | null;
+}
+
+export interface HostState {
+	phase: string;
+	ready: boolean;
+	error: string | null;
+	models: HostModelState[];
+	volume?: HostVolumeState | null;
+}
+
 export interface PrerequisiteItem {
 	name: string;
 	ok: boolean;
@@ -351,6 +382,7 @@ export interface PrerequisiteReport {
 export interface StatusSnapshot {
 	instance: InstanceView;
 	models: ModelStatus[];
+	volume: HostVolumeState | null;
 	queueDepth: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
@@ -428,6 +460,7 @@ export interface User {
 	passwordHash: string;
 	isAdmin: boolean;
 	disabled: boolean;
+	mustChangePassword: boolean;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -515,18 +548,19 @@ export type SseEvent =
 	| { type: "instance.teardown"; synced: boolean; detail: string }
 	| { type: "watchdog.reminder"; minutesRemaining: number; deadline: string };
 
-export interface WebSettings {
-	host: string;
-	port: number;
-	sessionHours: number;
+export interface WebRuntimeSettings {
 	publicOrigin: string;
-	trustProxy: boolean;
-	bootstrapInsecureTls: boolean;
+	sessionHours: number;
 }
 
-export interface MassedSettings {
+export interface WebSettings extends WebRuntimeSettings {
+	host: string;
+	port: number;
+	trustProxy: boolean;
+}
+
+export interface MassedRuntimeSettings {
 	baseUrl: string;
-	token: string | null;
 	regionName: string;
 	productName: string;
 	imageId: number | null;
@@ -536,6 +570,10 @@ export interface MassedSettings {
 	sshKeyName: string | null;
 	inventoryPollSec: number;
 	launchTimeoutSec: number;
+}
+
+export interface MassedSettings extends MassedRuntimeSettings {
+	token: string | null;
 }
 
 export interface ProvisionSettings {
@@ -583,14 +621,17 @@ export interface SshTunnels {
 	qwen: number;
 }
 
-export interface SshSettings {
+export interface SshRuntimeSettings {
 	user: string;
 	port: number;
-	privateKeyPath: string | null;
 	knownHostsPath: string | null;
 	connectTimeoutSec: number;
 	keepaliveSec: number;
 	tunnels: SshTunnels;
+}
+
+export interface SshSettings extends SshRuntimeSettings {
+	privateKeyPath: string | null;
 }
 
 export interface HostSettings {
@@ -599,6 +640,25 @@ export interface HostSettings {
 	upScript: string;
 	teardownScript: string;
 	statusScript: string;
+}
+
+export interface DeploymentSettings {
+	host: string;
+	port: number;
+	trustProxy: boolean;
+}
+
+export interface RuntimeSettings {
+	web: WebRuntimeSettings;
+	massed: MassedRuntimeSettings;
+	provision: ProvisionSettings;
+	watchdog: WatchdogSettings;
+	storage: StorageSettings;
+	artifacts: ArtifactsSettings;
+	queue: QueueSettings;
+	security: SecuritySettings;
+	ssh: SshRuntimeSettings;
+	host: HostSettings;
 }
 
 export interface Settings {

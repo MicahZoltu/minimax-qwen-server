@@ -1,3 +1,4 @@
+import { toAuthUser } from "../auth.ts";
 import {
 	body,
 	clearSessionCookie,
@@ -8,7 +9,7 @@ import {
 	type Router,
 } from "../router.ts";
 import type { AppContext } from "../context.ts";
-import { badRequest, errorResponse, touch } from "./shared.ts";
+import { badRequest, errorResponse, requireUser, touch } from "./shared.ts";
 
 function secureCookie(ctx: AppContext): boolean {
 	return ctx.settings.web.publicOrigin.startsWith("https");
@@ -40,11 +41,47 @@ export function registerAuth(router: Router<AppContext>): void {
 		{ public: true },
 	);
 
-	router.add("POST", "/api/auth/logout", (req, _params, ctx) => {
-		const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
-		if (token !== undefined) ctx.auth.logout(token);
-		return json({ ok: true }, 200, { "set-cookie": clearSessionCookie(secureCookie(ctx)) });
-	});
+	router.add(
+		"POST",
+		"/api/auth/logout",
+		(req, _params, ctx) => {
+			const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
+			if (token !== undefined) ctx.auth.logout(token);
+			return json({ ok: true }, 200, { "set-cookie": clearSessionCookie(secureCookie(ctx)) });
+		},
+		{ passwordChangeAllowed: true },
+	);
 
-	router.add("GET", "/api/auth/session", (_req, _params, _ctx, info) => json({ user: info.user }));
+	router.add(
+		"GET",
+		"/api/auth/session",
+		(_req, _params, _ctx, info) => json({ user: info.user }),
+		{ passwordChangeAllowed: true },
+	);
+
+	router.add(
+		"POST",
+		"/api/auth/change-password",
+		async (req, _params, ctx, info) => {
+			const payload = await body<Record<string, unknown>>(req);
+			const currentPassword =
+				typeof payload?.currentPassword === "string" ? payload.currentPassword : "";
+			const newPassword = typeof payload?.newPassword === "string" ? payload.newPassword : "";
+			if (currentPassword.length === 0 || newPassword.length === 0) {
+				return badRequest("currentPassword and newPassword are required");
+			}
+			const user = requireUser(info);
+			const result = await ctx.auth.changePassword(user.id, currentPassword, newPassword);
+			if ("error" in result) {
+				if (result.error === "weak") {
+					return badRequest("new password must be at least 8 characters");
+				}
+				return errorResponse("current password is incorrect", 401);
+			}
+			touch(info, "ui", ctx.watchdog);
+			const updated = ctx.store.getUser(user.id);
+			return json({ user: updated === null ? null : toAuthUser(updated) });
+		},
+		{ passwordChangeAllowed: true },
+	);
 }

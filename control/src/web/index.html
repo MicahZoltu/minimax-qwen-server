@@ -20,6 +20,21 @@
 		</form>
 	</div>
 
+	<div id="changeView" class="view login-view" hidden>
+		<form id="changeForm" class="login-card" autocomplete="off">
+			<h1>Change password</h1>
+			<p class="muted">You must set a new password before continuing.</p>
+			<label for="currentPassword">Current password</label>
+			<input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required>
+			<label for="newPassword">New password</label>
+			<input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
+			<label for="confirmPassword">Confirm new password</label>
+			<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
+			<button type="submit">Update password</button>
+			<p id="changeError" class="inline-error" aria-live="polite" hidden></p>
+		</form>
+	</div>
+
 	<div id="appView" class="view" hidden>
 		<header class="topbar">
 			<div class="brand">Control plane</div>
@@ -28,6 +43,7 @@
 				<button type="button" class="tab" data-tab="queue">Queue</button>
 				<button type="button" class="tab" data-tab="outputs">Outputs</button>
 				<button type="button" class="tab" data-tab="tools">Tools</button>
+				<button type="button" class="tab admin-only" data-tab="settings">Settings</button>
 				<button type="button" class="tab" data-tab="logs">Logs</button>
 			</nav>
 			<div class="topbar-actions">
@@ -131,6 +147,104 @@
 				<div class="subhead">ComfyUI</div>
 				<p class="muted">ComfyUI is proxied through the control-plane origin over the reverse tunnel.</p>
 				<iframe id="comfyFrame" class="tool-frame" title="ComfyUI" hidden></iframe>
+			</section>
+
+			<section class="panel" id="view-settings">
+				<div class="panel-head">
+					<h2>Settings</h2>
+					<button id="refreshSettings" type="button" class="ghost small">Reload</button>
+				</div>
+				<div id="settingsError" class="inline-error" hidden></div>
+				<div class="subhead">Deployment (read-only)</div>
+				<dl id="deploymentInfo" class="kv"></dl>
+
+				<div class="subhead">Runtime</div>
+				<form id="settingsForm" class="form-grid">
+					<label class="wide">Public origin
+						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
+					</label>
+					<label class="wide">Massed base URL
+						<input id="setMassedBaseUrl" type="text">
+					</label>
+					<label>Region <input id="setMassedRegion" type="text"></label>
+					<label>Product <input id="setMassedProduct" type="text"></label>
+					<label>Image name <input id="setMassedImageName" type="text" placeholder="(optional)"></label>
+					<label>Volume name <input id="setMassedVolume" type="text"></label>
+					<label>Instance prefix <input id="setMassedInstancePrefix" type="text"></label>
+					<label>Registered SSH key <input id="setMassedSshKeyName" type="text" placeholder="(optional)"></label>
+					<label>Inventory poll (s) <input id="setMassedInventoryPoll" type="number" min="1"></label>
+					<label>Launch timeout (s) <input id="setMassedLaunchTimeout" type="number" min="1"></label>
+					<label>SSH user <input id="setSshUser" type="text"></label>
+					<label>SSH port <input id="setSshPort" type="number" min="1" max="65535"></label>
+					<label class="wide">Known hosts path <input id="setSshKnownHosts" type="text" placeholder="(optional)"></label>
+					<label>Models source
+						<select id="setModelsSource">
+							<option value="massed-persistent">massed-persistent</option>
+							<option value="control-server">control-server</option>
+							<option value="registry">registry</option>
+							<option value="hf-download">hf-download</option>
+						</select>
+					</label>
+					<label>Image source
+						<select id="setImageSource">
+							<option value="massed-persistent">massed-persistent</option>
+							<option value="control-server">control-server</option>
+							<option value="registry">registry</option>
+							<option value="hf-download">hf-download</option>
+						</select>
+					</label>
+					<label>Cases source
+						<select id="setCasesSource">
+							<option value="massed-persistent">massed-persistent</option>
+							<option value="control-server">control-server</option>
+							<option value="registry">registry</option>
+							<option value="hf-download">hf-download</option>
+						</select>
+					</label>
+					<label>Queue max depth <input id="setQueueMaxDepth" type="number" min="1"></label>
+					<label>Max attempts <input id="setQueueMaxAttempts" type="number" min="1"></label>
+					<label>Idle minutes <input id="setWatchdogIdle" type="number" min="1"></label>
+					<label>Reminder minutes <input id="setWatchdogReminders" type="text" placeholder="15,10,5"></label>
+					<label>Watchdog poll (s) <input id="setWatchdogPoll" type="number" min="1"></label>
+					<div class="button-row"><button type="submit">Save settings</button></div>
+				</form>
+
+				<div class="subhead">Secrets</div>
+				<p class="muted">Values are written to the mounted secrets volume and never returned by the API.</p>
+				<div class="table-wrap">
+					<table>
+						<thead><tr><th>Secret</th><th>Status</th><th>New value</th><th>Actions</th></tr></thead>
+						<tbody>
+							<tr>
+								<td class="mono">massedToken</td>
+								<td id="secretStatus-massedToken" class="muted">not set</td>
+								<td><input id="secretValue-massedToken" type="password" autocomplete="off"></td>
+								<td>
+									<button type="button" class="small" data-secret-save="massedToken">Save</button>
+									<button type="button" class="ghost small danger" data-secret-delete="massedToken">Delete</button>
+								</td>
+							</tr>
+							<tr>
+								<td class="mono">sshPrivateKey</td>
+								<td id="secretStatus-sshPrivateKey" class="muted">not set</td>
+								<td><textarea id="secretValue-sshPrivateKey" rows="2" spellcheck="false" placeholder="-----BEGIN ... KEY-----"></textarea></td>
+								<td>
+									<button type="button" class="small" data-secret-save="sshPrivateKey">Save</button>
+									<button type="button" class="ghost small danger" data-secret-delete="sshPrivateKey">Delete</button>
+								</td>
+							</tr>
+							<tr>
+								<td class="mono">hfToken</td>
+								<td id="secretStatus-hfToken" class="muted">not set</td>
+								<td><input id="secretValue-hfToken" type="password" autocomplete="off"></td>
+								<td>
+									<button type="button" class="small" data-secret-save="hfToken">Save</button>
+									<button type="button" class="ghost small danger" data-secret-delete="hfToken">Delete</button>
+								</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
 			</section>
 
 			<section class="panel" id="view-logs">

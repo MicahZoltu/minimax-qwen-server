@@ -51,6 +51,21 @@ bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 
 Start with `docs/architecture.md`.
 
+## Running the control plane (Docker)
+
+The control service ships as a Docker image (`control/Dockerfile`) with a
+Compose/Swarm stack (`control/docker-compose.yml`). It runs as a non-root user,
+listens on plain HTTP `8080` behind a TLS-terminating reverse proxy, and keeps
+SQLite (`/data`) and secrets (`/secrets`) on named volumes.
+
+```bash
+docker build -f control/Dockerfile -t control-plane:latest .
+docker compose -f control/docker-compose.yml up -d --build
+```
+
+See `docs/deployment.md` for the build, Compose and `docker stack deploy`
+paths, the reverse-proxy sample, first-run admin, and runtime config.
+
 ## Docs
 
     docs/architecture.md   system overview and component boundaries
@@ -58,3 +73,4 @@ Start with `docs/architecture.md`.
     docs/queue.md          persistent reorderable queue, tagging, visibility
     docs/storage.md        persistent storage and the cross-lifecycle safety net
     docs/bootstrap.md      host payload bootstrap and model bring-up
+    docs/deployment.md     Docker image and stack deployment runbook

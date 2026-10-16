@@ -38,8 +38,15 @@ HOST_VOLUME_NAME="$VOLUME_NAME"
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
 HOST_VOLUME_SYNCED_AT=""
+HOST_VOLUME_STATE=""
+HOST_VOLUME_POPULATED_AT=""
+HOST_VOLUME_POPULATE_STEP=""
+HOST_VOLUME_POPULATE_INDEX=""
+HOST_VOLUME_POPULATE_TOTAL=""
 HOST_DEGRADED=false
 HOST_BUSY=false
+
+POPULATE_TOTAL_STEPS=4
 
 write_state() {
 	HOST_UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -56,6 +63,11 @@ write_state() {
 		printf 'HOST_VOLUME_MOUNTED=%q\n' "$HOST_VOLUME_MOUNTED"
 		printf 'HOST_VOLUME_POPULATED=%q\n' "$HOST_VOLUME_POPULATED"
 		printf 'HOST_VOLUME_SYNCED_AT=%q\n' "$HOST_VOLUME_SYNCED_AT"
+		printf 'HOST_VOLUME_STATE=%q\n' "$HOST_VOLUME_STATE"
+		printf 'HOST_VOLUME_POPULATED_AT=%q\n' "$HOST_VOLUME_POPULATED_AT"
+		printf 'HOST_VOLUME_POPULATE_STEP=%q\n' "$HOST_VOLUME_POPULATE_STEP"
+		printf 'HOST_VOLUME_POPULATE_INDEX=%q\n' "$HOST_VOLUME_POPULATE_INDEX"
+		printf 'HOST_VOLUME_POPULATE_TOTAL=%q\n' "$HOST_VOLUME_POPULATE_TOTAL"
 		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
 		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
 	} >"$tmp" 2>/dev/null || {
@@ -211,7 +223,7 @@ reachable() {
 	if [ -z "$url" ]; then
 		return 1
 	fi
-	code="$(curl "${CURL_TLS_ARGS[@]}" -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)"
+	code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)"
 	if [ -n "$code" ] && [ "$code" != "000" ]; then
 		return 0
 	fi
@@ -277,7 +289,7 @@ load_launch_secrets() {
 	[ -n "${HOST_LAUNCH_TOKEN:-}" ] || return 0
 	[ -n "${MASSED_CP_URL:-}" ] || return 0
 	local resp
-	resp="$(curl "${CURL_TLS_ARGS[@]}" -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$MASSED_CP_URL/host/secrets" 2>/dev/null || true)"
+	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$MASSED_CP_URL/host/secrets" 2>/dev/null || true)"
 	[ -n "$resp" ] || return 0
 	local token
 	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -312,7 +324,7 @@ fetch_models() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$SCRATCH_DIR/models.tar" "$ARTIFACT_BASE_URL/models.tar" || return 1
+		curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$SCRATCH_DIR/models.tar" "$ARTIFACT_BASE_URL/models.tar" || return 1
 		tar -C "$MODEL_DIR" -xf "$SCRATCH_DIR/models.tar" || return 1
 		;;
 	hf-download)
@@ -333,7 +345,7 @@ fetch_image() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$IMAGE_DIR/$IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL" || return 1
+		curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$IMAGE_DIR/$IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL" || return 1
 		;;
 	registry)
 		: ;;
@@ -352,7 +364,7 @@ fetch_comfy_image() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL" || return 1
+		curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL" || return 1
 		;;
 	*)
 		: ;;
@@ -368,12 +380,180 @@ fetch_cases() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$SCRATCH_DIR/cases.tar" "$ARTIFACT_BASE_URL/cases.tar" || return 1
+		curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$SCRATCH_DIR/cases.tar" "$ARTIFACT_BASE_URL/cases.tar" || return 1
 		tar -C "$CASES_DIR" -xf "$SCRATCH_DIR/cases.tar" || return 1
 		;;
 	*)
 		: ;;
 	esac
+	return 0
+}
+
+volume_progress() {
+	HOST_BOOTSTRAP_STEP=populate-volume
+	HOST_VOLUME_STATE=populating
+	HOST_VOLUME_POPULATE_STEP="$1"
+	HOST_VOLUME_POPULATE_INDEX="$2"
+	HOST_VOLUME_POPULATE_TOTAL="$POPULATE_TOTAL_STEPS"
+	write_state || true
+	signal_status
+}
+
+populate_volume() {
+	HOST_VOLUME_STATE=populating
+	HOST_VOLUME_POPULATE_TOTAL="$POPULATE_TOTAL_STEPS"
+	volume_progress models 1
+	populate_models || return 1
+	volume_progress images 2
+	populate_images || return 1
+	volume_progress cases 3
+	populate_cases || return 1
+	volume_progress manifest 4
+	write_volume_manifest || return 1
+	HOST_VOLUME_POPULATED=true
+	HOST_VOLUME_STATE=populated
+	HOST_VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
+	HOST_VOLUME_POPULATE_STEP=""
+	HOST_VOLUME_POPULATE_INDEX=""
+	HOST_VOLUME_POPULATE_TOTAL=""
+	write_state || true
+	signal_status
+	return 0
+}
+
+populate_hf_model() {
+	local repo="$1" dest="$2"
+	shift 2
+	if dir_has_entries "$dest"; then
+		return 0
+	fi
+	local stage="$SCRATCH_DIR/populate/$(basename "$dest")"
+	rm -rf "$stage"
+	mkdir -p "$stage" || return 1
+	if ! HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$@" --local-dir "$stage"; then
+		rm -rf "$stage"
+		return 1
+	fi
+	mkdir -p "$(dirname "$dest")" || return 1
+	if ! retry rsync -a --whole-file "$stage"/ "$dest"/; then
+		rm -rf "$stage"
+		return 1
+	fi
+	rm -rf "$stage"
+	dir_has_entries "$dest" || return 1
+	return 0
+}
+
+populate_models() {
+	reachable "https://huggingface.co" || return 1
+	mkdir -p "$PERSISTENT_MOUNT/models" || return 1
+	ensure_hf_cli || return 1
+	load_launch_secrets
+	[ -n "${HF_TOKEN:-}" ] || return 1
+	populate_hf_model "$H3_MODEL_ID" "$PERSISTENT_MOUNT/models/MiniMax-H3" --include "model_index.json" "Ref2VA/*" || return 1
+	populate_hf_model "$QWEN_MODEL_ID" "$PERSISTENT_MOUNT/models/Qwen-Image-2.1" || return 1
+	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
+		populate_hf_model Qwen/Qwen3-VL-32B-Instruct-FP8 "$PERSISTENT_MOUNT/models/Qwen3-VL-32B-FP8" || return 1
+	fi
+	return 0
+}
+
+save_image() {
+	local tag="$1" dest="$2" tmp="$2.tmp.$$"
+	docker save -o "$tmp" "$tag" || {
+		rm -f "$tmp"
+		return 1
+	}
+	mv -f "$tmp" "$dest" || {
+		rm -f "$tmp"
+		return 1
+	}
+	return 0
+}
+
+populate_sglang_image() {
+	local dest="$PERSISTENT_MOUNT/images/$IMAGE_TARBALL"
+	[ -f "$dest" ] && return 0
+	if [ -f "$IMAGE_DIR/$IMAGE_TARBALL" ]; then
+		docker load -i "$IMAGE_DIR/$IMAGE_TARBALL" || return 1
+	elif [ "$IMAGE_SOURCE" = registry ]; then
+		docker pull "$IMAGE_REF" || return 1
+		if [ "$IMAGE_REF" != "$IMAGE_TAG" ]; then
+			docker tag "$IMAGE_REF" "$IMAGE_TAG" || return 1
+		fi
+	else
+		docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || return 1
+	fi
+	docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || return 1
+	save_image "$IMAGE_TAG" "$dest" || return 1
+	return 0
+}
+
+populate_comfy_image() {
+	local dest="$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL"
+	[ -f "$dest" ] && return 0
+	if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
+		docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || return 1
+	elif [ "$IMAGE_SOURCE" = registry ]; then
+		docker pull "$COMFY_IMAGE" || return 1
+	else
+		docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || return 1
+	fi
+	docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || return 1
+	save_image "$COMFY_IMAGE" "$dest" || return 1
+	return 0
+}
+
+populate_images() {
+	mkdir -p "$PERSISTENT_MOUNT/images" || return 1
+	populate_sglang_image || return 1
+	populate_comfy_image || return 1
+	return 0
+}
+
+populate_cases() {
+	mkdir -p "$PERSISTENT_MOUNT/cases" || return 1
+	if dir_has_entries "$PERSISTENT_MOUNT/cases"; then
+		return 0
+	fi
+	local seed=""
+	if [ -n "${CASES_SEED_SOURCE:-}" ] && [ -d "$CASES_SEED_SOURCE" ]; then
+		seed="$CASES_SEED_SOURCE"
+	elif [ -d "$HOST_PARENT/examples" ]; then
+		seed="$HOST_PARENT/examples"
+	fi
+	if [ -n "$seed" ]; then
+		retry rsync -a --whole-file "$seed"/ "$PERSISTENT_MOUNT/cases"/ || return 1
+	fi
+	return 0
+}
+
+write_volume_manifest() {
+	local manifest="$PERSISTENT_MOUNT/manifest.json"
+	local tmp="$manifest.tmp.$$"
+	local populated_at models images
+	populated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	models="\"MiniMax-H3\", \"Qwen-Image-2.1\""
+	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
+		models="$models, \"Qwen3-VL-32B-FP8\""
+	fi
+	images="\"$IMAGE_TARBALL\", \"$COMFY_IMAGE_TARBALL\""
+	{
+		printf '{\n'
+		printf '\t"version": 1,\n'
+		printf '\t"populated_at": "%s",\n' "$populated_at"
+		printf '\t"models": [%s],\n' "$models"
+		printf '\t"images": [%s],\n' "$images"
+		printf '\t"cases": true\n'
+		printf '}\n'
+	} >"$tmp" || {
+		rm -f "$tmp"
+		return 1
+	}
+	mv -f "$tmp" "$manifest" || {
+		rm -f "$tmp"
+		return 1
+	}
 	return 0
 }
 
@@ -451,25 +631,44 @@ fi
 
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
+HOST_VOLUME_STATE=empty
+HOST_VOLUME_POPULATED_AT=""
 if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
 	HOST_VOLUME_MOUNTED=true
-	if [ -f "$PERSISTENT_MOUNT/manifest.json" ] \
-		&& [ -d "$PERSISTENT_MOUNT/models" ] \
-		&& [ -d "$PERSISTENT_MOUNT/images" ] \
-		&& [ -d "$PERSISTENT_MOUNT/cases" ] \
-		&& [ -d "$PERSISTENT_MOUNT/outputs" ]; then
+	if volume_is_populated; then
 		HOST_VOLUME_POPULATED=true
+		HOST_VOLUME_STATE=populated
+		HOST_VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
 	fi
 fi
+write_state || true
 
-if [ "$ANY_PERSISTENT" = true ] && { [ "$HOST_VOLUME_MOUNTED" != true ] || [ "$HOST_VOLUME_POPULATED" != true ]; }; then
-	fail "$EXIT_VOLUME" verify-volume "persistent volume missing or unpopulated at $PERSISTENT_MOUNT"
-fi
-if [ "$ANY_PERSISTENT" != true ]; then
+if [ "$HOST_VOLUME_MOUNTED" != true ]; then
+	if [ "$ANY_PERSISTENT" = true ]; then
+		fail "$EXIT_VOLUME" verify-volume "persistent volume not mounted at $PERSISTENT_MOUNT"
+	fi
 	HOST_DEGRADED=true
 	HOST_PHASE=degraded
 	write_state || true
 	signal_status
+else
+	if [ "$HOST_VOLUME_POPULATED" != true ]; then
+		step populate-volume
+		if ! populate_volume; then
+			HOST_VOLUME_STATE=error
+			write_state || true
+			signal_status
+			if [ "$ANY_PERSISTENT" = true ]; then
+				fail "$EXIT_VOLUME" populate-volume "persistent volume population failed"
+			fi
+		fi
+	fi
+	if [ "$ANY_PERSISTENT" != true ]; then
+		HOST_DEGRADED=true
+		HOST_PHASE=degraded
+		write_state || true
+		signal_status
+	fi
 fi
 
 step fetch-artifacts

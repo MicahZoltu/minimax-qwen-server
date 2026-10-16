@@ -210,7 +210,6 @@ function makeSettings(): Settings {
 			sessionHours: 168,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
-			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",

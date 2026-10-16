@@ -147,12 +147,19 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 `;
 
+const MIGRATION_V2 = `
+ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
 }
 
-const MIGRATIONS: readonly Migration[] = [{ version: 1, sql: MIGRATION_V1 }];
+const MIGRATIONS: readonly Migration[] = [
+	{ version: 1, sql: MIGRATION_V1 },
+	{ version: 2, sql: MIGRATION_V2 },
+];
 
 function migrate(db: Database): void {
 	db.exec(
@@ -184,6 +191,7 @@ interface UserRow {
 	password_hash: string;
 	is_admin: number;
 	disabled: number;
+	must_change_password: number;
 	created_at: string;
 	updated_at: string;
 }
@@ -289,12 +297,14 @@ export interface NewUser {
 	username: string;
 	passwordHash: string;
 	isAdmin?: boolean;
+	mustChangePassword?: boolean;
 }
 
 export interface UserPatch {
 	passwordHash?: string;
 	isAdmin?: boolean;
 	disabled?: boolean;
+	mustChangePassword?: boolean;
 }
 
 export interface OutputInput {
@@ -364,6 +374,7 @@ function userFromRow(row: UserRow): User {
 		passwordHash: row.password_hash,
 		isAdmin: row.is_admin === 1,
 		disabled: row.disabled === 1,
+		mustChangePassword: row.must_change_password === 1,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
 	};
@@ -493,9 +504,16 @@ export class Store {
 		const now = nowIso();
 		const result = this.db
 			.query(
-				"INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)",
+				"INSERT INTO users (username, password_hash, is_admin, disabled, must_change_password, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)",
 			)
-			.run(input.username, input.passwordHash, input.isAdmin === true ? 1 : 0, now, now);
+			.run(
+				input.username,
+				input.passwordHash,
+				input.isAdmin === true ? 1 : 0,
+				input.mustChangePassword === true ? 1 : 0,
+				now,
+				now,
+			);
 		const user = this.getUser(Number(result.lastInsertRowid));
 		if (user === null) throw new Error("failed to read created user");
 		return user;
@@ -534,6 +552,10 @@ export class Store {
 		if (patch.disabled !== undefined) {
 			sets.push("disabled = ?");
 			values.push(patch.disabled ? 1 : 0);
+		}
+		if (patch.mustChangePassword !== undefined) {
+			sets.push("must_change_password = ?");
+			values.push(patch.mustChangePassword ? 1 : 0);
 		}
 		if (sets.length === 0) return this.getUser(id);
 		sets.push("updated_at = ?");

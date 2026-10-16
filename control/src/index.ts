@@ -1,11 +1,17 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { adminCredentialsFromEnv, Auth, type AdminCredentials } from "./auth.ts";
-import { hostScriptPath, loadSettings, resolvePaths, resolveRoot, type Paths } from "./config.ts";
+import { Auth } from "./auth.ts";
+import { hostScriptPath, loadConfig, resolveRoot, type Paths } from "./config.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
 import { Logger, parseLogLevel } from "./logger.ts";
+import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
+import {
+	DbSettingsStore,
+	staticSettingsStore,
+	type RuntimeSettingsStore,
+	type SettingsProvider,
+} from "./settings.ts";
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { ComfyAdapter } from "./models/comfy.ts";
@@ -30,7 +36,6 @@ import { handleComfyProxy } from "./routes/tools.ts";
 import { toJobView } from "./routes/shared.ts";
 import { createVolumeStore } from "./storage/volumes.ts";
 import { SseHub } from "./sse.ts";
-import { ensureTls, publicOriginHost } from "./tls.ts";
 import type {
 	Admission,
 	BillingClient,
@@ -61,6 +66,8 @@ export interface TunnelControllerLike extends Tunnel {
 
 export interface AppDeps {
 	settings: Settings;
+	settingsStore?: RuntimeSettingsStore;
+	secrets?: SecretsStore;
 	paths: Paths;
 	webDir?: string;
 	logger?: Logger;
@@ -82,7 +89,7 @@ export interface AppDeps {
 	prerequisites?: MutablePrerequisiteState;
 	fetch?: typeof fetch;
 	now?: () => number;
-	adminCredentials?: AdminCredentials | null;
+	adminPassword?: string;
 	statusIntervalMs?: number;
 }
 
@@ -98,9 +105,14 @@ class TunnelController implements TunnelControllerLike {
 	private key = "";
 
 	constructor(
-		private readonly settings: Settings,
+		private readonly baseSettings: Settings,
 		private readonly logger: Logger,
+		private readonly settingsProvider: SettingsProvider | null = null,
 	) {}
+
+	private get settings(): Settings {
+		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
+	}
 
 	private async ensureManager(target: SshTarget): Promise<TunnelManager> {
 		const key = `${target.host}:${target.user}`;
@@ -227,6 +239,8 @@ function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): Ins
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, paths } = deps;
 	const logger = deps.logger ?? new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
+	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const store = deps.store ?? Store.open(paths.dbPath);
 	const auth =
 		deps.auth ??
@@ -239,6 +253,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const massedConfig = {
 		baseUrl: settings.massed.baseUrl,
 		token: settings.massed.token,
+		baseUrlProvider: () => settingsStore.get().massed.baseUrl,
+		tokenProvider: () => settingsStore.get().massed.token,
 		launchTimeoutMs: settings.massed.launchTimeoutSec * 1000,
 	};
 	const massed = deps.massed ?? createMassedClient(massedConfig, logger);
@@ -249,16 +265,24 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			knownHostsPath: settings.ssh.knownHostsPath,
 			connectTimeoutSec: settings.ssh.connectTimeoutSec,
 			keepaliveSec: settings.ssh.keepaliveSec,
+			securityProvider: () => {
+				const current = settingsStore.get().ssh;
+				return {
+					knownHostsPath: current.knownHostsPath,
+					connectTimeoutSec: current.connectTimeoutSec,
+					keepaliveSec: current.keepaliveSec,
+				};
+			},
 		});
 	const volumes =
 		deps.volumes ??
 		createVolumeStore(massedConfig, { store, persistentMount: settings.storage.persistentMount, logger });
-	const tunnels = deps.tunnels ?? new TunnelController(settings, logger);
+	const tunnels = deps.tunnels ?? new TunnelController(settings, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
 	const launchSecrets =
 		deps.launchSecrets ??
-		createLaunchSecrets({ hfToken: process.env.HF_TOKEN ?? null });
+		createLaunchSecrets({ hfTokenProvider: () => secrets.read("hfToken") });
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
 	const statusScript = hostScriptPath(settings.host.payloadDir, settings.host.statusScript);
 	const hostStatus = new SshHostStatusProvider({ transport: ssh, statusScript });
@@ -276,10 +300,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			ssh,
 			tunnels,
 			settings,
+			settingsProvider: settingsStore,
 			hub: sse,
 			logger,
-			controlUrl: settings.web.publicOrigin,
-			sshKeyName: settings.massed.sshKeyName,
 			launchSecrets,
 		});
 	const watchdog =
@@ -290,6 +313,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			hub: sse,
 			provisioner,
 			settings,
+			settingsProvider: settingsStore,
 			gate,
 			ssh,
 			logger,
@@ -319,6 +343,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const webDir = deps.webDir ?? join(paths.control, "src", "web");
 	const context = createContext({
 		settings,
+		settingsStore,
+		secrets,
 		paths,
 		webDir,
 		logger,
@@ -344,10 +370,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	registerRoutes(context.router);
 
 	store.markRunningJobsInterrupted();
-	await auth.ensureAdmin(
-		deps.adminCredentials === undefined ? adminCredentialsFromEnv() : deps.adminCredentials,
-	);
-	void runPrerequisiteProbe({ massed, settings, clock: deps.now })
+	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
+	if (bootstrap !== null) {
+		logger.credential("initial admin password generated", {
+			username: bootstrap.user.username,
+			password: bootstrap.password,
+		});
+	}
+	void runPrerequisiteProbe({ massed, settings, settingsProvider: settingsStore, clock: deps.now })
 		.then((report) => {
 			prerequisites.set(report);
 			if (!report.ok) {
@@ -416,12 +446,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
 export async function main(): Promise<void> {
 	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
-	let settings: Settings;
-	let paths: Paths;
+	let config: ReturnType<typeof loadConfig>;
 	try {
-		const root = resolveRoot();
-		paths = resolvePaths(root);
-		settings = loadSettings(root);
+		config = loadConfig(resolveRoot());
 	} catch (err) {
 		logger.error("configuration failed", {
 			error: err instanceof Error ? err.message : String(err),
@@ -429,15 +456,27 @@ export async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
-	const app = await buildApp({ settings, paths, logger });
+	const secrets = new FileSecretsStore(config.paths.secrets);
+	const store = Store.open(config.paths.dbPath);
+	const settingsStore = new DbSettingsStore(
+		store,
+		config.deployment,
+		secrets,
+		config.paths.secrets,
+		config.runtime,
+	);
+	const app = await buildApp({
+		settings: settingsStore.get(),
+		settingsStore,
+		secrets,
+		paths: config.paths,
+		logger,
+	});
 	app.start();
-	const tlsHost = publicOriginHost(settings.web.publicOrigin) ?? settings.web.host;
-	const tls = await ensureTls(paths.tlsCert, paths.tlsKey, tlsHost);
 	const server = Bun.serve({
-		hostname: settings.web.host,
-		port: settings.web.port,
+		hostname: config.deployment.host,
+		port: config.deployment.port,
 		idleTimeout: 0,
-		tls: { cert: readFileSync(tls.cert), key: readFileSync(tls.key) },
 		fetch: async (req, srv) => {
 			const url = new URL(req.url);
 			if (url.pathname === "/comfy" || url.pathname.startsWith("/comfy/")) {
@@ -447,7 +486,10 @@ export async function main(): Promise<void> {
 			return app.context.router.handle(req, ip);
 		},
 	});
-	logger.info("control plane listening", { host: settings.web.host, port: server.port });
+	logger.info("control plane listening", {
+		host: config.deployment.host,
+		port: server.port,
+	});
 
 	let shuttingDown = false;
 	const shutdown = async (signal: string): Promise<void> => {

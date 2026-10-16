@@ -2,6 +2,7 @@ import { hostScriptPath } from "../config.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { defaultSleep, shellQuote, type Sleep } from "../remote/ssh.ts";
+import type { SettingsProvider } from "../settings.ts";
 import type {
 	ActivityKind,
 	ExclusiveGate,
@@ -37,6 +38,7 @@ export interface WatchdogDeps {
 	hub: WatchdogEventSink;
 	provisioner: WatchdogProvisioner;
 	settings: Settings;
+	settingsProvider?: SettingsProvider;
 	gate?: ExclusiveGate;
 	ssh?: SshTransport;
 	logger?: Logger;
@@ -95,7 +97,8 @@ export class IdleWatchdog implements Watchdog {
 	private readonly activity: ActivitySource;
 	private readonly hub: WatchdogEventSink;
 	private readonly provisioner: WatchdogProvisioner;
-	private readonly settings: Settings;
+	private readonly baseSettings: Settings;
+	private readonly settingsProvider: SettingsProvider | null;
 	private readonly gate: ExclusiveGate;
 	private readonly ssh: SshTransport | null;
 	private readonly log: Logger;
@@ -114,13 +117,18 @@ export class IdleWatchdog implements Watchdog {
 		this.activity = deps.activity;
 		this.hub = deps.hub;
 		this.provisioner = deps.provisioner;
-		this.settings = deps.settings;
+		this.baseSettings = deps.settings;
+		this.settingsProvider = deps.settingsProvider ?? null;
 		this.gate = deps.gate ?? new TeardownGate();
 		this.ssh = deps.ssh ?? null;
 		this.log = deps.logger ?? new Logger("error", () => {});
 		this.clock = deps.clock ?? (() => Date.now());
 		this.sleep = deps.sleep ?? defaultSleep;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
+	}
+
+	private get settings(): Settings {
+		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
 	}
 
 	touch(userId: number, kind: ActivityKind): void {

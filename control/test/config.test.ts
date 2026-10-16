@@ -2,31 +2,20 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSettings, resolvePaths, resolveRoot } from "../src/config.ts";
+import { loadConfig, resolvePaths, resolveRoot } from "../src/config.ts";
 
 const ENV_KEYS = [
 	"CONTROL_ROOT",
 	"CONTROL_CONFIG",
 	"CONTROL_DB_PATH",
 	"CONTROL_SECRETS_DIR",
-	"CONTROL_TLS_CERT",
-	"CONTROL_TLS_KEY",
+	"CONTROL_HOST",
+	"CONTROL_PORT",
 	"CONTROL_TRUST_PROXY",
-	"CONTROL_SSH_KNOWN_HOSTS",
-	"MASSED_API_BASE",
-	"MASSED_API_TOKEN",
-	"MASSED_SSH_KEY_FILE",
-	"MASSED_SSH_KEY_NAME",
 ];
 
-const SETTINGS = {
-	web: {
-		host: "0.0.0.0",
-		port: 8443,
-		sessionHours: 168,
-		publicOrigin: "https://CONTROL_HOST:8443",
-		trustProxy: false,
-	},
+const RUNTIME = {
+	web: { publicOrigin: "https://control.example.test", sessionHours: 168 },
 	massed: {
 		baseUrl: "https://massed.example.test/api/v1",
 		regionName: "any",
@@ -57,23 +46,22 @@ const SETTINGS = {
 		image: { source: "massed-persistent" },
 		cases: { source: "massed-persistent" },
 	},
-	queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600 },
+	queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 	security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 	ssh: {
 		user: "root",
 		port: 22,
+		knownHostsPath: null,
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,
 		tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
 	},
 	host: {
+		payloadDir: "/opt/massed",
 		bootstrapScript: "host/bootstrap.sh",
 		upScript: "host/up.sh",
-		downScript: "host/down.sh",
 		teardownScript: "host/teardown.sh",
 		statusScript: "host/status.sh",
-		warmupScript: "host/warmup.sh",
-		envFile: "host/env.sh",
 	},
 };
 
@@ -88,8 +76,8 @@ function writeSettings(value: unknown): void {
 	);
 }
 
-function clone(): typeof SETTINGS {
-	return structuredClone(SETTINGS);
+function clone<T>(value: T): T {
+	return structuredClone(value);
 }
 
 beforeEach(() => {
@@ -133,61 +121,48 @@ describe("resolvePaths", () => {
 		expect(paths.tools).toBe("/srv/repo/tools");
 		expect(paths.dbPath).toBe("/srv/repo/control/data/control.sqlite");
 		expect(paths.settingsPath).toBe("/srv/repo/control/config/settings.json");
-		expect(paths.tlsCert).toBe("/srv/repo/control/secrets/tls.crt");
-		expect(paths.tlsKey).toBe("/srv/repo/control/secrets/tls.key");
 	});
 
 	test("honours the control env overrides", () => {
 		process.env.CONTROL_DB_PATH = "/var/lib/control/db.sqlite";
 		process.env.CONTROL_SECRETS_DIR = "/var/lib/control/secrets";
-		process.env.CONTROL_TLS_CERT = "/etc/control/tls.crt";
-		process.env.CONTROL_TLS_KEY = "/etc/control/tls.key";
 		process.env.CONTROL_CONFIG = "/etc/control/settings.json";
 		const paths = resolvePaths("/srv/repo");
 		expect(paths.dbPath).toBe("/var/lib/control/db.sqlite");
 		expect(paths.secrets).toBe("/var/lib/control/secrets");
-		expect(paths.tlsCert).toBe("/etc/control/tls.crt");
-		expect(paths.tlsKey).toBe("/etc/control/tls.key");
 		expect(paths.settingsPath).toBe("/etc/control/settings.json");
 	});
 });
 
-describe("loadSettings", () => {
-	test("parses the full settings file", () => {
-		writeSettings(SETTINGS);
-		const settings = loadSettings(root);
-		expect(settings.web.port).toBe(8443);
-		expect(settings.web.publicOrigin).toBe("https://CONTROL_HOST:8443");
-		expect(settings.massed.volumeName).toBe("h3-artifacts");
-		expect(settings.ssh.tunnels.qwen).toBe(30011);
-		expect(settings.watchdog.reminderMinutes).toEqual([15, 10, 5]);
-		expect(settings.artifacts.models.source).toBe("massed-persistent");
-		expect(settings.queue.concurrency).toBe(1);
-		expect(settings.web.bootstrapInsecureTls).toBe(false);
-		expect(settings.queue.maxAttempts).toBe(5);
-		expect(settings.host.payloadDir).toBe("/opt/massed");
-		expect(settings.storage.artifactsDir).toBe(join(root, "control", "artifacts"));
+describe("loadConfig", () => {
+	test("starts with built-in defaults when nothing is configured", () => {
+		const config = loadConfig(root);
+		expect(config.deployment.host).toBe("127.0.0.1");
+		expect(config.deployment.port).toBe(8080);
+		expect(config.deployment.trustProxy).toBe(false);
+		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.runtime.storage.artifactsDir).toBe(join(root, "control", "artifacts"));
+		expect(config.runtime.artifacts.models.source).toBe("massed-persistent");
 	});
 
-	test("parses explicit new keys", () => {
-		const configured = clone();
-		(configured.web as Record<string, unknown>).bootstrapInsecureTls = true;
-		(configured.storage as Record<string, unknown>).artifactsDir = "/srv/artifacts";
-		(configured.queue as Record<string, unknown>).maxAttempts = 9;
-		(configured.host as Record<string, unknown>).payloadDir = "/opt/custom";
-		writeSettings(configured);
-		const settings = loadSettings(root);
-		expect(settings.web.bootstrapInsecureTls).toBe(true);
-		expect(settings.storage.artifactsDir).toBe("/srv/artifacts");
-		expect(settings.queue.maxAttempts).toBe(9);
-		expect(settings.host.payloadDir).toBe("/opt/custom");
+	test("parses the deployment and runtime blocks", () => {
+		writeSettings({ deployment: { host: "10.0.0.5", port: 9000 }, runtime: RUNTIME });
+		const config = loadConfig(root);
+		expect(config.deployment.host).toBe("10.0.0.5");
+		expect(config.deployment.port).toBe(9000);
+		expect(config.runtime.web.publicOrigin).toBe("https://control.example.test");
+		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.runtime.ssh.tunnels.qwen).toBe(30011);
+		expect(config.runtime.watchdog.reminderMinutes).toEqual([15, 10, 5]);
+		expect(config.runtime.queue.concurrency).toBe(1);
 	});
 
-	test("rejects a non-boolean bootstrapInsecureTls", () => {
-		const broken = clone();
-		(broken.web as Record<string, unknown>).bootstrapInsecureTls = "yes";
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.web\.bootstrapInsecureTls/);
+	test("merges a partial runtime block over the built-in defaults", () => {
+		writeSettings({ runtime: { massed: { productName: "custom-product" } } });
+		const config = loadConfig(root);
+		expect(config.runtime.massed.productName).toBe("custom-product");
+		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.runtime.queue.maxAttempts).toBe(5);
 	});
 
 	test("parses the shipped example", () => {
@@ -196,9 +171,9 @@ describe("loadSettings", () => {
 		mkdirSync(paths.config, { recursive: true });
 		const text = readFileSync(example, "utf8");
 		writeFileSync(paths.settingsPath, text, "utf8");
-		const settings = loadSettings(root);
-		expect(settings.massed.instanceNamePrefix).toBe("h3-control");
-		expect(settings.provision.teardownTimeoutSec).toBe(600);
+		const config = loadConfig(root);
+		expect(config.runtime.massed.instanceNamePrefix).toBe("h3-control");
+		expect(config.runtime.provision.teardownTimeoutSec).toBe(600);
 	});
 
 	test("parses JSONC comments and trailing commas", () => {
@@ -206,219 +181,86 @@ describe("loadSettings", () => {
 		mkdirSync(paths.config, { recursive: true });
 		const text = `{
 			// top-level comment
-			"web": { "host": "0.0.0.0", "port": 8443, "sessionHours": 168, "publicOrigin": "https://x", "trustProxy": false },
-			/* block comment */
-			"massed": { "baseUrl": "https://massed.example.test/api/v1", "regionName": "any", "productName": "P", "imageId": null, "imageName": null, "volumeName": "v", "instanceNamePrefix": "i", "inventoryPollSec": 60, "launchTimeoutSec": 300, },
-			"provision": { "bootTimeoutSec": 1, "sshTimeoutSec": 1, "teardownTimeoutSec": 1 },
-			"watchdog": { "idleMinutes": 2, "reminderMinutes": [1], "pollIntervalSec": 1, "activityDebounceSec": 1 },
-			"storage": { "localRoot": "/a", "persistentMount": "/b", "outputCopyTimeoutSec": 1, "syncTimeoutSec": 1 },
-			"artifacts": { "models": { "source": "registry" }, "image": { "source": "registry" }, "cases": { "source": "registry" } },
-			"queue": { "concurrency": 1, "maxDepth": 1, "defaultTimeoutSec": 1 },
-			"security": { "maxLoginAttempts": 1, "lockoutMinutes": 1 },
-			"ssh": { "user": "root", "port": 22, "connectTimeoutSec": 1, "keepaliveSec": 1, "tunnels": { "comfyui": 1, "h3": 2, "qwen": 3 } },
-			"host": { "bootstrapScript": "a", "upScript": "b", "downScript": "c", "teardownScript": "d", "statusScript": "e", "warmupScript": "f", "envFile": "g" }
+			"deployment": { "host": "127.0.0.1", "port": 8080, },
+			"runtime": {
+				/* block comment */
+				"massed": { "baseUrl": "https://massed.example.test/api/v1" },
+			},
 		}`;
 		writeFileSync(paths.settingsPath, text, "utf8");
-		const settings = loadSettings(root);
-		expect(settings.massed.baseUrl).toBe("https://massed.example.test/api/v1");
+		const config = loadConfig(root);
+		expect(config.runtime.massed.baseUrl).toBe("https://massed.example.test/api/v1");
 	});
 
-	test("does not corrupt string values containing comma-brace sequences", () => {
-		const paths = resolvePaths(root);
-		mkdirSync(paths.config, { recursive: true });
-		const text = `{
-			"web": { "host": "0.0.0.0", "port": 8443, "sessionHours": 168, "publicOrigin": "https://control.example.test/,}/", "trustProxy": false },
-			"massed": { "baseUrl": "https://massed.example.test/api/v1", "regionName": "any", "productName": "P", "imageId": null, "imageName": null, "volumeName": "v,]", "instanceNamePrefix": "i", "inventoryPollSec": 60, "launchTimeoutSec": 300 },
-			"provision": { "bootTimeoutSec": 1, "sshTimeoutSec": 1, "teardownTimeoutSec": 1 },
-			"watchdog": { "idleMinutes": 2, "reminderMinutes": [1], "pollIntervalSec": 1, "activityDebounceSec": 1 },
-			"storage": { "localRoot": "/a", "persistentMount": "/b", "outputCopyTimeoutSec": 1, "syncTimeoutSec": 1 },
-			"artifacts": { "models": { "source": "registry" }, "image": { "source": "registry" }, "cases": { "source": "registry" } },
-			"queue": { "concurrency": 1, "maxDepth": 1, "defaultTimeoutSec": 1 },
-			"security": { "maxLoginAttempts": 1, "lockoutMinutes": 1 },
-			"ssh": { "user": "root", "port": 22, "connectTimeoutSec": 1, "keepaliveSec": 1, "tunnels": { "comfyui": 1, "h3": 2, "qwen": 3 } },
-			"host": { "bootstrapScript": "a", "upScript": "b", "downScript": "c", "teardownScript": "d", "statusScript": "e", "warmupScript": "f", "envFile": "g" },
-		}`;
-		writeFileSync(paths.settingsPath, text, "utf8");
-		const settings = loadSettings(root);
-		expect(settings.web.publicOrigin).toBe("https://control.example.test/,}/");
-		expect(settings.massed.volumeName).toBe("v,]");
+	test("throws a descriptive error for an invalid runtime value", () => {
+		const broken = clone(RUNTIME);
+		broken.watchdog.reminderMinutes = [25, 10];
+		writeSettings({ runtime: broken });
+		expect(() => loadConfig(root)).toThrow(/idleMinutes/);
 	});
 
-	test("throws a descriptive error for a missing key", () => {
-		const broken = clone();
-		delete (broken as Record<string, unknown>).provision;
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.provision/);
-	});
-
-	test("throws for an out-of-range port", () => {
-		const broken = clone();
-		broken.web.port = 70000;
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.web\.port/);
-	});
-
-	test("throws for an out-of-range tunnel port", () => {
-		const broken = clone();
-		broken.ssh.tunnels.h3 = 0;
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.ssh\.tunnels\.h3/);
-	});
-
-	test("rejects an invalid artifact source enum", () => {
-		const broken = clone();
-		(broken.artifacts.models as { source: string }).source = "ftp";
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.artifacts\.models\.source/);
-	});
-
-	test("rejects a missing artifact kind", () => {
-		const broken = clone();
-		delete (broken.artifacts as Record<string, unknown>).cases;
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.artifacts\.cases/);
+	test("rejects an out-of-range listen port", () => {
+		writeSettings({ deployment: { port: 70000 } });
+		expect(() => loadConfig(root)).toThrow(/settings\.deployment\.port/);
 	});
 
 	test("rejects a non-1 queue concurrency", () => {
-		const broken = clone();
+		const broken = clone(RUNTIME);
 		broken.queue.concurrency = 2;
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.queue\.concurrency/);
+		writeSettings({ runtime: broken });
+		expect(() => loadConfig(root)).toThrow(/settings\.queue\.concurrency/);
 	});
 
-	test("rejects zero and fractional positive integers", () => {
-		const zero = clone();
-		zero.watchdog.idleMinutes = 0;
-		writeSettings(zero);
-		expect(() => loadSettings(root)).toThrow(/settings\.watchdog\.idleMinutes/);
-
-		const fractional = clone();
-		fractional.security.maxLoginAttempts = 2.5;
-		writeSettings(fractional);
-		expect(() => loadSettings(root)).toThrow(/settings\.security\.maxLoginAttempts/);
-	});
-
-	test("rejects an empty reminderMinutes array", () => {
-		const broken = clone();
-		broken.watchdog.reminderMinutes = [];
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.watchdog\.reminderMinutes/);
+	test("rejects an invalid artifact source enum", () => {
+		const broken = clone(RUNTIME);
+		(broken.artifacts.models as { source: string }).source = "ftp";
+		writeSettings({ runtime: broken });
+		expect(() => loadConfig(root)).toThrow(/settings\.artifacts\.models\.source/);
 	});
 
 	test("requires reminderMinutes to be strictly descending", () => {
-		const ascending = clone();
+		const ascending = clone(RUNTIME);
 		ascending.watchdog.reminderMinutes = [5, 10, 15];
-		writeSettings(ascending);
-		expect(() => loadSettings(root)).toThrow(/strictly descending/);
-
-		const repeated = clone();
-		repeated.watchdog.reminderMinutes = [10, 10];
-		writeSettings(repeated);
-		expect(() => loadSettings(root)).toThrow(/strictly descending/);
+		writeSettings({ runtime: ascending });
+		expect(() => loadConfig(root)).toThrow(/strictly descending/);
 	});
 
-	test("requires each reminder to be less than idleMinutes", () => {
-		const broken = clone();
-		broken.watchdog.idleMinutes = 20;
-		broken.watchdog.reminderMinutes = [25, 10];
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/idleMinutes/);
-	});
-
-	test("accepts null imageId and imageName", () => {
-		writeSettings(SETTINGS);
-		const settings = loadSettings(root);
-		expect(settings.massed.imageId).toBeNull();
-		expect(settings.massed.imageName).toBeNull();
-	});
-
-	test("defaults trustProxy to false and parses an explicit boolean", () => {
-		const withoutTrust = clone();
-		delete (withoutTrust.web as Record<string, unknown>).trustProxy;
-		writeSettings(withoutTrust);
-		expect(loadSettings(root).web.trustProxy).toBe(false);
-
-		const trusted = clone();
-		trusted.web.trustProxy = true;
-		writeSettings(trusted);
-		expect(loadSettings(root).web.trustProxy).toBe(true);
-
-		const broken = clone();
-		(broken.web as { trustProxy: unknown }).trustProxy = "yes";
-		writeSettings(broken);
-		expect(() => loadSettings(root)).toThrow(/settings\.web\.trustProxy/);
-	});
-
-	test("throws when the config file is unreadable", () => {
-		expect(() => loadSettings(root)).toThrow(/cannot read config file/);
+	test("throws when the config file is unreadable JSON", () => {
+		mkdirSync(join(root, "control", "config"), { recursive: true });
+		writeFileSync(join(root, "control", "config", "settings.json"), "{not json", "utf8");
+		expect(() => loadConfig(root)).toThrow(/invalid JSON/);
 	});
 });
 
-describe("environment overrides", () => {
-	test("MASSED_API_BASE overrides the base URL", () => {
-		writeSettings(SETTINGS);
-		process.env.MASSED_API_BASE = "https://massed.example.test/api/v1";
-		const settings = loadSettings(root);
-		expect(settings.massed.baseUrl).toBe("https://massed.example.test/api/v1");
+describe("deployment environment overrides", () => {
+	test("CONTROL_HOST and CONTROL_PORT override the listen address", () => {
+		writeSettings({ deployment: { host: "127.0.0.1", port: 8080 } });
+		process.env.CONTROL_HOST = " 10.0.0.9 ";
+		process.env.CONTROL_PORT = "9443";
+		const config = loadConfig(root);
+		expect(config.deployment.host).toBe("10.0.0.9");
+		expect(config.deployment.port).toBe(9443);
 	});
 
-	test("MASSED_API_BASE is trimmed", () => {
-		writeSettings(SETTINGS);
-		process.env.MASSED_API_BASE = "  https://massed.example.test/api/v1  ";
-		const settings = loadSettings(root);
-		expect(settings.massed.baseUrl).toBe("https://massed.example.test/api/v1");
-	});
-
-	test("CONTROL_SSH_KNOWN_HOSTS populates the known-hosts path", () => {
-		writeSettings(SETTINGS);
-		expect(loadSettings(root).ssh.knownHostsPath).toBeNull();
-		process.env.CONTROL_SSH_KNOWN_HOSTS = "/etc/control/known_hosts";
-		expect(loadSettings(root).ssh.knownHostsPath).toBe("/etc/control/known_hosts");
-	});
-
-	test("MASSED_API_TOKEN populates the token", () => {
-		writeSettings(SETTINGS);
-		expect(loadSettings(root).massed.token).toBeNull();
-		process.env.MASSED_API_TOKEN = "user_uuid.api_key";
-		expect(loadSettings(root).massed.token).toBe("user_uuid.api_key");
-	});
-
-	test("MASSED_SSH_KEY_FILE populates the ssh private key path", () => {
-		writeSettings(SETTINGS);
-		expect(loadSettings(root).ssh.privateKeyPath).toBeNull();
-		process.env.MASSED_SSH_KEY_FILE = "/etc/control/id_ed25519";
-		expect(loadSettings(root).ssh.privateKeyPath).toBe("/etc/control/id_ed25519");
-	});
-
-	test("MASSED_SSH_KEY_NAME overrides the registered key name", () => {
-		writeSettings(SETTINGS);
-		expect(loadSettings(root).massed.sshKeyName).toBeNull();
-		process.env.MASSED_SSH_KEY_NAME = "  control-key  ";
-		expect(loadSettings(root).massed.sshKeyName).toBe("control-key");
-	});
-
-	test("reads massed.sshKeyName from the config file", () => {
-		const withKey = clone();
-		(withKey.massed as { sshKeyName: string | null }).sshKeyName = "config-key";
-		writeSettings(withKey);
-		expect(loadSettings(root).massed.sshKeyName).toBe("config-key");
-	});
-
-	test("CONTROL_TRUST_PROXY overrides web.trustProxy", () => {
-		writeSettings(SETTINGS);
+	test("CONTROL_TRUST_PROXY overrides deployment.trustProxy", () => {
+		writeSettings({ deployment: { trustProxy: false } });
 		process.env.CONTROL_TRUST_PROXY = "true";
-		expect(loadSettings(root).web.trustProxy).toBe(true);
+		expect(loadConfig(root).deployment.trustProxy).toBe(true);
 
-		const trusted = clone();
-		trusted.web.trustProxy = true;
-		writeSettings(trusted);
+		writeSettings({ deployment: { trustProxy: true } });
 		process.env.CONTROL_TRUST_PROXY = "false";
-		expect(loadSettings(root).web.trustProxy).toBe(false);
+		expect(loadConfig(root).deployment.trustProxy).toBe(false);
 	});
 
 	test("rejects an invalid CONTROL_TRUST_PROXY", () => {
-		writeSettings(SETTINGS);
+		writeSettings({ deployment: {} });
 		process.env.CONTROL_TRUST_PROXY = "maybe";
-		expect(() => loadSettings(root)).toThrow(/CONTROL_TRUST_PROXY/);
+		expect(() => loadConfig(root)).toThrow(/CONTROL_TRUST_PROXY/);
+	});
+
+	test("rejects an invalid CONTROL_PORT", () => {
+		writeSettings({ deployment: {} });
+		process.env.CONTROL_PORT = "not-a-port";
+		expect(() => loadConfig(root)).toThrow(/CONTROL_PORT/);
 	});
 });

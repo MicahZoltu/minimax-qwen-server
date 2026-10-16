@@ -149,6 +149,8 @@ export interface StorageVolumeCreateWire {
 export interface MassedHttpConfig {
 	baseUrl: string;
 	token: string | null;
+	baseUrlProvider?: () => string;
+	tokenProvider?: () => string | null;
 	launchTimeoutMs?: number;
 }
 

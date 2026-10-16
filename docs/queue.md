@@ -562,10 +562,11 @@ restate the schema. The queue-relevant keys are:
   `h3`, `qwen`; the `comfyui` tunnel key maps to the `comfy` container).
 - `storage.outputCopyTimeoutSec` -- bound on the pre-teardown output copy.
 
-Guard thresholds are host knobs, not `settings.json`: `host/env.sh` defines the
+Guard thresholds are host knobs, not runtime settings: `host/env.sh` defines the
 single `GPU_WARN_MB` used by `host/status.sh --guard` (`bootstrap.md` §9).
-Secrets are environment variables only (for example `MASSED_API_TOKEN`,
-`MASSED_SSH_KEY_FILE`); never commit them.
+Secrets are supplied through the admin UI and stored as mode-`0600` files under
+`CONTROL_SECRETS_DIR`; they are never committed and never env vars
+(`architecture.md` §5).
 
 ## 13. Known unknowns / must-benchmark
 

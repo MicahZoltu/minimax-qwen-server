@@ -6,6 +6,8 @@ import type { LaunchSecrets } from "./launch-secrets.ts";
 import type { PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
 import { Router, type RouterContext } from "./router.ts";
+import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
+import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
 import type {
 	Admission,
@@ -28,6 +30,8 @@ export interface DispatcherHandle extends Dispatcher {
 
 export interface AppContext extends RouterContext {
 	settings: Settings;
+	settingsStore: RuntimeSettingsStore;
+	secrets: SecretsStore;
 	paths: Paths;
 	webDir: string;
 	logger: Logger;
@@ -54,6 +58,8 @@ export interface AppContext extends RouterContext {
 
 export interface AppContextDeps {
 	settings: Settings;
+	settingsStore?: RuntimeSettingsStore;
+	secrets?: SecretsStore;
 	paths: Paths;
 	webDir: string;
 	logger: Logger;
@@ -78,11 +84,20 @@ export interface AppContextDeps {
 }
 
 export function createContext(deps: AppContextDeps): AppContext {
+	const settingsStore = deps.settingsStore ?? staticSettingsStore(deps.settings);
+	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const context = {
 		...deps,
+		settingsStore,
+		secrets,
 		fetch: deps.fetch ?? globalThis.fetch,
 		now: deps.now ?? Date.now,
 	} as unknown as AppContext;
+	Object.defineProperty(context, "settings", {
+		get: () => settingsStore.get(),
+		enumerable: true,
+		configurable: true,
+	});
 	const router = new Router<AppContext>(context, {
 		webDir: deps.webDir,
 		trustProxy: deps.settings.web.trustProxy,

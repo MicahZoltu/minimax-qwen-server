@@ -223,15 +223,16 @@ read-only token cannot be distinguished from a full-access one — `scope` is
 
 ### 2.3 Transport, auth, base URL
 
-- Base URL comes from `MASSED_API_BASE`; the default is the documented
-  `https://vm.massedcompute.com/api/v1`. No path is hard-coded elsewhere.
-- Every request sets `Authorization: Bearer <MASSED_API_TOKEN>` and
+- Base URL comes from the runtime `massed.baseUrl`; the default is the
+  documented `https://vm.massedcompute.com/api/v1`. No path is hard-coded
+  elsewhere. It is read per request, so an admin edit applies without a restart.
+- Every request sets `Authorization: Bearer <token>` and
   `Accept: application/json`; mutating requests set
   `Content-Type: application/json`.
-- `MASSED_API_TOKEN` and `MASSED_API_BASE` are read once at startup through
-  `control/src/config.ts`. The token is a secret: it is never logged, never
-  returned by the control-plane API, and never written to the database
-  (section 9).
+- The token is read at use-time from the UI-supplied secret
+  (`<CONTROL_SECRETS_DIR>/massed.token`) via the settings provider. It is a
+  secret: it is never logged, never returned by the control-plane API, and never
+  written to the database (section 9).
 - Requests carry an `AbortSignal` and a fixed per-request timeout. A timeout is
   treated as a retryable transport error, not a terminal API error.
 
@@ -302,10 +303,15 @@ console (all of these are one-time, per account):
    instance `error`, and the idle watchdog tears it down; only when all sources
    are non-persistent does the launch continue degraded (section 4.1).
 4. **The named SSH key registered** via `POST /ssh-keys`, with the name set in
-   `massed.sshKeyName` (or `MASSED_SSH_KEY_NAME`), and the matching private key
-   present on the control plane at `MASSED_SSH_KEY_FILE` (mode `0600`). The
-   launch supplies that key name; the control plane holds the private half only
-   and never falls back to an arbitrary account key.
+   the runtime `massed.sshKeyName`, and the matching private key supplied by an
+   admin through the UI (`PUT /api/settings/secrets/sshPrivateKey`; stored at
+   `<CONTROL_SECRETS_DIR>/ssh_key`, mode `0600`). The launch supplies that key
+   name; the control plane holds the private half only and never falls back to
+   an arbitrary account key.
+
+The Massed API token is likewise supplied through the UI
+(`PUT /api/settings/secrets/massedToken`) and read at use-time; it is not an
+environment variable or a Docker secret.
 
 Startup performs a non-fatal prerequisite probe:
 `validateToken()` + `inventory()` + `images()` + `listSshKeys()`. A failure is
@@ -350,12 +356,12 @@ same policy.
 
 ### 4.3 Choose SSH key and build `command`
 
-- Use the SSH key **named by** `massed.sshKeyName` (env override
-  `MASSED_SSH_KEY_NAME`) and registered with Massed; fail with a prerequisite
-  error if the name is unset or is not in the account's key list. There is no
-  `keys[0]` fallback: selecting an arbitrary key would silently launch an
-  instance the control plane cannot reach. The private half is at
-  `MASSED_SSH_KEY_FILE` (`architecture.md` §5).
+- Use the SSH key **named by** the runtime `massed.sshKeyName` and registered
+  with Massed; fail with a prerequisite error if the name is unset or is not in
+  the account's key list. There is no `keys[0]` fallback: selecting an arbitrary
+  key would silently launch an instance the control plane cannot reach. The
+  private half is the UI-supplied secret (`<CONTROL_SECRETS_DIR>/ssh_key`,
+  `architecture.md` §5).
 - Set `command` to the one-line `curl | bash` from `bootstrap.md` §2. The
   instance makes an **outbound HTTPS** fetch of the host payload tarball from
   the control-plane origin and runs `bootstrap.sh`; no SSH tunnel exists at that
@@ -364,9 +370,8 @@ same policy.
 - Carry the **non-secret** bootstrap parameters inline as environment
   assignments: `MASSED_CP_URL`, `HOST_SESSION_ID`, `VOLUME_NAME`, `WORK_DIR`,
   the artifact selectors `MODELS_SOURCE`/`IMAGE_SOURCE`/`CASES_SOURCE`, and
-  `ARTIFACT_BASE_URL` (`<publicOrigin>/artifacts`). When
-  `web.bootstrapInsecureTls` is true, `HOST_INSECURE_TLS=1` is also carried so
-  the host scripts use `curl -k`.
+  `ARTIFACT_BASE_URL` (`<publicOrigin>/artifacts`). The payload fetch carries
+  `Authorization: Bearer $HOST_LAUNCH_TOKEN`; there is no TLS bypass.
 - **Never embed `HF_TOKEN`** (or any other secret) in the `command`: it is
   stored by Massed. Instead the command carries a short-lived, per-launch
   capability token (`HOST_LAUNCH_TOKEN`) issued by `src/launch-secrets.ts`;
@@ -384,7 +389,7 @@ same policy.
 	"productName": "MASSED_PRODUCT_NAME",
 	"regionName": "any",
 	"instanceName": "h3-control-<short-id>",
-	"command": "VOLUME_NAME='h3-artifacts' WORK_DIR='/scratch' MODELS_SOURCE='massed-persistent' IMAGE_SOURCE='massed-persistent' CASES_SOURCE='massed-persistent' ARTIFACT_BASE_URL='https://CONTROL_HOST:8443/artifacts' MASSED_CP_URL='https://CONTROL_HOST:8443' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p '\"'\"'/opt/massed'\"'\"'; tar -xzf /tmp/host-payload.tar.gz -C '\"'\"'/opt/massed'\"'\"'; exec bash '\"'\"'/opt/massed/host/bootstrap.sh'\"'\"''",
+	"command": "VOLUME_NAME='h3-artifacts' WORK_DIR='/scratch' MODELS_SOURCE='massed-persistent' IMAGE_SOURCE='massed-persistent' CASES_SOURCE='massed-persistent' ARTIFACT_BASE_URL='https://CONTROL_HOST/artifacts' MASSED_CP_URL='https://CONTROL_HOST' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL -H \"Authorization: Bearer $HOST_LAUNCH_TOKEN\" \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p '\"'\"'/opt/massed'\"'\"'; tar -xzf /tmp/host-payload.tar.gz -C '\"'\"'/opt/massed'\"'\"'; exec bash '\"'\"'/opt/massed/host/bootstrap.sh'\"'\"''",
 	"sshKeys": ["<registered-key-name>"],
 	"volumeIds": ["<volume-id>"]
 }
@@ -656,10 +661,10 @@ error        -> terminated     instance confirmed gone
 
 ## 9. Security notes
 
-- The Massed API token (`MASSED_API_TOKEN`, format `<user_uuid>.<api_key>`) and
-  the SSH private key (`MASSED_SSH_KEY_FILE`) live **only on the control
-  plane**. They are read from the environment/filesystem at startup, held in
-  memory, and never persisted to the database, never logged, and never returned
+- The Massed API token (format `<user_uuid>.<api_key>`) and the SSH private key
+  live **only on the control plane**. They are supplied by an admin through the
+  UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`; they are read
+  at use-time, never persisted to the database, never logged, and never returned
   by any control-plane API.
 - `MassedInstance.password` is returned by `GET /instance/{uuid}`. It is
   **redacted** before logging, before SSE emission, and before any API response;
@@ -686,9 +691,12 @@ schema. The relevant blocks are `massed`, `provision`, `watchdog`, and
 `storage`:
 
 - `massed.regionName`, `massed.productName`, `massed.imageId` / `imageName`,
-  `massed.volumeName`, `massed.instanceNamePrefix`, `massed.sshKeyName`
-  (env override `MASSED_SSH_KEY_NAME`),
+  `massed.volumeName`, `massed.instanceNamePrefix`, `massed.sshKeyName`,
   `massed.inventoryPollSec`, `massed.launchTimeoutSec`.
+
+These keys are runtime-editable through the admin settings API
+(`architecture.md` §7, §10); the provisioner reads them at launch time, so a
+change applies to the next launch without restarting the service.
 - `provision.bootTimeoutSec`, `provision.sshTimeoutSec`,
   `provision.teardownTimeoutSec`.
 - `watchdog.idleMinutes`, `watchdog.reminderMinutes`,
