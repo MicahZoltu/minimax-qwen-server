@@ -182,15 +182,30 @@ function toOutputRef(output: Output): OutputRef {
 	};
 }
 
-function createAdapters(settings: Settings, recorder: OutputRecorder): AdapterRegistry {
+function createAdapters(
+	settings: Settings,
+	recorder: OutputRecorder,
+	fetchImpl?: typeof fetch,
+): AdapterRegistry {
 	const port = settings.ssh.tunnels;
 	const adapters: Record<ModelId, ModelAdapter> = {
-		h3: new H3Adapter({ recorder, baseUrl: `http://127.0.0.1:${port.h3}`, port: port.h3 }),
-		qwen: new QwenAdapter({ recorder, baseUrl: `http://127.0.0.1:${port.qwen}`, port: port.qwen }),
+		h3: new H3Adapter({
+			recorder,
+			baseUrl: `http://127.0.0.1:${port.h3}`,
+			port: port.h3,
+			fetch: fetchImpl,
+		}),
+		qwen: new QwenAdapter({
+			recorder,
+			baseUrl: `http://127.0.0.1:${port.qwen}`,
+			port: port.qwen,
+			fetch: fetchImpl,
+		}),
 		comfy: new ComfyAdapter({
 			recorder,
 			baseUrl: `http://127.0.0.1:${port.comfyui}`,
 			port: port.comfyui,
+			fetch: fetchImpl,
 		}),
 	};
 	return { get: (model) => adapters[model] };
@@ -254,7 +269,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.createOutput(input)),
 	};
-	const adapters = deps.adapters ?? createAdapters(settings, recorder);
+	const adapters = deps.adapters ?? createAdapters(settings, recorder, deps.fetch);
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({

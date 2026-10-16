@@ -17,6 +17,8 @@ import type {
 	ArtifactSource,
 	ArtifactSourceName,
 	BillingClient,
+	ExecOptions,
+	ExecResult,
 	GpuSku,
 	InstanceRecord,
 	Job,
@@ -270,6 +272,57 @@ export class FakeSsh implements SshTransport {
 		}
 		return { code: 0, stdout: "", stderr: "" };
 	}
+	async push(): Promise<void> {}
+	async copyFrom(): Promise<void> {}
+	async close(): Promise<void> {}
+	on(): void {}
+}
+
+export const READY_HOST_STATUS = JSON.stringify({
+	host: {
+		phase: "ready",
+		ready: true,
+		error: null,
+		queue: { guard_ok: true, admit: true },
+	},
+	models: [
+		{ name: "h3", container: "h3", port: 30010, running: true, health: "ok", vram_used_mb: 81920, vram_used_gb: 80 },
+		{ name: "qwen-image", container: "qwen-image", port: 30011, running: true, health: "ok", vram_used_mb: 40960, vram_used_gb: 40 },
+		{ name: "comfy", container: "comfy", port: 8188, running: true, health: "ok", vram_used_mb: 2048, vram_used_gb: 2 },
+	],
+});
+
+export class FakeHostSsh implements SshTransport {
+	statusJson = READY_HOST_STATUS;
+	guardOk = true;
+	execCalls: string[] = [];
+	upCalls: string[] = [];
+	teardownCalls: string[] = [];
+
+	async connect(): Promise<void> {}
+
+	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
+		this.execCalls.push(command);
+		if (command === "true") return { code: 0, stdout: "", stderr: "" };
+		if (command.includes("status.sh") && command.includes("--guard")) {
+			return this.guardOk
+				? { code: 0, stdout: "", stderr: "" }
+				: { code: 1, stdout: "", stderr: "vram hot" };
+		}
+		if (command.includes("status.sh")) {
+			return { code: 0, stdout: this.statusJson, stderr: "" };
+		}
+		if (command.includes("up.sh")) {
+			this.upCalls.push(command);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		if (command.includes("teardown.sh")) {
+			this.teardownCalls.push(command);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return { code: 0, stdout: "", stderr: "" };
+	}
+
 	async push(): Promise<void> {}
 	async copyFrom(): Promise<void> {}
 	async close(): Promise<void> {}
