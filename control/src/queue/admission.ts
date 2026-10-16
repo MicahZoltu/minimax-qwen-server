@@ -1,4 +1,5 @@
 import { errorMessage } from "../logger.ts";
+import { shellQuote } from "../remote/ssh.ts";
 import type { Admission, AdmissionResult, ExecOptions, ExecResult, Job, ModelId } from "../types.ts";
 
 export interface GuardReport {
@@ -85,7 +86,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 	}
 
 	async guard(): Promise<GuardReport> {
-		const result = await this.transport.exec(`${this.statusScript} --guard`, {
+		const result = await this.transport.exec(`${shellQuote(this.statusScript)} --guard`, {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) {
@@ -96,7 +97,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 	}
 
 	async status(): Promise<HostStatusReport> {
-		const result = await this.transport.exec(`${this.statusScript} --json`, {
+		const result = await this.transport.exec(`${shellQuote(this.statusScript)} --json`, {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) throw new Error(`status.sh failed with exit ${result.code}`);

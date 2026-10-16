@@ -54,3 +54,13 @@ docker run -d --name comfy \
 ComfyUI has no `/health` route; `host/status.sh` probes `GET /system_stats` and
 treats a 200 as `ok`. There is no `--restart` policy: a container must not
 silently restart after teardown begins (`docs/bootstrap.md` §5).
+
+## Control-plane proxy
+
+The control plane proxies ComfyUI under `/comfy/*` over **HTTP only**
+(`control/src/routes/tools.ts`, `docs/architecture.md` §7). The ComfyUI
+WebSocket path (`/ws`) is **not** proxied today: the proxy is a plain HTTP
+request forwarder and does not perform the WebSocket upgrade. Clients therefore
+read progress from the HTTP history/queue endpoints rather than a live
+websocket. Adding upgrade proxying later is a control-plane change; the
+container and tunnel configuration do not change.

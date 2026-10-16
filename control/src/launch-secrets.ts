@@ -1,0 +1,72 @@
+import { randomBytes } from "node:crypto";
+
+export interface ResolvedSecrets {
+	sessionId: string;
+	secrets: Record<string, string>;
+}
+
+export interface LaunchSecrets {
+	issue(sessionId: string): string;
+	resolve(token: string): ResolvedSecrets | null;
+}
+
+export interface LaunchSecretsOptions {
+	hfToken?: string | null;
+	ttlMs?: number;
+	clock?: () => number;
+	randomToken?: () => string;
+}
+
+const DEFAULT_TTL_MS = 30 * 60_000;
+
+interface Entry {
+	sessionId: string;
+	expiresAt: number;
+}
+
+export class TokenLaunchSecrets implements LaunchSecrets {
+	private readonly secrets: Record<string, string>;
+	private readonly ttlMs: number;
+	private readonly clock: () => number;
+	private readonly randomToken: () => string;
+	private readonly entries = new Map<string, Entry>();
+
+	constructor(options: LaunchSecretsOptions = {}) {
+		const secrets: Record<string, string> = {};
+		const hfToken = options.hfToken ?? null;
+		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
+		this.secrets = secrets;
+		this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+		this.clock = options.clock ?? Date.now;
+		this.randomToken = options.randomToken ?? (() => randomBytes(32).toString("hex"));
+	}
+
+	issue(sessionId: string): string {
+		this.prune();
+		const token = this.randomToken();
+		this.entries.set(token, { sessionId, expiresAt: this.clock() + this.ttlMs });
+		return token;
+	}
+
+	resolve(token: string): ResolvedSecrets | null {
+		if (token.length === 0) return null;
+		const entry = this.entries.get(token);
+		if (entry === undefined) return null;
+		if (this.clock() >= entry.expiresAt) {
+			this.entries.delete(token);
+			return null;
+		}
+		return { sessionId: entry.sessionId, secrets: { ...this.secrets } };
+	}
+
+	private prune(): void {
+		const now = this.clock();
+		for (const [token, entry] of this.entries) {
+			if (now >= entry.expiresAt) this.entries.delete(token);
+		}
+	}
+}
+
+export function createLaunchSecrets(options: LaunchSecretsOptions = {}): LaunchSecrets {
+	return new TokenLaunchSecrets(options);
+}

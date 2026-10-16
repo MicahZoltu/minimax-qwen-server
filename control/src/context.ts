@@ -2,11 +2,11 @@ import type { Auth } from "./auth.ts";
 import type { Paths } from "./config.ts";
 import type { Store } from "./db.ts";
 import type { Logger } from "./logger.ts";
-import type { HostStatusProvider } from "./queue/admission.ts";
+import type { LaunchSecrets } from "./launch-secrets.ts";
+import type { PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
 import { Router, type RouterContext } from "./router.ts";
 import type { SseHub } from "./sse.ts";
-import type { ArtifactRegistry } from "./storage/artifacts.ts";
 import type {
 	Admission,
 	BillingClient,
@@ -38,16 +38,16 @@ export interface AppContext extends RouterContext {
 	massed: MassedClient;
 	billing: BillingClient;
 	volumes: VolumeStore;
-	artifacts: ArtifactRegistry;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: QueueStore;
 	admission: Admission;
-	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
 	watchdog: Watchdog;
+	launchSecrets: LaunchSecrets;
+	prerequisites: PrerequisiteState;
 	fetch: typeof fetch;
 	now: () => number;
 }
@@ -63,16 +63,16 @@ export interface AppContextDeps {
 	massed: MassedClient;
 	billing: BillingClient;
 	volumes: VolumeStore;
-	artifacts: ArtifactRegistry;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: QueueStore;
 	admission: Admission;
-	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
 	watchdog: Watchdog;
+	launchSecrets: LaunchSecrets;
+	prerequisites: PrerequisiteState;
 	fetch?: typeof fetch;
 	now?: () => number;
 }

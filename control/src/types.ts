@@ -112,7 +112,6 @@ export interface BillingClient {
 		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
 	>;
 	billingConfigured(): Promise<boolean>;
-	sessionSpend(instance: MassedInstance): number;
 }
 
 export interface Volume {
@@ -135,7 +134,7 @@ export interface VolumeStore {
 	delete(id: string): Promise<void>;
 	resolveByName(name: string): Promise<Volume | undefined>;
 	ensureActive(name: string): Promise<Volume>;
-	attachForLaunch(name: string): Promise<string>;
+	attachForLaunch(name: string, allowInstance?: string): Promise<string>;
 }
 
 export interface ArtifactSource {
@@ -144,8 +143,12 @@ export interface ArtifactSource {
 	fetch(kind: ArtifactKind, spec: unknown, targetDir: string): Promise<void>;
 }
 
+export interface LaunchOptions {
+	regionName?: string;
+}
+
 export interface Provisioner {
-	ensureInstance(): Promise<InstanceRecord>;
+	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord>;
 	current(): InstanceRecord | null;
 	refresh(): Promise<InstanceRecord>;
 	restart(): Promise<InstanceRecord>;
@@ -162,6 +165,7 @@ export interface ExclusiveGate {
 export interface Watchdog {
 	touch(userId: number, kind: ActivityKind): void;
 	evaluate(now: number): WatchdogDecision;
+	drainAndTeardown(reason: string, force?: boolean): Promise<boolean>;
 	start(): void;
 	stop(): void;
 }
@@ -332,11 +336,24 @@ export interface ModelStatus {
 	vramUsedGb: number;
 }
 
+export interface PrerequisiteItem {
+	name: string;
+	ok: boolean;
+	detail: string;
+}
+
+export interface PrerequisiteReport {
+	ok: boolean;
+	checkedAt: string | null;
+	items: PrerequisiteItem[];
+}
+
 export interface StatusSnapshot {
 	instance: InstanceView;
 	models: ModelStatus[];
 	queueDepth: number;
 	spendCents: number | null;
+	prerequisites: PrerequisiteReport | null;
 }
 
 export interface Tool {
@@ -495,6 +512,7 @@ export type SseEvent =
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }
+	| { type: "instance.teardown"; synced: boolean; detail: string }
 	| { type: "watchdog.reminder"; minutesRemaining: number; deadline: string };
 
 export interface WebSettings {
@@ -503,6 +521,7 @@ export interface WebSettings {
 	sessionHours: number;
 	publicOrigin: string;
 	trustProxy: boolean;
+	bootstrapInsecureTls: boolean;
 }
 
 export interface MassedSettings {
@@ -535,6 +554,7 @@ export interface WatchdogSettings {
 export interface StorageSettings {
 	localRoot: string;
 	persistentMount: string;
+	artifactsDir: string;
 	outputCopyTimeoutSec: number;
 	syncTimeoutSec: number;
 }
@@ -549,6 +569,7 @@ export interface QueueSettings {
 	concurrency: number;
 	maxDepth: number;
 	defaultTimeoutSec: number;
+	maxAttempts: number;
 }
 
 export interface SecuritySettings {
@@ -573,13 +594,11 @@ export interface SshSettings {
 }
 
 export interface HostSettings {
+	payloadDir: string;
 	bootstrapScript: string;
 	upScript: string;
-	downScript: string;
 	teardownScript: string;
 	statusScript: string;
-	warmupScript: string;
-	envFile: string;
 }
 
 export interface Settings {

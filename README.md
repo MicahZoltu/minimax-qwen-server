@@ -41,9 +41,16 @@ but must not be extended, and they will be deleted once the new system lands.
 
 ## Status
 
-Docs-first / pre-implementation. The contracts are written before the code, and
-the target layout above is forward-looking — the new directories do not exist
-yet. Start with `docs/architecture.md`.
+Implemented. The control plane (`control/`), the host payload (`host/`), the
+ComfyUI config (`tools/comfy/`), and the contracts in `docs/` exist. The
+GPU-free suite is the executable contract:
+
+```bash
+cd control && bun test && bun run typecheck
+bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
+```
+
+Start with `docs/architecture.md`.
 
 ## Docs
 

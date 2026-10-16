@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
+import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { handleComfyProxy } from "../src/routes/tools.ts";
 import { makeContext, grantSession, type Harness } from "./fakes.ts";
@@ -269,7 +270,7 @@ describe("instance routes", () => {
 		});
 	});
 
-	test("terminates and closes tunnels", async () => {
+	test("terminates through the exclusive-gated drainAndTeardown", async () => {
 		const res = await context.router.handle(
 			authed(ADMIN_TOKEN, "/api/instance/terminate", {
 				method: "POST",
@@ -279,6 +280,9 @@ describe("instance routes", () => {
 		);
 		expect(res.status).toBe(200);
 		expect(harness.tunnels.closed).toBe(1);
+		expect(harness.watchdog.teardownCalls).toEqual([
+			{ reason: "manual terminate", force: true },
+		]);
 		expect(harness.provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
 });
@@ -399,6 +403,55 @@ describe("job routes", () => {
 		expect(res.status).toBe(200);
 		expect(harness.dispatcher.cancelled).toContain(id);
 		expect(store.getJob(id)?.status).toBe("cancelled");
+	});
+
+	test("requeues an interrupted job and increments the attempt", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+		);
+		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		context.queue.setStatus(id, "interrupted", { attempt: 1 });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("queued");
+		expect(store.getJob(id)?.attempt).toBe(2);
+	});
+
+	test("fails a requeue at the attempt cap", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+		);
+		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		context.queue.setStatus(id, "interrupted", { attempt: context.settings.queue.maxAttempts - 1 });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("failed");
+	});
+
+	test("rejects requeueing a queued job", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+		);
+		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(409);
 	});
 });
 
@@ -537,15 +590,23 @@ describe("tools and status", () => {
 			],
 		});
 		harness.provisioner.record = makeReady();
+		context.prerequisites.set({
+			ok: false,
+			checkedAt: "2026-01-01T00:00:00.000Z",
+			items: [{ name: "token", ok: false, detail: "rejected" }],
+		});
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status"));
 		const snapshot = (await res.json()) as {
 			instance: { status: string };
 			models: unknown[];
 			queueDepth: number;
+			prerequisites: { ok: boolean; items: unknown[] } | null;
 		};
 		expect(snapshot.instance.status).toBe("ready");
 		expect(snapshot.models).toHaveLength(1);
 		expect(snapshot.queueDepth).toBe(0);
+		expect(snapshot.prerequisites?.ok).toBe(false);
+		expect(snapshot.prerequisites?.items).toHaveLength(1);
 	});
 });
 
@@ -590,6 +651,68 @@ describe("host payload routes", () => {
 		const res = await context.router.handle(request("/host/bootstrap.sh"));
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toContain("shellscript");
+	});
+
+	test("includes the comfy tooling in the payload", async () => {
+		const res = await context.router.handle(request("/host/payload.tar.gz"));
+		const archive = new Bun.Archive(new Uint8Array(await res.arrayBuffer()));
+		const names = [...(await archive.files()).keys()];
+		expect(names).toContain("host/bootstrap.sh");
+		expect(names.some((name) => name.startsWith("tools/comfy/"))).toBe(true);
+	});
+});
+
+describe("artifact routes", () => {
+	test("serves a configured artifact over HTTP", async () => {
+		const artifactsDir = join(dir, "artifacts");
+		mkdirSync(artifactsDir, { recursive: true });
+		writeFileSync(join(artifactsDir, "models.tar"), "MODELDATA", "utf8");
+		context.settings.storage.artifactsDir = artifactsDir;
+
+		const res = await context.router.handle(request("/artifacts/models.tar"));
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("MODELDATA");
+	});
+
+	test("serves a kind-prefixed artifact path", async () => {
+		const artifactsDir = join(dir, "artifacts");
+		mkdirSync(join(artifactsDir, "images"), { recursive: true });
+		writeFileSync(join(artifactsDir, "images", "runtime.tar"), "IMAGEDATA", "utf8");
+		context.settings.storage.artifactsDir = artifactsDir;
+
+		const res = await context.router.handle(request("/artifacts/images/runtime.tar"));
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("IMAGEDATA");
+	});
+
+	test("rejects traversal outside the artifacts directory", async () => {
+		context.settings.storage.artifactsDir = join(dir, "artifacts");
+		const res = await context.router.handle(request("/artifacts/%2e%2e%2fsettings.json"));
+		expect(res.status).toBe(404);
+	});
+});
+
+describe("launch secret endpoint", () => {
+	test("rejects a missing or invalid token", async () => {
+		const missing = await context.router.handle(request("/host/secrets"));
+		expect(missing.status).toBe(401);
+		const invalid = await context.router.handle(
+			request("/host/secrets", { headers: { authorization: "Bearer nope" } }),
+		);
+		expect(invalid.status).toBe(401);
+	});
+
+	test("serves HF_TOKEN over a short-lived tokenized endpoint", async () => {
+		const local = makeContext(store, {
+			launchSecrets: createLaunchSecrets({ hfToken: "hf-secret" }),
+		});
+		registerRoutes(local.context.router);
+		const token = local.context.launchSecrets.issue("session-1");
+		const res = await local.context.router.handle(
+			request("/host/secrets", { headers: { authorization: `Bearer ${token}` } }),
+		);
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ HF_TOKEN: "hf-secret" });
 	});
 });
 

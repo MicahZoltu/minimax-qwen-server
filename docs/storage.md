@@ -1,11 +1,11 @@
 # Storage contract
 
-Design contract for the storage layer of the control plane. Nothing described
-here is implemented yet. This document is normative for the future `control/`
-service and the `host/` scripts: it fixes the storage roles, the persistent
-volume model, artifact distribution, and the copy/sync protocol so the
-provisioner, watchdog, and model modules can be written against it without
-re-plumbing.
+Design contract for the storage layer of the control plane. This document is
+normative for the `control/` service and the `host/` scripts: it fixes the
+storage roles, the persistent volume model, artifact distribution, and the
+copy/sync protocol. The implementation lives in `control/src/storage/`, the
+`control-server` artifact route in `control/src/routes/host.ts`, and the host
+fetch mechanics in `host/bootstrap.sh`.
 
 Ground truth is the canonical design brief. Statements that are inferred rather
 than canonical are labelled **(inference)**; storage-volume API details are
@@ -237,16 +237,24 @@ The four strategies:
 
 ### `control-server`
 
-- The always-on host serves the artifact over HTTP(S) (models as a tarball or
-  per-file stream; the image as a tarball or via a registry it fronts).
-  **(inference: the transport is HTTP; the brief fixes only that the
-  control-server can serve the artifact.)**
+- The control plane serves read-only files from `storage.artifactsDir` at
+  `GET /artifacts/*` (path traversal rejected). `ARTIFACT_BASE_URL` is
+  `<publicOrigin>/artifacts` and is carried in the launch `command`
+  (`architecture.md` §7, `provisioning.md` §4.3). The host scripts download with
+  `curl "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`models.tar`,
+  `sglang-diffusion-h3-qi21.tar`, `cases.tar`) and a kind-prefixed path
+  (`models/<archive>`) resolve to files under the artifacts directory.
 - **Model:** HTTP download to `$WORK_DIR/models`, then extract.
 - **Image:** HTTP download of the saved tarball then `docker load`, or
   `docker pull` from a registry the control-server exposes.
 - **Why:** the control plane already owns artifact distribution; this removes
   volume reads (and their download charges, section 7) at the cost of control
   plane egress. The image may move here if benchmarking shows it is cheaper.
+
+The TypeScript `ArtifactSource` classes in `control/src/storage/artifacts.ts`
+(`massed-persistent`, `control-server`, `registry`, `hf-download`) mirror this
+contract and are unit-tested; the `hf-download` source takes its token from the
+same short-lived secret channel as the host (`GET /host/secrets`).
 
 ### `registry`
 

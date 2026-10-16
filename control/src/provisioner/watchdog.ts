@@ -1,6 +1,7 @@
+import { hostScriptPath } from "../config.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
-import { defaultSleep, type Sleep } from "../remote/ssh.ts";
+import { defaultSleep, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type {
 	ActivityKind,
 	ExclusiveGate,
@@ -12,7 +13,7 @@ import type {
 	Watchdog,
 	WatchdogDecision,
 } from "../types.ts";
-import { ProvisionError } from "./instance.ts";
+import { parseHostState, ProvisionError, type HostState } from "./instance.ts";
 
 export interface WatchdogEventSink {
 	emit(event: SseEvent): void;
@@ -46,6 +47,11 @@ export interface WatchdogDeps {
 
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TEARDOWN_ATTEMPTS = 5;
+
+interface HostTeardownOutcome {
+	synced: boolean;
+	detail: string;
+}
 
 export class TeardownGate implements ExclusiveGate {
 	private held = false;
@@ -208,7 +214,7 @@ export class IdleWatchdog implements Watchdog {
 	async runOnce(now: number): Promise<WatchdogDecision> {
 		this.reconcileIdle(now);
 		const decision = this.evaluate(now);
-		if (decision.action === "teardown") await this.performTeardown(decision.reason);
+		if (decision.action === "teardown") await this.drainAndTeardown(decision.reason, false);
 		return decision;
 	}
 
@@ -229,32 +235,46 @@ export class IdleWatchdog implements Watchdog {
 		if (record.idleSince !== next) this.provisioner.markIdle(next);
 	}
 
-	private async performTeardown(reason: string): Promise<void> {
-		if (!this.gate.acquire()) return;
+	async drainAndTeardown(reason: string, force = false): Promise<boolean> {
+		if (!this.gate.acquire()) return false;
 		try {
-			if (this.hasWork()) return;
+			if (!force && this.hasWork()) return false;
 			const record = this.provisioner.current();
 			if (record !== null && record.ip !== null && this.ssh !== null) {
-				const done = await this.runHostTeardown();
-				if (!done) return;
-				if (this.hasWork()) return;
+				const outcome = await this.runHostTeardown(force);
+				if (outcome === null) return false;
+				if (!force && this.hasWork()) return false;
+				if (!outcome.synced) {
+					this.log.warn("host teardown finished without durable sync", {
+						detail: outcome.detail,
+					});
+				}
+				this.hub.emit({
+					type: "instance.teardown",
+					synced: outcome.synced,
+					detail: outcome.detail,
+				});
 			}
 			await this.provisioner.terminate(reason);
+			return true;
 		} finally {
 			this.gate.release();
 		}
 	}
 
-	private async runHostTeardown(): Promise<boolean> {
-		if (this.ssh === null) return true;
-		const script = this.settings.host.teardownScript;
+	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome | null> {
+		if (this.ssh === null) return { synced: true, detail: "" };
+		const script = hostScriptPath(
+			this.settings.host.payloadDir,
+			this.settings.host.teardownScript,
+		);
 		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
 		let attempt = 0;
 		for (;;) {
-			if (this.hasWork()) return false;
+			if (!force && this.hasWork()) return null;
 			try {
-				const result = await this.ssh.exec(script, { timeoutMs });
-				if (result.code === 0) return true;
+				const result = await this.ssh.exec(shellQuote(script), { timeoutMs });
+				if (result.code === 0) return this.verifyTeardown();
 			} catch (err) {
 				this.log.warn("host teardown attempt failed", {
 					attempt: attempt + 1,
@@ -267,6 +287,30 @@ export class IdleWatchdog implements Watchdog {
 			}
 			await this.sleep(this.backoff(attempt));
 		}
+	}
+
+	private async verifyTeardown(): Promise<HostTeardownOutcome> {
+		if (this.ssh === null) return { synced: true, detail: "" };
+		const script = hostScriptPath(
+			this.settings.host.payloadDir,
+			this.settings.host.statusScript,
+		);
+		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		let state: HostState;
+		try {
+			const result = await this.ssh.exec(`${shellQuote(script)} --json`, { timeoutMs });
+			if (result.code !== 0) {
+				return { synced: false, detail: `status.sh exit ${result.code}` };
+			}
+			state = parseHostState(result.stdout);
+		} catch (err) {
+			return { synced: false, detail: `could not read host status: ${errorMessage(err)}` };
+		}
+		const volume = state.volume;
+		if (volume === undefined || volume === null) return { synced: true, detail: "" };
+		if (volume.syncedAt !== null) return { synced: true, detail: volume.syncedAt };
+		if (!volume.mounted) return { synced: false, detail: "persistent volume not mounted" };
+		return { synced: false, detail: "volume mounted but sync was not recorded" };
 	}
 
 	private lastActivityAt(record: InstanceRecord): number {

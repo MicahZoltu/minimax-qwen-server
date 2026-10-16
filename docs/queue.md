@@ -2,8 +2,8 @@
 
 This file is authoritative for the control plane's work queue and its per-model
 job adapters. If code and this document disagree, one of them is a bug; update
-this document in the same change as the code. It describes a system that is not
-yet implemented.
+this document in the same change as the code. The implementation lives in
+`control/src/queue/` and `control/src/models/`.
 
 Sibling contracts: `architecture.md` (service layout, SQLite schema, and the
 full HTTP/SSE API table), `provisioning.md` (Massed Compute lifecycle, launch,
@@ -141,7 +141,10 @@ failed      -> queued       manual retry (attempt++), if under the attempt cap
 `completed`, `cancelled`, and a `failed` job at the attempt cap are terminal.
 `interrupted` is resumable (section 9). A retry reuses the same row and
 increments `attempt`; it never creates a second job. Outputs collected on a
-prior attempt are retained.
+prior attempt are retained. The attempt cap is `queue.maxAttempts` (default
+`5`): when a retry would reach it, the job is failed instead of re-queued, both
+in the dispatcher and on the manual `POST /api/jobs/:id/requeue` path
+(section 11), so a permanently failing job cannot loop forever.
 
 ## 3. Ordering and reordering semantics
 
@@ -482,9 +485,10 @@ Boot and resume policy (`architecture.md` §12):
      `attempt`.
 4. The attempt cap bounds automatic and manual retries.
 
-The automatic step 3 pass runs only when the dispatcher is configured to resume
-interrupted jobs on start; the manual re-queue path (section 11, `DELETE`/
-`POST /api/queue`) is always available.
+The automatic step 3 pass runs on boot (`resumeInterrupted` defaults to `true`);
+the manual re-queue path `POST /api/jobs/:id/requeue` (section 11) is always
+available and is the operator/user path when no instance is ready and the job
+stays `interrupted`.
 
 Idempotency:
 
@@ -518,9 +522,13 @@ these routes.
 | GET | `/api/queue` | — | `{jobs:JobView[]}` | Global order, all users. |
 | POST | `/api/queue` | `JobSubmit` | `{job}` | Owner = caller. |
 | PATCH | `/api/queue/:id` | `{position}` | `{job}` | Any user may reorder. |
+| POST | `/api/queue/:id/bump` | — | `{job}` | Move a queued job to position 0. |
 | DELETE | `/api/queue/:id` | — | `{ok:true}` | Owner or admin. |
+| GET | `/api/jobs` | `?status=&model=&owner=` | `{jobs:JobView[]}` | Cross-user job list. |
 | GET | `/api/jobs/:id` | — | `JobView` | Includes `outputs`. |
+| GET | `/api/jobs/:id/log` | — | `{jobId,lines}` | Structured lifecycle log lines. |
 | POST | `/api/jobs/:id/cancel` | — | `{job}` | Owner or admin. |
+| POST | `/api/jobs/:id/requeue` | — | `{job}` | Owner or admin; `interrupted`/`failed` under the attempt cap. |
 | GET | `/api/outputs` | `?user=&model=` | `{outputs:OutputView[]}` | Cross-user visible. |
 | GET | `/api/outputs/:id/content` | — | binary stream | Download. |
 
@@ -544,6 +552,8 @@ restate the schema. The queue-relevant keys are:
 - `queue.concurrency` -- fixed at 1; the single global permit (section 4).
 - `queue.maxDepth` -- reject `POST /api/queue` with `429` beyond this depth.
 - `queue.defaultTimeoutSec` -- per-job dispatch/await timeout.
+- `queue.maxAttempts` -- attempt cap for automatic and manual retries (default
+  `5`); a retry that would reach the cap fails the job (sections 2 and 11).
 - `watchdog.idleMinutes` -- idle time before teardown.
 - `watchdog.reminderMinutes` -- escalating reminders before teardown.
 - `watchdog.pollIntervalSec` -- watchdog evaluation cadence.

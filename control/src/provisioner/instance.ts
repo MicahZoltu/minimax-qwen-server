@@ -1,5 +1,7 @@
+import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
 import { newId } from "../db.ts";
 import type { Store } from "../db.ts";
+import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import {
 	MassedApiError,
@@ -18,6 +20,7 @@ import type {
 	InstanceRecord,
 	InstanceStatus,
 	InstanceView,
+	LaunchOptions,
 	LaunchSpec,
 	MassedClient,
 	MassedInstance,
@@ -87,6 +90,7 @@ export interface ProvisionerDeps {
 	pollIntervalMs?: number;
 	maxLaunchAttempts?: number;
 	maxTeardownAttempts?: number;
+	launchSecrets?: LaunchSecrets;
 }
 
 export interface HostModelState {
@@ -95,11 +99,19 @@ export interface HostModelState {
 	health: "ok" | "starting" | "down";
 }
 
+export interface HostVolumeState {
+	name: string;
+	mounted: boolean;
+	populated: boolean;
+	syncedAt: string | null;
+}
+
 export interface HostState {
 	phase: string;
 	ready: boolean;
 	error: string | null;
 	models: HostModelState[];
+	volume?: HostVolumeState | null;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -112,11 +124,38 @@ const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 
 const ARTIFACT_KINDS = ["models", "image", "cases"] as const;
 
-export function buildLaunchCommand(controlUrl: string, sessionId: string): string {
+export interface LaunchCommandOptions {
+	payloadDir: string;
+	bootstrapScript?: string;
+	env?: Record<string, string>;
+	launchToken?: string | null;
+	insecureTls?: boolean;
+}
+
+export function buildLaunchCommand(
+	controlUrl: string,
+	sessionId: string,
+	options: LaunchCommandOptions,
+): string {
 	const base = controlUrl.replace(/\/+$/, "");
+	const payloadDir = options.payloadDir;
+	const bootstrap = hostScriptPath(payloadDir, options.bootstrapScript ?? "host/bootstrap.sh");
+	const env: Record<string, string> = {
+		...options.env,
+		MASSED_CP_URL: base,
+		HOST_SESSION_ID: sessionId,
+	};
+	if (options.launchToken !== undefined && options.launchToken !== null) {
+		env.HOST_LAUNCH_TOKEN = options.launchToken;
+	}
+	if (options.insecureTls === true) env.HOST_INSECURE_TLS = "1";
+	const curlFlags = options.insecureTls === true ? "-fsSLk" : "-fsSL";
 	const inner =
-		'set -euo pipefail; curl -fsSL "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed/host; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed/host; exec bash /opt/massed/host/bootstrap.sh';
-	return `MASSED_CP_URL=${shellQuote(base)} HOST_SESSION_ID=${shellQuote(sessionId)} bash -lc ${shellQuote(inner)}`;
+		`set -euo pipefail; curl ${curlFlags} "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
+	const prefix = Object.entries(env)
+		.map(([key, value]) => `${key}=${shellQuote(value)}`)
+		.join(" ");
+	return `${prefix} bash -lc ${shellQuote(inner)}`;
 }
 
 export function parseHostState(text: string): HostState {
@@ -140,6 +179,18 @@ export function parseHostState(text: string): HostState {
 		ready: host.ready === true,
 		error: typeof host.error === "string" ? host.error : null,
 		models,
+		volume: parseHostVolume(host.volume),
+	};
+}
+
+function parseHostVolume(value: unknown): HostVolumeState | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+	const record = value as Record<string, unknown>;
+	return {
+		name: typeof record.name === "string" ? record.name : "",
+		mounted: record.mounted === true,
+		populated: record.populated === true,
+		syncedAt: typeof record.synced_at === "string" && record.synced_at.length > 0 ? record.synced_at : null,
 	};
 }
 
@@ -264,9 +315,11 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly pollIntervalMs: number;
 	private readonly maxLaunchAttempts: number;
 	private readonly maxTeardownAttempts: number;
+	private readonly launchSecrets: LaunchSecrets | null;
 	private readonly recovered = new Set<string>();
 
 	private record: InstanceRecord | null = null;
+	private regionOverride: string | null = null;
 
 	constructor(deps: ProvisionerDeps) {
 		this.store = deps.store;
@@ -288,6 +341,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
+		this.launchSecrets = deps.launchSecrets ?? null;
 	}
 
 	current(): InstanceRecord | null {
@@ -297,7 +351,10 @@ export class InstanceProvisioner implements Provisioner {
 		return record.status === "terminated" ? null : record;
 	}
 
-	async ensureInstance(): Promise<InstanceRecord> {
+	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
+		if (opts?.regionName !== undefined && opts.regionName.length > 0) {
+			this.regionOverride = opts.regionName;
+		}
 		const pendingError = this.pendingErrorRecord();
 		if (pendingError !== null) return pendingError;
 		const live = this.liveRecord();
@@ -395,6 +452,10 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async launch(): Promise<InstanceRecord> {
+		const previous = this.record ?? this.store.latestInstance();
+		const allowInstance =
+			previous !== null && previous.uuid.length > 0 ? previous.uuid : undefined;
+		const regionName = this.regionOverride ?? this.settings.massed.regionName;
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
 
@@ -414,7 +475,7 @@ export class InstanceProvisioner implements Provisioner {
 
 		this.persist({
 			productName: sku.name,
-			region: this.settings.massed.regionName,
+			region: regionName,
 			imageId,
 			priceCentsPerHour: sku.priceCentsPerHour,
 		});
@@ -428,7 +489,10 @@ export class InstanceProvisioner implements Provisioner {
 
 		let volumeId: string | null = null;
 		try {
-			volumeId = await this.volumes.attachForLaunch(this.settings.massed.volumeName);
+			volumeId = await this.volumes.attachForLaunch(
+				this.settings.massed.volumeName,
+				allowInstance,
+			);
 		} catch (err) {
 			if (hasPersistentSource(this.artifacts)) {
 				return this.failRecord(`volume unavailable: ${errorMessage(err)}`);
@@ -451,12 +515,19 @@ export class InstanceProvisioner implements Provisioner {
 		}
 
 		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
+		const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
 		const spec: LaunchSpec = {
 			imageId,
 			productName: this.settings.massed.productName,
-			regionName: this.settings.massed.regionName,
+			regionName,
 			instanceName,
-			command: buildLaunchCommand(this.controlUrl, this.sessionId),
+			command: buildLaunchCommand(this.controlUrl, this.sessionId, {
+				payloadDir: this.settings.host.payloadDir,
+				bootstrapScript: this.settings.host.bootstrapScript,
+				env: this.launchEnv(),
+				launchToken,
+				insecureTls: this.settings.web.bootstrapInsecureTls,
+			}),
 			sshKeys: [sshKeyName],
 		};
 		if (volumeId !== null) spec.volumeIds = [volumeId];
@@ -705,13 +776,27 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async readHostState(): Promise<HostState> {
-		const result = await this.ssh.exec(`${shellQuote(this.settings.host.statusScript)} --json`, {
+		const script = hostScriptPath(this.settings.host.payloadDir, this.settings.host.statusScript);
+		const result = await this.ssh.exec(`${shellQuote(script)} --json`, {
 			timeoutMs: STATUS_TIMEOUT_MS,
 		});
 		if (result.code !== 0) {
 			throw new ProvisionError("ssh", `status.sh exit ${result.code}`);
 		}
 		return parseHostState(result.stdout);
+	}
+
+	private launchEnv(): Record<string, string> {
+		const { massed, storage, artifacts, web } = this.settings;
+		const env: Record<string, string> = {
+			VOLUME_NAME: massed.volumeName,
+			WORK_DIR: storage.localRoot,
+			MODELS_SOURCE: artifacts.models.source,
+			IMAGE_SOURCE: artifacts.image.source,
+			CASES_SOURCE: artifacts.cases.source,
+			ARTIFACT_BASE_URL: artifactsBaseUrl(web.publicOrigin),
+		};
+		return env;
 	}
 
 	private async recoverContainers(status: HostState): Promise<void> {
@@ -723,8 +808,12 @@ export class InstanceProvisioner implements Provisioner {
 			if (this.recovered.has(model.name)) continue;
 			this.recovered.add(model.name);
 			try {
+				const upScript = hostScriptPath(
+					this.settings.host.payloadDir,
+					this.settings.host.upScript,
+				);
 				await this.ssh.exec(
-					`${shellQuote(this.settings.host.upScript)} ${shellQuote(model.name)}`,
+					`${shellQuote(upScript)} ${shellQuote(model.name)}`,
 					{ timeoutMs: CONTAINER_RECOVER_TIMEOUT_MS },
 				);
 			} catch (err) {

@@ -211,7 +211,7 @@ reachable() {
 	if [ -z "$url" ]; then
 		return 1
 	fi
-	code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)"
+	code="$(curl "${CURL_TLS_ARGS[@]}" -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)"
 	if [ -n "$code" ] && [ "$code" != "000" ]; then
 		return 0
 	fi
@@ -273,6 +273,21 @@ hf_cli() {
 	fi
 }
 
+load_launch_secrets() {
+	[ -n "${HOST_LAUNCH_TOKEN:-}" ] || return 0
+	[ -n "${MASSED_CP_URL:-}" ] || return 0
+	local resp
+	resp="$(curl "${CURL_TLS_ARGS[@]}" -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$MASSED_CP_URL/host/secrets" 2>/dev/null || true)"
+	[ -n "$resp" ] || return 0
+	local token
+	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+	if [ -n "$token" ]; then
+		HF_TOKEN="$token"
+		export HF_TOKEN
+	fi
+	return 0
+}
+
 fetch_models_hf() {
 	ensure_hf_cli || return 1
 	[ -n "${HF_TOKEN:-}" ] || return 1
@@ -297,7 +312,7 @@ fetch_models() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl -fsSL --retry 3 -o "$SCRATCH_DIR/models.tar" "$ARTIFACT_BASE_URL/models.tar" || return 1
+		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$SCRATCH_DIR/models.tar" "$ARTIFACT_BASE_URL/models.tar" || return 1
 		tar -C "$MODEL_DIR" -xf "$SCRATCH_DIR/models.tar" || return 1
 		;;
 	hf-download)
@@ -318,7 +333,7 @@ fetch_image() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl -fsSL --retry 3 -o "$IMAGE_DIR/$IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL" || return 1
+		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$IMAGE_DIR/$IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL" || return 1
 		;;
 	registry)
 		: ;;
@@ -337,7 +352,7 @@ fetch_comfy_image() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl -fsSL --retry 3 -o "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL" || return 1
+		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL" || return 1
 		;;
 	*)
 		: ;;
@@ -353,7 +368,7 @@ fetch_cases() {
 		;;
 	control-server)
 		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		curl -fsSL --retry 3 -o "$SCRATCH_DIR/cases.tar" "$ARTIFACT_BASE_URL/cases.tar" || return 1
+		curl "${CURL_TLS_ARGS[@]}" -fsSL --retry 3 -o "$SCRATCH_DIR/cases.tar" "$ARTIFACT_BASE_URL/cases.tar" || return 1
 		tar -C "$CASES_DIR" -xf "$SCRATCH_DIR/cases.tar" || return 1
 		;;
 	*)
@@ -460,6 +475,7 @@ fi
 step fetch-artifacts
 
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
+load_launch_secrets
 fetch_models || fail "$EXIT_ARTIFACTS" fetch-artifacts "model artifact fetch failed"
 fetch_comfy_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "comfy image artifact fetch failed"
 fetch_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "image artifact fetch failed"

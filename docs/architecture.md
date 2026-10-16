@@ -10,8 +10,9 @@ single domain and defer to this file for system-wide rules:
 - `docs/storage.md` — artifact sources, volume layout, output copying.
 - `docs/bootstrap.md` — host payload, image build, warmup.
 
-Nothing here is implemented yet. This is docs-first: the contract precedes the
-implementation.
+This document describes the implemented system. Code lives under `control/`,
+`host/`, and `tools/`; the GPU-free test suite (`control/test/`) is the
+executable form of the contracts in this document.
 
 ## 1. Goal and non-goals
 
@@ -111,9 +112,11 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/router.ts` | HTTP routing, static SPA serving, session check, mutating-route CSRF header enforcement. |
 | `src/tls.ts` | Ensure/load the TLS cert and key for the origin. |
 | `src/logger.ts` | Structured JSON logging to stdout; redacts secrets. |
+| `src/launch-secrets.ts` | Short-lived, per-launch token broker: issues the token embedded in the launch `command` and resolves it to the runtime secrets (`HF_TOKEN`) at `GET /host/secrets`. |
 | `src/massed/client.ts` | `MassedClient`: Massed HTTP client for inventory, images, instance, launch/restart/terminate, ssh-keys, and token validation. No storage-volume or billing methods. |
-| `src/massed/billing.ts` | `BillingClient`: balance and accrued session spend. |
+| `src/massed/billing.ts` | `BillingClient`: balance and prerequisite (`billingConfigured`) checks. Accrued session spend is derived from the instance record in `src/routes/shared.ts`. |
 | `src/massed/types.ts` | Wire types for Massed requests/responses. |
+| `src/provisioner/prerequisites.ts` | Startup prerequisite probe (`validateToken`, `inventory`, `images`, `listSshKeys`) and its mutable report surfaced by `GET /api/status`. |
 | `src/provisioner/instance.ts` | Launch, open the named reverse tunnels, wait-for-ready, restart, terminate; owns instance state transitions and volume attach request. |
 | `src/provisioner/watchdog.ts` | Track per-user last activity, queue depth, and `instances.idle_since`; emit escalating reminders; decide and perform teardown behind the shared exclusive gate. |
 | `src/remote/ssh.ts` | `SshTransport`: connect, exec, push, copy-from, close, and synthesized loss events after repeated connection failures. |
@@ -129,7 +132,7 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/routes/auth.ts` | Login/logout/session endpoints. |
 | `src/routes/users.ts` | Admin user management endpoints. |
 | `src/routes/instance.ts` | Instance status/launch/restart/terminate endpoints. |
-| `src/routes/host.ts` | Unauthenticated host-payload endpoints (`/host/payload.tar.gz`, `/host/bootstrap.sh`) served from the repo `host/` directory. |
+| `src/routes/host.ts` | Unauthenticated host-payload endpoints (`/host/payload.tar.gz`, `/host/bootstrap.sh`), the tokenized `GET /host/secrets`, and the `GET /artifacts/*` control-server artifact route. The payload tarball contains `host/` and `tools/comfy/`. |
 | `src/routes/queue.ts` | Queue list/submit/reorder/cancel endpoints. |
 | `src/routes/outputs.ts` | Output listing, metadata, download, delete. |
 | `src/routes/tools.ts` | Tool catalog and ComfyUI proxy. |
@@ -211,9 +214,15 @@ WantedBy=multi-user.target
 ```
 
 **TLS.** The control plane terminates TLS itself using a cert and key resolved by
-`src/tls.ts`. The key is readable only by the service user. The cert must be
-trusted by users (a real CA cert or a pinned self-signed cert); the origin is the
-only endpoint users reach.
+`src/tls.ts`. The key is readable only by the service user. An operator may
+supply a cert/key with `CONTROL_TLS_CERT`/`CONTROL_TLS_KEY`; otherwise a
+self-signed cert is generated for the host of `web.publicOrigin` (that host is
+included in the SAN, alongside `localhost`/`127.0.0.1`). The cert must be trusted
+by users (a real CA cert or a pinned self-signed cert); the origin is the only
+endpoint users reach. For pre-trust testing against a self-signed cert,
+`web.bootstrapInsecureTls` (default `false`) makes the launch command and host
+artifact fetches use `curl -k`; the secure path is to install a trusted cert and
+leave the flag `false`.
 
 **Config file.** `control/config/settings.json` (JSONC) is the runtime default;
 env vars override it (§10). Config is validated at startup; invalid config is a
@@ -239,6 +248,7 @@ are listed separately in `bootstrap.md` §9.
 | `CONTROL_ADMIN_USER` / `CONTROL_ADMIN_PASSWORD` | First-boot admin bootstrap only; password must be rotated. |
 | `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
 | `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
+| `HF_TOKEN` | Optional Hugging Face token. It is never written to `settings.json`, the database, or logs; it is delivered to the instance only through the tokenized `GET /host/secrets` endpoint (see §7) and only for the `hf-download` artifact source. |
 
 **Bootstrapping the control plane.** Install Bun and the pinned dependencies,
 place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB
@@ -291,15 +301,22 @@ matching status code.
 | POST | `/api/users/:id/password` | admin | `{password}` | `{ok:true}` | |
 | DELETE | `/api/users/:id` | admin | — | `{ok:true}` | Soft-deletes: disables the user and revokes sessions; retains jobs, outputs, and activity. |
 | GET | `/api/instance` | auth | — | `InstanceView` | Live status merged with DB record. |
-| POST | `/api/instance/launch` | admin | `{regionName?}` | `{instance}` | Idempotent while one is live. |
+| GET | `/api/instance/availability` | auth | — | `{availability}` | Product capacity, regions, price. |
+| GET | `/api/instance/price` | auth | — | `{productName,priceCentsPerHour}` | |
+| GET | `/api/instance/balance` | auth | — | `{balance,spendCents}` | Balance degrades to `unavailable`. |
+| POST | `/api/instance/launch` | admin | `{regionName?}` | `{instance}` | Idempotent while one is live; `regionName` overrides `massed.regionName` for the launch. |
 | POST | `/api/instance/restart` | admin | — | `{instance}` | |
-| POST | `/api/instance/terminate` | admin | `{drain?}` | `{ok:true}` | Runs teardown sequence. |
+| POST | `/api/instance/terminate` | admin | `{drain?}` | `{ok:true}` | Runs the exclusive-gated drain → host teardown → terminate sequence. |
 | GET | `/api/queue` | auth | — | `{jobs:JobView[]}` | Global order, all users. |
 | POST | `/api/queue` | auth | `JobSubmit` | `{job}` | Owner = caller. |
 | PATCH | `/api/queue/:id` | auth | `{position}` | `{job}` | Any user may reorder. |
+| POST | `/api/queue/:id/bump` | auth | — | `{job}` | Move a queued job to position 0. |
 | DELETE | `/api/queue/:id` | auth | — | `{ok:true}` | Owner or admin. |
+| GET | `/api/jobs` | auth | `?status=&model=&owner=` | `{jobs:JobView[]}` | Cross-user job list. |
 | GET | `/api/jobs/:id` | auth | — | `JobView` | |
+| GET | `/api/jobs/:id/log` | auth | — | `{jobId,lines}` | Structured lifecycle log lines. |
 | POST | `/api/jobs/:id/cancel` | auth | — | `{job}` | Owner or admin. |
+| POST | `/api/jobs/:id/requeue` | auth | — | `{job}` | Owner or admin; requeues `interrupted`/`failed` under the attempt cap. |
 | GET | `/api/outputs` | auth | `?user=&model=` | `{outputs:OutputView[]}` | Cross-user visible. |
 | GET | `/api/outputs/:id` | auth | — | `OutputView` | Metadata only. |
 | GET | `/api/outputs/:id/content` | auth | — | binary stream | Download; `Content-Type` from record. |
@@ -307,6 +324,10 @@ matching status code.
 | GET | `/api/tools` | auth | — | `{tools:Tool[]}` | Available tools incl. ComfyUI. |
 | GET | `/api/status` | auth | — | `StatusSnapshot` | Instance, models, queue depth, spend. |
 | GET | `/api/events` | auth | — | SSE stream | `Last-Event-ID` replay; heartbeat. |
+| GET | `/host/payload.tar.gz` | public | — | gzip tarball | Host payload (`host/` + `tools/comfy/`); no session. |
+| GET | `/host/bootstrap.sh` | public | — | shell script | Convenience direct fetch; no session. |
+| GET | `/host/secrets` | token | `Authorization: Bearer <launch token>` | `{...secrets}` | Short-lived per-launch token; returns `HF_TOKEN`. |
+| GET | `/artifacts/*` | public | — | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected. |
 
 `JobSubmit` carries `{model, kind, params}` where `model` selects the adapter
 (H3, Qwen-Image, ComfyUI) and `params` is adapter-specific (see `examples/`).
@@ -324,6 +345,7 @@ replay, heartbeat) is defined in §3; these are the event types it carries:
 | `output.updated` | `{ output: OutputView }` |
 | `admission` | `{ jobId, ok, reason, detail }` |
 | `instance.status` | `{ status: InstanceStatus }` |
+| `instance.teardown` | `{ synced, detail }` — host teardown outcome; `synced: false` means the durable volume sync could not be confirmed. |
 | `watchdog.reminder` | `{ minutesRemaining, deadline }` — escalating teardown reminder. |
 
 `Tool`, `InstanceView`, `JobView`, `OutputView`, and `StatusSnapshot` are
@@ -339,11 +361,18 @@ by polling the HTTP history/queue endpoints rather than by subscribing to the
 ComfyUI websocket; see `tools/comfy/README.md`. The same HTTP-only pattern
 applies to any future tool mounted under `/api/tools/<tool>/*`.
 
-**Host payload.** The instance fetches the bootstrap payload from the
-control-plane origin before any session exists, so `GET /host/payload.tar.gz`
-(and `GET /host/bootstrap.sh`) are the only **unauthenticated** routes. They
-serve the repository `host/` directory and nothing else; every other route is
-gated by a session.
+**Host payload and artifacts.** The instance fetches the bootstrap payload from
+the control-plane origin before any session exists, so `GET /host/payload.tar.gz`
+and `GET /host/bootstrap.sh` are unauthenticated. The tarball contains the
+repository `host/` directory at `host/` and the ComfyUI config at
+`tools/comfy/`; it is extracted into `host.payloadDir` (default `/opt/massed`),
+so the host scripts run from `<payloadDir>/host/` and the ComfyUI build context
+is at `<payloadDir>/tools/comfy/`. `GET /artifacts/*` serves read-only files
+from `storage.artifactsDir` (path traversal rejected) for the `control-server`
+artifact source; `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`.
+`GET /host/secrets` is unauthenticated but requires a short-lived per-launch
+`Authorization: Bearer <launch token>` and returns the runtime secrets
+(`HF_TOKEN`) as JSON. Every other route is gated by a session.
 
 ## 8. SQLite schema
 
@@ -639,7 +668,6 @@ export interface BillingClient {
     { status: "available"; cents: number } | { status: "unavailable"; reason: string }
   >;
   billingConfigured(): Promise<boolean>;
-  sessionSpend(instance: MassedInstance): number;
 }
 
 export interface Volume {
@@ -671,8 +699,12 @@ export interface ArtifactSource {
   fetch(kind: ArtifactKind, spec: unknown, targetDir: string): Promise<void>;
 }
 
+export interface LaunchOptions {
+  regionName?: string;
+}
+
 export interface Provisioner {
-  ensureInstance(): Promise<InstanceRecord>;
+  ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord>;
   current(): InstanceRecord | null;
   refresh(): Promise<InstanceRecord>;
   restart(): Promise<InstanceRecord>;
@@ -683,6 +715,7 @@ export interface Provisioner {
 export interface Watchdog {
   touch(userId: number, kind: ActivityKind): void;
   evaluate(now: number): WatchdogDecision;
+  drainAndTeardown(reason: string, force?: boolean): Promise<boolean>;
   start(): void;
   stop(): void;
 }
@@ -863,11 +896,24 @@ export interface ModelStatus {
   vramUsedGb: number;
 }
 
+export interface PrerequisiteItem {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface PrerequisiteReport {
+  ok: boolean;
+  checkedAt: string | null;
+  items: PrerequisiteItem[];
+}
+
 export interface StatusSnapshot {
   instance: InstanceView;
   models: ModelStatus[];
   queueDepth: number;
   spendCents: number | null;
+  prerequisites: PrerequisiteReport | null;
 }
 
 export interface Tool {
@@ -957,7 +1003,8 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
     "port": 8443,
     "sessionHours": 168,
     "publicOrigin": "https://CONTROL_HOST:8443",
-    "trustProxy": false
+    "trustProxy": false,
+    "bootstrapInsecureTls": false
   },
   "massed": {
     "baseUrl": "https://vm.massedcompute.com/api/v1",
@@ -985,6 +1032,7 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
   "storage": {
     "localRoot": "/scratch",
     "persistentMount": "/persistent",
+    "artifactsDir": "/var/lib/control/artifacts",
     "outputCopyTimeoutSec": 900,
     "syncTimeoutSec": 900
   },
@@ -996,7 +1044,8 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
   "queue": {
     "concurrency": 1,
     "maxDepth": 1000,
-    "defaultTimeoutSec": 3600
+    "defaultTimeoutSec": 3600,
+    "maxAttempts": 5
   },
   "security": {
     "maxLoginAttempts": 5,
@@ -1010,16 +1059,24 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
     "tunnels": { "comfyui": 8188, "h3": 30010, "qwen": 30011 }
   },
   "host": {
+    "payloadDir": "/opt/massed",
     "bootstrapScript": "host/bootstrap.sh",
     "upScript": "host/up.sh",
-    "downScript": "host/down.sh",
     "teardownScript": "host/teardown.sh",
-    "statusScript": "host/status.sh",
-    "warmupScript": "host/warmup.sh",
-    "envFile": "host/env.sh"
+    "statusScript": "host/status.sh"
   }
 }
 ```
+
+`host.payloadDir` is the remote install root the payload tarball extracts into;
+the control plane invokes every host script by its absolute remote path
+(`<payloadDir>/host/<script>`) and the payload's `tools/comfy/` lands at
+`<payloadDir>/tools/comfy/`. `down.sh`, `warmup.sh`, and `env.sh` remain in the
+payload but are invoked by `bootstrap.sh`/`teardown.sh`, not by the control
+plane, so they have no config key. `web.bootstrapInsecureTls` defaults to
+`false`; when `true`, the launch command fetches the payload (and the host
+scripts fetch artifacts) with `curl -k` for pre-trust testing against a
+self-signed cert.
 
 `massed.imageId` and `massed.imageName` are optional and their mutual
 exclusivity is **not** enforced at load time: the shipped template leaves both

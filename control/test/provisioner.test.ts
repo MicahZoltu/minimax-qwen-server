@@ -63,6 +63,7 @@ class FakeVolumes implements VolumeStore {
 	nextId: string | null = "vol-1";
 	error: Error | null = null;
 	attachCalls = 0;
+	allowInstanceArgs: Array<string | undefined> = [];
 	async list(): Promise<Volume[]> {
 		return [];
 	}
@@ -76,8 +77,9 @@ class FakeVolumes implements VolumeStore {
 	async ensureActive(name: string): Promise<Volume> {
 		return volume(name);
 	}
-	async attachForLaunch(): Promise<string> {
+	async attachForLaunch(_name: string, allowInstance?: string): Promise<string> {
 		this.attachCalls += 1;
+		this.allowInstanceArgs.push(allowInstance);
 		if (this.error !== null) throw this.error;
 		if (this.nextId === null) throw new Error("no volume id");
 		return this.nextId;
@@ -266,6 +268,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			sessionHours: 168,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
+			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
@@ -290,11 +293,12 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		storage: {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
+			artifactsDir: "/tmp/control-test/artifacts",
 			outputCopyTimeoutSec: 900,
 			syncTimeoutSec: 900,
 		},
 		artifacts: artifacts("massed-persistent"),
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600 },
+		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
@@ -306,13 +310,11 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
 		},
 		host: {
+			payloadDir: "/opt/massed",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
-			downScript: "host/down.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
-			warmupScript: "host/warmup.sh",
-			envFile: "host/env.sh",
 		},
 	};
 	return { ...base, ...overrides };
@@ -364,13 +366,49 @@ afterEach(() => {
 
 describe("buildLaunchCommand", () => {
 	test("produces the single-line curl|bash bootstrap command", () => {
-		const command = buildLaunchCommand("https://control.example:8443/", "session-1");
-		expect(command).toContain('MASSED_CP_URL=\'https://control.example:8443\'');
+		const command = buildLaunchCommand("https://control.example:8443/", "session-1", {
+			payloadDir: "/opt/massed",
+			bootstrapScript: "host/bootstrap.sh",
+			env: {
+				VOLUME_NAME: "h3-artifacts",
+				WORK_DIR: "/scratch",
+				MODELS_SOURCE: "massed-persistent",
+				IMAGE_SOURCE: "control-server",
+				CASES_SOURCE: "control-server",
+				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
+			},
+			launchToken: "launch-token",
+			insecureTls: false,
+		});
+		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
+		expect(command).toContain("VOLUME_NAME='h3-artifacts'");
+		expect(command).toContain("WORK_DIR='/scratch'");
+		expect(command).toContain("IMAGE_SOURCE='control-server'");
+		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
+		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
 		expect(command).toContain("curl -fsSL");
 		expect(command).toContain("/host/payload.tar.gz");
-		expect(command).toContain("exec bash /opt/massed/host/bootstrap.sh");
+		expect(command).toContain("exec bash");
+		expect(command).toContain("/opt/massed/host/bootstrap.sh");
 		expect(command.includes("\n")).toBe(false);
+	});
+
+	test("uses an insecure curl and propagates the flag for pre-trust testing", () => {
+		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+			payloadDir: "/opt/massed",
+			insecureTls: true,
+		});
+		expect(command).toContain("curl -fsSLk");
+		expect(command).toContain("HOST_INSECURE_TLS='1'");
+	});
+
+	test("never embeds an HF token", () => {
+		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+			payloadDir: "/opt/massed",
+			launchToken: "launch-token",
+		});
+		expect(command).not.toContain("HF_TOKEN");
 	});
 });
 
@@ -408,6 +446,11 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.sshKeys).toEqual(["control"]);
 		expect(spec.volumeIds).toEqual(["vol-1"]);
 		expect(spec.command).toContain("curl -fsSL");
+		expect(spec.command).toContain("VOLUME_NAME='h3-artifacts'");
+		expect(spec.command).toContain("WORK_DIR='/scratch'");
+		expect(spec.command).toContain("MODELS_SOURCE='massed-persistent'");
+		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
+		expect(spec.command).not.toContain("HF_TOKEN");
 		expect(spec.instanceName).toBe("h3-control-test");
 
 		const stored = db.getInstance("uuid-1");
@@ -457,6 +500,32 @@ describe("InstanceProvisioner launch sequence", () => {
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("SSH key");
+	});
+
+	test("honors a region override passed to ensureInstance", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance({ regionName: "us-west" });
+
+		expect(record.region).toBe("us-west");
+		expect((massed.launchCalls[0] as LaunchSpec).regionName).toBe("us-west");
+	});
+
+	test("passes the just-terminated instance to attachForLaunch on relaunch", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		await provisioner.terminate("done");
+
+		massed.instance = massedInstance({ uuid: "uuid-2" });
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		await provisioner.ensureInstance();
+
+		expect(volumes.allowInstanceArgs).toEqual([undefined, "uuid-1"]);
 	});
 
 	test("is idempotent while an instance is ready", async () => {
@@ -651,7 +720,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		expect(ssh.upCalls).toEqual(["'host/up.sh' 'h3'"]);
+		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'h3'"]);
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {

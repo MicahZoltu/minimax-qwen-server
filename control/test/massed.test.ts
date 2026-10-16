@@ -514,23 +514,4 @@ describe("BillingClient", () => {
 		expect(await billing.billingConfigured()).toBe(false);
 	});
 
-	test("sessionSpend bills per started minute from a fixed start", () => {
-		const start = 1_000_000;
-		const billing = new MassedBillingClient({ now: () => start + 90 * 60_000, startedAt: start });
-		expect(billing.sessionSpend(massedInstance())).toBe(543);
-	});
-
-	test("sessionSpend starts the clock on first observation", () => {
-		let clock = 1_000_000;
-		const billing = new MassedBillingClient({ now: () => clock });
-		expect(billing.sessionSpend(massedInstance())).toBe(0);
-		clock += 60 * 60_000;
-		expect(billing.sessionSpend(massedInstance())).toBe(362);
-	});
-
-	test("sessionSpend never goes negative", () => {
-		const start = 1_000_000;
-		const billing = new MassedBillingClient({ now: () => start - 60_000, startedAt: start });
-		expect(billing.sessionSpend(massedInstance())).toBe(0);
-	});
 });

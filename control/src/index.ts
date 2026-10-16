@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adminCredentialsFromEnv, Auth, type AdminCredentials } from "./auth.ts";
-import { loadSettings, resolvePaths, resolveRoot, type Paths } from "./config.ts";
+import { hostScriptPath, loadSettings, resolvePaths, resolveRoot, type Paths } from "./config.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
+import { createLaunchSecrets } from "./launch-secrets.ts";
 import { Logger, parseLogLevel } from "./logger.ts";
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
@@ -11,7 +12,8 @@ import { ComfyAdapter } from "./models/comfy.ts";
 import { H3Adapter } from "./models/h3.ts";
 import { QwenAdapter } from "./models/qwen.ts";
 import type { OutputRecorder } from "./models/support.ts";
-import { HostAdmission, SshHostStatusProvider, type HostStatusProvider } from "./queue/admission.ts";
+import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
+import { MutablePrerequisiteState, runPrerequisiteProbe } from "./provisioner/prerequisites.ts";
 import {
 	QueueDispatcher,
 	type AdapterRegistry,
@@ -26,10 +28,9 @@ import { TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
 import { toJobView } from "./routes/shared.ts";
-import { createArtifactSources, type ArtifactRegistry } from "./storage/artifacts.ts";
 import { createVolumeStore } from "./storage/volumes.ts";
 import { SseHub } from "./sse.ts";
-import { ensureTls } from "./tls.ts";
+import { ensureTls, publicOriginHost } from "./tls.ts";
 import type {
 	Admission,
 	BillingClient,
@@ -69,16 +70,16 @@ export interface AppDeps {
 	massed?: MassedClient;
 	billing?: BillingClient;
 	volumes?: VolumeStore;
-	artifacts?: ArtifactRegistry;
 	ssh?: SshTransport;
 	tunnels?: TunnelControllerLike;
 	queue?: QueueStore;
 	admission?: Admission;
-	hostStatus?: HostStatusProvider;
 	dispatcher?: DispatcherHandle;
 	adapters?: AdapterRegistry;
 	provisioner?: Provisioner;
 	watchdog?: Watchdog;
+	launchSecrets?: ReturnType<typeof createLaunchSecrets>;
+	prerequisites?: MutablePrerequisiteState;
 	fetch?: typeof fetch;
 	now?: () => number;
 	adminCredentials?: AdminCredentials | null;
@@ -249,22 +250,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			connectTimeoutSec: settings.ssh.connectTimeoutSec,
 			keepaliveSec: settings.ssh.keepaliveSec,
 		});
-	const artifacts =
-		deps.artifacts ??
-		createArtifactSources(settings.artifacts, {
-			persistentMount: settings.storage.persistentMount,
-			volumeName: settings.massed.volumeName,
-			controlServerBaseUrl: settings.web.publicOrigin,
-		});
 	const volumes =
 		deps.volumes ??
 		createVolumeStore(massedConfig, { store, persistentMount: settings.storage.persistentMount, logger });
 	const tunnels = deps.tunnels ?? new TunnelController(settings, logger);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
-	const hostStatus =
-		deps.hostStatus ??
-		new SshHostStatusProvider({ transport: ssh, statusScript: settings.host.statusScript });
+	const launchSecrets =
+		deps.launchSecrets ??
+		createLaunchSecrets({ hfToken: process.env.HF_TOKEN ?? null });
+	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
+	const statusScript = hostScriptPath(settings.host.payloadDir, settings.host.statusScript);
+	const hostStatus = new SshHostStatusProvider({ transport: ssh, statusScript });
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.createOutput(input)),
@@ -283,6 +280,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			logger,
 			controlUrl: settings.web.publicOrigin,
 			sshKeyName: settings.massed.sshKeyName,
+			launchSecrets,
 		});
 	const watchdog =
 		deps.watchdog ??
@@ -313,6 +311,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			config: {
 				jobTimeoutMs: settings.queue.defaultTimeoutSec * 1000,
 				outputsDir: paths.outputs,
+				resumeInterrupted: true,
+				maxAttempts: settings.queue.maxAttempts,
 			},
 		});
 
@@ -328,16 +328,16 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		massed,
 		billing,
 		volumes,
-		artifacts,
 		ssh,
 		tunnels,
 		queue,
 		admission,
-		hostStatus,
 		dispatcher,
 		adapters,
 		provisioner,
 		watchdog,
+		launchSecrets,
+		prerequisites,
 		fetch: deps.fetch,
 		now: deps.now,
 	});
@@ -347,6 +347,20 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	await auth.ensureAdmin(
 		deps.adminCredentials === undefined ? adminCredentialsFromEnv() : deps.adminCredentials,
 	);
+	void runPrerequisiteProbe({ massed, settings, clock: deps.now })
+		.then((report) => {
+			prerequisites.set(report);
+			if (!report.ok) {
+				logger.warn("startup prerequisite probe reported problems", {
+					items: report.items.filter((item) => !item.ok).map((item) => item.name),
+				});
+			}
+		})
+		.catch((err) => {
+			logger.warn("startup prerequisite probe failed", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		});
 	if (provisioner.current() !== null) {
 		try {
 			await provisioner.refresh();
@@ -417,10 +431,8 @@ export async function main(): Promise<void> {
 	}
 	const app = await buildApp({ settings, paths, logger });
 	app.start();
-	const tls =
-		existsSync(paths.tlsCert) && existsSync(paths.tlsKey)
-			? { cert: paths.tlsCert, key: paths.tlsKey }
-			: await ensureTls(paths.secrets, settings.web.host);
+	const tlsHost = publicOriginHost(settings.web.publicOrigin) ?? settings.web.host;
+	const tls = await ensureTls(paths.tlsCert, paths.tlsKey, tlsHost);
 	const server = Bun.serve({
 		hostname: settings.web.host,
 		port: settings.web.port,

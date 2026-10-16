@@ -494,8 +494,22 @@ function loadStatus() {
 	return api("/api/status").then(function (data) {
 		setError("statusError", "");
 		$("statusView").textContent = JSON.stringify(data, null, 2);
+		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
 		setError("statusError", err.message);
+	});
+}
+
+function renderPrerequisites(report) {
+	const dl = $("prereqInfo");
+	clear(dl);
+	if (!report) {
+		dl.appendChild(make("dd", "muted", "not yet probed"));
+		return;
+	}
+	(report.items || []).forEach(function (item) {
+		dl.appendChild(make("dt", null, item.name));
+		dl.appendChild(make("dd", item.ok ? "ok" : "bad", (item.ok ? "ok" : "fail") + (item.detail ? " \u00b7 " + item.detail : "")));
 	});
 }
 
@@ -541,6 +555,12 @@ function connectEvents() {
 	});
 	source.addEventListener("instance.status", function () {
 		loadInstance();
+	});
+	source.addEventListener("instance.teardown", function (event) {
+		const data = JSON.parse(event.data);
+		if (data.synced === false) {
+			notice("Teardown finished without a confirmed volume sync: " + (data.detail || "unknown"));
+		}
 	});
 	source.addEventListener("watchdog.reminder", function (event) {
 		const data = JSON.parse(event.data);

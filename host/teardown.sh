@@ -162,4 +162,9 @@ fi
 write_state || true
 signal_status
 
+if [ "$MOUNTED" = true ] && [ "$SYNC_OK" != true ]; then
+	printf 'teardown failed: sync of %s did not complete\n' "$PERSISTENT_MOUNT" >&2
+	exit 1
+fi
+
 printf 'teardown complete; control plane may terminate the instance\n'

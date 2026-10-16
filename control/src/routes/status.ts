@@ -1,5 +1,7 @@
+import { hostScriptPath } from "../config.ts";
 import type { AppContext } from "../context.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
+import { shellQuote } from "../remote/ssh.ts";
 import { json, type Router } from "../router.ts";
 import type { ModelStatus, StatusSnapshot } from "../types.ts";
 import { computeSpendCents, deriveInstance } from "./shared.ts";
@@ -35,7 +37,11 @@ async function readModels(ctx: AppContext): Promise<ModelStatus[]> {
 	const record = ctx.provisioner.current();
 	if (record === null || record.status !== "ready") return [];
 	try {
-		const result = await ctx.ssh.exec(`${ctx.settings.host.statusScript} --json`, {
+		const script = hostScriptPath(
+			ctx.settings.host.payloadDir,
+			ctx.settings.host.statusScript,
+		);
+		const result = await ctx.ssh.exec(`${shellQuote(script)} --json`, {
 			timeoutMs: STATUS_TIMEOUT_MS,
 		});
 		if (result.code !== 0) return [];
@@ -60,6 +66,7 @@ export function registerStatus(router: Router<AppContext>): void {
 			models: await readModels(ctx),
 			queueDepth: ctx.queue.depth(),
 			spendCents: computeSpendCents(record, ctx.now()),
+			prerequisites: ctx.prerequisites.current(),
 		};
 		return json(snapshot);
 	});

@@ -2,7 +2,7 @@ import type { AppContext } from "../context.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { body, json, type Router } from "../router.ts";
 import type { InstanceView } from "../types.ts";
-import { badRequest, computeSpendCents, deriveInstance, touch } from "./shared.ts";
+import { badRequest, computeSpendCents, conflict, deriveInstance, touch } from "./shared.ts";
 
 function derivedFor(ctx: AppContext): "busy" | "idle" | null {
 	const running = ctx.queue.list({ status: "running" }).length > 0;
@@ -76,8 +76,14 @@ export function registerInstance(router: Router<AppContext>): void {
 			if (payload?.regionName !== undefined && typeof payload.regionName !== "string") {
 				return badRequest("regionName must be a string");
 			}
+			const regionName =
+				typeof payload?.regionName === "string" && payload.regionName.trim().length > 0
+					? payload.regionName.trim()
+					: undefined;
 			touch(info, "instance-op", ctx.watchdog);
-			const record = await ctx.provisioner.ensureInstance();
+			const record = await ctx.provisioner.ensureInstance(
+				regionName === undefined ? undefined : { regionName },
+			);
 			return json({ instance: toInstanceView(record, derivedFor(ctx)) });
 		},
 		{ admin: true },
@@ -99,7 +105,8 @@ export function registerInstance(router: Router<AppContext>): void {
 		"/api/instance/terminate",
 		async (_req, _params, ctx, info) => {
 			touch(info, "instance-op", ctx.watchdog);
-			await ctx.provisioner.terminate("manual terminate");
+			const done = await ctx.watchdog.drainAndTeardown("manual terminate", true);
+			if (!done) return conflict("a teardown is already in progress");
 			await ctx.tunnels.closeAll();
 			return json({ ok: true });
 		},

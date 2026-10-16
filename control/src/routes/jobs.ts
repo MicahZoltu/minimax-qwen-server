@@ -1,7 +1,23 @@
 import type { AppContext } from "../context.ts";
 import { json, type Router } from "../router.ts";
 import type { Job, JobFilter, JobStatus, ModelId } from "../types.ts";
-import { badRequest, conflict, forbidden, notFound, requireUser, toJobView } from "./shared.ts";
+import {
+	badRequest,
+	conflict,
+	forbidden,
+	notFound,
+	requireUser,
+	toJobView,
+	touch,
+} from "./shared.ts";
+
+function emitQueue(ctx: AppContext): void {
+	ctx.sse.emit({
+		type: "queue.updated",
+		jobs: ctx.queue.list().map((job) => toJobView(ctx.store, job)),
+		depth: ctx.queue.depth(),
+	});
+}
 
 const MODELS: readonly ModelId[] = ["h3", "qwen", "comfy"];
 const STATUSES: readonly JobStatus[] = [
@@ -89,6 +105,47 @@ export function registerJobs(router: Router<AppContext>): void {
 		if (job.ownerUserId !== user.id && !user.isAdmin) return forbidden("not the job owner");
 		if (TERMINAL.has(job.status)) return conflict("job already finished");
 		ctx.dispatcher.cancel(job.id);
+		const updated = ctx.queue.get(job.id);
+		return json({ job: updated === null ? null : toJobView(ctx.store, updated) });
+	});
+
+	router.add("POST", "/api/jobs/:id/requeue", (_req, params, ctx, info) => {
+		const job = ctx.queue.get(params.id ?? "");
+		if (job === null) return notFound("job not found");
+		const user = requireUser(info);
+		if (job.ownerUserId !== user.id && !user.isAdmin) return forbidden("not the job owner");
+		if (job.status !== "interrupted" && job.status !== "failed") {
+			return conflict("only interrupted or failed jobs can be requeued");
+		}
+		const cap = ctx.settings.queue.maxAttempts;
+		const attempt = job.attempt + 1;
+		if (attempt >= cap) {
+			ctx.queue.setStatus(job.id, "failed", {
+				attempt,
+				error: `attempt cap (${cap}) reached`,
+				finishedAt: new Date(ctx.now()).toISOString(),
+			});
+			emitQueue(ctx);
+			const capped = ctx.queue.get(job.id);
+			return json(
+				{
+					error: `attempt cap (${cap}) reached; job failed`,
+					job: capped === null ? null : toJobView(ctx.store, capped),
+				},
+				409,
+			);
+		}
+		ctx.queue.setStatus(job.id, "queued", {
+			attempt,
+			remoteId: null,
+			admittedAt: null,
+			startedAt: null,
+			finishedAt: null,
+			error: null,
+		});
+		touch(info, "submit", ctx.watchdog);
+		emitQueue(ctx);
+		void ctx.dispatcher.pump();
 		const updated = ctx.queue.get(job.id);
 		return json({ job: updated === null ? null : toJobView(ctx.store, updated) });
 	});

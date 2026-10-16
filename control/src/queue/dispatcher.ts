@@ -44,6 +44,7 @@ export interface DispatcherConfig {
 	backoffBaseMs: number;
 	backoffMaxMs: number;
 	resumeInterrupted: boolean;
+	maxAttempts: number;
 	baseUrl(port: number): string;
 	mediaMount: string;
 	outputsDir: string;
@@ -67,7 +68,8 @@ const DEFAULT_CONFIG: DispatcherConfig = {
 	jobTimeoutMs: 30 * 60_000,
 	backoffBaseMs: 1000,
 	backoffMaxMs: 60_000,
-	resumeInterrupted: false,
+	resumeInterrupted: true,
+	maxAttempts: 5,
 	baseUrl: (port) => `http://127.0.0.1:${port}`,
 	mediaMount: "/media",
 	outputsDir: "./outputs",
@@ -440,8 +442,21 @@ export class QueueDispatcher implements Dispatcher {
 	}
 
 	private requeue(job: Job, error: string | null, reason: string): void {
+		const attempt = job.attempt + 1;
+		if (attempt >= this.config.maxAttempts) {
+			this.store.setStatus(job.id, "failed", {
+				attempt,
+				remoteId: null,
+				finishedAt: this.nowIso(),
+				error: error ?? `attempt cap (${this.config.maxAttempts}) reached`,
+			});
+			const failed = this.store.get(job.id);
+			if (failed !== null) this.emitJob(failed);
+			this.emitQueue();
+			return;
+		}
 		this.store.setStatus(job.id, "queued", {
-			attempt: job.attempt + 1,
+			attempt,
 			remoteId: null,
 			admittedAt: null,
 			startedAt: null,

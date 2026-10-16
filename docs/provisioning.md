@@ -1,10 +1,10 @@
 # Provisioning contract
 
 This file is authoritative for the Massed Compute integration and the lifecycle of
-the transient H200 NVL instance. It is a **design contract for a system that is
-not implemented yet**: code under `control/` and `host/` must be written to match
-this document, and any disagreement is a bug in one of the two. Update this file
-in the same change as the code.
+the transient H200 NVL instance. The implementation lives in
+`control/src/provisioner/` and `control/src/massed/`; code and this document must
+agree, and any disagreement is a bug in one of the two. Update this file in the
+same change as the code.
 
 Related documents:
 
@@ -356,11 +356,23 @@ same policy.
   `keys[0]` fallback: selecting an arbitrary key would silently launch an
   instance the control plane cannot reach. The private half is at
   `MASSED_SSH_KEY_FILE` (`architecture.md` §5).
-- Set `command` to the exact one-line `curl | bash` from `bootstrap.md` §2. The
+- Set `command` to the one-line `curl | bash` from `bootstrap.md` §2. The
   instance makes an **outbound HTTPS** fetch of the host payload tarball from
   the control-plane origin and runs `bootstrap.sh`; no SSH tunnel exists at that
   point, so the fetch does not go over the reverse tunnel. Massed offers no
   cloud-init, so this single string is the entire boot hook.
+- Carry the **non-secret** bootstrap parameters inline as environment
+  assignments: `MASSED_CP_URL`, `HOST_SESSION_ID`, `VOLUME_NAME`, `WORK_DIR`,
+  the artifact selectors `MODELS_SOURCE`/`IMAGE_SOURCE`/`CASES_SOURCE`, and
+  `ARTIFACT_BASE_URL` (`<publicOrigin>/artifacts`). When
+  `web.bootstrapInsecureTls` is true, `HOST_INSECURE_TLS=1` is also carried so
+  the host scripts use `curl -k`.
+- **Never embed `HF_TOKEN`** (or any other secret) in the `command`: it is
+  stored by Massed. Instead the command carries a short-lived, per-launch
+  capability token (`HOST_LAUNCH_TOKEN`) issued by `src/launch-secrets.ts`;
+  `bootstrap.sh` exchanges it at the tokenized `GET /host/secrets` endpoint
+  (`architecture.md` §7) for the runtime secrets, which are held only in memory
+  and never logged or written to the status JSON.
 
 ### 4.4 Launch
 
@@ -372,13 +384,15 @@ same policy.
 	"productName": "MASSED_PRODUCT_NAME",
 	"regionName": "any",
 	"instanceName": "h3-control-<short-id>",
-	"command": "MASSED_CP_URL=\"$MASSED_CP_URL\" HOST_SESSION_ID=\"$HOST_SESSION_ID\" bash -lc 'set -euo pipefail; curl -fsSL \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed/host; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed/host; exec bash /opt/massed/host/bootstrap.sh'",
+	"command": "VOLUME_NAME='h3-artifacts' WORK_DIR='/scratch' MODELS_SOURCE='massed-persistent' IMAGE_SOURCE='massed-persistent' CASES_SOURCE='massed-persistent' ARTIFACT_BASE_URL='https://CONTROL_HOST:8443/artifacts' MASSED_CP_URL='https://CONTROL_HOST:8443' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p '\"'\"'/opt/massed'\"'\"'; tar -xzf /tmp/host-payload.tar.gz -C '\"'\"'/opt/massed'\"'\"'; exec bash '\"'\"'/opt/massed/host/bootstrap.sh'\"'\"''",
 	"sshKeys": ["<registered-key-name>"],
 	"volumeIds": ["<volume-id>"]
 }
 ```
 
-The `command` value is exactly `bootstrap.md` §2's command; do not paraphrase it.
+The `command` shape is exactly `bootstrap.md` §2's; the env assignments are
+built from the validated settings (only non-secret values), and the launch token
+is short-lived. Do not paraphrase the fetch/extract/exec sequence.
 
 Handle the response:
 
@@ -532,15 +546,23 @@ pending reminders.
 2. **Drain.** Wait for the in-flight job, bounded by
    `provision.teardownTimeoutSec`. The queue persists across the teardown, so
    unstarted jobs survive for the next instance.
-3. **Hand off to the host teardown.** Invoke `host/teardown.sh` over SSH. It
-   sets the host phase to `draining`, stops containers gracefully, copies
-   outputs best-effort, runs `sync /persistent/<name>`, and writes the
-   completion marker **last** (the authoritative on-host sequence is
-   `bootstrap.md` §6). Do **not** use `host/down.sh` for teardown: `down.sh`
-   stops containers only and performs no copy and no sync.
-4. **Terminate.** After the completion marker is observed via `status.sh`, call
-   `POST /instance/terminate` with `{ instanceUuids: [uuid] }`. Massed has no
-   stop and no platform idle-shutdown, so terminate is the only way to stop
+3. **Hand off to the host teardown.** Invoke `host/teardown.sh` over SSH (by
+   absolute remote path). It sets the host phase to `draining`, stops containers
+   gracefully, copies outputs best-effort, runs `sync /persistent/<name>`, and
+   writes the completion marker **last** (the authoritative on-host sequence is
+   `bootstrap.md` §6). It exits **non-zero when the sync does not complete**, so
+   a failed sync is a retryable teardown failure rather than a silent success.
+   Do **not** use `host/down.sh` for teardown: `down.sh` stops containers only
+   and performs no copy and no sync.
+4. **Verify the durable marker, then terminate.** After `teardown.sh` exits `0`,
+   read `status.sh --json` and check `host.volume.synced_at` (and, when present,
+   the absence of `.incomplete`). Only a confirmed sync is reported as a clean
+   teardown. If the volume is mounted but `synced_at` is absent, the control
+   plane emits an `instance.teardown { synced: false, detail }` SSE event, logs
+   the partial outcome, and **still terminates** (outputs are regenerable, and
+   an unconfirmed sync must not keep the per-minute instance alive). Termination
+   calls `POST /instance/terminate` with `{ instanceUuids: [uuid] }`. Massed has
+   no stop and no platform idle-shutdown, so terminate is the only way to stop
    billing.
 5. **Confirm.** Poll `GET /instance/{uuid}` until it is gone (`404` or
    `active === false`). Record `terminatedAt` and finalize the cost record.

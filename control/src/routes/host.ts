@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { AppContext } from "../context.ts";
-import type { Router } from "../router.ts";
+import { json, resolveStaticPath, type Router } from "../router.ts";
 import { errorResponse } from "./shared.ts";
 
 function collectFiles(root: string, dir: string = root, out: string[] = []): string[] {
@@ -13,18 +13,47 @@ function collectFiles(root: string, dir: string = root, out: string[] = []): str
 	return out;
 }
 
-export function buildHostPayload(hostDir: string): Promise<Uint8Array> {
-	const entries: Record<string, Blob> = {};
-	for (const file of collectFiles(hostDir)) {
-		entries[relative(hostDir, file).split(sep).join("/")] = new Blob([readFileSync(file)]);
+function addTree(
+	entries: Record<string, Blob>,
+	root: string,
+	prefix: string,
+): void {
+	for (const file of collectFiles(root)) {
+		entries[`${prefix}/${relative(root, file).split(sep).join("/")}`] = new Blob([
+			readFileSync(file),
+		]);
 	}
+}
+
+export function buildHostPayload(hostDir: string, comfyDir: string): Promise<Uint8Array> {
+	const entries: Record<string, Blob> = {};
+	addTree(entries, hostDir, "host");
+	addTree(entries, comfyDir, "tools/comfy");
 	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
+}
+
+function bearerToken(req: Request): string {
+	const header = req.headers.get("authorization");
+	if (header === null) return "";
+	const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+	return match === null ? "" : (match[1] as string).trim();
+}
+
+async function serveArtifact(ctx: AppContext, rel: string): Promise<Response> {
+	if (rel.length === 0) return errorResponse("artifact not found", 404);
+	const target = resolveStaticPath(ctx.settings.storage.artifactsDir, `/${rel}`);
+	if (target === null) return errorResponse("artifact not found", 404);
+	const file = Bun.file(target);
+	if (!(await file.exists())) return errorResponse("artifact not found", 404);
+	return new Response(file, {
+		headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
+	});
 }
 
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
-		cached ??= buildHostPayload(ctx.paths.host);
+		cached ??= buildHostPayload(ctx.paths.host, join(ctx.paths.tools, "comfy"));
 		return cached;
 	};
 
@@ -57,6 +86,32 @@ export function registerHost(router: Router<AppContext>): void {
 				headers: { "content-type": "text/x-shellscript; charset=utf-8" },
 			});
 		},
+		{ public: true },
+	);
+
+	router.add(
+		"GET",
+		"/host/secrets",
+		(req, _params, ctx) => {
+			const resolved = ctx.launchSecrets.resolve(bearerToken(req));
+			if (resolved === null) return errorResponse("invalid or expired launch token", 401);
+			return json(resolved.secrets, 200, { "cache-control": "no-store" });
+		},
+		{ public: true },
+	);
+
+	router.add(
+		"GET",
+		"/artifacts/:name",
+		(_req, params, ctx) => serveArtifact(ctx, params.name ?? ""),
+		{ public: true },
+	);
+
+	router.add(
+		"GET",
+		"/artifacts/:kind/:name",
+		(_req, params, ctx) =>
+			serveArtifact(ctx, `${params.kind ?? ""}/${params.name ?? ""}`),
 		{ public: true },
 	);
 }

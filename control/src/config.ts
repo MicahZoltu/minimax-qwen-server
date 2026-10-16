@@ -40,6 +40,15 @@ export function resolveRoot(): string {
 	return join(import.meta.dir, "..", "..");
 }
 
+export function hostScriptPath(payloadDir: string, script: string): string {
+	if (script.startsWith("/")) return script;
+	return join(payloadDir, script);
+}
+
+export function artifactsBaseUrl(publicOrigin: string): string {
+	return `${publicOrigin.replace(/\/+$/, "")}/artifacts`;
+}
+
 export function resolvePaths(root: string): Paths {
 	const control = join(root, "control");
 	const data = join(control, "data");
@@ -320,6 +329,10 @@ export function loadSettings(root: string): Settings {
 					: web.trustProxy === undefined
 						? false
 						: requireBoolean(web.trustProxy, "settings.web.trustProxy"),
+			bootstrapInsecureTls:
+				web.bootstrapInsecureTls === undefined
+					? false
+					: requireBoolean(web.bootstrapInsecureTls, "settings.web.bootstrapInsecureTls"),
 		},
 		massed: {
 			baseUrl:
@@ -381,6 +394,10 @@ export function loadSettings(root: string): Settings {
 				storage.persistentMount,
 				"settings.storage.persistentMount",
 			),
+			artifactsDir:
+				storage.artifactsDir === undefined || storage.artifactsDir === null
+					? join(root, "control", "artifacts")
+					: requireString(storage.artifactsDir, "settings.storage.artifactsDir"),
 			outputCopyTimeoutSec: requirePositiveInt(
 				storage.outputCopyTimeoutSec,
 				"settings.storage.outputCopyTimeoutSec",
@@ -398,6 +415,10 @@ export function loadSettings(root: string): Settings {
 				queue.defaultTimeoutSec,
 				"settings.queue.defaultTimeoutSec",
 			),
+			maxAttempts:
+				queue.maxAttempts === undefined
+					? 5
+					: requirePositiveInt(queue.maxAttempts, "settings.queue.maxAttempts"),
 		},
 		security: {
 			maxLoginAttempts: requirePositiveInt(
@@ -428,13 +449,14 @@ export function loadSettings(root: string): Settings {
 			},
 		},
 		host: {
+			payloadDir:
+				host.payloadDir === undefined
+					? "/opt/massed"
+					: requireString(host.payloadDir, "settings.host.payloadDir"),
 			bootstrapScript: requireString(host.bootstrapScript, "settings.host.bootstrapScript"),
 			upScript: requireString(host.upScript, "settings.host.upScript"),
-			downScript: requireString(host.downScript, "settings.host.downScript"),
 			teardownScript: requireString(host.teardownScript, "settings.host.teardownScript"),
 			statusScript: requireString(host.statusScript, "settings.host.statusScript"),
-			warmupScript: requireString(host.warmupScript, "settings.host.warmupScript"),
-			envFile: requireString(host.envFile, "settings.host.envFile"),
 		},
 	};
 }

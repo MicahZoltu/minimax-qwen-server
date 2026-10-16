@@ -118,7 +118,7 @@ describe("ssh host status provider", () => {
 		};
 		const provider = new SshHostStatusProvider({ transport, statusScript: "/host/status.sh" });
 		expect(await provider.guard()).toEqual({ ok: false, detail: "WARN: hot" });
-		expect(calls).toEqual(["/host/status.sh --guard"]);
+		expect(calls).toEqual(["'/host/status.sh' --guard"]);
 	});
 
 	test("status parses the host status JSON", async () => {

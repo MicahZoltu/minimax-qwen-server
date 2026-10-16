@@ -1,10 +1,18 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { dirname } from "node:path";
 
 export interface TlsPaths {
 	cert: string;
 	key: string;
+}
+
+export function publicOriginHost(publicOrigin: string): string | null {
+	try {
+		return new URL(publicOrigin).hostname;
+	} catch {
+		return null;
+	}
 }
 
 function subjectAltName(host: string): string {
@@ -24,11 +32,10 @@ function spawnOpenssl(args: string[]): ReturnType<typeof Bun.spawn> {
 	}
 }
 
-export async function ensureTls(secretsDir: string, host: string): Promise<TlsPaths> {
-	const cert = join(secretsDir, "tls.crt");
-	const key = join(secretsDir, "tls.key");
+export async function ensureTls(cert: string, key: string, host: string): Promise<TlsPaths> {
 	if (existsSync(cert) && existsSync(key)) return { cert, key };
-	mkdirSync(secretsDir, { recursive: true });
+	mkdirSync(dirname(cert), { recursive: true });
+	mkdirSync(dirname(key), { recursive: true });
 	const args = [
 		"req",
 		"-x509",

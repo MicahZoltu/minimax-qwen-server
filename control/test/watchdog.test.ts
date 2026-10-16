@@ -90,6 +90,7 @@ class FakeProvisioner implements WatchdogProvisioner {
 class FakeTeardownSsh implements SshTransport {
 	execCalls: string[] = [];
 	teardownResults: ExecResult[] = [];
+	statusJson: string | null = null;
 	onExec: (() => void) | null = null;
 
 	async connect(_target: SshTarget): Promise<void> {}
@@ -98,6 +99,9 @@ class FakeTeardownSsh implements SshTransport {
 		const hook = this.onExec;
 		this.onExec = null;
 		hook?.();
+		if (command.includes("status.sh") && this.statusJson !== null) {
+			return { code: 0, stdout: this.statusJson, stderr: "" };
+		}
 		const result = this.teardownResults.shift();
 		return result ?? { code: 0, stdout: "", stderr: "" };
 	}
@@ -206,6 +210,7 @@ function makeSettings(): Settings {
 			sessionHours: 168,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
+			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
@@ -230,6 +235,7 @@ function makeSettings(): Settings {
 		storage: {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
+			artifactsDir: "/tmp/control-test/artifacts",
 			outputCopyTimeoutSec: 900,
 			syncTimeoutSec: 900,
 		},
@@ -238,7 +244,7 @@ function makeSettings(): Settings {
 			image: { source: "massed-persistent" },
 			cases: { source: "massed-persistent" },
 		},
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600 },
+		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
@@ -250,13 +256,11 @@ function makeSettings(): Settings {
 			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
 		},
 		host: {
+			payloadDir: "/opt/massed",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
-			downScript: "host/down.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
-			warmupScript: "host/warmup.sh",
-			envFile: "host/env.sh",
 		},
 	};
 }
@@ -373,7 +377,10 @@ describe("IdleWatchdog teardown", () => {
 		const decision = await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(decision.action).toBe("teardown");
-		expect(ssh.execCalls).toEqual(["host/teardown.sh"]);
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
 	});
@@ -419,7 +426,11 @@ describe("IdleWatchdog teardown", () => {
 
 		await watchdog.runOnce(base + 21 * MINUTE);
 
-		expect(ssh.execCalls).toEqual(["host/teardown.sh", "host/teardown.sh"]);
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
@@ -435,6 +446,54 @@ describe("IdleWatchdog teardown", () => {
 
 		await expect(watchdog.runOnce(base + 21 * MINUTE)).rejects.toThrow(/host teardown failed/);
 		expect(provisioner.terminateCalls).toHaveLength(0);
+	});
+
+	test("verifies the durable sync marker before terminating", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const ssh = new FakeTeardownSsh();
+		ssh.statusJson = JSON.stringify({
+			host: {
+				phase: "torn_down",
+				ready: false,
+				error: null,
+				volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: "2026-01-01T00:20:00Z" },
+			},
+			models: [],
+		});
+		const watchdog = makeWatchdog(ssh);
+
+		await watchdog.runOnce(base + 21 * MINUTE);
+
+		const events = hub.events.filter((event) => event.type === "instance.teardown");
+		expect(events).toHaveLength(1);
+		expect((events[0] as { synced: boolean }).synced).toBe(true);
+		expect(provisioner.terminateCalls).toHaveLength(1);
+	});
+
+	test("surfaces an unsynced teardown but still terminates", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const ssh = new FakeTeardownSsh();
+		ssh.statusJson = JSON.stringify({
+			host: {
+				phase: "torn_down",
+				ready: false,
+				error: null,
+				volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: null },
+			},
+			models: [],
+		});
+		const watchdog = makeWatchdog(ssh);
+
+		await watchdog.runOnce(base + 21 * MINUTE);
+
+		const events = hub.events.filter((event) => event.type === "instance.teardown");
+		expect(events).toHaveLength(1);
+		expect((events[0] as { synced: boolean }).synced).toBe(false);
+		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
 	test("does nothing without a ready instance", async () => {
@@ -495,7 +554,10 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
-		expect(ssh.execCalls).toEqual(["host/teardown.sh"]);
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 

@@ -3,7 +3,9 @@ import { Auth, hashToken } from "../src/auth.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
 import type { Store } from "../src/db.ts";
+import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import type { HostStatusProvider } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
@@ -74,6 +76,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			sessionHours: 1,
 			publicOrigin: "https://control.example:8443",
 			trustProxy: false,
+			bootstrapInsecureTls: false,
 		},
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
@@ -98,6 +101,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		storage: {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
+			artifactsDir: "/tmp/control-test/artifacts",
 			outputCopyTimeoutSec: 900,
 			syncTimeoutSec: 900,
 		},
@@ -106,7 +110,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			image: { source: "massed-persistent" },
 			cases: { source: "massed-persistent" },
 		},
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600 },
+		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
@@ -118,13 +122,11 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
 		},
 		host: {
+			payloadDir: "/opt/massed",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
-			downScript: "host/down.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
-			warmupScript: "host/warmup.sh",
-			envFile: "host/env.sh",
 		},
 	};
 	return { ...base, ...overrides };
@@ -212,9 +214,6 @@ export class FakeBilling implements BillingClient {
 	}
 	async billingConfigured(): Promise<boolean> {
 		return this.billingConfiguredResult;
-	}
-	sessionSpend(): number {
-		return 0;
 	}
 }
 
@@ -408,11 +407,18 @@ export class FakeWatchdog implements Watchdog {
 	touches: Array<{ userId: number; kind: string }> = [];
 	started = false;
 	stopped = false;
+	teardownCalls: Array<{ reason: string; force: boolean }> = [];
+	constructor(private readonly provisioner?: Provisioner) {}
 	touch(userId: number, kind: string): void {
 		this.touches.push({ userId, kind });
 	}
 	evaluate(): WatchdogDecision {
 		return { action: "none", idleMs: 0, queueDepth: 0, reason: "" };
+	}
+	async drainAndTeardown(reason: string, force = false): Promise<boolean> {
+		this.teardownCalls.push({ reason, force });
+		if (this.provisioner !== undefined) await this.provisioner.terminate(reason);
+		return true;
 	}
 	start(): void {
 		this.started = true;
@@ -503,7 +509,7 @@ export function makeContext(
 	const dispatcher = new FakeDispatcher(queue);
 	const adapters = new FakeAdapters();
 	const provisioner = new FakeProvisioner();
-	const watchdog = new FakeWatchdog();
+	const watchdog = new FakeWatchdog(provisioner);
 	const fetch = new FakeFetch();
 	const sse = new SseHubImpl();
 	const context = createContext({
@@ -517,16 +523,16 @@ export function makeContext(
 		massed,
 		billing,
 		volumes,
-		artifacts: fakeArtifacts(),
 		ssh,
 		tunnels,
 		queue,
 		admission,
-		hostStatus,
 		dispatcher,
 		adapters,
 		provisioner,
 		watchdog,
+		launchSecrets: createLaunchSecrets(),
+		prerequisites: new MutablePrerequisiteState(),
 		fetch: fetch.fetch,
 		...overrides,
 	});

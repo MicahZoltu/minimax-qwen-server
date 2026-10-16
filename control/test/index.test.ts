@@ -45,9 +45,9 @@ interface Built {
 function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const queue = new DbQueueStore(store);
 	const dispatcher = new FakeDispatcher(queue);
-	const watchdog = new FakeWatchdog();
 	const tunnels = new FakeTunnel();
 	const provisioner = new FakeProvisioner();
+	const watchdog = new FakeWatchdog(provisioner);
 	const sse = new SseHub();
 	const fetch = new FakeFetch();
 	const deps: AppDeps = {
@@ -61,12 +61,10 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		massed: new FakeMassed(),
 		billing: new FakeBilling(),
 		volumes: new FakeVolumes(),
-		artifacts: fakeArtifacts(),
 		ssh: new FakeSsh(),
 		tunnels,
 		queue,
 		admission: new FakeAdmission(),
-		hostStatus: new FakeHostStatus(),
 		dispatcher,
 		adapters: new FakeAdapters(),
 		provisioner,

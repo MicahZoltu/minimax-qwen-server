@@ -56,27 +56,43 @@ Massed Compute's `POST /instance/launch` accepts a single `command` string and
 only provisioning hook, so it must be self-contained and safe to re-run.
 
 The control plane composes a one-line command that carries **non-secret**
-bootstrap parameters inline and then fetches the host payload from the control
-plane's own origin:
+bootstrap parameters inline, fetches the host payload from the control plane's
+own origin, extracts it under `host.payloadDir`, and runs `bootstrap.sh`:
 
 ```bash
-MASSED_CP_URL="$MASSED_CP_URL" HOST_SESSION_ID="$HOST_SESSION_ID" bash -lc 'set -euo pipefail; curl -fsSL "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed/host; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed/host; exec bash /opt/massed/host/bootstrap.sh'
+VOLUME_NAME="$VOLUME_NAME" WORK_DIR="$WORK_DIR" \
+MODELS_SOURCE="$MODELS_SOURCE" IMAGE_SOURCE="$IMAGE_SOURCE" CASES_SOURCE="$CASES_SOURCE" \
+ARTIFACT_BASE_URL="$ARTIFACT_BASE_URL" MASSED_CP_URL="$MASSED_CP_URL" \
+HOST_SESSION_ID="$HOST_SESSION_ID" HOST_LAUNCH_TOKEN="$HOST_LAUNCH_TOKEN" \
+bash -lc 'set -euo pipefail; curl -fsSL "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed; exec bash /opt/massed/host/bootstrap.sh'
 ```
+
+The payload tarball contains `host/` and `tools/comfy/`, so after extraction
+`HOST_ROOT` is `/opt/massed/host`, `COMFY_CONFIG_DIR` is
+`/opt/massed/tools/comfy`, and the ComfyUI build fallback can run.
 
 Contract points:
 
 - The command must be a single line; the control plane never sends a heredoc or
-  embedded newline.
+  embedded newline. The control plane invokes every host script by its absolute
+  remote path (`/opt/massed/host/<script>`) over SSH, so no working directory is
+  assumed.
 - Only non-secret values appear inline: `MASSED_CP_URL`, `HOST_SESSION_ID`,
-  and the artifact-source selectors (`§9`). Secrets do not.
+  `VOLUME_NAME`, `WORK_DIR`, the artifact-source selectors (`§9`),
+  `ARTIFACT_BASE_URL`, and (for pre-trust testing) `HOST_INSECURE_TLS`. The
+  short-lived `HOST_LAUNCH_TOKEN` is a capability token, not the secret itself.
+- **Secrets never appear inline.** `bootstrap.sh` exchanges `HOST_LAUNCH_TOKEN`
+  at `GET $MASSED_CP_URL/host/secrets` for the runtime secrets (`HF_TOKEN`) and
+  holds them only in the process environment; they are never logged or written
+  to the status JSON.
 - The payload is a versioned tarball served from the control plane, not from
   the instance. The instance makes an outbound HTTPS fetch; it never listens.
 - `bootstrap.sh` is safe to re-run. If the payload fetch or any later step was
   interrupted, the control plane may re-issue the same command or run the
   script again over SSH.
 - `sshKeys[]` installs the control plane's key so the control plane can SSH in
-  immediately after boot to poll status and push secrets (`§8`, `§9`). There is
-  no other inbound path.
+  immediately after boot to poll status (`§8`, `§9`). There is no other inbound
+  path.
 
 After the payload lands, `bootstrap.sh` reads `host/env.sh`, overlays any
 values the control plane supplied in the environment, and executes `§3`.
@@ -152,7 +168,8 @@ source definitions.
   Whole-file copy is the only pattern that behaves well on the volume; do not
   copy directory trees file-by-file, and never run many small reads in
   parallel. Large model shards are copied as whole files.
-- `control-server`: the control plane serves the same files over the tunnel.
+- `control-server`: the control plane serves the same files at
+  `$ARTIFACT_BASE_URL/*` (`GET /artifacts/*`; `architecture.md` §7).
 - `registry`: pull the runtime image from a registry instead of loading a
   tarball.
 - `hf-download`: fetch weights from Hugging Face; requires a runtime token
@@ -361,6 +378,10 @@ termination, so the sequence is ordered to minimize risk, not time.
    absent, so the control plane treats the session's outputs as partial
    (`storage.md` §6). After a successful copy and sync, the copied session
    directory is removed from local NVMe to bound disk growth (`storage.md` §2).
+   **`teardown.sh` exits non-zero when the volume sync does not complete**, so
+   the control plane retries teardown and verifies `host.volume.synced_at`
+   before terminating (`provisioning.md` §7.3); a partial outcome is surfaced,
+   never silently treated as a clean teardown.
 6. **Signal the control plane.** The control plane sees the marker via
    `status.sh` and calls `POST /instance/terminate`.
 
@@ -452,7 +473,9 @@ canonical host env-var table; the control-plane env-var table is
 | `STOP_TIMEOUT_SEC` | `60` | no |
 | `FETCH_RETRIES` / `FETCH_RETRY_SLEEP_SEC` | `3` / `15` | no |
 | `MASSED_CP_URL` | — | yes (launch command string) |
-| `HF_TOKEN` | unset | runtime secret, only for `hf-download` |
+| `HOST_LAUNCH_TOKEN` | — | yes (launch command string; short-lived capability token) |
+| `HOST_INSECURE_TLS` | `0` | yes (only when `web.bootstrapInsecureTls` is true) |
+| `HF_TOKEN` | unset | runtime secret, fetched from `GET /host/secrets` with `HOST_LAUNCH_TOKEN`; only for `hf-download` |
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the
 single-GPU contract (`§3e`) has no Ulysses/TP choice to make.

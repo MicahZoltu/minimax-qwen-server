@@ -451,6 +451,28 @@ describe("dispatcher retry classification", () => {
 		expect(dispatcher.currentPhase().phase).toBe("admission_wait");
 	});
 
+	test("fails a job at the attempt cap instead of retrying forever", async () => {
+		let now = 1_000_000;
+		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
+			submitError: adapterError("service unavailable", 503),
+		});
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 2 } },
+		);
+		const a = enqueue("h3");
+
+		await dispatcher.pump();
+		expect(store.get(a)?.status).toBe("queued");
+		expect(store.get(a)?.attempt).toBe(1);
+
+		now += 1000;
+		await dispatcher.pump();
+		expect(store.get(a)?.status).toBe("failed");
+		expect(store.get(a)?.attempt).toBe(2);
+		expect(store.get(a)?.error).toContain("service unavailable");
+	});
+
 	test("fails a terminal submit failure", async () => {
 		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
 			submitError: new AdapterError("bad parameters", { status: 422, retryable: false }),

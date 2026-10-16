@@ -163,6 +163,31 @@ describe("loadSettings", () => {
 		expect(settings.watchdog.reminderMinutes).toEqual([15, 10, 5]);
 		expect(settings.artifacts.models.source).toBe("massed-persistent");
 		expect(settings.queue.concurrency).toBe(1);
+		expect(settings.web.bootstrapInsecureTls).toBe(false);
+		expect(settings.queue.maxAttempts).toBe(5);
+		expect(settings.host.payloadDir).toBe("/opt/massed");
+		expect(settings.storage.artifactsDir).toBe(join(root, "control", "artifacts"));
+	});
+
+	test("parses explicit new keys", () => {
+		const configured = clone();
+		(configured.web as Record<string, unknown>).bootstrapInsecureTls = true;
+		(configured.storage as Record<string, unknown>).artifactsDir = "/srv/artifacts";
+		(configured.queue as Record<string, unknown>).maxAttempts = 9;
+		(configured.host as Record<string, unknown>).payloadDir = "/opt/custom";
+		writeSettings(configured);
+		const settings = loadSettings(root);
+		expect(settings.web.bootstrapInsecureTls).toBe(true);
+		expect(settings.storage.artifactsDir).toBe("/srv/artifacts");
+		expect(settings.queue.maxAttempts).toBe(9);
+		expect(settings.host.payloadDir).toBe("/opt/custom");
+	});
+
+	test("rejects a non-boolean bootstrapInsecureTls", () => {
+		const broken = clone();
+		(broken.web as Record<string, unknown>).bootstrapInsecureTls = "yes";
+		writeSettings(broken);
+		expect(() => loadSettings(root)).toThrow(/settings\.web\.bootstrapInsecureTls/);
 	});
 
 	test("parses the shipped example", () => {
