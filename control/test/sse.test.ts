@@ -1,0 +1,153 @@
+import { describe, expect, test } from "bun:test";
+import {
+	DEFAULT_HEARTBEAT_MS,
+	encodeFrame,
+	parseLastEventId,
+	SseHub,
+} from "../src/sse.ts";
+import type { SseEvent } from "../src/types.ts";
+
+function reminder(minutesRemaining: number): SseEvent {
+	return {
+		type: "watchdog.reminder",
+		minutesRemaining,
+		deadline: "2026-01-01T00:00:00.000Z",
+	};
+}
+
+function request(path: string, headers: Record<string, string> = {}): Request {
+	return new Request(`https://localhost${path}`, { headers });
+}
+
+function bodyOf(res: Response): ReadableStream<Uint8Array> {
+	if (res.body === null) throw new Error("expected a response body");
+	return res.body;
+}
+
+interface ChunkReader {
+	read(): Promise<{ done: boolean; value?: Uint8Array }>;
+}
+
+async function readChunks(reader: ChunkReader, count: number): Promise<string> {
+	const decoder = new TextDecoder();
+	let out = "";
+	for (let i = 0; i < count; i += 1) {
+		const { value, done } = await reader.read();
+		if (done || value === undefined) break;
+		out += decoder.decode(value, { stream: true });
+	}
+	return out;
+}
+
+interface Frame {
+	id: number;
+	event: string;
+	data: unknown;
+}
+
+function frames(text: string): Frame[] {
+	const out: Frame[] = [];
+	for (const block of text.split("\n\n")) {
+		if (block.length === 0 || block.startsWith(":")) continue;
+		let id = -1;
+		let event = "";
+		let data = "";
+		for (const line of block.split("\n")) {
+			if (line.startsWith("id: ")) id = Number(line.slice(4));
+			else if (line.startsWith("event: ")) event = line.slice(7);
+			else if (line.startsWith("data: ")) data = line.slice(6);
+		}
+		if (event.length === 0) continue;
+		out.push({ id, event, data: JSON.parse(data) as unknown });
+	}
+	return out;
+}
+
+describe("frame helpers", () => {
+	test("encodes id, event and data", () => {
+		expect(encodeFrame(7, reminder(5))).toBe(
+			`id: 7\nevent: watchdog.reminder\ndata: ${JSON.stringify(reminder(5))}\n\n`,
+		);
+	});
+
+	test("parses Last-Event-ID defensively", () => {
+		expect(parseLastEventId(null)).toBe(0);
+		expect(parseLastEventId("12")).toBe(12);
+		expect(parseLastEventId("0")).toBe(0);
+		expect(parseLastEventId("-1")).toBe(0);
+		expect(parseLastEventId("abc")).toBe(0);
+		expect(parseLastEventId("3.5")).toBe(0);
+	});
+});
+
+describe("SseHub", () => {
+	test("assigns monotonically increasing event ids", () => {
+		const hub = new SseHub();
+		expect(hub.emit(reminder(5))).toBe(1);
+		expect(hub.emit(reminder(4))).toBe(2);
+		expect(hub.bufferedCount).toBe(2);
+	});
+
+	test("replays buffered events after Last-Event-ID", async () => {
+		const hub = new SseHub();
+		hub.emit(reminder(5));
+		hub.emit(reminder(4));
+		hub.emit(reminder(3));
+
+		const res = hub.stream(request("/api/events", { "last-event-id": "1" }));
+		expect(res.headers.get("content-type")).toContain("text/event-stream");
+		const reader = bodyOf(res).getReader();
+		try {
+			const text = await readChunks(reader, 3);
+			const parsed = frames(text);
+			expect(parsed.map((frame) => frame.id)).toEqual([2, 3]);
+			expect(parsed[0]?.event).toBe("watchdog.reminder");
+			expect(parsed[1]?.data).toMatchObject({ minutesRemaining: 3 });
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	test("bounds replay to the ring size", async () => {
+		const hub = new SseHub(DEFAULT_HEARTBEAT_MS, 3);
+		for (let i = 1; i <= 5; i += 1) hub.emit(reminder(i));
+		expect(hub.bufferedCount).toBe(3);
+
+		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		try {
+			const parsed = frames(await readChunks(reader, 4));
+			expect(parsed.map((frame) => frame.id)).toEqual([3, 4, 5]);
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	test("broadcasts live events to open subscribers", async () => {
+		const hub = new SseHub();
+		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		try {
+			expect(await readChunks(reader, 1)).toContain(": connected");
+			expect(hub.subscriberCount).toBe(1);
+
+			hub.emit(reminder(2));
+			const parsed = frames(await readChunks(reader, 1));
+			expect(parsed).toHaveLength(1);
+			expect(parsed[0]?.event).toBe("watchdog.reminder");
+			expect(parsed[0]?.data).toMatchObject({ minutesRemaining: 2 });
+		} finally {
+			await reader.cancel();
+		}
+		expect(hub.subscriberCount).toBe(0);
+	});
+
+	test("emits ping heartbeat frames", async () => {
+		const hub = new SseHub(5);
+		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		try {
+			expect(await readChunks(reader, 1)).toContain(": connected");
+			expect(await readChunks(reader, 1)).toContain(": ping");
+		} finally {
+			await reader.cancel();
+		}
+	});
+});

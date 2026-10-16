@@ -233,7 +233,7 @@ are listed separately in `bootstrap.md` §9.
 | `CONTROL_SECRETS_DIR` | Directory for generated password hashes and certs. |
 | `CONTROL_DB_PATH` | SQLite database path. |
 | `CONTROL_CONFIG` | Path to `settings.json` when not the default. |
-| `CONTROL_ROOT` | Repository root for resolving `host/` and `tools/`. |
+| `CONTROL_ROOT` | Repository root. Settings live at `<CONTROL_ROOT>/control/config/settings.json`; `host/` and `tools/` resolve to `<CONTROL_ROOT>/host` and `<CONTROL_ROOT>/tools`. Defaults to the repository root derived from the module location. |
 | `CONTROL_ADMIN_USER` / `CONTROL_ADMIN_PASSWORD` | First-boot admin bootstrap only; password must be rotated. |
 | `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
 | `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
@@ -241,8 +241,11 @@ are listed separately in `bootstrap.md` §9.
 **Bootstrapping the control plane.** Install Bun and the pinned dependencies,
 place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB
 migration on first start, create the first admin from `CONTROL_ADMIN_USER` /
-`CONTROL_ADMIN_PASSWORD`, then `systemctl enable --now control`. On restart the
-service reconnects to any live instance and resumes the queue (§12).
+`CONTROL_ADMIN_PASSWORD`, then `systemctl enable --now control`. `src/index.ts`
+reads those two variables through `adminCredentialsFromEnv()` and calls
+`Auth.ensureAdmin()`; they are consulted only while the `users` table is empty
+and must be rotated after first boot. On restart the service reconnects to any
+live instance and resumes the queue (§12).
 
 ## 6. Security model
 
@@ -284,7 +287,7 @@ matching status code.
 | POST | `/api/users` | admin | `{username,password,isAdmin}` | `{user}` | |
 | PATCH | `/api/users/:id` | admin | `{isAdmin?,disabled?}` | `{user}` | |
 | POST | `/api/users/:id/password` | admin | `{password}` | `{ok:true}` | |
-| DELETE | `/api/users/:id` | admin | — | `{ok:true}` | Cascades sessions. |
+| DELETE | `/api/users/:id` | admin | — | `{ok:true}` | Soft-deletes: disables the user and revokes sessions; retains jobs, outputs, and activity. |
 | GET | `/api/instance` | auth | — | `InstanceView` | Live status merged with DB record. |
 | POST | `/api/instance/launch` | admin | `{regionName?}` | `{instance}` | Idempotent while one is live. |
 | POST | `/api/instance/restart` | admin | — | `{instance}` | |
@@ -334,9 +337,19 @@ future tool mounted under `/api/tools/<tool>/*`.
 
 ## 8. SQLite schema
 
-One database, WAL mode, foreign keys on. Full `CREATE TABLE` statements:
+One database, WAL mode, foreign keys on, `PRAGMA busy_timeout = 5000`. The
+control plane is the sole writer (single-writer assumption); the busy timeout
+only covers brief overlap with an external inspection tool. The schema is
+versioned by `schema_migrations`: each numbered migration is applied once, in
+order, inside a transaction, and is written to be idempotent so a pre-migration
+database upgrades cleanly. Full `CREATE TABLE` statements:
 
 ```sql
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE,
@@ -488,8 +501,19 @@ locally. `mount_path` is derived locally as `/persistent/<name>` and is not an
 API field.
 
 `jobs.position` is the global queue order; reordering rewrites positions
-transactionally. `jobs.remote_id` is the adapter's handle (H3 video id, ComfyUI
-prompt id). `activity` is the watchdog's source of truth for per-user idle time.
+transactionally. There is no `priority` column: the ordering key is
+`position ASC, id ASC`, and "priority"/"bump" is expressed only by rewriting
+positions (see `queue.md` §3). `jobs.remote_id` is the adapter's handle (H3 video
+id, ComfyUI prompt id). `activity` is the watchdog's source of truth for per-user
+idle time.
+
+Users are never hard-deleted. `DELETE /api/users/:id` soft-deletes (§7): it sets
+`users.disabled` and deletes the user's sessions, but keeps the `users` row so
+`jobs.owner_user_id`, `outputs.owner_user_id`, and `activity.user_id` retain
+per-user attribution and cross-user visibility. The foreign keys on those columns
+therefore never fire. There is no hard-purge because `jobs.owner_user_id` and
+`outputs.owner_user_id` are `NOT NULL`; deleting the row would either fail or
+destroy attribution.
 
 ## 9. TypeScript module interfaces
 
@@ -779,7 +803,7 @@ export type JobFilter = {
 
 export interface OutputRef {
   id: number;
-  jobId: string;
+  jobId: string | null;
   ownerUserId: number;
   model: ModelId;
   filename: string;
@@ -966,13 +990,29 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
 }
 ```
 
-`massed.imageId` and `massed.imageName` are optional; exactly one must resolve
-to launch, and the control plane never guesses an image. `massed.productName`
+`massed.imageId` and `massed.imageName` are optional and their mutual
+exclusivity is **not** enforced at load time: the shipped template leaves both
+`null`, and `src/provisioner` resolves exactly one at launch (matching
+`imageName` against `images()`, or using `imageId` directly) and fails the launch
+if neither resolves or if both are set ambiguously. The control plane never
+guesses an image. `massed.productName`
 uses the placeholder literal `MASSED_PRODUCT_NAME` (default
 `"<h200-nvl-1x-product-name>"`, unconfirmed — §13). The single canonical names
 are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels`
 keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy`
-container (`bootstrap.md` §9).
+container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty,
+strictly descending list of positive integers, each strictly less than
+`watchdog.idleMinutes`; a violation is a startup validation error.
+
+**Env-only settings.** Three settings have no JSON key and are populated only
+from env, defaulting to `null`: `massed.token` from `MASSED_API_TOKEN`,
+`ssh.privateKeyPath` from `MASSED_SSH_KEY_FILE`, and `ssh.knownHostsPath` from
+`CONTROL_SSH_KNOWN_HOSTS` (a pinned known-hosts file for host-key verification).
+`MASSED_API_BASE`, when set, overrides `massed.baseUrl` (the JSON value is the
+fallback); like `CONTROL_TRUST_PROXY` it is trimmed before use. `CONTROL_TRUST_PROXY`
+overrides `web.trustProxy`; it parses `true`/`false` (or `1`/`0`) and any other
+value is a startup validation error. These carry secrets or deployment-specific
+overrides, so they are never written to `settings.json`.
 
 **Host/env knobs.** Host-script environment variables (`WORK_DIR`,
 `PERSISTENT_MOUNT`, `H3_PORT`, `QWEN_PORT`, `GPU_WARN_MB`, container names, and

@@ -87,8 +87,10 @@ Two logical fields the queue uses are carried in `params` because the
 
 - `tag` -- an optional short user label shown in the UI (`params.tag`).
   Attribution is `owner_user_id`, not the tag; a user may reuse or omit it.
-- `priority` -- a coarse integer, default `0` (`params.priority`). See section 3
-  for how a priority change is realized as a position rewrite.
+- `priority` -- an optional coarse integer carried in `params`
+  (`params.priority`, default `0`). It is a client annotation only: it is never a
+  column and never affects order. Prioritizing a job is a position rewrite
+  (section 3).
 
 The brief's "job kind" (`h3`, `qwen`, `comfy`) maps to the persisted `model`
 column; the persisted `kind` is the operation sub-type.
@@ -143,19 +145,18 @@ prior attempt are retained.
 
 ## 3. Ordering and reordering semantics
 
-The queue is FIFO by submission by default, with an optional coarse priority
-lane. The stable ordering key is:
+The queue is FIFO by submission. There is no stored `priority` column; the
+ordering key is `position` alone, with `id` as the deterministic tie-break:
 
 ```text
-ORDER BY priority DESC, position ASC, id ASC
+ORDER BY position ASC, id ASC
 ```
 
 - New jobs receive `position` one greater than the current maximum, so
   submission order is preserved.
-- `priority` defaults to 0; higher sorts first. Because the persisted schema
-  exposes only `position` (`architecture.md` §8), a priority change is realized
-  by rewriting `position` so the job lands ahead of the lower-priority jobs; the
-  physical order stays a single monotonic sequence.
+- "Priority" and "bump" are not stored values: they are realized by rewriting
+  `position` so the job lands ahead of the others (see the reordering rules
+  below). The physical order stays a single dense, monotonic sequence.
 - `id` (ULID) is the deterministic tie-break when two rows share a position.
 
 Reordering rules:
@@ -470,8 +471,8 @@ Every queue and adapter interface — `QueueStore`, `Dispatcher`, `Admission`,
 once in `architecture.md` §9 and is not restated here. `InstanceStatus` is the
 `instances.status` enum in `architecture.md` §8.
 
-`QueueStore.next()` returns the highest-priority, lowest-position `queued` job,
-or `null` when the queued set is empty.
+`QueueStore.next()` returns the lowest-position `queued` job, or `null` when the
+queued set is empty.
 
 ## 11. HTTP and SSE surface
 

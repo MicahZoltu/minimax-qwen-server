@@ -1,0 +1,284 @@
+import { extname, join, resolve, sep } from "node:path";
+import type { AuthUser } from "./auth.ts";
+import { logger } from "./logger.ts";
+
+export const COOKIE_NAME = "control_session";
+export const CSRF_HEADER = "x-control-csrf";
+
+const CSRF_VALUE = "1";
+const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+const FALSE_VALUES = new Set(["0", "false", "no", "off"]);
+
+export interface AuthGate {
+	validate(token: string | undefined): Promise<AuthUser | null>;
+}
+
+export interface RouterContext {
+	auth: AuthGate;
+}
+
+export interface RequestInfo {
+	clientIp: string;
+	user: AuthUser | null;
+}
+
+export type Handler<C extends RouterContext = RouterContext> = (
+	req: Request,
+	params: Record<string, string>,
+	ctx: C,
+	info: RequestInfo,
+) => Promise<Response> | Response;
+
+export interface RouterOptions {
+	webDir: string;
+	trustProxy?: boolean;
+	logError?: (message: string, error: unknown) => void;
+}
+
+interface Route<C extends RouterContext> {
+	method: string;
+	segments: string[];
+	handler: Handler<C>;
+	public: boolean;
+	admin: boolean;
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".json": "application/json; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif": "image/gif",
+	".ico": "image/x-icon",
+	".map": "application/json; charset=utf-8",
+	".woff2": "font/woff2",
+};
+
+const bodyCache = new WeakMap<Request, unknown>();
+
+export function json(
+	value: unknown,
+	status = 200,
+	headers: Record<string, string> = {},
+): Response {
+	return new Response(JSON.stringify(value), {
+		status,
+		headers: { "content-type": "application/json; charset=utf-8", ...headers },
+	});
+}
+
+export function cookieValue(header: string | null, name: string): string | undefined {
+	if (header === null) return undefined;
+	for (const part of header.split(";")) {
+		const trimmed = part.trim();
+		const eq = trimmed.indexOf("=");
+		if (eq === -1) continue;
+		if (trimmed.slice(0, eq) === name) return decodeURIComponent(trimmed.slice(eq + 1));
+	}
+	return undefined;
+}
+
+export async function body<T = unknown>(req: Request): Promise<T> {
+	if (bodyCache.has(req)) return bodyCache.get(req) as T;
+	const text = await req.text();
+	let parsed: unknown = null;
+	if (text.trim().length > 0) {
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			parsed = null;
+		}
+	}
+	bodyCache.set(req, parsed);
+	return parsed as T;
+}
+
+export function resolveTrustProxy(
+	configured: boolean,
+	env: string | undefined = process.env.CONTROL_TRUST_PROXY,
+): boolean {
+	if (env === undefined) return configured;
+	const value = env.trim().toLowerCase();
+	if (TRUE_VALUES.has(value)) return true;
+	if (FALSE_VALUES.has(value)) return false;
+	return configured;
+}
+
+export function resolveClientIp(req: Request, socketIp: string, trustProxy: boolean): string {
+	if (trustProxy) {
+		const forwarded = req.headers.get("x-forwarded-for");
+		if (forwarded !== null) {
+			const first = forwarded.split(",")[0]?.trim();
+			if (first !== undefined && first.length > 0) return first;
+		}
+	}
+	return socketIp;
+}
+
+export function resolveStaticPath(root: string, pathname: string): string | null {
+	const resolvedRoot = resolve(root);
+	const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+	const target = resolve(resolvedRoot, rel);
+	if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) return null;
+	return target;
+}
+
+export function sessionCookie(token: string, expiresAt: string, secure = true): string {
+	const maxAge = Math.max(0, Math.floor((Date.parse(expiresAt) - Date.now()) / 1000));
+	const parts = [
+		`${COOKIE_NAME}=${encodeURIComponent(token)}`,
+		"Path=/",
+		"HttpOnly",
+		"SameSite=Strict",
+		`Max-Age=${maxAge}`,
+		`Expires=${new Date(expiresAt).toUTCString()}`,
+	];
+	if (secure) parts.push("Secure");
+	return parts.join("; ");
+}
+
+export function clearSessionCookie(secure = true): string {
+	const parts = [`${COOKIE_NAME}=`, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"];
+	if (secure) parts.push("Secure");
+	return parts.join("; ");
+}
+
+function isMutating(method: string): boolean {
+	return MUTATING_METHODS.has(method);
+}
+
+function isJsonRequest(req: Request): boolean {
+	const contentType = req.headers.get("content-type");
+	return contentType !== null && contentType.includes("application/json");
+}
+
+function splitPath(pathname: string): string[] {
+	return pathname.split("/").filter((segment) => segment.length > 0);
+}
+
+function matchRoute(pattern: string[], path: string[]): Record<string, string> | null {
+	if (pattern.length !== path.length) return null;
+	const params: Record<string, string> = {};
+	for (let i = 0; i < pattern.length; i += 1) {
+		const segment = pattern[i] as string;
+		const value = path[i] as string;
+		if (segment.startsWith(":")) {
+			params[segment.slice(1)] = decodeURIComponent(value);
+		} else if (segment !== value) {
+			return null;
+		}
+	}
+	return params;
+}
+
+export class Router<C extends RouterContext = RouterContext> {
+	private readonly ctx: C;
+	private readonly routes: Route<C>[] = [];
+	private readonly webDir: string;
+	private readonly trustProxy: boolean;
+	private readonly logError: (message: string, error: unknown) => void;
+
+	constructor(ctx: C, options: RouterOptions) {
+		this.ctx = ctx;
+		this.webDir = resolve(options.webDir);
+		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false);
+		this.logError =
+			options.logError ??
+			((message, error) => {
+				logger.error(message, {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			});
+	}
+
+	add(
+		method: string,
+		pattern: string,
+		handler: Handler<C>,
+		opts: { public?: boolean; admin?: boolean } = {},
+	): void {
+		this.routes.push({
+			method: method.toUpperCase(),
+			segments: splitPath(pattern),
+			handler,
+			public: opts.public === true,
+			admin: opts.admin === true,
+		});
+	}
+
+	async handle(req: Request, socketIp = "unknown"): Promise<Response> {
+		const url = new URL(req.url);
+		const pathname = url.pathname;
+		const info: RequestInfo = {
+			clientIp: resolveClientIp(req, socketIp, this.trustProxy),
+			user: null,
+		};
+		try {
+			const routed = await this.route(req, pathname, info);
+			if (routed !== null) return routed;
+			if (pathname.startsWith("/api")) return json({ error: "not found" }, 404);
+			return await this.serveStatic(req, pathname);
+		} catch (err) {
+			this.logError("request failed", err);
+			return json({ error: "internal error" }, 500);
+		}
+	}
+
+	private async route(
+		req: Request,
+		pathname: string,
+		info: RequestInfo,
+	): Promise<Response | null> {
+		const segments = splitPath(pathname);
+		let methodMismatch = false;
+		for (const route of this.routes) {
+			const params = matchRoute(route.segments, segments);
+			if (params === null) continue;
+			if (route.method !== req.method) {
+				methodMismatch = true;
+				continue;
+			}
+			if (!route.public) {
+				const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
+				const user = await this.ctx.auth.validate(token);
+				if (user === null) return json({ error: "unauthorized" }, 401);
+				info.user = user;
+				if (route.admin && !user.isAdmin) return json({ error: "forbidden" }, 403);
+				if (isMutating(req.method) && req.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
+					return json({ error: "forbidden" }, 403);
+				}
+			}
+			if (isMutating(req.method) && isJsonRequest(req)) await body(req);
+			return await route.handler(req, params, this.ctx, info);
+		}
+		if (methodMismatch) return json({ error: "method not allowed" }, 405);
+		return null;
+	}
+
+	private async serveStatic(req: Request, pathname: string): Promise<Response> {
+		if (req.method !== "GET" && req.method !== "HEAD") {
+			return json({ error: "not found" }, 404);
+		}
+		const target = resolveStaticPath(this.webDir, pathname);
+		if (target === null) return json({ error: "not found" }, 404);
+		const file = Bun.file(target);
+		if (await file.exists()) {
+			return new Response(file, {
+				headers: {
+					"content-type": CONTENT_TYPES[extname(target)] ?? "application/octet-stream",
+				},
+			});
+		}
+		const index = Bun.file(join(this.webDir, "index.html"));
+		if (await index.exists()) {
+			return new Response(index, { headers: { "content-type": "text/html; charset=utf-8" } });
+		}
+		return json({ error: "not found" }, 404);
+	}
+}

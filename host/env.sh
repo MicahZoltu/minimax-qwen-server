@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+
+HOST_ROOT="${HOST_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+export HOST_ROOT
+export HOST_PARENT="$(cd "$HOST_ROOT/.." && pwd)"
+
+export WORK_DIR="${WORK_DIR:-/scratch}"
+export HOST_STATE_DIR="${HOST_STATE_DIR:-$WORK_DIR/state}"
+export VOLUME_NAME="${VOLUME_NAME:-h3-artifacts}"
+export PERSISTENT_MOUNT="${PERSISTENT_MOUNT:-/persistent/$VOLUME_NAME}"
+export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
+
+export MODEL_DIR="${MODEL_DIR:-$WORK_DIR/models}"
+export IMAGE_DIR="${IMAGE_DIR:-$WORK_DIR/images}"
+export CASES_DIR="${CASES_DIR:-$WORK_DIR/cases}"
+export OUTPUT_DIR="${OUTPUT_DIR:-$WORK_DIR/outputs}"
+export LOG_DIR="${LOG_DIR:-$WORK_DIR/logs}"
+export SCRATCH_DIR="${SCRATCH_DIR:-$WORK_DIR/scratch}"
+export HF_HOME_DIR="${HF_HOME_DIR:-$WORK_DIR/hf}"
+export TORCH_CACHE_DIR="${TORCH_CACHE_DIR:-$WORK_DIR/cache/torch}"
+export COMFY_WORK_DIR="${COMFY_WORK_DIR:-$WORK_DIR/comfy}"
+export COMFY_CONFIG_DIR="${COMFY_CONFIG_DIR:-$HOST_PARENT/tools/comfy}"
+
+export H3_GPU="${H3_GPU:-0}"
+export H3_NGPUS="${H3_NGPUS:-1}"
+
+export H3_PORT="${H3_PORT:-30010}"
+export QWEN_PORT="${QWEN_PORT:-30011}"
+export COMFY_PORT="${COMFY_PORT:-8188}"
+
+export H3_CONTAINER="${H3_CONTAINER:-h3}"
+export QWEN_CONTAINER="${QWEN_CONTAINER:-qwen-image}"
+export COMFY_CONTAINER="${COMFY_CONTAINER:-comfy}"
+
+export H3_MODEL_ID="${H3_MODEL_ID:-MiniMaxAI/MiniMax-H3}"
+export H3_VARIANT="${H3_VARIANT:-ref2va}"
+export H3_TEXT_ENCODER_FP8="${H3_TEXT_ENCODER_FP8:-1}"
+export QWEN_MODEL_ID="${QWEN_MODEL_ID:-Qwen/Qwen-Image-2.1}"
+export QWEN_FP8_MODE="${QWEN_FP8_MODE:-full}"
+export QWEN_PREFIX_KV_DTYPE="${QWEN_PREFIX_KV_DTYPE:-bf16}"
+
+export H3_W="${H3_W:-1344}"
+export H3_H="${H3_H:-768}"
+export H3_FRAMES="${H3_FRAMES:-362}"
+export H3_STEPS="${H3_STEPS:-50}"
+export QWEN_W="${QWEN_W:-2752}"
+export QWEN_H="${QWEN_H:-1536}"
+export QWEN_STEPS="${QWEN_STEPS:-40}"
+
+export H3_OPT_ARGS="${H3_OPT_ARGS:---batching-max-size 1}"
+export QWEN_OPT_ARGS="${QWEN_OPT_ARGS:-}"
+
+export IMAGE_TAG="${IMAGE_TAG:-massed/sglang-diffusion:h3-qi21}"
+export IMAGE_TARBALL="${IMAGE_TARBALL:-sglang-diffusion-h3-qi21.tar}"
+export IMAGE_REF="${IMAGE_REF:-$IMAGE_TAG}"
+export BASE_IMAGE="${BASE_IMAGE:-lmsysorg/sglang:v0.5.21}"
+export SGLANG_REF="${SGLANG_REF:-v0.5.21}"
+export COMFY_IMAGE="${COMFY_IMAGE:-massed/comfyui:h3-qi21}"
+export COMFY_IMAGE_TARBALL="${COMFY_IMAGE_TARBALL:-comfyui-h3-qi21.tar}"
+export COMFY_BASE_IMAGE="${COMFY_BASE_IMAGE:-nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04}"
+export COMFYUI_REF="${COMFYUI_REF:-v0.3.60}"
+
+export ARTIFACT_SOURCE="${ARTIFACT_SOURCE:-massed-persistent}"
+export MODELS_SOURCE="${MODELS_SOURCE:-$ARTIFACT_SOURCE}"
+export IMAGE_SOURCE="${IMAGE_SOURCE:-$ARTIFACT_SOURCE}"
+export CASES_SOURCE="${CASES_SOURCE:-$ARTIFACT_SOURCE}"
+export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
+export MASSED_CP_URL="${MASSED_CP_URL:-}"
+
+export GPU_WARN_MB="${GPU_WARN_MB:-120000}"
+export MIN_FREE_GB="${MIN_FREE_GB:-200}"
+export HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-1200}"
+export WARMUP_TIMEOUT_SEC="${WARMUP_TIMEOUT_SEC:-1800}"
+export STOP_TIMEOUT_SEC="${STOP_TIMEOUT_SEC:-60}"
+export FETCH_RETRIES="${FETCH_RETRIES:-3}"
+export FETCH_RETRY_SLEEP_SEC="${FETCH_RETRY_SLEEP_SEC:-15}"

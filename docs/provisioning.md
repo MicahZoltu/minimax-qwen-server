@@ -443,9 +443,11 @@ enum (`architecture.md` §8).
 All thresholds are configurable (section 10):
 
 - `watchdog.reminderMinutes` — offsets at which the UI raises an escalating
-  reminder (default `[15, 10, 5]` minutes of idle). Each reminder is delivered
-  as a `watchdog.reminder` SSE event to all connected users and names the time
-  until teardown. Email is deferred.
+  reminder (default `[15, 10, 5]` minutes of idle). The list is strictly
+  descending and every entry is less than `idleMinutes`, validated at startup
+  (`architecture.md` §10). Each reminder is delivered as a `watchdog.reminder`
+  SSE event to all connected users and names the time until teardown. Email is
+  deferred.
 - `watchdog.idleMinutes` — idle time at which auto-teardown begins (default
   `20`).
 - `provision.teardownTimeoutSec` — maximum time to let an in-flight job finish

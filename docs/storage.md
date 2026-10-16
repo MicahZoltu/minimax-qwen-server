@@ -323,6 +323,10 @@ explicit:
 
 A reader treats a session directory as complete **only if the marker exists**;
 without it the directory is partial and may be overwritten or discarded.
+If `sync` fails, the host writes `outputs/<session>/.incomplete` instead and
+never writes `.complete`, so the session is unambiguously partial. After a
+successful copy and sync the host removes the session directory from local NVMe
+to bound disk growth (`§2`).
 **(inference: rename-based atomicity is not assumed, because the mount is only
 partially POSIX; the marker is the portable signal.)**
 

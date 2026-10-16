@@ -1,0 +1,67 @@
+{
+	"web": {
+		"host": "0.0.0.0",
+		"port": 8443,
+		"sessionHours": 168,
+		"publicOrigin": "https://CONTROL_HOST:8443",
+		"trustProxy": false
+	},
+	"massed": {
+		"baseUrl": "https://vm.massedcompute.com/api/v1",
+		"regionName": "any",
+		"productName": "MASSED_PRODUCT_NAME",
+		"imageId": null,
+		"imageName": null,
+		"volumeName": "h3-artifacts",
+		"instanceNamePrefix": "h3-control",
+		"inventoryPollSec": 60,
+		"launchTimeoutSec": 300
+	},
+	"provision": {
+		"bootTimeoutSec": 240,
+		"sshTimeoutSec": 300,
+		"teardownTimeoutSec": 600
+	},
+	"watchdog": {
+		"idleMinutes": 20,
+		"reminderMinutes": [15, 10, 5],
+		"pollIntervalSec": 30,
+		"activityDebounceSec": 30
+	},
+	"storage": {
+		"localRoot": "/scratch",
+		"persistentMount": "/persistent",
+		"outputCopyTimeoutSec": 900,
+		"syncTimeoutSec": 900
+	},
+	"artifacts": {
+		"models": { "source": "massed-persistent" },
+		"image": { "source": "massed-persistent" },
+		"cases": { "source": "massed-persistent" }
+	},
+	"queue": {
+		"concurrency": 1,
+		"maxDepth": 1000,
+		"defaultTimeoutSec": 3600
+	},
+	"security": {
+		"maxLoginAttempts": 5,
+		"lockoutMinutes": 15
+	},
+	"ssh": {
+		"user": "root",
+		"port": 22,
+		"connectTimeoutSec": 20,
+		"keepaliveSec": 15,
+		"tunnels": { "comfyui": 8188, "h3": 30010, "qwen": 30011 }
+	},
+	"host": {
+		"bootstrapScript": "host/bootstrap.sh",
+		"upScript": "host/up.sh",
+		"downScript": "host/down.sh",
+		"teardownScript": "host/teardown.sh",
+		"statusScript": "host/status.sh",
+		"warmupScript": "host/warmup.sh",
+		"envFile": "host/env.sh"
+	}
+}

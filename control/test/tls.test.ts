@@ -1,0 +1,47 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ensureTls } from "../src/tls.ts";
+
+const hasOpenssl = Bun.which("openssl") !== null;
+
+let dir: string;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "control-tls-"));
+});
+
+afterEach(() => {
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("ensureTls", () => {
+	test.skipIf(!hasOpenssl)("generates a cert and key and locks down the key", async () => {
+		const paths = await ensureTls(dir, "control.example.test");
+		expect(paths.cert).toBe(join(dir, "tls.crt"));
+		expect(paths.key).toBe(join(dir, "tls.key"));
+		expect(statSync(paths.cert).size).toBeGreaterThan(0);
+		expect(statSync(paths.key).size).toBeGreaterThan(0);
+		const mode = statSync(paths.key).mode & 0o777;
+		expect(mode).toBe(0o600);
+	});
+
+	test.skipIf(!hasOpenssl)("reuses an existing cert and key", async () => {
+		const first = await ensureTls(dir, "control.example.test");
+		const before = statSync(first.cert).mtimeMs;
+		const second = await ensureTls(dir, "control.example.test");
+		expect(second).toEqual(first);
+		expect(statSync(second.cert).mtimeMs).toBe(before);
+	});
+
+	test.skipIf(!hasOpenssl)("accepts an IP host in the subject alt names", async () => {
+		const paths = await ensureTls(dir, "203.0.113.5");
+		const proc = Bun.spawnSync(["openssl", "x509", "-in", paths.cert, "-noout", "-text"], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const text = proc.stdout.toString();
+		expect(text).toContain("IP Address:203.0.113.5");
+	});
+});

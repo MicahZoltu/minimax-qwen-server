@@ -160,30 +160,51 @@ source definitions.
 
 Image handling depends on the source: `massed-persistent` loads a prebuilt
 tarball with `docker load`; `registry` pulls; otherwise the image is built from
-`docker/Dockerfile.sglang-diffusion` in step 3d. Cases from
-`/persistent/<name>/cases` are staged into the work area for the control plane
-to use.
+`docker/Dockerfile.sglang-diffusion` in step 3d. The ComfyUI image
+(`COMFY_IMAGE`) follows the same rule, building from `tools/comfy/Dockerfile`.
+Cases from `/persistent/<name>/cases` are staged into the work area for the
+control plane to use.
 
 Copy throughput from `/persistent` to local NVMe is an open unknown (`§11`) and
 is the dominant term in boot time. Emit progress into the status JSON so the
 control plane can distinguish "copying" from "stuck".
 
-### 3d. Build or load the runtime image
+### 3d. Build or load the runtime images
 
-Prefer loading the prebuilt image tarball; build only as a fallback. A build
-failure is `40`.
+Prefer loading a prebuilt image tarball; build only as a fallback. A build
+failure is `40`. Two images are needed: the SGLang-Diffusion runtime
+(`IMAGE_TAG`) and the ComfyUI runtime (`COMFY_IMAGE`). Both follow the same
+per-`ArtifactSource` rule: `massed-persistent` copies `images/<tarball>` from
+the volume and `docker load`s it, `registry` pulls, and otherwise the image is
+built from its Dockerfile.
 
 ```bash
 if [ -f "$WORK_DIR/images/$IMAGE_TARBALL" ]; then
 	docker load -i "$WORK_DIR/images/$IMAGE_TARBALL"
+elif [ "$IMAGE_SOURCE" = registry ]; then
+	docker pull "$IMAGE_REF"
 else
-	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -t "$IMAGE_TAG" "$HOST_ROOT/docker"
+	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" \
+		-f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker"
+fi
+
+if [ -f "$WORK_DIR/images/$COMFY_IMAGE_TARBALL" ]; then
+	docker load -i "$WORK_DIR/images/$COMFY_IMAGE_TARBALL"
+elif [ "$IMAGE_SOURCE" = registry ]; then
+	docker pull "$COMFY_IMAGE"
+else
+	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" \
+		-f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR"
 fi
 docker image inspect "$IMAGE_TAG" >/dev/null
+docker image inspect "$COMFY_IMAGE" >/dev/null
 ```
 
-The Dockerfile is carried over from the legacy tree (`§10`) and pins
-`BASE_IMAGE` and `SGLANG_REF` for reproducibility.
+The SGLang-Diffusion Dockerfile is carried over from the legacy tree (`§10`)
+and pins `BASE_IMAGE` and `SGLANG_REF`; the ComfyUI Dockerfile lives in
+`tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` and
+`COMFYUI_REF`. Because a build can consume tens of GB of layer store, free
+space is re-checked (`§7`) before and after each load/build.
 
 ### 3e. Start the servers on the single GPU
 
@@ -322,23 +343,31 @@ termination, so the sequence is ordered to minimize risk, not time.
    the queue is empty; `teardown.sh` does not inspect the queue itself.
 2. **Stop containers gracefully.** `docker stop` with a bounded timeout so
    in-flight writes flush, then remove them. Do not `docker rm -f` first.
-3. **Copy outputs, best-effort.** Copy completed outputs from local NVMe to
+3. **Copy outputs, best-effort.** Only when `mountpoint -q
+   /persistent/<name>` succeeds. Copy completed outputs from local NVMe to
    `/persistent/<name>/outputs/<session>`. This is best-effort: a failed copy
    is logged and recorded, not fatal. Outputs are not the volume's primary
-   purpose (`storage.md`); the volume's job is reproducible artifacts.
-4. **Sync the volume.** Run `sync /persistent/<name>` and wait for it to
-   return. Volume writes are asynchronous; unflushed RAM data is lost if the
+   purpose (`storage.md`); the volume's job is reproducible artifacts. If the
+   volume is not mounted, nothing is copied and the status records that outputs
+   were not persisted.
+4. **Sync the volume.** Run `sync /persistent/<name>` and capture its exit
+   status. Volume writes are asynchronous; unflushed RAM data is lost if the
    instance stops before this completes.
-5. **Write the completion marker last.** Only after the sync returns does
-   teardown write the completion marker (and set `phase` to `torn_down`).
+5. **Write the completion marker last.** Only when the copy and the sync both
+   succeeded does teardown write `.complete` and set `phase` to `torn_down`. If
+   the sync failed, it writes `.incomplete` instead and leaves `.complete`
+   absent, so the control plane treats the session's outputs as partial
+   (`storage.md` §6). After a successful copy and sync, the copied session
+   directory is removed from local NVMe to bound disk growth (`storage.md` §2).
 6. **Signal the control plane.** The control plane sees the marker via
    `status.sh` and calls `POST /instance/terminate`.
 
 **What is lost if `sync` does not complete.** Any outputs or volume writes
-still in the volume's write cache. The completion marker is absent, so the
-control plane knows the sync did not finish and can treat the session's outputs
-as possibly incomplete. Reproducible artifacts on the volume are assumed to
-have been written in earlier sessions and are not re-synced here.
+still in the volume's write cache. The completion marker is absent and an
+`.incomplete` marker is present, so the control plane knows the sync did not
+finish and can treat the session's outputs as possibly incomplete. Reproducible
+artifacts on the volume are assumed to have been written in earlier sessions
+and are not re-synced here.
 
 **Idempotency.** `teardown.sh` is safe to re-run. Stopping an already-stopped
 container is a no-op; copying outputs that already exist overwrites them; the
@@ -395,10 +424,17 @@ canonical host env-var table; the control-plane env-var table is
 | `VOLUME_NAME` | — | yes |
 | `HOST_SESSION_ID` | — | yes |
 | `ARTIFACT_SOURCE` | `massed-persistent` | yes |
+| `MODELS_SOURCE` / `IMAGE_SOURCE` / `CASES_SOURCE` | `$ARTIFACT_SOURCE` | yes |
 | `ARTIFACT_BASE_URL` | — | yes (control-server source) |
 | `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
 | `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
-| `BASE_IMAGE` | pinned digest | no |
+| `IMAGE_REF` | `$IMAGE_TAG` | no |
+| `BASE_IMAGE` | `lmsysorg/sglang:v0.5.21` (pinned) | no |
+| `SGLANG_REF` | `v0.5.21` (pinned) | no |
+| `COMFY_IMAGE` | `massed/comfyui:h3-qi21` | no |
+| `COMFY_IMAGE_TARBALL` | `comfyui-h3-qi21.tar` | no |
+| `COMFY_BASE_IMAGE` | `nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (pinned) | no |
+| `COMFYUI_REF` | `v0.3.60` (pinned) | no |
 | `H3_GPU` | `0` | no |
 | `H3_NGPUS` | `1` | no |
 | `H3_PORT` / `QWEN_PORT` / `COMFY_PORT` | `30010` / `30011` / `8188` | no |
@@ -406,12 +442,26 @@ canonical host env-var table; the control-plane env-var table is
 | `MODEL_DIR` | `$WORK_DIR/models` | no |
 | `H3_W`, `H3_H`, `H3_FRAMES`, `H3_STEPS` | production shapes | no |
 | `QWEN_W`, `QWEN_H`, `QWEN_STEPS` | production shapes | no |
+| `H3_OPT_ARGS` / `QWEN_OPT_ARGS` | `--batching-max-size 1` / empty | no |
 | `GPU_WARN_MB` | guard threshold | no |
+| `MIN_FREE_GB` | `200` | no |
+| `HEALTH_TIMEOUT_SEC` | `1200` | no |
+| `WARMUP_TIMEOUT_SEC` | `1800` | no |
+| `STOP_TIMEOUT_SEC` | `60` | no |
+| `FETCH_RETRIES` / `FETCH_RETRY_SLEEP_SEC` | `3` / `15` | no |
 | `MASSED_CP_URL` | — | yes (launch command string) |
 | `HF_TOKEN` | unset | runtime secret, only for `hf-download` |
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the
 single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
+
+**Pinning and unconfirmed flags.** `BASE_IMAGE`, `SGLANG_REF`,
+`COMFY_BASE_IMAGE`, and `COMFYUI_REF` are pinned to tags, not floating refs;
+freeze `BASE_IMAGE` to a known-good digest and record it here once one is
+validated on the target host. `H3_OPT_ARGS` defaults to `--batching-max-size 1`
+so H3 keeps one request in flight (`queue.md`); that flag's availability on the
+pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects
+it (`../bin/05-verify-flags.sh` mines the check).
 
 ## 10. Relationship to the legacy root scripts and `h3bench`
 

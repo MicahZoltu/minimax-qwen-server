@@ -1,0 +1,533 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+EXIT_USAGE=2
+EXIT_PREFLIGHT=10
+EXIT_VOLUME=20
+EXIT_ARTIFACTS=30
+EXIT_IMAGE=40
+EXIT_CONTAINERS=50
+EXIT_WARMUP=60
+EXIT_READINESS=70
+
+HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if ! source "$HOST_ROOT/env.sh" 2>/dev/null; then
+	printf 'usage: cannot load %s/env.sh\n' "$HOST_ROOT" >&2
+	exit "$EXIT_USAGE"
+fi
+
+if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
+	printf 'usage: WORK_DIR must be an absolute path (got: %s)\n' "$WORK_DIR" >&2
+	exit "$EXIT_USAGE"
+fi
+if [ -z "$PERSISTENT_MOUNT" ] || [ "${PERSISTENT_MOUNT#/}" = "$PERSISTENT_MOUNT" ]; then
+	printf 'usage: PERSISTENT_MOUNT must be an absolute path (got: %s)\n' "$PERSISTENT_MOUNT" >&2
+	exit "$EXIT_USAGE"
+fi
+
+STATE_FILE="$HOST_STATE_DIR/host.env"
+STATUS_FILE="$HOST_STATE_DIR/status.json"
+
+HOST_PHASE=bootstrapping
+HOST_READY=false
+HOST_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+HOST_UPDATED_AT="$HOST_STARTED_AT"
+HOST_BOOTSTRAP_STEP=start
+HOST_ERROR=""
+HOST_VOLUME_NAME="$VOLUME_NAME"
+HOST_VOLUME_MOUNTED=false
+HOST_VOLUME_POPULATED=false
+HOST_VOLUME_SYNCED_AT=""
+HOST_DEGRADED=false
+HOST_BUSY=false
+
+write_state() {
+	HOST_UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	local tmp="$STATE_FILE.tmp.$$"
+	{
+		printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
+		printf 'HOST_READY=%q\n' "$HOST_READY"
+		printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
+		printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
+		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
+		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
+		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
+		printf 'HOST_VOLUME_NAME=%q\n' "$HOST_VOLUME_NAME"
+		printf 'HOST_VOLUME_MOUNTED=%q\n' "$HOST_VOLUME_MOUNTED"
+		printf 'HOST_VOLUME_POPULATED=%q\n' "$HOST_VOLUME_POPULATED"
+		printf 'HOST_VOLUME_SYNCED_AT=%q\n' "$HOST_VOLUME_SYNCED_AT"
+		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
+		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
+	} >"$tmp" 2>/dev/null || {
+		rm -f "$tmp"
+		return 1
+	}
+	mv -f "$tmp" "$STATE_FILE" 2>/dev/null || {
+		rm -f "$tmp"
+		return 1
+	}
+	return 0
+}
+
+signal_status() {
+	local tmp="$STATUS_FILE.tmp.$$"
+	if bash "$HOST_ROOT/status.sh" --json >"$tmp" 2>/dev/null; then
+		if [ -s "$tmp" ]; then
+			mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
+		else
+			rm -f "$tmp"
+		fi
+	else
+		rm -f "$tmp"
+	fi
+}
+
+step() {
+	HOST_BOOTSTRAP_STEP="$1"
+	write_state || true
+	signal_status
+}
+
+fail() {
+	local code="$1" step_name="$2" message="$3"
+	HOST_PHASE=failed
+	HOST_READY=false
+	HOST_BOOTSTRAP_STEP="$step_name"
+	HOST_ERROR="$message"
+	write_state || true
+	signal_status
+	printf 'bootstrap failed at %s: %s\n' "$step_name" "$message" >&2
+	exit "$code"
+}
+
+if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$CASES_DIR" \
+	"$OUTPUT_DIR" "$LOG_DIR" "$SCRATCH_DIR" "$HF_HOME_DIR" "$TORCH_CACHE_DIR"; then
+	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
+	exit "$EXIT_PREFLIGHT"
+fi
+
+ensure_pkg() {
+	local pkg="$1" cmd="${2:-$1}"
+	if command -v "$cmd" >/dev/null 2>&1; then
+		return 0
+	fi
+	command -v sudo >/dev/null 2>&1 || return 1
+	sudo apt-get update || return 1
+	sudo apt-get install -y "$pkg" || return 1
+}
+
+install_docker() {
+	command -v sudo >/dev/null 2>&1 || return 1
+	sudo apt-get update || return 1
+	sudo apt-get install -y ca-certificates curl gnupg || return 1
+	sudo install -m 0755 -d /etc/apt/keyrings || return 1
+	if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
+		curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg || return 1
+	fi
+	local arch codename
+	arch="$(dpkg --print-architecture)" || return 1
+	codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")" || return 1
+	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$arch" "$codename" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null || return 1
+	sudo apt-get update || return 1
+	sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || return 1
+	if ! id -nG "$(id -un)" | grep -qw docker; then
+		sudo usermod -aG docker "$(id -un)" || true
+	fi
+	return 0
+}
+
+ensure_docker_daemon() {
+	if docker info >/dev/null 2>&1; then
+		return 0
+	fi
+	sudo systemctl start docker >/dev/null 2>&1 || true
+	if docker info >/dev/null 2>&1; then
+		return 0
+	fi
+	if [ "${HOST_DOCKER_GROUP_REEXEC:-0}" != 1 ] \
+		&& command -v sg >/dev/null 2>&1 \
+		&& id -nG "$(id -un)" 2>/dev/null | grep -qw docker; then
+		export HOST_DOCKER_GROUP_REEXEC=1
+		exec sg docker -c "exec bash $(printf '%q' "$HOST_ROOT/bootstrap.sh")"
+	fi
+	if sudo docker info >/dev/null 2>&1; then
+		docker() { sudo docker "$@"; }
+		export -f docker
+		return 0
+	fi
+	return 1
+}
+
+configure_docker_data_root() {
+	local current daemon merged
+	current="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)"
+	if [ "$current" = "$WORK_DIR/docker" ]; then
+		return 0
+	fi
+	mkdir -p "$WORK_DIR/docker" || return 1
+	ensure_pkg jq || return 1
+	command -v sudo >/dev/null 2>&1 || return 1
+	daemon=/etc/docker/daemon.json
+	merged="$(mktemp)" || return 1
+	if sudo test -f "$daemon"; then
+		sudo cat "$daemon" >"$merged" 2>/dev/null || printf '{}' >"$merged"
+	else
+		printf '{}' >"$merged"
+	fi
+	if [ ! -s "$merged" ]; then
+		printf '{}' >"$merged"
+	fi
+	if ! jq --arg root "$WORK_DIR/docker" '. + {"data-root": $root}' "$merged" >"$merged.new"; then
+		rm -f "$merged" "$merged.new"
+		return 1
+	fi
+	if ! sudo install -m 0644 "$merged.new" "$daemon"; then
+		rm -f "$merged" "$merged.new"
+		return 1
+	fi
+	rm -f "$merged" "$merged.new"
+	sudo systemctl restart docker || return 1
+	return 0
+}
+
+install_nvidia_toolkit() {
+	command -v sudo >/dev/null 2>&1 || return 1
+	curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || return 1
+	curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null || return 1
+	sudo apt-get update || return 1
+	sudo apt-get install -y nvidia-container-toolkit || return 1
+	return 0
+}
+
+configure_nvidia_runtime() {
+	command -v nvidia-ctk >/dev/null 2>&1 || return 1
+	sudo nvidia-ctk runtime configure --runtime=docker || return 1
+	sudo systemctl restart docker || return 1
+	return 0
+}
+
+reachable() {
+	local url="$1" code
+	if [ -z "$url" ]; then
+		return 1
+	fi
+	code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)"
+	if [ -n "$code" ] && [ "$code" != "000" ]; then
+		return 0
+	fi
+	return 1
+}
+
+retry() {
+	local n=0
+	until "$@"; do
+		n=$((n + 1))
+		if [ "$n" -ge "$FETCH_RETRIES" ]; then
+			return 1
+		fi
+		sleep "$FETCH_RETRY_SLEEP_SEC"
+	done
+}
+
+free_gb() {
+	df -Pk "$WORK_DIR" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1024 / 1024 }'
+}
+
+check_disk() {
+	local code="$1" step_name="$2" free
+	free="$(free_gb)"
+	if [ "${free:-0}" -lt "$MIN_FREE_GB" ]; then
+		fail "$code" "$step_name" "insufficient local disk: ${free:-0} GB < ${MIN_FREE_GB} GB"
+	fi
+}
+
+extract_archives() {
+	local dir="$1" f
+	shopt -s nullglob
+	for f in "$dir"/*.tar; do
+		tar -C "$dir" -xf "$f" || return 1
+	done
+	for f in "$dir"/*.tar.gz "$dir"/*.tgz; do
+		tar -C "$dir" -xzf "$f" || return 1
+	done
+	shopt -u nullglob
+}
+
+ensure_hf_cli() {
+	command -v hf >/dev/null 2>&1 && return 0
+	command -v python3 >/dev/null 2>&1 || return 1
+	if ! python3 -m pip install --user --upgrade "huggingface_hub[cli]" 2>/dev/null; then
+		ensure_pkg python3-pip pip3 || return 1
+		python3 -m pip install --user --upgrade "huggingface_hub[cli]" || return 1
+	fi
+	return 0
+}
+
+hf_cli() {
+	if command -v hf >/dev/null 2>&1; then
+		hf "$@"
+	elif [ -x "$HOME/.local/bin/hf" ]; then
+		"$HOME/.local/bin/hf" "$@"
+	else
+		python3 -m huggingface_hub "$@"
+	fi
+}
+
+fetch_models_hf() {
+	ensure_hf_cli || return 1
+	[ -n "${HF_TOKEN:-}" ] || return 1
+	HF_TOKEN="$HF_TOKEN" hf_cli download "$H3_MODEL_ID" --include "model_index.json" "Ref2VA/*" --local-dir "$MODEL_DIR/MiniMax-H3" || return 1
+	HF_TOKEN="$HF_TOKEN" hf_cli download "$QWEN_MODEL_ID" --local-dir "$MODEL_DIR/Qwen-Image-2.1" || return 1
+	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
+		HF_TOKEN="$HF_TOKEN" hf_cli download Qwen/Qwen3-VL-32B-Instruct-FP8 --local-dir "$MODEL_DIR/Qwen3-VL-32B-FP8" || return 1
+	fi
+	return 0
+}
+
+fetch_models() {
+	local src="$MODELS_SOURCE"
+	if [ "$src" = registry ]; then
+		src=massed-persistent
+	fi
+	case "$src" in
+	massed-persistent)
+		[ -d "$PERSISTENT_MOUNT/models" ] || return 1
+		retry rsync -a --whole-file "$PERSISTENT_MOUNT/models"/ "$MODEL_DIR"/ || return 1
+		extract_archives "$MODEL_DIR" || return 1
+		;;
+	control-server)
+		[ -n "$ARTIFACT_BASE_URL" ] || return 1
+		curl -fsSL --retry 3 -o "$SCRATCH_DIR/models.tar" "$ARTIFACT_BASE_URL/models.tar" || return 1
+		tar -C "$MODEL_DIR" -xf "$SCRATCH_DIR/models.tar" || return 1
+		;;
+	hf-download)
+		fetch_models_hf || return 1
+		;;
+	*)
+		return 1
+		;;
+	esac
+	return 0
+}
+
+fetch_image() {
+	case "$IMAGE_SOURCE" in
+	massed-persistent)
+		[ -f "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" ] || return 1
+		retry rsync -a --whole-file "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" "$IMAGE_DIR/$IMAGE_TARBALL" || return 1
+		;;
+	control-server)
+		[ -n "$ARTIFACT_BASE_URL" ] || return 1
+		curl -fsSL --retry 3 -o "$IMAGE_DIR/$IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL" || return 1
+		;;
+	registry)
+		: ;;
+	*)
+		return 1
+		;;
+	esac
+	return 0
+}
+
+fetch_comfy_image() {
+	case "$IMAGE_SOURCE" in
+	massed-persistent)
+		[ -f "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" ] || return 0
+		retry rsync -a --whole-file "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || return 1
+		;;
+	control-server)
+		[ -n "$ARTIFACT_BASE_URL" ] || return 1
+		curl -fsSL --retry 3 -o "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL" || return 1
+		;;
+	*)
+		: ;;
+	esac
+	return 0
+}
+
+fetch_cases() {
+	case "$CASES_SOURCE" in
+	massed-persistent)
+		[ -d "$PERSISTENT_MOUNT/cases" ] || return 1
+		retry rsync -a --whole-file "$PERSISTENT_MOUNT/cases"/ "$CASES_DIR"/ || return 1
+		;;
+	control-server)
+		[ -n "$ARTIFACT_BASE_URL" ] || return 1
+		curl -fsSL --retry 3 -o "$SCRATCH_DIR/cases.tar" "$ARTIFACT_BASE_URL/cases.tar" || return 1
+		tar -C "$CASES_DIR" -xf "$SCRATCH_DIR/cases.tar" || return 1
+		;;
+	*)
+		: ;;
+	esac
+	return 0
+}
+
+wait_healthy() {
+	local port="$1" path="$2" waited=0
+	while [ "$waited" -lt "$HEALTH_TIMEOUT_SEC" ]; do
+		if curl -sf -m 3 "http://127.0.0.1:${port}${path}" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 5
+		waited=$((waited + 5))
+	done
+	return 1
+}
+
+step preflight
+
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+	fail "$EXIT_PREFLIGHT" preflight "nvidia-smi not found"
+fi
+
+GPU_COUNT="$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | grep -c . || true)"
+if [ "${GPU_COUNT:-0}" -ne 1 ]; then
+	fail "$EXIT_PREFLIGHT" preflight "expected exactly 1 GPU, found ${GPU_COUNT:-0}"
+fi
+
+GPU_NAME="$(nvidia-smi --id="$H3_GPU" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//')"
+case "$GPU_NAME" in
+*H200*) ;;
+*) fail "$EXIT_PREFLIGHT" preflight "unexpected GPU: ${GPU_NAME:-none}" ;;
+esac
+
+GPU_TOTAL_MB="$(nvidia-smi --id="$H3_GPU" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')"
+if [ "${GPU_TOTAL_MB:-0}" -lt 130000 ]; then
+	fail "$EXIT_PREFLIGHT" preflight "GPU VRAM too small: ${GPU_TOTAL_MB:-0} MiB"
+fi
+
+ensure_pkg curl || fail "$EXIT_PREFLIGHT" preflight "curl unavailable"
+ensure_pkg rsync || fail "$EXIT_PREFLIGHT" preflight "rsync unavailable"
+
+if ! command -v docker >/dev/null 2>&1; then
+	install_docker || fail "$EXIT_PREFLIGHT" preflight "docker install failed"
+fi
+ensure_docker_daemon || fail "$EXIT_PREFLIGHT" preflight "docker daemon unreachable"
+configure_docker_data_root || fail "$EXIT_PREFLIGHT" preflight "docker data-root configuration failed"
+if ! docker info 2>/dev/null | grep -qi nvidia; then
+	if ! command -v nvidia-ctk >/dev/null 2>&1; then
+		install_nvidia_toolkit || fail "$EXIT_PREFLIGHT" preflight "nvidia container toolkit install failed"
+	fi
+	configure_nvidia_runtime || fail "$EXIT_PREFLIGHT" preflight "nvidia runtime configuration failed"
+fi
+
+check_disk "$EXIT_PREFLIGHT" preflight
+
+reachable "$MASSED_CP_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${MASSED_CP_URL:-<unset>}"
+if [ "$MODELS_SOURCE" = control-server ] || [ "$IMAGE_SOURCE" = control-server ] || [ "$CASES_SOURCE" = control-server ]; then
+	reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
+fi
+if [ "$MODELS_SOURCE" = hf-download ] || [ "$CASES_SOURCE" = hf-download ]; then
+	reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
+fi
+
+step verify-volume
+
+ANY_PERSISTENT=false
+for source in "$MODELS_SOURCE" "$IMAGE_SOURCE" "$CASES_SOURCE"; do
+	if [ "$source" = massed-persistent ]; then
+		ANY_PERSISTENT=true
+	fi
+done
+
+if [ "$PERSISTENT_MOUNT" != "/persistent/$VOLUME_NAME" ]; then
+	fail "$EXIT_VOLUME" verify-volume "PERSISTENT_MOUNT ($PERSISTENT_MOUNT) must equal /persistent/$VOLUME_NAME"
+fi
+
+HOST_VOLUME_MOUNTED=false
+HOST_VOLUME_POPULATED=false
+if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
+	HOST_VOLUME_MOUNTED=true
+	if [ -f "$PERSISTENT_MOUNT/manifest.json" ] \
+		&& [ -d "$PERSISTENT_MOUNT/models" ] \
+		&& [ -d "$PERSISTENT_MOUNT/images" ] \
+		&& [ -d "$PERSISTENT_MOUNT/cases" ] \
+		&& [ -d "$PERSISTENT_MOUNT/outputs" ]; then
+		HOST_VOLUME_POPULATED=true
+	fi
+fi
+
+if [ "$ANY_PERSISTENT" = true ] && { [ "$HOST_VOLUME_MOUNTED" != true ] || [ "$HOST_VOLUME_POPULATED" != true ]; }; then
+	fail "$EXIT_VOLUME" verify-volume "persistent volume missing or unpopulated at $PERSISTENT_MOUNT"
+fi
+if [ "$ANY_PERSISTENT" != true ]; then
+	HOST_DEGRADED=true
+	HOST_PHASE=degraded
+	write_state || true
+	signal_status
+fi
+
+step fetch-artifacts
+
+check_disk "$EXIT_ARTIFACTS" fetch-artifacts
+fetch_models || fail "$EXIT_ARTIFACTS" fetch-artifacts "model artifact fetch failed"
+fetch_comfy_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "comfy image artifact fetch failed"
+fetch_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "image artifact fetch failed"
+fetch_cases || fail "$EXIT_ARTIFACTS" fetch-artifacts "case artifact fetch failed"
+check_disk "$EXIT_ARTIFACTS" fetch-artifacts
+
+step load-image
+
+check_disk "$EXIT_IMAGE" load-image
+
+if [ -f "$IMAGE_DIR/$IMAGE_TARBALL" ]; then
+	docker load -i "$IMAGE_DIR/$IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "docker load failed"
+elif [ "$IMAGE_SOURCE" = registry ]; then
+	docker pull "$IMAGE_REF" || fail "$EXIT_IMAGE" load-image "docker pull failed"
+	if [ "$IMAGE_REF" != "$IMAGE_TAG" ]; then
+		docker tag "$IMAGE_REF" "$IMAGE_TAG" || fail "$EXIT_IMAGE" load-image "docker tag failed"
+	fi
+else
+	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || fail "$EXIT_IMAGE" load-image "docker build failed"
+fi
+docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $IMAGE_TAG not present after load/build"
+
+if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
+	docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "comfy docker load failed"
+elif [ "$IMAGE_SOURCE" = registry ]; then
+	docker pull "$COMFY_IMAGE" || fail "$EXIT_IMAGE" load-image "comfy docker pull failed"
+else
+	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || fail "$EXIT_IMAGE" load-image "comfy docker build failed"
+fi
+docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $COMFY_IMAGE not present after load/build"
+
+check_disk "$EXIT_IMAGE" load-image
+
+step start-containers
+
+if ! H3_NGPUS="$H3_NGPUS" bash "$HOST_ROOT/up.sh" h3; then
+	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
+	fail "$EXIT_CONTAINERS" start-containers "h3 failed to start"
+fi
+if ! bash "$HOST_ROOT/up.sh" qwen-image; then
+	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
+	fail "$EXIT_CONTAINERS" start-containers "qwen-image failed to start"
+fi
+if ! bash "$HOST_ROOT/up.sh" comfy; then
+	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
+	fail "$EXIT_CONTAINERS" start-containers "comfy failed to start"
+fi
+
+step wait-healthy
+
+wait_healthy "$H3_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "h3 not healthy within ${HEALTH_TIMEOUT_SEC}s"
+wait_healthy "$QWEN_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "qwen-image not healthy within ${HEALTH_TIMEOUT_SEC}s"
+wait_healthy "$COMFY_PORT" /system_stats || fail "$EXIT_CONTAINERS" wait-healthy "comfy not healthy within ${HEALTH_TIMEOUT_SEC}s"
+
+step warmup
+
+bash "$HOST_ROOT/warmup.sh" || fail "$EXIT_WARMUP" warmup "warmup failed"
+
+step ready
+
+HOST_PHASE=ready
+HOST_READY=true
+HOST_ERROR=""
+write_state || true
+signal_status
+
+if [ ! -s "$STATE_FILE" ] || [ ! -s "$STATUS_FILE" ]; then
+	fail "$EXIT_READINESS" ready "readiness status not written"
+fi
+
+exit 0

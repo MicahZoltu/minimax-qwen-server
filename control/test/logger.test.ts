@@ -1,0 +1,78 @@
+import { describe, expect, test } from "bun:test";
+import { Logger, errorMessage, parseLogLevel } from "../src/logger.ts";
+
+function capture(): { logger: Logger; lines: () => string[] } {
+	const captured: string[] = [];
+	const logger = new Logger("debug", (line) => captured.push(line));
+	return { logger, lines: () => captured };
+}
+
+function parseLine(line: string): Record<string, unknown> {
+	return JSON.parse(line) as Record<string, unknown>;
+}
+
+describe("Logger", () => {
+	test("writes one JSON object per line with ts, level and message", () => {
+		const { logger, lines } = capture();
+		logger.info("hello", { jobId: "job-1" });
+		expect(lines()).toHaveLength(1);
+		const record = parseLine(lines()[0] as string);
+		expect(record.level).toBe("info");
+		expect(record.message).toBe("hello");
+		expect(record.jobId).toBe("job-1");
+		expect(typeof record.ts).toBe("string");
+		expect(lines()[0]?.endsWith("\n")).toBe(true);
+	});
+
+	test("suppresses levels below the minimum", () => {
+		const captured: string[] = [];
+		const logger = new Logger("warn", (line) => captured.push(line));
+		logger.debug("d");
+		logger.info("i");
+		logger.warn("w");
+		logger.error("e");
+		expect(captured).toHaveLength(2);
+		expect(captured.map((line) => parseLine(line).level)).toEqual(["warn", "error"]);
+	});
+
+	test("redacts secret-shaped keys at the top level and nested", () => {
+		const { logger, lines } = capture();
+		logger.info("login", {
+			username: "alice",
+			password: "hunter2",
+			MASSED_API_TOKEN: "abc.def",
+			nested: { authorization: "Bearer x", value: 1 },
+		});
+		const record = parseLine(lines()[0] as string);
+		expect(record.password).toBe("[redacted]");
+		expect(record.MASSED_API_TOKEN).toBe("[redacted]");
+		const nested = record.nested as Record<string, unknown>;
+		expect(nested.authorization).toBe("[redacted]");
+		expect(nested.value).toBe(1);
+		expect(record.username).toBe("alice");
+	});
+
+	test("serializes Error values as messages", () => {
+		const { logger, lines } = capture();
+		logger.error("failed", { err: new Error("boom") });
+		const record = parseLine(lines()[0] as string);
+		expect(record.err).toBe("boom");
+	});
+});
+
+describe("errorMessage", () => {
+	test("extracts an Error message and stringifies anything else", () => {
+		expect(errorMessage(new Error("boom"))).toBe("boom");
+		expect(errorMessage("plain")).toBe("plain");
+		expect(errorMessage(42)).toBe("42");
+	});
+});
+
+describe("parseLogLevel", () => {
+	test("accepts the four levels and defaults to info", () => {
+		expect(parseLogLevel("debug")).toBe("debug");
+		expect(parseLogLevel("warn")).toBe("warn");
+		expect(parseLogLevel("nonsense")).toBe("info");
+		expect(parseLogLevel(undefined)).toBe("info");
+	});
+});
