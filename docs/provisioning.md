@@ -1,0 +1,631 @@
+# Provisioning contract
+
+This file is authoritative for the Massed Compute integration and the lifecycle of
+the transient H200 NVL instance. It is a **design contract for a system that is
+not implemented yet**: code under `control/` and `host/` must be written to match
+this document, and any disagreement is a bug in one of the two. Update this file
+in the same change as the code.
+
+Related documents:
+
+- `./bootstrap.md` — the on-instance bootstrap and teardown scripts
+  (`host/bootstrap.sh`, `host/up.sh`, `host/down.sh`, `host/teardown.sh`,
+  `host/status.sh`, `host/warmup.sh`, `host/env.sh`). This document defines
+  *when* those scripts run and with what inputs; it does not redefine their
+  contents.
+- `./storage.md` — the Massed persistent-volume lifecycle, mount semantics, sync
+  discipline, and pricing. This document only references volume ids and the
+  attach warning.
+- `./queue.md` — the persistent work queue, admission, and the per-model
+  adapters that hand jobs to the instance.
+- `./architecture.md` — the control-plane component map, identity, tunnels, and
+  artifact distribution.
+
+## 1. Scope and source of truth
+
+This document owns:
+
+- the `MassedClient` boundary to `https://vm.massedcompute.com/api/v1`;
+- account prerequisites;
+- the launch sequence and instance readiness detection;
+- availability/pricing presentation;
+- cost accounting for the running instance;
+- the watchdog, idle teardown, and the instance state machine;
+- failure handling and retry policy for every provisioning call.
+
+It does **not** own: the volume filesystem semantics (`storage.md`), what runs
+inside the instance (`bootstrap.md`), job scheduling (`queue.md`), or the config
+schema and env-var table (`architecture.md` §10 and §5).
+
+### 1.1 Documented vs inferred facts
+
+The canonical API facts are the single source of truth for this integration.
+Everything below is either **documented** (stated in the canonical brief) or
+**inferred** (a reasonable reading that must be confirmed against the live API
+before launch is trusted). Inferences are labelled inline and collected in
+section 11.
+
+| Fact | Status |
+|------|--------|
+| Base `https://vm.massedcompute.com/api/v1`; `Authorization: Bearer <token>`; token is `<user_uuid>.<api_key>` | documented |
+| Token scopes: full-access and read-only | documented |
+| `GET /gpu-inventory` shape; H200 NVL 1x = $3.62/hr, 141 GB, 16 vCPU, 180 GB RAM, 750 GB disk | documented |
+| `GET /images`, `GET /instance`, `GET /instance/{uuid}` shapes | documented |
+| `POST /instance/launch` body, `202 {response, warning}` | documented |
+| `POST /instance/restart`, `POST /instance/terminate` (`{instanceUuids:[]}`) | documented |
+| `GET/POST /ssh-keys`, `DELETE /ssh-keys/{id}` | documented |
+| `GET /account/billing` returns recharge settings only, **no balance** | documented |
+| `POST /account/token/validation` | documented |
+| No webhooks, no cloud-init, no stop (terminate only), per-minute billing, no platform idle-shutdown | documented |
+| Boot ~90 s–4 min; public IP; password default; SSH keys injectable | documented |
+| Launch `402` = billing not configured; `429` = rate limit | documented |
+| Storage endpoints `GET/POST /storage-volumes`, `DELETE /storage-volumes/{id}` (409 while attached); no get-one, no resize, no REST attach/detach | documented |
+| `403` signals missing scope / permission / beta; `404`, `409`, `422`, `503` semantics | inferred |
+| Exact `productName` string for H200 NVL 1x | inferred (section 11) |
+| Whether `GET /instance` lists all account instances or only one | inferred |
+| Whether password auth stays enabled when SSH keys are supplied | inferred |
+| Balance endpoint availability | unknown (requested from Massed) |
+
+## 2. `MassedClient`
+
+`MassedClient` is the **only** module that speaks to the Massed
+instance/account API (inventory, images, instances, launch/restart/terminate,
+ssh-keys, and token validation). It lives in
+`control/src/massed/client.ts` with wire types in `control/src/massed/types.ts`.
+It is injected into the provisioner (`control/src/provisioner/instance.ts`) and
+the watchdog, so tests exercise the provisioner against a `MockMassedClient`
+with no network and no GPU (see `control/test/`). The Massed storage-volume
+endpoints belong to `VolumeStore` and billing belongs to `BillingClient`.
+
+### 2.1 Interface
+
+The `MassedClient` and `BillingClient` interfaces are defined once in
+`architecture.md` §9 and are not restated here. `MassedClient` covers inventory,
+images, instances, launch/restart/terminate, ssh-keys, and token validation
+only; storage-volume methods live on `VolumeStore` and billing lives on
+`BillingClient`.
+
+`BillingClient.balance()` returns `{ status: "unavailable" }` until Massed ships
+a balance endpoint, and the UI degrades accordingly (section 6); keeping
+`balance()` behind its own interface means only the implementation changes when
+the endpoint arrives.
+
+A factory wires the real client:
+
+```ts
+function createMassedClient(config: MassedConfig, logger: Logger): MassedClient
+```
+
+### 2.2 Wire types (from Massed API docs)
+
+Field names below are the **wire** names exactly as documented, including the
+inconsistency between camelCase launch requests and snake_case responses. The
+client maps these to the internal camelCase types (`GpuSku`, `VmImage`,
+`MassedInstance`, `LaunchSpec`, `SshKey`, `Volume`) defined in
+`architecture.md` §9; nothing else sees the wire shape.
+
+```ts
+type GpuInventoryWire = Record<string, {
+	instance_type: {
+		name: string
+		price_cents_per_hour: number
+		specs: GpuSpecsWire
+	}
+	regions_with_capacity_available: string[]
+	capacity_available: boolean
+}>
+
+interface GpuSpecsWire {
+	gpu: string
+	vram_gb: number
+	vcpu: number
+	ram_gb: number
+	local_disk_gb: number
+}
+
+interface VmImageWire {
+	vm_image_id: number
+	vm_image_name: string
+}
+
+interface MassedInstanceWire {
+	uuid: string
+	name: string
+	ip: string
+	username: string
+	password: string
+	status: string
+	os_booted: boolean
+	active: boolean
+	command_startup: string
+	image: string
+	product: {
+		name: string
+		price_hr: number
+		final_price_hr: number
+	}
+}
+
+interface LaunchSpecWire {
+	imageId: number
+	productName: string
+	regionName: string
+	instanceName?: string
+	coupon?: string
+	command?: string
+	sshKeys?: string[]
+	volumeIds?: string[]
+}
+
+interface SshKeyWire {
+	id: string
+	name: string
+	publicKey: string
+}
+
+interface NewSshKeyWire {
+	name: string
+	publicKey: string
+}
+
+interface BillingInfoWire {
+	recharge: Record<string, unknown>
+}
+```
+
+The `*Wire` names are wire shapes only; the internal camelCase types (`GpuSku`,
+`VmImage`, `MassedInstance`, `LaunchSpec`, `SshKey`) are defined in
+`architecture.md` §9.
+
+The launch result (`{ uuid, warning? }`), the balance result
+(`{ status: "available"; cents } | { status: "unavailable" }`), and the token
+validation result (`{ valid, scope }`) are internal shapes defined in
+`architecture.md` §9, not wire types.
+
+`volumeIds` carries at most eight ids (documented cap). `sshKeys` carries key
+**names** as registered with Massed, not public-key bodies (inferred from
+`{name, publicKey}` registration).
+
+### 2.3 Transport, auth, base URL
+
+- Base URL comes from `MASSED_API_BASE`; the default is the documented
+  `https://vm.massedcompute.com/api/v1`. No path is hard-coded elsewhere.
+- Every request sets `Authorization: Bearer <MASSED_API_TOKEN>` and
+  `Accept: application/json`; mutating requests set
+  `Content-Type: application/json`.
+- `MASSED_API_TOKEN` and `MASSED_API_BASE` are read once at startup through
+  `control/src/config.ts`. The token is a secret: it is never logged, never
+  returned by the control-plane API, and never written to the database
+  (section 9).
+- Requests carry an `AbortSignal` and a fixed per-request timeout. A timeout is
+  treated as a retryable transport error, not a terminal API error.
+
+### 2.4 Error taxonomy
+
+All non-2xx responses are converted to a single `MassedError` carrying
+`status`, `code`, `message`, and the raw body (redacted). Behaviour is driven by
+status:
+
+| Status | Meaning | Action |
+|--------|---------|--------|
+| `402` | Billing not configured on the account | Terminal. Do not retry. Surface an operator action (configure billing in the Massed console). |
+| `403` | Missing scope, missing "Manage persistent storage" permission, or beta not enabled (inferred) | Terminal for that call. Surface which prerequisite is missing (section 3). |
+| `404` | Instance/image/volume id unknown | Terminal for that call; for `getInstance` it maps to `null` (instance gone). |
+| `409` | Conflict: volume attached (delete), or a launch conflict (inferred) | Terminal, except launch reconciles by adopting/terminating (section 8). |
+| `422` | Validation failure: bad `imageId`, `productName`, `regionName`, or body shape (inferred) | Terminal. Log the offending field; do not retry. |
+| `429` | Rate limited | Retry with exponential backoff + jitter (below). |
+| `5xx` incl. `503` | Massed upstream unavailable | Retry with exponential backoff + jitter. |
+| network / timeout | Transport failure | Retry with exponential backoff + jitter. |
+
+### 2.5 Retry and backoff policy
+
+Retries apply only to `429`, `5xx`, and transport/timeout errors. Everything
+else fails fast.
+
+- Exponential backoff: `delay = min(60s, 1s * 2^attempt)` plus full jitter in
+  `[0, delay]`, capped at a fixed attempt count.
+- `Retry-After` on a `429` overrides the computed delay when present
+  (inferred; the header is standard but not documented for this API).
+- Idempotency: `GET` calls are always safe to retry. `terminate` and `restart`
+  are retried because they act on a fixed uuid set and are safe to repeat.
+  `launch` is **never** retried on timeout blindly — a timed-out launch may have
+  created an instance, so the provisioner first reconciles with
+  `GET /instance` (section 8) before deciding to retry.
+- Every retry and terminal failure is emitted to the structured logger with the
+  method, path, status, attempt, and delay; never with the token or password.
+
+## 3. Account prerequisites
+
+Before the control plane may launch, an operator must satisfy, in the Massed
+console (all of these are one-time, per account):
+
+1. **Billing configured.** Avoids launch `402`. `GET /account/billing` returns
+   recharge settings only, so it cannot prove funds are available; it is used to
+   confirm billing is configured, not that the account is funded.
+2. **Full-access API token.** Read-only tokens can list but cannot launch or
+   manage storage. The launch path requires full-access.
+3. **"Manage persistent storage" permission and beta enrollment.** Required to
+   create or delete storage volumes (`storage.md`); without it, volume
+   provisioning returns `403`. The GPU instance itself can still be launched
+   without a volume, but artifacts then fall back to a non-persistent source
+   (section 4.1).
+4. **At least one SSH key registered** via `POST /ssh-keys`, and the matching
+   private key present on the control plane at `MASSED_SSH_KEY_FILE` (mode
+   `0600`). The launch supplies key names; the control plane holds the private
+   half only.
+
+Startup performs a non-fatal prerequisite probe:
+`validateToken()` + `inventory()` + `images()` + `listSshKeys()`. A failure is
+recorded as a provisioning-blocking status in the UI, not a crash, so the
+control plane can still serve the queue and display why it cannot launch.
+
+## 4. Launch sequence
+
+`control/src/provisioner/instance.ts` runs these steps in order. Every step is
+resumable: a control-plane restart mid-launch reconciles from persisted state
+and `GET /instance` rather than relaunching blindly.
+
+### 4.1 Ensure volume
+
+Resolve the persistent volume named `massed.volumeName` through `VolumeStore`
+(see `storage.md` for create/delete, the `409`-while-attached rule, and the fact
+that attach/detach is website-only). The volume id is passed as
+`volumeIds: [id]`.
+
+The volume-warning policy is single-sourced in `bootstrap.md` §3b. In short: if
+any configured `ArtifactSource` is `massed-persistent` and the volume did not
+mount, `bootstrap.sh` stops with exit `20`, and the control plane alerts the
+operator and offers relaunch. Otherwise (all sources non-persistent) the launch
+continues degraded: the control plane sets `instances.degraded = 1` and the
+volume is used only for best-effort outputs. A launch `warning` (volume failed
+to attach) follows the same policy.
+
+### 4.2 Resolve product and image
+
+- Refresh `inventory()`; select the entry whose `instance_type.name` equals
+  `massed.productName` (placeholder `MASSED_PRODUCT_NAME`, default
+  `"<h200-nvl-1x-product-name>"`; unconfirmed — section 11). Confirm
+  `capacity_available` before launching; if false, remain in `launching` and
+  surface a wait state (section 5).
+- Resolve `imageId` by matching `massed.imageName` against `images()`
+  (`vm_image_name`). If `massed.imageName` is null, the operator must pin one;
+  the control plane does not guess an image.
+- Record `price_cents_per_hour` from the inventory entry for cost accounting.
+
+### 4.3 Choose SSH key and build `command`
+
+- Use the SSH key registered with Massed for the control plane; fail with a
+  prerequisite error if it is not registered. The private half is at
+  `MASSED_SSH_KEY_FILE` (`architecture.md` §5).
+- Set `command` to the exact one-line `curl | bash` from `bootstrap.md` §2. The
+  instance makes an **outbound HTTPS** fetch of the host payload tarball from
+  the control-plane origin and runs `bootstrap.sh`; no SSH tunnel exists at that
+  point, so the fetch does not go over the reverse tunnel. Massed offers no
+  cloud-init, so this single string is the entire boot hook.
+
+### 4.4 Launch
+
+`POST /instance/launch` with:
+
+```jsonc
+{
+	"imageId": 0,
+	"productName": "MASSED_PRODUCT_NAME",
+	"regionName": "any",
+	"instanceName": "h3-control-<short-id>",
+	"command": "MASSED_CP_URL=\"$MASSED_CP_URL\" HOST_SESSION_ID=\"$HOST_SESSION_ID\" bash -lc 'set -euo pipefail; curl -fsSL \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed/host; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed/host; exec bash /opt/massed/host/bootstrap.sh'",
+	"sshKeys": ["<registered-key-name>"],
+	"volumeIds": ["<volume-id>"]
+}
+```
+
+The `command` value is exactly `bootstrap.md` §2's command; do not paraphrase it.
+
+Handle the response:
+
+- `202` -> parse `{ response: uuid, warning }`. Persist the uuid immediately,
+  transition `launching -> booting`.
+- `202` **with a non-empty `warning`** -> the volume failed to attach (the
+  documented warning case). Follow the volume-warning policy single-sourced in
+  `bootstrap.md` §3b: if any `ArtifactSource` is `massed-persistent`, the host
+  stops with `20` and the control plane alerts the operator and offers relaunch;
+  otherwise the launch continues degraded with `instances.degraded = 1`.
+- `402`/`403`/`422` -> terminal, transition to `error` with the mapped reason.
+- `429`/`5xx`/timeout -> backoff per section 2.5; before retrying after a
+  timeout, reconcile with `GET /instance` (section 8).
+
+### 4.5 Poll to ready and wait for SSH
+
+Poll `GET /instance/{uuid}` (there are no webhooks) until **all** hold:
+
+1. `os_booted === true` and `active === true`;
+2. `ip` is populated;
+3. SSH is reachable and the reverse tunnel is established
+   (`control/src/remote/ssh.ts`, `tunnel.ts`);
+4. the instance reports healthy via `host/status.sh --guard` (`bootstrap.md`).
+
+The poll ceiling comes from `provision.bootTimeoutSec` and
+`provision.sshTimeoutSec` (`architecture.md` §10). On success, transition
+`booting -> ready`. On boot/SSH timeout, follow section 8.
+
+## 5. Availability and pricing UX
+
+The control plane polls `GET /gpu-inventory` on a timer
+(`massed.inventoryPollSec`) and caches the result for the UI and the launch
+path.
+
+- **Availability**: show `capacity_available` and, when present,
+  `regions_with_capacity_available` for the configured product. If the product
+  is absent from the inventory, show "not offered".
+- **Price**: show `price_cents_per_hour` for the configured product (and
+  `final_price_hr` from a live instance when one exists). The H200 NVL 1x
+  reference price is $3.62/hr (362 cents/hr).
+- **Estimated runtime from balance**: when `balance()` is available, the UI
+  shows `floor(balance_cents / (price_cents_per_hour / 60))` minutes of runtime
+  remaining at the current price. When balance is unavailable, it shows the
+  price and accrued session spend instead, with "runtime remaining: unknown"
+  (section 6).
+
+The launch button is disabled unless `capacity_available` is true, an image and
+product resolve, and prerequisites pass.
+
+## 6. Billing and cost
+
+There is **no balance endpoint today**; the operator has requested one. All
+balance reads go through `BillingClient.balance()`, which returns
+`{ status: "unavailable", reason }` until the endpoint exists. The UI must
+degrade, not fail.
+
+### 6.1 Accrued session spend
+
+Massed bills **per minute**, from launch acceptance (`202`) to terminate
+confirmation, including the 90 s–4 min boot time. The control plane records
+`launchedAt` and `terminatedAt` and computes:
+
+```
+billedMinutes = ceil((terminatedAt ?? now) - launchedAt) / 60s)
+accruedCents  = billedMinutes * price_cents_per_hour / 60
+```
+
+`price_cents_per_hour` is captured at launch from the inventory and stored with
+the session, so a later price change does not rewrite history.
+
+### 6.2 Runtime remaining
+
+```
+remainingMinutes = floor(balance_cents / (price_cents_per_hour / 60))
+```
+
+When `balance()` is unavailable, `remainingMinutes` is `null` and the UI shows
+accrued spend plus price only. The watchdog (section 7) does **not** depend on
+balance: idle teardown is time/activity based, so an unavailable balance never
+blocks teardown.
+
+### 6.3 H200 NVL 1x cost example
+
+At 362 cents/hr the per-minute rate is 6.0333 cents:
+
+| Session length | Billed minutes | Cost |
+|----------------|----------------|------|
+| 1 minute | 1 | $0.06 |
+| 30 minutes | 30 | $1.81 |
+| 1 hour | 60 | $3.62 |
+| 2 h 13 m | 133 | $8.02 |
+| 24 hours | 1440 | $86.88 |
+
+Persistent storage is billed separately at $0.085/GB-month whether or not an
+instance is attached, with free uploads and a download allowance of 3x average
+stored GB/month; full detail lives in `storage.md` and is not duplicated here.
+
+## 7. Watchdog and idle teardown
+
+`control/src/provisioner/watchdog.ts` owns the instance state machine and the
+idle policy.
+
+### 7.1 Activity signals
+
+The watchdog tracks a global `lastActivityAt` and a per-user `lastActivityAt`.
+Activity is any of:
+
+- a queue submission — a new entry **or** a reorder (both are activity; a
+  reorder is not exempt);
+- an authenticated control-plane API call;
+- tool/ComfyUI traffic proxied through the control plane;
+- an artifact or output download.
+
+A running job always counts as activity: while the queue has an executing job
+the instance is derived `busy` and is never torn down. `lastActivityAt` is the
+maximum over these signals. `queue-reorder` is a member of the `activity.kind`
+enum (`architecture.md` §8).
+
+### 7.2 Thresholds and escalating reminders
+
+All thresholds are configurable (section 10):
+
+- `watchdog.reminderMinutes` — offsets at which the UI raises an escalating
+  reminder (default `[15, 10, 5]` minutes of idle). Each reminder is delivered
+  as a `watchdog.reminder` SSE event to all connected users and names the time
+  until teardown. Email is deferred.
+- `watchdog.idleMinutes` — idle time at which auto-teardown begins (default
+  `20`).
+- `provision.teardownTimeoutSec` — maximum time to let an in-flight job finish
+  during the drain before teardown proceeds.
+
+All thresholds live in `architecture.md` §10.
+
+A queue submission, API call, or download resets `lastActivityAt` and clears
+pending reminders.
+
+### 7.3 Auto-teardown sequence
+
+1. **Freeze admission.** Close the admission gate (`queue/admission.ts`) so no
+   new job starts; transition to `tearing-down`.
+2. **Drain.** Wait for the in-flight job, bounded by
+   `provision.teardownTimeoutSec`. The queue persists across the teardown, so
+   unstarted jobs survive for the next instance.
+3. **Hand off to the host teardown.** Invoke `host/teardown.sh` over SSH. It
+   sets the host phase to `draining`, stops containers gracefully, copies
+   outputs best-effort, runs `sync /persistent/<name>`, and writes the
+   completion marker **last** (the authoritative on-host sequence is
+   `bootstrap.md` §6). Do **not** use `host/down.sh` for teardown: `down.sh`
+   stops containers only and performs no copy and no sync.
+4. **Terminate.** After the completion marker is observed via `status.sh`, call
+   `POST /instance/terminate` with `{ instanceUuids: [uuid] }`. Massed has no
+   stop and no platform idle-shutdown, so terminate is the only way to stop
+   billing.
+5. **Confirm.** Poll `GET /instance/{uuid}` until it is gone (`404` or
+   `active === false`). Record `terminatedAt` and finalize the cost record.
+6. **Mark `terminated`.** If any step fails, follow section 8 (teardown retry)
+   and remain `tearing-down`, never silently orphaned.
+
+### 7.4 State machine
+
+| State | Meaning |
+|-------|---------|
+| `absent` | No `instances` row exists. The steady state. |
+| `launching` | Launch requested; no uuid yet, or `429`/capacity wait. |
+| `booting` | uuid known; booting/SSH/tunnel/health pending. |
+| `ready` | Booted, tunneled, healthy, within the idle window, no job running. |
+| `busy` | A job is executing (global concurrency 1). |
+| `idle` | No job and `now - lastActivityAt >= reminderMinutes[0]`; teardown pending. |
+| `tearing-down` | Admission frozen; drain/teardown/terminate in progress. |
+| `terminated` | Terminate confirmed; the row is retained for history. |
+| `error` | A provisioning or teardown step failed terminally and needs attention. |
+
+Only `launching | booting | ready | tearing-down | terminated | error` are
+persisted in `instances.status` (`architecture.md` §8). `absent` means no row;
+`busy` and `idle` are **derived** from the queue/running-job state and
+`instances.idle_since`, never persisted.
+
+Transitions:
+
+```
+absent       -> launching      launch requested
+launching    -> booting        202 with uuid
+launching    -> launching      capacity_available false, or 429 backoff
+launching    -> error          402 | 403 | 422 terminal
+booting      -> ready          os_booted && active && ssh && guard ok
+booting      -> error          boot/SSH timeout, or out-of-band terminate
+ready        -> busy           job claimed
+ready        -> idle           idle >= reminderMinutes[0]
+busy         -> ready          job finished, queue empty
+busy         -> busy           next job claimed (still one at a time)
+idle         -> ready          new activity
+idle         -> tearing-down   idle >= idleMinutes, or manual teardown
+ready|busy   -> tearing-down   manual teardown / shutdown
+tearing-down -> terminated     terminate confirmed
+terminated   -> absent         row pruned after history retention
+tearing-down -> tearing-down   terminate retry (backoff)
+tearing-down -> error          teardown exceeded retry budget
+error        -> tearing-down   operator retry / cleanup
+error        -> terminated     instance confirmed gone
+```
+
+## 8. Failure modes
+
+- **Launch `402` (billing not configured).** Terminal, no retry. Transition
+  `error`; the UI links the operator to the Massed billing console. Not a code
+  defect.
+- **Launch `403` (scope/permission/beta).** Terminal. Report the missing
+  prerequisite (read-only token, no storage permission, beta disabled) and leave
+  the instance `absent`.
+- **Launch `409` (conflict, inferred).** Reconcile with `GET /instance`: if an
+  instance this control plane owns already exists, adopt it (persist uuid,
+  transition `booting`); if it is foreign, transition `error` and require
+  operator action. The control plane never terminates an instance it does not
+  own.
+- **Launch `422` (validation).** Terminal. Log the offending field
+  (`imageId`/`productName`/`regionName`) and transition `error`.
+- **Launch `202` with a volume warning.** Volume did not attach. Follow the
+  volume-warning policy single-sourced in `bootstrap.md` §3b: if **any**
+  configured `ArtifactSource` is `massed-persistent`, the host stops with exit
+  `20` and the control plane alerts the operator and offers relaunch; only when
+  all configured sources are non-persistent does the launch proceed as `booting`
+  with `instances.degraded = 1`, and then outputs are best-effort and must be
+  copied back before terminate.
+- **Instance never boots.** Poll ceiling (`provision.bootTimeoutSec`) reached
+  without `os_booted && active`. Attempt one `POST /instance/restart`; if the
+  second ceiling is also reached, terminate and transition `error`.
+- **SSH unreachable.** Retry the SSH/tunnel handshake with backoff until
+  `provision.sshTimeoutSec`; then treat as never-booted (restart once, then
+  terminate + `error`).
+- **Instance terminated out-of-band.** `GET /instance/{uuid}` returns `404` or
+  `active === false` while not `tearing-down`. Transition `error` (or `absent`
+  if a teardown was already in flight), finalize the cost record at the last
+  observed time, and alert.
+- **Teardown failure.** `terminate` is retried with exponential backoff within
+  `provision.teardownTimeoutSec`. Between attempts, re-run `host/teardown.sh` in
+  case the instance came back. If the budget is exhausted, remain `tearing-down` with
+  a persistent alert and keep retrying at a slow cadence — never mark `absent`
+  until Massed confirms the instance is gone. Billing stops only on confirmed
+  termination, so an unconfirmed teardown is always surfaced.
+
+## 9. Security notes
+
+- The Massed API token (`MASSED_API_TOKEN`, format `<user_uuid>.<api_key>`) and
+  the SSH private key (`MASSED_SSH_KEY_FILE`) live **only on the control
+  plane**. They are read from the environment/filesystem at startup, held in
+  memory, and never persisted to the database, never logged, and never returned
+  by any control-plane API.
+- `MassedInstance.password` is returned by `GET /instance/{uuid}`. It is
+  **redacted** before logging, before SSE emission, and before any API response;
+  the field is dropped from internal types that leave the client layer. SSH key
+  auth is preferred over password auth for all control-plane connections.
+- The instance is never publicly exposed: the control plane keeps the only SSH
+  and reverse-tunnel connections (`control/src/remote/`), and all user traffic
+  is proxied. The instance's public IP is used only by the control plane.
+- Error bodies from Massed are redacted of any credential-shaped fields before
+  they reach logs or the UI. A `MassedError` never carries the token or the
+  password.
+- `validateToken()` is the only place a token is presented for inspection; it
+  reports scope (`full-access`/`read-only`) and validity, never the token.
+
+## 10. Config keys
+
+The config schema is single-sourced in `architecture.md` §10, and the
+control-plane env-var table in `architecture.md` §5. This document owns the
+provisioning and watchdog *behaviour* those keys drive; it does not restate the
+schema. The relevant blocks are `massed`, `provision`, `watchdog`, and
+`storage`:
+
+- `massed.regionName`, `massed.productName`, `massed.imageId` / `imageName`,
+  `massed.volumeName`, `massed.instanceNamePrefix`,
+  `massed.inventoryPollSec`, `massed.launchTimeoutSec`.
+- `provision.bootTimeoutSec`, `provision.sshTimeoutSec`,
+  `provision.teardownTimeoutSec`.
+- `watchdog.idleMinutes`, `watchdog.reminderMinutes`,
+  `watchdog.pollIntervalSec`, `watchdog.activityDebounceSec`.
+- `storage.outputCopyTimeoutSec`, `storage.syncTimeoutSec`.
+
+`massed.imageName` / `massed.imageId` have no default because the control plane
+must not guess an image.
+
+## 11. Known unknowns / must-benchmark
+
+These must be confirmed against the live account before launch is trusted, and
+the answers folded back into this document:
+
+1. **Exact `productName` for H200 NVL 1x.** The inventory `instance_type.name`
+   string is not confirmed; the placeholder literal is `MASSED_PRODUCT_NAME`,
+   default `"<h200-nvl-1x-product-name>"`. Until confirmed, launch fails fast on
+   a name mismatch rather than guessing.
+2. **Boot time.** Documented as ~90 s–4 min. The default `bootTimeoutSec` (240)
+   assumes the slow end; measure and tighten it, and record boot time as data.
+3. **Balance API.** Requested from Massed; absent today. Until it ships,
+   `balance()` returns `unavailable` and the UI shows accrued spend only.
+4. **Volume region constraints.** Whether a volume can attach in every region
+   offered by the product is unknown; this interacts with `regionName: "any"`.
+5. **`403` semantics.** That `403` specifically signals beta/permission/scope is
+   inferred; confirm the body distinguishes the three.
+6. **`404`/`409`/`422` semantics** on the launch and storage paths are inferred
+   from standard REST behaviour and must be verified.
+7. **`GET /instance` scope.** Whether it lists all account instances or a single
+   instance determines how reconciliation in section 8 works.
+8. **Password auth.** Whether the default password remains valid when SSH keys
+   are injected; the security model assumes key auth and redacts the password
+   either way.
+9. **`command` execution context.** The user and working directory the single
+   `command` string runs under on first boot, which `bootstrap.md` depends on.
+10. **Copy throughput.** ~150 GB model copy into the volume is unmeasured;
+    affects how much of the boot can be warmed from the volume versus
+    re-downloaded.

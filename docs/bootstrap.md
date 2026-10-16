@@ -1,0 +1,463 @@
+# Host bootstrap and lifecycle contract
+
+This document is the authoritative contract between the control plane (which
+orchestrates a transient instance over SSH) and the scripts that run **on** that
+instance. It covers bootstrap, readiness, status, the up lifecycle, and teardown.
+It does not describe the control-plane side of provisioning; see
+`provisioning.md`, `architecture.md`, `queue.md`, and `storage.md`.
+
+The instance is ephemeral and per-minute billed. It is created, bootstrapped,
+warmed, served, drained, and terminated inside one control-plane lifecycle. All
+host state that must survive termination lives on the Massed persistent volume
+(`storage.md`); everything else is disposable.
+
+## 1. Scope and division of labour
+
+The control plane owns identity, the database, the queue, tunnels, artifact
+distribution, and output delivery. It never exposes the instance publicly and
+never asks a user to reach it directly. The host scripts own exactly one thing:
+turning a freshly booted GPU instance into a ready serving node, reporting its
+state, and shutting it down cleanly.
+
+Rules that apply to every host script:
+
+- **Idempotent.** Re-running a script converges to the same state; it never
+  duplicates work it can detect as done.
+- **Non-interactive.** No prompts, no TTY assumptions. Inputs arrive through
+  `host/env.sh` and the environment.
+- **Explicit cwd and absolute paths.** The caller sets the working directory and
+  passes absolute paths. Scripts resolve their own directory from `BASH_SOURCE`
+  and never assume the caller's cwd.
+- **No secrets baked in.** Tokens arrive at runtime (`§8`, `§9`).
+- **Fail fast.** A step that cannot succeed stops the sequence with a
+  documented exit code (`§3`).
+
+`host/` payload:
+
+| Script | Responsibility |
+| --- | --- |
+| `bootstrap.sh` | Preflight, verify the persistent volume, fetch artifacts, load/build the image, start containers, warm up, signal readiness. |
+| `up.sh` | Start or restart the model and ComfyUI containers from the local NVMe artifact set. Called by `bootstrap.sh` and by the control plane to recover a crashed container. |
+| `down.sh` | Gracefully stop the containers (no output copy, no sync). Used for a container-level restart, not for teardown. |
+| `teardown.sh` | Drain, stop containers, copy outputs to the volume, `sync` the volume, write the completion marker. |
+| `status.sh` | Emit machine-readable status JSON; `--guard` is the queue admission check. |
+| `warmup.sh` | Submit one production-shape request per model so CUDA graphs are captured before real work. |
+| `env.sh` | Single source of truth for paths, ports, container names, GPU id, shapes, and guard thresholds. |
+| `docker/Dockerfile.sglang-diffusion` | Runtime image definition (built only when no prebuilt image tarball is available). |
+
+The control plane invokes every one of these over SSH with an explicit cwd and
+absolute paths. `teardown.sh` is part of the host payload even though the
+launch path does not require it.
+
+## 2. The launch `command` entrypoint
+
+Massed Compute's `POST /instance/launch` accepts a single `command` string and
+`sshKeys[]` (no cloud-init, no separate user-data channel). The string is the
+only provisioning hook, so it must be self-contained and safe to re-run.
+
+The control plane composes a one-line command that carries **non-secret**
+bootstrap parameters inline and then fetches the host payload from the control
+plane's own origin:
+
+```bash
+MASSED_CP_URL="$MASSED_CP_URL" HOST_SESSION_ID="$HOST_SESSION_ID" bash -lc 'set -euo pipefail; curl -fsSL "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed/host; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed/host; exec bash /opt/massed/host/bootstrap.sh'
+```
+
+Contract points:
+
+- The command must be a single line; the control plane never sends a heredoc or
+  embedded newline.
+- Only non-secret values appear inline: `MASSED_CP_URL`, `HOST_SESSION_ID`,
+  and the artifact-source selectors (`§9`). Secrets do not.
+- The payload is a versioned tarball served from the control plane, not from
+  the instance. The instance makes an outbound HTTPS fetch; it never listens.
+- `bootstrap.sh` is safe to re-run. If the payload fetch or any later step was
+  interrupted, the control plane may re-issue the same command or run the
+  script again over SSH.
+- `sshKeys[]` installs the control plane's key so the control plane can SSH in
+  immediately after boot to poll status and push secrets (`§8`, `§9`). There is
+  no other inbound path.
+
+After the payload lands, `bootstrap.sh` reads `host/env.sh`, overlays any
+values the control plane supplied in the environment, and executes `§3`.
+
+## 3. `bootstrap.sh` sequence
+
+`bootstrap.sh` runs as the service user (non-root; see `§8`). It executes the
+steps below in order, writing each result into the status JSON as it goes. Any
+step that fails writes `phase: "failed"` with the step name and exits with the
+documented code. Re-running resumes from the first incomplete step.
+
+**Exit codes**
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Ready: containers healthy, warmup complete, readiness signaled. |
+| `2` | Usage/config error (missing required env, bad path). |
+| `10` | Preflight failed. |
+| `20` | Persistent volume not mounted or not populated. |
+| `30` | Artifact fetch failed. |
+| `40` | Image build or load failed. |
+| `50` | Container failed to start or never became healthy. |
+| `60` | Warmup failed. |
+| `70` | Readiness signal not written within the timeout. |
+
+### 3a. Preflight
+
+Verify the machine is the expected shape before touching the volume. Fail with
+`10` on any mismatch.
+
+- Exactly one GPU is visible and it is an H200 NVL (141 GB nominal, ~138 GB
+  usable after driver/ECC/context overhead).
+- NVIDIA driver present and new enough for the pinned CUDA in the image;
+  `nvidia-smi` succeeds.
+- Docker present with the NVIDIA container runtime registered. If either is
+  missing, install them from the carried-over installer logic before continuing
+  (`§10`); the base image is whatever Massed boots, not a preconfigured GPU
+  image.
+- Local NVMe work area exists with enough free space for models + images +
+  outputs + slack (`§7` out-of-disk).
+- Outbound network to the control plane origin and to the configured artifact
+  source.
+
+### 3b. Verify the persistent volume
+
+The launch response is not trustworthy on this point: a launch `warning` means
+a volume **failed to attach**, and the instance still bills. So bootstrap
+independently verifies the volume. This section is the authoritative
+volume-warning policy; `provisioning.md` §4.1 and `storage.md` point here.
+
+- Assert `$PERSISTENT_MOUNT` is a mountpoint (`mountpoint -q`); it equals
+  `/persistent/<name>`.
+- Assert it is populated: the expected volume layout
+  `/persistent/<name>/{manifest.json,models,images,cases,outputs}` exists and
+  the `manifest.json` marker is present.
+- **Policy.** If **any** configured `ArtifactSource` is `massed-persistent` and
+  the volume did not mount or is empty, stop with `20`. The control plane alerts
+  the operator and offers a relaunch; a silent fallback to `hf-download` would
+  burn unbudgeted time and egress.
+- Otherwise (all configured sources are non-persistent) continue degraded: the
+  control plane sets `instances.degraded = 1`, and the volume is used only for
+  best-effort outputs.
+
+### 3c. Fetch artifacts (ArtifactSource)
+
+Artifacts are fetched into the local NVMe work area, because all live I/O must
+be local (`storage.md`). The source is pluggable and selected by the control
+plane (`§9`). This document owns the host-side mechanics; `storage.md` owns the
+source definitions.
+
+- `massed-persistent` (default): whole-file copy from
+  `/persistent/<name>/models` and `/persistent/<name>/images` to local NVMe.
+  Whole-file copy is the only pattern that behaves well on the volume; do not
+  copy directory trees file-by-file, and never run many small reads in
+  parallel. Large model shards are copied as whole files.
+- `control-server`: the control plane serves the same files over the tunnel.
+- `registry`: pull the runtime image from a registry instead of loading a
+  tarball.
+- `hf-download`: fetch weights from Hugging Face; requires a runtime token
+  (`§8`). This is the only source that needs egress to HF.
+
+Image handling depends on the source: `massed-persistent` loads a prebuilt
+tarball with `docker load`; `registry` pulls; otherwise the image is built from
+`docker/Dockerfile.sglang-diffusion` in step 3d. Cases from
+`/persistent/<name>/cases` are staged into the work area for the control plane
+to use.
+
+Copy throughput from `/persistent` to local NVMe is an open unknown (`§11`) and
+is the dominant term in boot time. Emit progress into the status JSON so the
+control plane can distinguish "copying" from "stuck".
+
+### 3d. Build or load the runtime image
+
+Prefer loading the prebuilt image tarball; build only as a fallback. A build
+failure is `40`.
+
+```bash
+if [ -f "$WORK_DIR/images/$IMAGE_TARBALL" ]; then
+	docker load -i "$WORK_DIR/images/$IMAGE_TARBALL"
+else
+	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -t "$IMAGE_TAG" "$HOST_ROOT/docker"
+fi
+docker image inspect "$IMAGE_TAG" >/dev/null
+```
+
+The Dockerfile is carried over from the legacy tree (`§10`) and pins
+`BASE_IMAGE` and `SGLANG_REF` for reproducibility.
+
+### 3e. Start the servers on the single GPU
+
+One GPU, one model executing at a time. H3 runs with `--num-gpus 1`; there is no
+Ulysses or tensor-parallel topology. Qwen-Image 2.1 is co-resident on the same
+GPU, and the control plane serializes the two so their activation peaks never
+coexist (`queue.md`). Start order is H3 first (it owns the large resident
+footprint), then Qwen-Image, then ComfyUI.
+
+```bash
+H3_NGPUS=1 bash "$HOST_ROOT/up.sh" h3
+bash "$HOST_ROOT/up.sh" qwen-image
+bash "$HOST_ROOT/up.sh" comfy
+```
+
+`up.sh` is the single place that knows the container launch pattern (GPU
+device, `--ipc=host`, shared memory, `PYTORCH_CUDA_ALLOC_CONF`, bind mounts,
+`sglang serve` flags, and the ComfyUI config under `../tools/comfy/`). It is
+called by bootstrap and by the control plane to recover a crashed container
+(`§5`). Container names, ports, and the GPU id come from `env.sh`.
+
+### 3f. Wait for health, then warm up
+
+Poll each server's health endpoint until it reports ready or the timeout
+expires. On timeout, stop with `50` and record which container never became
+healthy. Then run `warmup.sh` at the production shapes so CUDA graphs are
+captured and the first real request is not cold. Warmup failure is `60`.
+
+### 3g. Signal readiness
+
+Readiness is a status file, not a process exit. After warmup, `bootstrap.sh`
+writes the status JSON atomically (write to a temp file in the same directory,
+then `mv` it into place) and exits `0`. The control plane polls this file, or
+runs `status.sh`, over SSH. The status JSON is the machine-readable readiness
+signal; the `host.phase` and `host.ready` fields are authoritative.
+
+The control plane may also open the reverse tunnel during this step so it can
+reach the host services without any public exposure (`architecture.md`).
+
+**Status JSON** (also the output of `status.sh`, `§4`). This section is the
+canonical schema; `architecture.md` §3 and `queue.md` point here. `status.sh`
+emits exactly one JSON object with top-level keys `host`, `gpus`, and `models`.
+Each `models` entry uses `name` (not `model`) and carries both `vram_used_mb`
+and `vram_used_gb`:
+
+```json
+{
+	"host": {
+		"schema_version": 1,
+		"phase": "ready",
+		"ready": true,
+		"session_id": "HOST_SESSION_ID",
+		"started_at": "2026-01-01T00:00:00Z",
+		"updated_at": "2026-01-01T00:12:30Z",
+		"bootstrap_step": "ready",
+		"error": null,
+		"volume": { "name": "VOLUME_NAME", "mounted": true, "populated": true, "synced_at": null },
+		"docker": { "available": true, "runtime": "nvidia", "containers_running": 3 },
+		"disk": { "local_free_gb": 412, "local_total_gb": 750 },
+		"queue": { "guard_ok": true, "busy": false, "admit": true },
+		"outputs": { "pending_sessions": [] }
+	},
+	"gpus": [
+		{ "index": 0, "name": "H200 NVL", "vram_total_mb": 143771, "vram_used_mb": 100352 }
+	],
+	"models": [
+		{ "name": "h3", "container": "h3", "port": 30010, "running": true, "health": "ok", "vram_used_mb": 81920, "vram_used_gb": 80.0 },
+		{ "name": "qwen-image", "container": "qwen-image", "port": 30011, "running": true, "health": "ok", "vram_used_mb": 18432, "vram_used_gb": 18.0 },
+		{ "name": "comfy", "container": "comfy", "port": 8188, "running": true, "health": "ok", "vram_used_mb": 0, "vram_used_gb": 0.0 }
+	]
+}
+```
+
+`host.phase` is one of `bootstrapping`, `ready`, `degraded`, `draining`,
+`torn_down`, `failed`. `host.ready` is true only in `ready`. The file lives on
+local NVMe under `$HOST_STATE_DIR` and is not synced to the volume.
+
+## 4. `host/status.sh` contract
+
+`status.sh` emits the status JSON above on stdout, one object, and exits `0`
+when it can produce a reading. It is the control plane's primary introspection
+primitive and the queue's admission probe.
+
+- `health` per model is `ok` when the container is running and its health
+  endpoint answers, `starting` while the container runs but health does not
+  answer, and `down` otherwise. `running` comes from `docker inspect`; `health`
+  from the HTTP probe.
+- `vram_used_mb` is the summed GPU usage for the model's GPU, and `vram_used_gb`
+  is the same value in GB. On a single-GPU host, every model shares GPU 0, so
+  both are the **total** GPU usage, not the model's private share. The guard and
+  the queue must interpret them that way (`queue.md`).
+- `host.queue.guard_ok` mirrors the `--guard` result. `host.queue.admit` is true
+  when the host is ready and VRAM is not hot.
+- `host.outputs.pending_sessions` lists session ids whose outputs have been
+  written to local NVMe but not yet copied to the volume, so the control plane
+  can see whether a teardown would risk data.
+
+**`--guard` mode.** `status.sh --guard` is the queue admission check. It exits
+non-zero when VRAM is hot relative to the configured thresholds
+(`GPU_WARN_MB`, and on a single-GPU host the same card is the combined
+budget). The control plane calls it over SSH before admitting a job; a
+non-zero exit means "refuse work, do not stop a container" (`queue.md`,
+`§5`). `--guard` must be cheap and must not mutate anything.
+
+Other modes: `--pretty` for a human-readable rendering plus an `nvidia-smi`
+table, and `--json` (default) for the machine-readable object.
+
+## 5. Host lifecycle while up
+
+- **Models stay resident.** Weights load once at bootstrap and remain in VRAM
+  for the life of the instance. The control plane never stops a model to free
+  VRAM; it refuses work instead (`queue.md`).
+- **No container-level residency restart.** `up.sh` starts containers without a
+  permanent-host restart policy; a container must not silently restart itself
+  after teardown begins. If the control plane wants a container to survive a
+  daemon restart while the instance is up, it sets the policy explicitly; the
+  default is not `unless-stopped`.
+- **Crash recovery.** If `status.sh` reports a container `down` while the
+  instance should be serving, the control plane calls `up.sh <name>` over SSH
+  to recreate it. `up.sh` removes any stale container of the same name, then
+  starts fresh from the local NVMe artifacts. Recovery does not re-fetch
+  artifacts or re-load the image unless they are missing.
+- **Guard before admit.** Global concurrency is 1. The control plane admits a
+  queued job only when `status.sh --guard` exits `0` and the host is `ready`.
+
+## 6. `teardown.sh` sequence
+
+Teardown runs only after the control plane has drained the queue and is ready
+to terminate the instance. `teardown.sh` never terminates the instance itself;
+it prepares the host and signals the control plane, which calls
+`POST /instance/terminate`. The volume is per-minute billed through
+termination, so the sequence is ordered to minimize risk, not time.
+
+1. **Stop accepting work.** Set the status `phase` to `draining` so the control
+   plane's admission check fails closed. The control plane has already ensured
+   the queue is empty; `teardown.sh` does not inspect the queue itself.
+2. **Stop containers gracefully.** `docker stop` with a bounded timeout so
+   in-flight writes flush, then remove them. Do not `docker rm -f` first.
+3. **Copy outputs, best-effort.** Copy completed outputs from local NVMe to
+   `/persistent/<name>/outputs/<session>`. This is best-effort: a failed copy
+   is logged and recorded, not fatal. Outputs are not the volume's primary
+   purpose (`storage.md`); the volume's job is reproducible artifacts.
+4. **Sync the volume.** Run `sync /persistent/<name>` and wait for it to
+   return. Volume writes are asynchronous; unflushed RAM data is lost if the
+   instance stops before this completes.
+5. **Write the completion marker last.** Only after the sync returns does
+   teardown write the completion marker (and set `phase` to `torn_down`).
+6. **Signal the control plane.** The control plane sees the marker via
+   `status.sh` and calls `POST /instance/terminate`.
+
+**What is lost if `sync` does not complete.** Any outputs or volume writes
+still in the volume's write cache. The completion marker is absent, so the
+control plane knows the sync did not finish and can treat the session's outputs
+as possibly incomplete. Reproducible artifacts on the volume are assumed to
+have been written in earlier sessions and are not re-synced here.
+
+**Idempotency.** `teardown.sh` is safe to re-run. Stopping an already-stopped
+container is a no-op; copying outputs that already exist overwrites them; the
+completion marker is written atomically and re-writing it is harmless. If the
+instance is terminated mid-teardown, the next lifecycle simply finds no marker
+and proceeds normally.
+
+## 7. Failure modes and recovery
+
+| Failure | Detection | Response |
+| --- | --- | --- |
+| Volume not mounted | `mountpoint -q` fails, or launch `warning` present | Stop with `20`; do not trust the launch; report to the control plane, which terminates and relaunches, possibly on another host. |
+| Volume mounted but empty | Manifest marker absent | Stop with `20`; the control plane repairs the volume out-of-band before relaunching. |
+| Artifact fetch fails | Copy/pull returns non-zero, or volume `EIO` after the 15s/3-retry window | Stop with `30`; retry the step. Volume I/O `EIO` usually means the volume detached — re-check `§3b`. |
+| Image build/load fails | `docker load`/`build` non-zero | Stop with `40`; prefer the prebuilt tarball on retry; a build failure may be a transient network or base-image issue. |
+| Container never healthy | Health poll timeout | Stop with `50`; record the container; the control plane may `up.sh` again once or give up and relaunch. |
+| SSH loss | Control plane's SSH session drops | The host keeps running; the control plane reconnects using `GET /instance/{uuid}` to confirm `active`/`os_booted`, then re-polls `status.sh`. Bootstrap does not depend on SSH being continuously up. |
+| Teardown interrupted by termination | No completion marker | The control plane treats outputs as possibly incomplete; volume artifacts are assumed safe from earlier syncs. |
+| Out of disk on the 750 GB local NVMe | `df` below the reserve during fetch or serving | Stop the step in progress with the relevant code; the control plane may clear stale sessions or relaunch. Preflight reserves headroom; serving must not be allowed to fill the disk. |
+
+## 8. Security
+
+- Scripts run as a non-root service user. Privileged operations (docker,
+  installing the toolkit, mounting checks) use a narrow `sudo` scope; the
+  service user is a member of the `docker` group rather than running the whole
+  payload as root.
+- **No secrets in scripts or in the launch command string.** Model and HF
+  tokens are supplied at runtime: the control plane writes a root-owned,
+  mode-`0600` env file to the volume (or pushes it over SSH once connected),
+  and `bootstrap.sh` reads it only for the step that needs it. Tokens are never
+  echoed into logs or the status JSON.
+- SSH key auth only, using the key from `sshKeys[]`. Password auth is not used
+  by the control plane.
+- The instance exposes nothing publicly. All user traffic reaches it through
+  the control-plane origin; host services bind to loopback or to the reverse
+  tunnel.
+- The status JSON contains no credentials, hostnames, or tokens; only paths,
+  ports, container names, and counts.
+
+## 9. Config and environment
+
+`host/env.sh` is the single source of truth. The control plane overlays
+session-specific values through the environment at bootstrap; the rest keep
+their defaults. No real credentials or hostnames appear here. This is the
+canonical host env-var table; the control-plane env-var table is
+`architecture.md` §5.
+
+| Variable | Default | Supplied by control plane at bootstrap |
+| --- | --- | --- |
+| `HOST_ROOT` | dir of `env.sh` | no |
+| `WORK_DIR` | local NVMe work area | yes (absolute path) |
+| `HOST_STATE_DIR` | `$WORK_DIR/state` | no |
+| `PERSISTENT_MOUNT` | `/persistent/<name>` | no |
+| `VOLUME_NAME` | — | yes |
+| `HOST_SESSION_ID` | — | yes |
+| `ARTIFACT_SOURCE` | `massed-persistent` | yes |
+| `ARTIFACT_BASE_URL` | — | yes (control-server source) |
+| `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
+| `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
+| `BASE_IMAGE` | pinned digest | no |
+| `H3_GPU` | `0` | no |
+| `H3_NGPUS` | `1` | no |
+| `H3_PORT` / `QWEN_PORT` / `COMFY_PORT` | `30010` / `30011` / `8188` | no |
+| `H3_CONTAINER` / `QWEN_CONTAINER` / `COMFY_CONTAINER` | `h3` / `qwen-image` / `comfy` | no |
+| `MODEL_DIR` | `$WORK_DIR/models` | no |
+| `H3_W`, `H3_H`, `H3_FRAMES`, `H3_STEPS` | production shapes | no |
+| `QWEN_W`, `QWEN_H`, `QWEN_STEPS` | production shapes | no |
+| `GPU_WARN_MB` | guard threshold | no |
+| `MASSED_CP_URL` | — | yes (launch command string) |
+| `HF_TOKEN` | unset | runtime secret, only for `hf-download` |
+
+`H3_NGPUS=1` and the absence of any topology variable are deliberate: the
+single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
+
+## 10. Relationship to the legacy root scripts and `h3bench`
+
+The root `env.sh`, `bin/*`, `deploy.sh`, and `h3bench/` are legacy and are not
+extended (`../AGENTS.md`). This contract mines them for reuse.
+
+**Carried over**
+
+- Container launch patterns from `../bin/10-up-h3.sh` and
+  `../bin/11-up-qwen-image.sh`: GPU device selection, `--ipc=host`,
+  `--shm-size`, `--ulimit memlock/stack`, `PYTORCH_CUDA_ALLOC_CONF`,
+  read-only model binds, HF/torch cache binds, and the `sglang serve` flag set.
+- The scheduler-introspection idea and the `--guard` admission probe from
+  `../bin/30-status.sh`, generalized to the single-GPU status JSON in `§3g`.
+- Warmup and smoke-test ideas from `../bin/40-warmup.sh` and
+  `../bin/50-smoke-test.sh`: submit one production-shape request per model so
+  graphs are captured, and validate one real output per model.
+- The preflight ideas from `../bin/00-preflight.sh` and the installer logic
+  from `../bin/01-install-docker.sh`, adapted to install Docker + NVIDIA
+  toolkit when the Massed base image lacks them.
+- `../docker/Dockerfile.sglang-diffusion` as the runtime image definition.
+
+**Dropped**
+
+- The 2-GPU topology: `H3_NGPUS=2`, `H3_GPU=0,1`, and the `H3_TOPO`
+  ulysses/TP auto-detection. H3 now runs `--num-gpus 1` on the same GPU as
+  Qwen-Image, serialized.
+- The manual runbook (`deploy.sh`, `git archive | ssh`, the step-by-step
+  README) and the permanent-host residency policy (`--restart unless-stopped`)
+  tied to a box that never shuts down. Residency is now a property of the
+  instance lifecycle, and teardown must be able to stop containers for good.
+- The `h3bench` web app and its bootstrap: the control plane owns identity,
+  queue, and UI.
+
+## 11. Known unknowns / must-benchmark
+
+- **Copy throughput `/persistent` → local NVMe.** A ~150 GB artifact set at
+  high-latency, whole-file-copy throughput determines boot time and therefore
+  cost. Measure sustained throughput and the time-to-ready for the real set.
+- **H3 FP8 + Qwen co-residency in 141 GB.** H3 FP8 is ~80 GB; Qwen-Image 2.1
+  adds a resident footprint and each model has an activation peak. Confirm that
+  `resident weights + max(one activation peak)` fits with margin, and set
+  `GPU_WARN_MB` from the measured peak, not from a guess.
+- **Exact `productName`.** The GPU name string Massed reports must be confirmed
+  so preflight can assert the expected hardware without rejecting a valid host.
+- **Volume mount latency and `EIO` frequency.** Confirm the ~30s mount and the
+  15s/3-retry `EIO` behavior against the real volume under production-sized
+  copies, and confirm `sync /persistent/<name>` returns before terminate in
+  practice.

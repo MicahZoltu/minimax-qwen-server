@@ -2,16 +2,41 @@
 
 ## What this repository is
 
-Two related but independent deliverables live here:
+This repository is being re-architected into a **control plane that provisions
+a single transient H200 NVL (141 GB) instance on demand**. The control plane
+runs on an always-on host, asks Massed Compute for one instance, runs MiniMax H3
+FP8 + Qwen-Image 2.1 co-resident on that one GPU, exposes ComfyUI and future
+tools to multiple trusted users, serves a persistent reorderable work queue with
+per-user output tagging and cross-user visibility, and tears the instance down
+when it goes idle. Persistent storage is the safety net across instance
+lifecycles.
 
-- The **root** scripts (`env.sh`, `bin/`, `docker/`, `docs/scheduler-contract.md`)
-  deploy MiniMax H3 + Qwen-Image 2.1 co-resident on a 2x H200 NVL host.
-- **`h3bench/`** is a self-contained benchmark harness that measures MiniMax H3
-  quantization / acceleration arms before the production server sizing is
-  finalized. It does **not** require Qwen-Image and must not import from or
-  modify the root scripts.
+Target layout (forward-looking; code not yet written):
 
-Unless a task explicitly targets the root deployment, work inside `h3bench/`.
+- `control/` — Bun service on the always-on host
+  (`src/{index,config,db,auth,sse,router,tls,logger}.ts`, plus `src/massed/`,
+  `src/provisioner/`, `src/remote/`, `src/queue/`, `src/models/`,
+  `src/storage/`, `src/routes/`, `src/web/`, `test/`).
+- `host/` — slim payload copied onto the transient instance
+  (`bootstrap.sh`, `up.sh`, `down.sh`, `teardown.sh`, `status.sh`, `warmup.sh`,
+  `env.sh`, `docker/Dockerfile.sglang-diffusion`).
+- `tools/comfy/` — ComfyUI deployment config.
+- `docs/` — authoritative architecture contracts.
+- `examples/` — request payloads.
+
+**LEGACY — do not extend.** `h3bench/` (benchmark harness), the root `env.sh`,
+`bin/`, and `deploy.sh` (2x-H200 runbook), and `docs/scheduler-contract.md` are
+legacy. Read and mine them for reuse (router/tls/sse/db/logger/test-infra, and
+the Dockerfile from the legacy root `docker/`), but do not add features to
+them. They are removed once the new system lands; `docs/scheduler-contract.md`
+is superseded by `docs/queue.md`.
+
+## Contracts
+
+`docs/` holds the authoritative architecture contracts:
+`architecture.md`, `provisioning.md`, `queue.md`, `storage.md`, `bootstrap.md`.
+Code must match them, and docs and code change together. Do not invent
+architecture beyond these contracts; defer detail to them.
 
 ## Conventions (apply everywhere)
 
@@ -26,8 +51,8 @@ Unless a task explicitly targets the root deployment, work inside `h3bench/`.
 - **TypeScript (Bun):** strict mode, no `any` unless unavoidable and justified.
   Prefer `bun:sqlite`, `Bun.spawn`, `Bun.serve`, and the standard library over
   new npm dependencies. If a dependency is truly needed, pin it.
-- **Never commit secrets.** `h3bench/secrets/`, generated certs, the password
-  file, `data/`, `logs/`, `models/`, and `outputs/` are gitignored.
+- **Never commit secrets.** Secrets, generated certs, the password file,
+  `data/`, `logs/`, `models/`, and `outputs/` are gitignored.
 - **No real credentials, tokens, or hostnames in code or docs.** Use env vars.
 
 ## Testing and validation
@@ -37,8 +62,8 @@ Python. Anything that talks to SGLang must be testable against the in-repo mock
 server. Run before declaring work done:
 
 ```bash
-cd h3bench/server && bun test
-cd h3bench && bash -n bootstrap.sh && for f in scripts/*.sh; do bash -n "$f"; done
+cd control && bun test && bun run typecheck
+bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 ```
 
 There is no `shellcheck` in the dev environment; `bash -n` plus careful review
@@ -47,9 +72,9 @@ is the substitute. Do not claim a script was executed on GPUs if it was not.
 ## Definition of done
 
 - Behavior is covered by tests that run without a GPU.
-- Docs match the code (config keys, endpoints, file paths).
-- The harness is resumable: killing and restarting must not corrupt state or
-  lose completed runs.
+- Code matches the contracts in `docs/` (config keys, endpoints, file paths).
+- The queue is persistent and resumable: killing and restarting the control
+  plane must not corrupt state or lose completed work.
 - Timings are recorded as data, not inferred from log scraping where a
   structured value is available.
 

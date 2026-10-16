@@ -1,1 +1,11 @@
 quality-tests/
+node_modules/
+secrets/
+data/
+logs/
+models/
+outputs/
+*.crt
+*.key
+password.hash
+hf.env
