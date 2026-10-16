@@ -151,7 +151,7 @@ Host payload (`host/`, slim, pushed to the transient instance):
 | `status.sh` | Emit the single status JSON object (`bootstrap.md` §3g); `--guard` exits non-zero when VRAM is hot (admission signal). |
 | `warmup.sh` | Optional warmup so first real requests do not pay graph-capture cost. |
 | `env.sh` | Ports, GPU ids, mount paths; sourced by every host script relative to `BASH_SOURCE`. |
-| `docker/Dockerfile.sglang-diffusion` | Pinned SGLang-Diffusion runtime image (mined from the legacy root `docker/`). |
+| `docker/Dockerfile.sglang-diffusion` | Pinned SGLang-Diffusion runtime image (carried over from the removed legacy root `docker/`). |
 
 Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/`
 holds example request payloads; `docs/` holds the focused documents.
@@ -306,7 +306,7 @@ matching status code.
 | GET | `/api/instance/balance` | auth | — | `{balance,spendCents}` | Balance degrades to `unavailable`. |
 | POST | `/api/instance/launch` | admin | `{regionName?}` | `{instance}` | Idempotent while one is live; `regionName` overrides `massed.regionName` for the launch. |
 | POST | `/api/instance/restart` | admin | — | `{instance}` | |
-| POST | `/api/instance/terminate` | admin | `{drain?}` | `{ok:true}` | Runs the exclusive-gated drain → host teardown → terminate sequence. |
+| POST | `/api/instance/terminate` | admin | — | `{ok:true}` | Runs the exclusive-gated drain → host teardown → terminate sequence. |
 | GET | `/api/queue` | auth | — | `{jobs:JobView[]}` | Global order, all users. |
 | POST | `/api/queue` | auth | `JobSubmit` | `{job}` | Owner = caller. |
 | PATCH | `/api/queue/:id` | auth | `{position}` | `{job}` | Any user may reorder. |
@@ -690,7 +690,7 @@ export interface VolumeStore {
   delete(id: string): Promise<void>;
   resolveByName(name: string): Promise<Volume | undefined>;
   ensureActive(name: string): Promise<Volume>;
-  attachForLaunch(name: string): Promise<string>;
+  attachForLaunch(name: string, allowInstance?: string): Promise<string>;
 }
 
 export interface ArtifactSource {
@@ -1170,11 +1170,12 @@ control plane must not corrupt state or lose completed runs.
   remote handles cannot be polled are marked `interrupted` and may be requeued.
 - **Teardown failure.** The on-host sequence is `host/teardown.sh`
   (`bootstrap.md` §6); the control-plane trigger and retry policy are in
-  `provisioning.md` §7.3 and §8. If copy or sync fails, the failure is logged
-  and recorded, and termination still proceeds (outputs are regenerable by
-  design). If terminate itself fails, the watchdog retries with backoff and the
-  instance is flagged `error` in the UI; a failed terminate is never silently
-  ignored because it costs money per minute.
+  `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits
+  non-zero; the watchdog retries, and if it still fails it surfaces a
+  partial-sync `instance.teardown` event rather than silently terminating. If
+  terminate itself fails, the watchdog retries with backoff and the instance is
+  flagged `error` in the UI; a failed terminate is never silently ignored
+  because it costs money per minute.
 
 ## 13. Known unknowns / must-benchmark
 
@@ -1189,12 +1190,11 @@ control plane must not corrupt state or lose completed runs.
 - The exact `productName` for the H200 NVL 1x SKU (placeholder
   `MASSED_PRODUCT_NAME`, default `"<h200-nvl-1x-product-name>"`).
 
-## 14. Relationship to h3bench
+## 14. Relationship to the legacy tree
 
-`h3bench/` is the legacy benchmark harness. It is independent of this system and
-must not be imported by it. It is to be mined for reusable pieces and then
-deleted: the HTTP router, TLS bootstrap, SSE hub, SQLite store, structured
-logger, GPU-free test infrastructure (mock SGLang, fixtures), and the pinned
-SGLang-Diffusion `Dockerfile`. The root `env.sh`, `bin/`, and `deploy.sh` are
-likewise legacy and slated for deletion. New work lives in `control/`, `host/`,
-`tools/`, `docs/`, and `examples/` as laid out in §3.
+The legacy benchmark harness (`h3bench/`) and the root `env.sh`, `bin/`,
+`deploy.sh`, and root `docker/` have been removed. Their reusable pieces were
+carried into this system before removal: the HTTP router, TLS bootstrap, SSE
+hub, SQLite store, structured logger, GPU-free test infrastructure (mock
+SGLang, fixtures), and the pinned SGLang-Diffusion `Dockerfile`. New work lives
+in `control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.

@@ -32,12 +32,11 @@ lifecycles.
     tools/comfy/  ComfyUI deployment config
     docs/         authoritative architecture contracts
     examples/     request payloads
-    h3bench/      LEGACY benchmark harness (to be removed)
-    env.sh bin/ deploy.sh   LEGACY 2x-H200 runbook (to be removed)
-    docs/scheduler-contract.md  LEGACY, superseded by docs/queue.md (to be removed)
 
-`h3bench/` and the root scripts are legacy: they may be read and mined for reuse
-but must not be extended, and they will be deleted once the new system lands.
+The legacy benchmark harness (`h3bench/`), the root `env.sh`, `bin/`,
+`deploy.sh`, and root `docker/` have been removed. Their container-launch
+patterns, warmup ideas, and the SGLang-Diffusion Dockerfile were carried into
+`host/`; `docs/queue.md` supersedes the removed `docs/scheduler-contract.md`.
 
 ## Status
 

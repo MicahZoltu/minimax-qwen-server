@@ -11,7 +11,7 @@ per-user output tagging and cross-user visibility, and tears the instance down
 when it goes idle. Persistent storage is the safety net across instance
 lifecycles.
 
-Target layout (forward-looking; code not yet written):
+Repository layout:
 
 - `control/` — Bun service on the always-on host
   (`src/{index,config,db,auth,sse,router,tls,logger}.ts`, plus `src/massed/`,
@@ -24,12 +24,11 @@ Target layout (forward-looking; code not yet written):
 - `docs/` — authoritative architecture contracts.
 - `examples/` — request payloads.
 
-**LEGACY — do not extend.** `h3bench/` (benchmark harness), the root `env.sh`,
-`bin/`, and `deploy.sh` (2x-H200 runbook), and `docs/scheduler-contract.md` are
-legacy. Read and mine them for reuse (router/tls/sse/db/logger/test-infra, and
-the Dockerfile from the legacy root `docker/`), but do not add features to
-them. They are removed once the new system lands; `docs/scheduler-contract.md`
-is superseded by `docs/queue.md`.
+The new system is implemented under `control/` and `host/`. The legacy
+benchmark harness (`h3bench/`), the root `env.sh`, `bin/`, `deploy.sh`, the
+root `docker/`, and `docs/scheduler-contract.md` have been removed. Their
+container-launch patterns, warmup ideas, and the SGLang-Diffusion Dockerfile
+were carried into `host/`; `docs/queue.md` supersedes `docs/scheduler-contract.md`.
 
 ## Contracts
 

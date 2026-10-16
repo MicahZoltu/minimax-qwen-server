@@ -486,38 +486,40 @@ freeze `BASE_IMAGE` to a known-good digest and record it here once one is
 validated on the target host. `H3_OPT_ARGS` defaults to `--batching-max-size 1`
 so H3 keeps one request in flight (`queue.md`); that flag's availability on the
 pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects
-it (`../bin/05-verify-flags.sh` mines the check).
+it.
 
 ## 10. Relationship to the legacy root scripts and `h3bench`
 
-The root `env.sh`, `bin/*`, `deploy.sh`, and `h3bench/` are legacy and are not
-extended (`../AGENTS.md`). This contract mines them for reuse.
+The legacy root scripts (`env.sh`, `bin/*`, `deploy.sh`) and `h3bench/` have
+been removed; their container-launch patterns, warmup ideas, and the
+SGLang-Diffusion Dockerfile were carried into `host/` before removal.
 
 **Carried over**
 
-- Container launch patterns from `../bin/10-up-h3.sh` and
-  `../bin/11-up-qwen-image.sh`: GPU device selection, `--ipc=host`,
+- Container launch patterns from the legacy `10-up-h3.sh` and
+  `11-up-qwen-image.sh`: GPU device selection, `--ipc=host`,
   `--shm-size`, `--ulimit memlock/stack`, `PYTORCH_CUDA_ALLOC_CONF`,
   read-only model binds, HF/torch cache binds, and the `sglang serve` flag set.
 - The scheduler-introspection idea and the `--guard` admission probe from
-  `../bin/30-status.sh`, generalized to the single-GPU status JSON in `§3g`.
-- Warmup and smoke-test ideas from `../bin/40-warmup.sh` and
-  `../bin/50-smoke-test.sh`: submit one production-shape request per model so
+  the legacy `30-status.sh`, generalized to the single-GPU status JSON in `§3g`.
+- Warmup and smoke-test ideas from the legacy `40-warmup.sh` and
+  `50-smoke-test.sh`: submit one production-shape request per model so
   graphs are captured, and validate one real output per model.
-- The preflight ideas from `../bin/00-preflight.sh` and the installer logic
-  from `../bin/01-install-docker.sh`, adapted to install Docker + NVIDIA
+- The preflight ideas from the legacy `00-preflight.sh` and the installer logic
+  from `01-install-docker.sh`, adapted to install Docker + NVIDIA
   toolkit when the Massed base image lacks them.
-- `../docker/Dockerfile.sglang-diffusion` as the runtime image definition.
+- The legacy `docker/Dockerfile.sglang-diffusion` as the runtime image
+  definition.
 
 **Dropped**
 
 - The 2-GPU topology: `H3_NGPUS=2`, `H3_GPU=0,1`, and the `H3_TOPO`
   ulysses/TP auto-detection. H3 now runs `--num-gpus 1` on the same GPU as
   Qwen-Image, serialized.
-- The manual runbook (`deploy.sh`, `git archive | ssh`, the step-by-step
-  README) and the permanent-host residency policy (`--restart unless-stopped`)
-  tied to a box that never shuts down. Residency is now a property of the
-  instance lifecycle, and teardown must be able to stop containers for good.
+- The removed manual runbook (`git archive | ssh`, the step-by-step README) and
+  the permanent-host residency policy (`--restart unless-stopped`) tied to a box
+  that never shuts down. Residency is now a property of the instance lifecycle,
+  and teardown must be able to stop containers for good.
 - The `h3bench` web app and its bootstrap: the control plane owns identity,
   queue, and UI.
 

@@ -209,7 +209,7 @@ permit is held and before dispatch:
    Never submit to a server whose health is `starting`.
 2. Run the remote `host/status.sh --guard` over the SSH/tunnel path. The guard
    exits non-zero when the GPU exceeds `GPU_WARN_MB`, the single-GPU threshold
-   (`bootstrap.md` §4 and §9; there is no `GPU1_WARN_MB`).
+   (`bootstrap.md` §4 and §9).
 3. Parse the status JSON from `bootstrap.md` §3g. Each `models` entry uses
    `name` (not `model`) and carries `port`, `running`, `health`, `vram_used_mb`,
    and `vram_used_gb`. On the single-GPU deployment the H3 row counts the whole
@@ -589,10 +589,10 @@ Secrets are environment variables only (for example `MASSED_API_TOKEN`,
   moves; the fallback is a whole-lane renumber in one transaction.
 - ComfyUI workflow schema stability across versions.
 
-## 14. Supersession of `docs/scheduler-contract.md`
+## 14. Relationship to the removed scheduler contract
 
-`docs/scheduler-contract.md` is superseded by this document; to be removed once
-the new system lands. Its still-valid facts are carried over here:
+`docs/scheduler-contract.md` has been removed and is superseded by this
+document. Its still-valid facts are carried over here:
 
 - Stable container names `h3` and `qwen-image`.
 - Stable in-instance ports: H3 `30010`, Qwen-Image `30011` (and ComfyUI `8188`
@@ -609,8 +609,7 @@ the new system lands. Its still-valid facts are carried over here:
 - Do not change ports, container names, or GPU assignments at runtime; they are
   baked into the launch scripts.
 
-Facts explicitly dropped as obsolete: GPU ownership `H3_GPU=0,1` / `QI_GPU=1`,
-the 2x H200 NVL topology, Ulysses2/TP2 sharding, the disjoint-GPU parallel
-option, and the 2-GPU residency budget. The production shape is one H200 NVL
-(141 GB) with H3 `--num-gpus 1` and Qwen-Image co-resident; `host/env.sh` sets
-`H3_GPU=0`.
+Facts explicitly dropped as obsolete: the per-model GPU ownership of the legacy
+2x H200 NVL topology, multi-GPU sharding, the disjoint-GPU parallel option, and
+the 2-GPU residency budget. The production shape is one H200 NVL (141 GB) with
+H3 `--num-gpus 1` and Qwen-Image co-resident; `host/env.sh` sets `H3_GPU=0`.
