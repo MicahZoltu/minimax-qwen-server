@@ -246,7 +246,7 @@ admit
   |  Admission.admit(job)
   |  { ok:false } -> back off, re-admit, or provision if instance-down
   v
-dispatch   claim the job; adapter.submit(job, ctx) -> persist remote_id; setStatus("running")
+dispatch   claim the head atomically; adapter.submit(job, ctx) -> persist remote_id; setStatus("running")
   v
 await      adapter.poll(handle) on the poll interval; heartbeat; honor cancel
   v
@@ -257,6 +257,16 @@ release    release permit; clear exclusive; loop
 idle
 ```
 
+The claim is one transaction (`QueueStore.claimNext()`), so two pumps cannot
+claim the same job and a job already `running` is never claimed again. The
+dispatcher registers the in-flight run before awaiting `adapter.submit`, so a
+cancel can abort a synchronous Qwen request that is still generating.
+
+A failed `adapter.submit` is classified: a retryable error (network, timeout,
+`429`, `5xx`) returns the job to `queued` with `attempt + 1` and the admission
+backoff; a terminal error (validation, `4xx`) fails the job. Only terminal
+adapter errors become `failed`.
+
 Interaction with provisioning (`provisioning.md`):
 
 - The dispatcher does not provision eagerly. A non-empty queue is the signal.
@@ -266,6 +276,10 @@ Interaction with provisioning (`provisioning.md`):
   completes, the pump re-enters `idle` and proceeds.
 - If the instance is lost mid-run, the in-flight job becomes `interrupted` or
   `failed` (section 9) and the next pump may provision again.
+- A terminal provisioning failure (`402`, `403`, `422`) is not re-driven every
+  poll tick: the dispatcher applies the same `retryAt`/`failures` backoff it
+  uses for admission, so the Massed API is not hammered while the cause
+  persists.
 
 Interaction with the watchdog (`src/provisioner/watchdog.ts`):
 
@@ -306,6 +320,14 @@ healthy. `ctx.baseUrl(port)` maps the stable in-instance port to a loopback
 tunnel URL. `ctx.mediaMount` is the in-instance media root that H3 `file://`
 URIs and ComfyUI input bindings reference. `ctx.signal` aborts the in-flight
 work on cancel or shutdown.
+
+Two optional hooks support session lifetime and restart recovery. `release`
+drops the adapter's per-job session after a terminal state; the dispatcher calls
+it whenever a run reaches a terminal outcome, and the adapters also drop the
+session themselves once `collect` or `cancel` completes. `resume` rebuilds a
+session from a persisted `remote_id` so a job can re-enter `await` after a
+control-plane restart without a new `submit`; it returns `null` when the job
+cannot be reattached (Qwen, or a missing handle).
 
 Ports come from `ssh.tunnels` (`architecture.md` §10): H3 `30010`, Qwen-Image
 `30011`, ComfyUI `8188`. The host scripts read the same values from
@@ -446,13 +468,23 @@ Boot and resume policy (`architecture.md` §12):
 1. On boot, migrate the DB, then mark every `running` job `interrupted`.
 2. Reconnect SSH/tunnels to a live instance if one exists and re-read instance
    state from Massed.
-3. For each `interrupted` job:
-   - If the instance is ready and the adapter can still poll `remote_id`, the
-     dispatcher re-enters `await` without a new dispatch (H3 and ComfyUI).
-   - Otherwise the job stays `interrupted` and is not auto-retried. A user or
-     an operator may re-queue it, which increments `attempt` (Qwen always falls
-     here, because its request is synchronous).
+3. For each `interrupted` job, using the instance state re-read in step 2:
+   - If the instance is `ready` and the adapter can reattach to a live
+     `remote_id`, the dispatcher re-enters `await` without a new dispatch
+     (H3 and ComfyUI); `ModelAdapter.resume` rebuilds the session from the
+     persisted handle.
+   - If the instance is `ready` but there is no recoverable handle -- Qwen
+     always, because its request is synchronous, and any H3/ComfyUI job whose
+     `remote_id` is `null` -- the dispatcher re-queues it as a fresh attempt,
+     which increments `attempt`.
+   - If no instance is ready, the job stays `interrupted` and is not
+     auto-retried. A user or an operator may re-queue it, which increments
+     `attempt`.
 4. The attempt cap bounds automatic and manual retries.
+
+The automatic step 3 pass runs only when the dispatcher is configured to resume
+interrupted jobs on start; the manual re-queue path (section 11, `DELETE`/
+`POST /api/queue`) is always available.
 
 Idempotency:
 

@@ -1,0 +1,291 @@
+import type { Store } from "../db.ts";
+import { Logger, errorMessage } from "../logger.ts";
+import { defaultSleep, type Sleep } from "../remote/ssh.ts";
+import type {
+	ActivityKind,
+	ExclusiveGate,
+	InstanceRecord,
+	QueueStore,
+	Settings,
+	SseEvent,
+	SshTransport,
+	Watchdog,
+	WatchdogDecision,
+} from "../types.ts";
+import { ProvisionError } from "./instance.ts";
+
+export interface WatchdogEventSink {
+	emit(event: SseEvent): void;
+}
+
+export interface ActivitySource {
+	lastActivityAt(): number | null;
+	lastActivityPerUser(): Map<number, number>;
+	record?(userId: number, kind: ActivityKind): void;
+}
+
+export interface WatchdogProvisioner {
+	current(): InstanceRecord | null;
+	terminate(reason: string): Promise<void>;
+	markIdle(idleSince: string | null): void;
+}
+
+export interface WatchdogDeps {
+	queue: QueueStore;
+	activity: ActivitySource;
+	hub: WatchdogEventSink;
+	provisioner: WatchdogProvisioner;
+	settings: Settings;
+	gate?: ExclusiveGate;
+	ssh?: SshTransport;
+	logger?: Logger;
+	clock?: () => number;
+	sleep?: Sleep;
+	maxTeardownAttempts?: number;
+}
+
+const MAX_BACKOFF_MS = 60_000;
+const DEFAULT_MAX_TEARDOWN_ATTEMPTS = 5;
+
+export class TeardownGate implements ExclusiveGate {
+	private held = false;
+
+	exclusive(): boolean {
+		return this.held;
+	}
+
+	acquire(): boolean {
+		if (this.held) return false;
+		this.held = true;
+		return true;
+	}
+
+	release(): void {
+		this.held = false;
+	}
+}
+
+export function storeActivity(store: Store): ActivitySource {
+	return {
+		lastActivityAt(): number | null {
+			const latest = store.recentActivity(1)[0];
+			return latest === undefined ? null : Date.parse(latest.ts);
+		},
+		lastActivityPerUser(): Map<number, number> {
+			const out = new Map<number, number>();
+			for (const [userId, ts] of store.lastActivityPerUser()) {
+				out.set(userId, Date.parse(ts));
+			}
+			return out;
+		},
+		record(userId: number, kind: ActivityKind): void {
+			store.appendActivity(userId, kind);
+		},
+	};
+}
+
+export class IdleWatchdog implements Watchdog {
+	private readonly queue: QueueStore;
+	private readonly activity: ActivitySource;
+	private readonly hub: WatchdogEventSink;
+	private readonly provisioner: WatchdogProvisioner;
+	private readonly settings: Settings;
+	private readonly gate: ExclusiveGate;
+	private readonly ssh: SshTransport | null;
+	private readonly log: Logger;
+	private readonly clock: () => number;
+	private readonly sleep: Sleep;
+	private readonly maxTeardownAttempts: number;
+
+	private timer: ReturnType<typeof setInterval> | null = null;
+	private lastTouchAt = 0;
+	private readonly lastTouchByUser = new Map<number, number>();
+	private readonly emitted = new Set<number>();
+	private lastSeenActivityAt = -1;
+
+	constructor(deps: WatchdogDeps) {
+		this.queue = deps.queue;
+		this.activity = deps.activity;
+		this.hub = deps.hub;
+		this.provisioner = deps.provisioner;
+		this.settings = deps.settings;
+		this.gate = deps.gate ?? new TeardownGate();
+		this.ssh = deps.ssh ?? null;
+		this.log = deps.logger ?? new Logger("error", () => {});
+		this.clock = deps.clock ?? (() => Date.now());
+		this.sleep = deps.sleep ?? defaultSleep;
+		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
+	}
+
+	touch(userId: number, kind: ActivityKind): void {
+		const now = this.clock();
+		this.lastTouchAt = Math.max(this.lastTouchAt, now);
+		this.lastTouchByUser.set(userId, now);
+		this.emitted.clear();
+		this.lastSeenActivityAt = -1;
+		this.activity.record?.(userId, kind);
+		const record = this.provisioner.current();
+		if (record !== null && record.idleSince !== null) this.provisioner.markIdle(null);
+	}
+
+	evaluate(now: number): WatchdogDecision {
+		const queueDepth = this.queue.depth();
+		const running = this.queue.list({ status: "running" }).length > 0;
+		const record = this.provisioner.current();
+		if (record === null || record.status === "terminated" || record.status === "tearing-down") {
+			return { action: "none", idleMs: 0, queueDepth, reason: "no ready instance" };
+		}
+		const ready = record.status === "ready";
+		const failed = record.status === "error";
+		if (!ready && !failed) {
+			return { action: "none", idleMs: 0, queueDepth, reason: "instance not ready" };
+		}
+		const lastActivityAt = this.lastActivityAt(record);
+		if (lastActivityAt !== this.lastSeenActivityAt) {
+			this.emitted.clear();
+			this.lastSeenActivityAt = lastActivityAt;
+		}
+		const idleMs = Math.max(0, now - lastActivityAt);
+		if (running || queueDepth > 0) {
+			return {
+				action: "none",
+				idleMs,
+				queueDepth,
+				reason: running ? "job running" : "queue non-empty",
+			};
+		}
+		if (failed) {
+			if (record.uuid.length === 0) {
+				return { action: "none", idleMs, queueDepth, reason: "no live instance" };
+			}
+			return { action: "teardown", idleMs, queueDepth, reason: "error cleanup" };
+		}
+		const idleMinutes = this.settings.watchdog.idleMinutes;
+		if (idleMs >= idleMinutes * 60_000) {
+			return {
+				action: "teardown",
+				idleMs,
+				queueDepth,
+				reason: `idle ${Math.floor(idleMs / 60_000)}m >= ${idleMinutes}m`,
+			};
+		}
+		const crossed = this.settings.watchdog.reminderMinutes.filter(
+			(minutes) => idleMs >= minutes * 60_000,
+		);
+		const unemitted = crossed.filter((minutes) => !this.emitted.has(minutes));
+		if (unemitted.length > 0) {
+			const threshold = Math.max(...unemitted);
+			for (const minutes of crossed) this.emitted.add(minutes);
+			const deadline = new Date(lastActivityAt + idleMinutes * 60_000).toISOString();
+			const minutesRemaining = Math.max(0, idleMinutes - Math.floor(idleMs / 60_000));
+			this.hub.emit({ type: "watchdog.reminder", minutesRemaining, deadline });
+			return {
+				action: "remind",
+				idleMs,
+				queueDepth,
+				reason: `idle ${Math.floor(idleMs / 60_000)}m (reminder ${threshold}m)`,
+			};
+		}
+		return { action: "none", idleMs, queueDepth, reason: "within idle window" };
+	}
+
+	start(): void {
+		if (this.timer !== null) return;
+		const intervalMs = this.settings.watchdog.pollIntervalSec * 1000;
+		this.timer = setInterval(() => {
+			void this.runOnce(this.clock()).catch((err) => {
+				this.log.warn("watchdog tick failed", { error: errorMessage(err) });
+			});
+		}, intervalMs);
+	}
+
+	stop(): void {
+		if (this.timer === null) return;
+		clearInterval(this.timer);
+		this.timer = null;
+	}
+
+	async runOnce(now: number): Promise<WatchdogDecision> {
+		this.reconcileIdle(now);
+		const decision = this.evaluate(now);
+		if (decision.action === "teardown") await this.performTeardown(decision.reason);
+		return decision;
+	}
+
+	isTearingDown(): boolean {
+		return this.gate.exclusive();
+	}
+
+	private hasWork(): boolean {
+		return this.queue.depth() > 0 || this.queue.list({ status: "running" }).length > 0;
+	}
+
+	private reconcileIdle(now: number): void {
+		const record = this.provisioner.current();
+		if (record === null || record.status !== "ready") return;
+		const next = this.hasWork()
+			? null
+			: new Date(this.lastActivityAt(record) || now).toISOString();
+		if (record.idleSince !== next) this.provisioner.markIdle(next);
+	}
+
+	private async performTeardown(reason: string): Promise<void> {
+		if (!this.gate.acquire()) return;
+		try {
+			if (this.hasWork()) return;
+			const record = this.provisioner.current();
+			if (record !== null && record.ip !== null && this.ssh !== null) {
+				const done = await this.runHostTeardown();
+				if (!done) return;
+				if (this.hasWork()) return;
+			}
+			await this.provisioner.terminate(reason);
+		} finally {
+			this.gate.release();
+		}
+	}
+
+	private async runHostTeardown(): Promise<boolean> {
+		if (this.ssh === null) return true;
+		const script = this.settings.host.teardownScript;
+		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		let attempt = 0;
+		for (;;) {
+			if (this.hasWork()) return false;
+			try {
+				const result = await this.ssh.exec(script, { timeoutMs });
+				if (result.code === 0) return true;
+			} catch (err) {
+				this.log.warn("host teardown attempt failed", {
+					attempt: attempt + 1,
+					error: errorMessage(err),
+				});
+			}
+			attempt += 1;
+			if (attempt >= this.maxTeardownAttempts) {
+				throw new ProvisionError("teardown", "host teardown failed");
+			}
+			await this.sleep(this.backoff(attempt));
+		}
+	}
+
+	private lastActivityAt(record: InstanceRecord): number {
+		const candidates: number[] = [];
+		const fromTable = this.activity.lastActivityAt();
+		if (fromTable !== null && Number.isFinite(fromTable)) candidates.push(fromTable);
+		if (this.lastTouchAt > 0) candidates.push(this.lastTouchAt);
+		for (const value of this.lastTouchByUser.values()) candidates.push(value);
+		const fallback = record.readyAt ?? record.launchedAt ?? record.createdAt;
+		const parsed = Date.parse(fallback);
+		if (Number.isFinite(parsed)) candidates.push(parsed);
+		return candidates.length > 0 ? Math.max(...candidates) : 0;
+	}
+
+	private backoff(attempt: number): number {
+		return Math.min(MAX_BACKOFF_MS, 1000 * 2 ** attempt);
+	}
+}
+
+export function createWatchdog(deps: WatchdogDeps): IdleWatchdog {
+	return new IdleWatchdog(deps);
+}

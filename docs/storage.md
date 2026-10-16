@@ -157,11 +157,19 @@ Storage-volume API surface (from Massed API docs; do not extend it):
 
 Behaviour and error mapping:
 
+Every storage failure is thrown as a subclass of `VolumeError` (itself a
+`MassedError`), so a caller can catch `VolumeError` to handle all of them:
+`StoragePermissionError` (missing full-access / "Manage persistent storage" /
+beta), `VolumeConflictError` (a create-name conflict), and
+`VolumeAttachedError` (delete or attach while attached, carrying `attachedTo`).
+
 - **`list`** is the only read primitive; there is no get-one, so
   `resolveByName` lists and filters by `name`. Callers must tolerate duplicate
   or hidden attachments via `attachedTo` and `hiddenAttachedCount`.
-- **`create`** validates the name against the regex before calling the API and
-  surfaces the beta/permission failures as a typed `StoragePermissionError`.
+- **`create`** validates the name against the regex before calling the API. A
+  `403` surfaces as a typed `StoragePermissionError`; a `409` means the name
+  already exists and surfaces as `VolumeConflictError`, **not**
+  `VolumeAttachedError`.
 - **`delete`** polls until the volume is gone. A `200`/`202` on the first call
   does not mean deletion is complete; re-list until the id disappears.
 - **`ensureActive`** polls `status` through `creating -> active`. `error`
@@ -177,6 +185,7 @@ HTTP status handling:
 | Status | Meaning | Action |
 |---|---|---|
 | `403` | key lacks full access / "Manage persistent storage" / beta | do not retry; `StoragePermissionError` |
+| `409` | create: a volume with this name already exists | `VolumeConflictError` |
 | `409` | delete while attached | `VolumeAttachedError` carrying `attachedTo` |
 | `503` | transient | bounded retry with backoff |
 
@@ -203,6 +212,12 @@ without touching the provisioner. The default is `massed-persistent`. The
 `ArtifactSource`, `ArtifactKind` (`models | image | cases`), and
 `ArtifactSourceName` types are defined once in `architecture.md` §9; the
 host-side fetch mechanics are in `bootstrap.md` §3c.
+
+Every artifact name that is joined into a path (`archive`, `filename`, or a
+case/`id`-derived name) must be a plain filename: not empty, not absolute, and
+free of `..`, path separators, and NUL. A violation raises `ArtifactFetchError`
+before any copy, download, or container command runs, so an untrusted spec
+cannot escape the target directory.
 
 The four strategies:
 

@@ -14,6 +14,7 @@
 		"imageName": null,
 		"volumeName": "h3-artifacts",
 		"instanceNamePrefix": "h3-control",
+		"sshKeyName": null,
 		"inventoryPollSec": 60,
 		"launchTimeoutSec": 300
 	},

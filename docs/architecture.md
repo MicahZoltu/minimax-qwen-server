@@ -114,9 +114,9 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/massed/client.ts` | `MassedClient`: Massed HTTP client for inventory, images, instance, launch/restart/terminate, ssh-keys, and token validation. No storage-volume or billing methods. |
 | `src/massed/billing.ts` | `BillingClient`: balance and accrued session spend. |
 | `src/massed/types.ts` | Wire types for Massed requests/responses. |
-| `src/provisioner/instance.ts` | Launch, wait-for-ready, restart, terminate; owns instance state transitions and volume attach request. |
-| `src/provisioner/watchdog.ts` | Track per-user last activity and queue depth; emit escalating reminders; decide teardown. |
-| `src/remote/ssh.ts` | `SshTransport`: connect, exec, push, copy-from, close, liveness events. |
+| `src/provisioner/instance.ts` | Launch, open the named reverse tunnels, wait-for-ready, restart, terminate; owns instance state transitions and volume attach request. |
+| `src/provisioner/watchdog.ts` | Track per-user last activity, queue depth, and `instances.idle_since`; emit escalating reminders; decide and perform teardown behind the shared exclusive gate. |
+| `src/remote/ssh.ts` | `SshTransport`: connect, exec, push, copy-from, close, and synthesized loss events after repeated connection failures. |
 | `src/remote/tunnel.ts` | Establish and supervise reverse tunnels for ComfyUI, H3, Qwen. |
 | `src/queue/store.ts` | Persistent queue CRUD, positions, reordering, status transitions. |
 | `src/queue/dispatcher.ts` | Global-concurrency-1 pump: admit, dispatch to adapter, await completion, release. |
@@ -128,7 +128,8 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/storage/volumes.ts` | `VolumeStore`: Massed storage-volume endpoints and the `volumes` table. |
 | `src/routes/auth.ts` | Login/logout/session endpoints. |
 | `src/routes/users.ts` | Admin user management endpoints. |
-| `src/routes/instances.ts` | Instance status/launch/restart/terminate endpoints. |
+| `src/routes/instance.ts` | Instance status/launch/restart/terminate endpoints. |
+| `src/routes/host.ts` | Unauthenticated host-payload endpoints (`/host/payload.tar.gz`, `/host/bootstrap.sh`) served from the repo `host/` directory. |
 | `src/routes/queue.ts` | Queue list/submit/reorder/cancel endpoints. |
 | `src/routes/outputs.ts` | Output listing, metadata, download, delete. |
 | `src/routes/tools.ts` | Tool catalog and ComfyUI proxy. |
@@ -227,6 +228,7 @@ are listed separately in `bootstrap.md` §9.
 |---|---|
 | `MASSED_API_TOKEN` | Massed Compute bearer token (`user_uuid.api_key`), full-access scope for launch/terminate/volume ops. |
 | `MASSED_SSH_KEY_FILE` | Path to the private key the control plane uses for SSH to the instance. |
+| `MASSED_SSH_KEY_NAME` | Name of the SSH key **registered with Massed** that the launch supplies in `sshKeys[]`. Overrides `massed.sshKeyName`; if neither is set the launch fails with a prerequisite error (there is no `keys[0]` fallback). |
 | `MASSED_API_BASE` | Optional override of the Massed API base URL (default `https://vm.massedcompute.com/api/v1`). |
 | `CONTROL_SSH_KNOWN_HOSTS` | Path to a pinned known-hosts file for host-key verification. |
 | `CONTROL_TLS_CERT` / `CONTROL_TLS_KEY` | TLS material paths. |
@@ -328,12 +330,20 @@ replay, heartbeat) is defined in §3; these are the event types it carries:
 defined in §9.
 
 **ComfyUI proxy.** ComfyUI is not re-implemented; it is proxied. The control
-plane exposes `ANY /comfy/*` (HTTP) and the ComfyUI WebSocket path under the
-control-plane origin. The proxy authenticates the session cookie, enforces the
+plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is
+**not** proxied today. The proxy authenticates the session cookie, enforces the
 CSRF header on mutating methods, and forwards over the reverse tunnel to
 `127.0.0.1:8188` on the instance. ComfyUI's own auth is disabled because the
-control-plane origin is the only reachable path. The same pattern applies to any
-future tool mounted under `/api/tools/<tool>/*`.
+control-plane origin is the only reachable path. Progress is therefore obtained
+by polling the HTTP history/queue endpoints rather than by subscribing to the
+ComfyUI websocket; see `tools/comfy/README.md`. The same HTTP-only pattern
+applies to any future tool mounted under `/api/tools/<tool>/*`.
+
+**Host payload.** The instance fetches the bootstrap payload from the
+control-plane origin before any session exists, so `GET /host/payload.tar.gz`
+(and `GET /host/bootstrap.sh`) are the only **unauthenticated** routes. They
+serve the repository `host/` directory and nothing else; every other route is
+gated by a session.
 
 ## 8. SQLite schema
 
@@ -489,7 +499,12 @@ CREATE TABLE IF NOT EXISTS kv (
 `instances.status` is the only persisted instance state; `absent` means there is
 no `instances` row. `busy` and `idle` are **derived** (never persisted) from the
 queue/running-job state plus `instances.idle_since`, and are presented only in
-`InstanceView`. `instances.degraded` records a launch that proceeded without a
+`InstanceView`. `instances.idle_since` is the timestamp at which the current
+idle window began: the watchdog writes the last-activity timestamp when the
+queue is empty and no job is running, clears it (`NULL`) while a job is
+running or queued, and resets it on activity. The derived `idle` state is
+`now - idle_since >= watchdog.reminderMinutes[0]`; `busy` always takes
+precedence. `instances.degraded` records a launch that proceeded without a
 working persistent volume (see `bootstrap.md` §3b).
 
 The `volumes` table caches the Massed API `Volume` fields (§9). `state`, `name`,
@@ -558,8 +573,8 @@ export interface GpuSku {
   name: string;
   priceCentsPerHour: number;
   specs: {
-    gpu: string;
-    vramGb: number;
+    gpu?: string;
+    vramGb?: number;
     vcpu: number;
     ramGb: number;
     localDiskGb: number;
@@ -621,8 +636,9 @@ export interface MassedClient {
 
 export interface BillingClient {
   balance(): Promise<
-    { status: "available"; cents: number } | { status: "unavailable" }
+    { status: "available"; cents: number } | { status: "unavailable"; reason: string }
   >;
+  billingConfigured(): Promise<boolean>;
   sessionSpend(instance: MassedInstance): number;
 }
 
@@ -661,6 +677,7 @@ export interface Provisioner {
   refresh(): Promise<InstanceRecord>;
   restart(): Promise<InstanceRecord>;
   terminate(reason: string): Promise<void>;
+  markIdle(idleSince: string | null): void;
 }
 
 export interface Watchdog {
@@ -668,6 +685,12 @@ export interface Watchdog {
   evaluate(now: number): WatchdogDecision;
   start(): void;
   stop(): void;
+}
+
+export interface ExclusiveGate {
+  exclusive(): boolean;
+  acquire(): boolean;
+  release(): void;
 }
 
 export interface WatchdogDecision {
@@ -688,6 +711,7 @@ export interface SshTransport {
 
 export interface Tunnel {
   open(spec: TunnelSpec): Promise<TunnelHandle>;
+  openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle>;
   closeAll(): Promise<void>;
 }
 
@@ -696,10 +720,12 @@ export interface QueueStore {
   list(filter?: JobFilter): Job[];
   get(id: string): Job | null;
   next(): Job | null;
+  claimNext(): Job | null;
   reorder(id: string, position: number): void;
   setStatus(id: string, status: JobStatus, patch?: Partial<Job>): void;
   cancel(id: string): boolean;
   depth(): number;
+  username(userId: number): string;
 }
 
 export interface Dispatcher {
@@ -723,6 +749,8 @@ export interface ModelAdapter {
   poll(handle: AdapterHandle): Promise<AdapterProgress>;
   cancel(handle: AdapterHandle): Promise<void>;
   collect(handle: AdapterHandle): Promise<OutputRef[]>;
+  resume?(job: Job, ctx: AdapterContext): AdapterHandle | null;
+  release?(handle: AdapterHandle): void;
 }
 ```
 
@@ -891,6 +919,8 @@ export interface ExecResult {
   stderr: string;
 }
 
+export type TunnelName = "comfyui" | "h3" | "qwen";
+
 export interface TunnelSpec {
   localPort: number;
   remotePort: number;
@@ -937,6 +967,7 @@ to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process;
     "imageName": null,
     "volumeName": "h3-artifacts",
     "instanceNamePrefix": "h3-control",
+    "sshKeyName": null,
     "inventoryPollSec": 60,
     "launchTimeoutSec": 300
   },
@@ -1008,11 +1039,14 @@ strictly descending list of positive integers, each strictly less than
 from env, defaulting to `null`: `massed.token` from `MASSED_API_TOKEN`,
 `ssh.privateKeyPath` from `MASSED_SSH_KEY_FILE`, and `ssh.knownHostsPath` from
 `CONTROL_SSH_KNOWN_HOSTS` (a pinned known-hosts file for host-key verification).
-`MASSED_API_BASE`, when set, overrides `massed.baseUrl` (the JSON value is the
-fallback); like `CONTROL_TRUST_PROXY` it is trimmed before use. `CONTROL_TRUST_PROXY`
-overrides `web.trustProxy`; it parses `true`/`false` (or `1`/`0`) and any other
-value is a startup validation error. These carry secrets or deployment-specific
-overrides, so they are never written to `settings.json`.
+`MASSED_API_BASE`, when set, overrides `massed.baseUrl`; `MASSED_SSH_KEY_NAME`,
+when set, overrides `massed.sshKeyName` (the JSON value is the fallback in both
+cases), and both are trimmed before use. `massed.sshKeyName` names the key
+**registered with Massed** that the launch supplies; the control plane never
+falls back to the first key in the account. `CONTROL_TRUST_PROXY` overrides
+`web.trustProxy`; it parses `true`/`false` (or `1`/`0`) and any other value is a
+startup validation error. These carry secrets or deployment-specific overrides,
+so they are never written to `settings.json`.
 
 **Host/env knobs.** Host-script environment variables (`WORK_DIR`,
 `PERSISTENT_MOUNT`, `H3_PORT`, `QWEN_PORT`, `GPU_WARN_MB`, container names, and
@@ -1056,15 +1090,23 @@ control plane must not corrupt state or lose completed runs.
   re-read instance state from Massed, and resume the dispatcher. The queue order
   is preserved.
 - **Instance dies unexpectedly.** The `SshTransport` `close` event and polling
-  `GET /instance` both signal loss. In-flight job becomes `failed` (or
-  `interrupted` if retryable); instance record becomes `terminated`; the next
-  submission triggers a fresh launch. Partial outputs are best-effort.
+  `GET /instance` both signal loss. `SshCliTransport` opens a fresh SSH process
+  per command, so a dropped instance does not by itself raise `close`; the
+  transport synthesizes the event after `failureThreshold` (default 3)
+  consecutive connection failures (SSH exit `255` or a spawn error) while a
+  regular command is tracked, and resets the counter on any success. Boot-time
+  probes (`waitForSsh`) never count, so a not-yet-reachable host is not mistaken
+  for a lost one. In-flight job becomes `failed` (or `interrupted` if retryable);
+  instance record becomes `terminated`; the next submission triggers a fresh
+  launch. Partial outputs are best-effort.
 - **Launch warning (volume failed to attach).** `POST /instance/launch` can
   return `202` with a `warning`. The policy is single-sourced in `bootstrap.md`
   §3b: if **any** configured `ArtifactSource` is `massed-persistent` and the
-  volume did not mount, `bootstrap.sh` stops with exit `20` and the control
-  plane alerts the operator and offers relaunch; only when all configured
-  sources are non-persistent does the launch continue degraded with
+  volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane
+  marks the instance `error` and alerts the operator, and the idle watchdog
+  tears the instance down; there is no auto-relaunch loop (the dispatcher backs
+  off while a live `error` instance remains). Only when all configured sources
+  are non-persistent does the launch continue degraded with
   `instances.degraded = 1`. The warning is stored on the instance record and
   surfaced in the UI either way.
 - **SSH loss.** Tunnels drop and are re-established with backoff. Jobs whose

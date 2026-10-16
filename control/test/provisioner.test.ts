@@ -1,0 +1,692 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/db.ts";
+import {
+	MassedBillingError,
+	MassedNotFoundError,
+	MassedPermissionError,
+	MassedRateLimitError,
+	MassedTransportError,
+	MassedValidationError,
+} from "../src/massed/types.ts";
+import {
+	InstanceProvisioner,
+	type HostState,
+	type InstanceEventSink,
+	parseHostState,
+	buildLaunchCommand,
+} from "../src/provisioner/instance.ts";
+import type {
+	ArtifactsSettings,
+	ExecOptions,
+	ExecResult,
+	GpuSku,
+	LaunchSpec,
+	MassedClient,
+	MassedInstance,
+	Settings,
+	SseEvent,
+	SshKey,
+	SshTarget,
+	SshTransport,
+	Tunnel,
+	TunnelHandle,
+	TunnelName,
+	VmImage,
+	Volume,
+	VolumeStore,
+} from "../src/types.ts";
+
+class FakeClock {
+	now = 1_700_000_000_000;
+	clock = (): number => this.now;
+	sleep = async (ms: number): Promise<void> => {
+		this.now += ms;
+	};
+}
+
+class FakeHub implements InstanceEventSink {
+	events: SseEvent[] = [];
+	emit(event: SseEvent): void {
+		this.events.push(event);
+	}
+	statuses(): string[] {
+		return this.events
+			.filter((event) => event.type === "instance.status")
+			.map((event) => (event as { status: string }).status);
+	}
+}
+
+class FakeVolumes implements VolumeStore {
+	nextId: string | null = "vol-1";
+	error: Error | null = null;
+	attachCalls = 0;
+	async list(): Promise<Volume[]> {
+		return [];
+	}
+	async create(name: string): Promise<Volume> {
+		return volume(name);
+	}
+	async delete(): Promise<void> {}
+	async resolveByName(name: string): Promise<Volume | undefined> {
+		return volume(name);
+	}
+	async ensureActive(name: string): Promise<Volume> {
+		return volume(name);
+	}
+	async attachForLaunch(): Promise<string> {
+		this.attachCalls += 1;
+		if (this.error !== null) throw this.error;
+		if (this.nextId === null) throw new Error("no volume id");
+		return this.nextId;
+	}
+}
+
+class FakeSsh implements SshTransport {
+	connectCalls = 0;
+	execCalls: string[] = [];
+	upCalls: string[] = [];
+	trueThrows = false;
+	statusQueue: ExecResult[] = [];
+	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
+
+	async connect(_target: SshTarget): Promise<void> {
+		this.connectCalls += 1;
+	}
+
+	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
+		this.execCalls.push(command);
+		if (command === "true") {
+			if (this.trueThrows) throw new Error("ssh connection refused");
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		if (command.includes("status")) {
+			const next = this.statusQueue.shift();
+			if (next !== undefined) this.lastStatus = next;
+			return this.lastStatus;
+		}
+		if (command.includes("up.sh")) {
+			this.upCalls.push(command);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return { code: 0, stdout: "", stderr: "" };
+	}
+
+	async push(): Promise<void> {}
+	async copyFrom(): Promise<void> {}
+	async close(): Promise<void> {}
+	on(): void {}
+}
+
+class FakeTunnel implements Tunnel {
+	opened: TunnelName[] = [];
+	failures: TunnelName[] = [];
+	async open(): Promise<TunnelHandle> {
+		return { localPort: 0, close: async () => {} };
+	}
+	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
+		if (this.failures.includes(name)) throw new Error(`tunnel ${name} refused`);
+		this.opened.push(name);
+		return { localPort: 0, close: async () => {} };
+	}
+	async closeAll(): Promise<void> {}
+}
+
+class FakeMassed implements MassedClient {
+	inventoryResult: GpuSku[] = [h200()];
+	imagesResult: VmImage[] = [{ id: 7, name: "sglang-diffusion" }];
+	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
+	instance: MassedInstance | null = null;
+	launchResults: Array<{ uuid: string; warning?: string }> = [];
+	launchErrors: Error[] = [];
+	terminateErrors: Error[] = [];
+	launchCalls: LaunchSpec[] = [];
+	restartCalls: string[][] = [];
+	terminateCalls: string[][] = [];
+	getInstanceResponses: Array<MassedInstance | null | Error> = [];
+	private readonly terminated = new Set<string>();
+
+	async inventory(): Promise<GpuSku[]> {
+		return this.inventoryResult;
+	}
+	async images(): Promise<VmImage[]> {
+		return this.imagesResult;
+	}
+	async listInstances(): Promise<MassedInstance[]> {
+		return this.instance === null ? [] : [this.instance];
+	}
+	async getInstance(uuid: string): Promise<MassedInstance | null> {
+		const next = this.getInstanceResponses.shift();
+		if (next !== undefined) {
+			if (next instanceof Error) throw next;
+			return next === null ? null : { ...next, uuid };
+		}
+		if (this.terminated.has(uuid)) return null;
+		if (this.instance === null) return null;
+		return { ...this.instance, uuid };
+	}
+	async launch(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }> {
+		this.launchCalls.push(spec);
+		const error = this.launchErrors.shift();
+		if (error !== undefined) throw error;
+		const result = this.launchResults.shift();
+		if (result !== undefined) return result;
+		return { uuid: "uuid-1" };
+	}
+	async restart(uuids: string[]): Promise<void> {
+		this.restartCalls.push(uuids);
+	}
+	async terminate(uuids: string[]): Promise<void> {
+		this.terminateCalls.push(uuids);
+		const error = this.terminateErrors.shift();
+		if (error !== undefined) throw error;
+		for (const uuid of uuids) this.terminated.add(uuid);
+	}
+	async listSshKeys(): Promise<SshKey[]> {
+		return this.sshKeysResult;
+	}
+	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
+		return { id: "new", name, publicKey };
+	}
+	async deleteSshKey(): Promise<void> {}
+	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
+		return { valid: true, scope: "full-access" };
+	}
+}
+
+function h200(overrides: Partial<GpuSku> = {}): GpuSku {
+	return {
+		name: "gpu_1x_h200_nvl",
+		priceCentsPerHour: 362,
+		specs: { gpu: "H200 NVL", vramGb: 141, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+		regionsWithCapacityAvailable: ["any"],
+		capacityAvailable: true,
+		...overrides,
+	};
+}
+
+function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
+	return {
+		uuid: "uuid-1",
+		name: "h3-control-test",
+		ip: "203.0.113.10",
+		username: "root",
+		status: "running",
+		osBooted: true,
+		active: true,
+		commandStartup: "",
+		image: "sglang-diffusion",
+		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
+		...overrides,
+	};
+}
+
+function volume(name: string): Volume {
+	return {
+		id: "vol-1",
+		name,
+		status: "active",
+		createdAt: "2026-01-01T00:00:00.000Z",
+		mountPath: `/persistent/${name}`,
+		canManage: true,
+		attachedTo: [],
+		hiddenAttachedCount: 0,
+	};
+}
+
+function readyStatus(): string {
+	const state: HostState = {
+		phase: "ready",
+		ready: true,
+		error: null,
+		models: [
+			{ name: "h3", running: true, health: "ok" },
+			{ name: "qwen-image", running: true, health: "ok" },
+			{ name: "comfy", running: true, health: "ok" },
+		],
+	};
+	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
+}
+
+function artifacts(source: ArtifactsSettings["models"]["source"]): ArtifactsSettings {
+	return {
+		models: { source },
+		image: { source },
+		cases: { source },
+	};
+}
+
+function makeSettings(overrides: Partial<Settings> = {}): Settings {
+	const base: Settings = {
+		web: {
+			host: "0.0.0.0",
+			port: 8443,
+			sessionHours: 168,
+			publicOrigin: "https://control.example:8443",
+			trustProxy: false,
+		},
+		massed: {
+			baseUrl: "https://vm.example/api/v1",
+			token: null,
+			regionName: "any",
+			productName: "gpu_1x_h200_nvl",
+			imageId: null,
+			imageName: "sglang-diffusion",
+			volumeName: "h3-artifacts",
+			instanceNamePrefix: "h3-control",
+			sshKeyName: "control",
+			inventoryPollSec: 60,
+			launchTimeoutSec: 300,
+		},
+		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
+		watchdog: {
+			idleMinutes: 20,
+			reminderMinutes: [15, 10, 5],
+			pollIntervalSec: 30,
+			activityDebounceSec: 30,
+		},
+		storage: {
+			localRoot: "/scratch",
+			persistentMount: "/persistent",
+			outputCopyTimeoutSec: 900,
+			syncTimeoutSec: 900,
+		},
+		artifacts: artifacts("massed-persistent"),
+		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600 },
+		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
+		ssh: {
+			user: "root",
+			port: 22,
+			privateKeyPath: "/keys/id_ed25519",
+			knownHostsPath: null,
+			connectTimeoutSec: 20,
+			keepaliveSec: 15,
+			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+		},
+		host: {
+			bootstrapScript: "host/bootstrap.sh",
+			upScript: "host/up.sh",
+			downScript: "host/down.sh",
+			teardownScript: "host/teardown.sh",
+			statusScript: "host/status.sh",
+			warmupScript: "host/warmup.sh",
+			envFile: "host/env.sh",
+		},
+	};
+	return { ...base, ...overrides };
+}
+
+let dir: string;
+let db: Store;
+let clock: FakeClock;
+let massed: FakeMassed;
+let volumes: FakeVolumes;
+let ssh: FakeSsh;
+let tunnels: FakeTunnel;
+let hub: FakeHub;
+let settings: Settings;
+
+function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner {
+	settings = makeSettings(overrides);
+	return new InstanceProvisioner({
+		store: db,
+		massed,
+		volumes,
+		ssh,
+		tunnels,
+		settings,
+		hub,
+		clock: clock.clock,
+		sleep: clock.sleep,
+		random: () => 1,
+		sessionId: "session-1",
+		instanceName: "h3-control-test",
+	});
+}
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "control-provisioner-"));
+	db = Store.open(join(dir, "test.sqlite"));
+	clock = new FakeClock();
+	massed = new FakeMassed();
+	volumes = new FakeVolumes();
+	ssh = new FakeSsh();
+	tunnels = new FakeTunnel();
+	hub = new FakeHub();
+});
+
+afterEach(() => {
+	db.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("buildLaunchCommand", () => {
+	test("produces the single-line curl|bash bootstrap command", () => {
+		const command = buildLaunchCommand("https://control.example:8443/", "session-1");
+		expect(command).toContain('MASSED_CP_URL=\'https://control.example:8443\'');
+		expect(command).toContain("HOST_SESSION_ID='session-1'");
+		expect(command).toContain("curl -fsSL");
+		expect(command).toContain("/host/payload.tar.gz");
+		expect(command).toContain("exec bash /opt/massed/host/bootstrap.sh");
+		expect(command.includes("\n")).toBe(false);
+	});
+});
+
+describe("parseHostState", () => {
+	test("reads phase, ready, error, and models", () => {
+		const state = parseHostState(
+			JSON.stringify({
+				host: { phase: "ready", ready: true, error: null },
+				models: [{ name: "h3", running: true, health: "ok" }],
+			}),
+		);
+		expect(state.ready).toBe(true);
+		expect(state.phase).toBe("ready");
+		expect(state.models[0]?.health).toBe("ok");
+	});
+});
+
+describe("InstanceProvisioner launch sequence", () => {
+	test("launches, boots, and reaches ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(record.readyAt).not.toBeNull();
+		expect(record.ip).toBe("203.0.113.10");
+		expect(hub.statuses()).toEqual(["launching", "booting", "ready"]);
+
+		const spec = massed.launchCalls[0] as LaunchSpec;
+		expect(spec.imageId).toBe(7);
+		expect(spec.productName).toBe("gpu_1x_h200_nvl");
+		expect(spec.regionName).toBe("any");
+		expect(spec.sshKeys).toEqual(["control"]);
+		expect(spec.volumeIds).toEqual(["vol-1"]);
+		expect(spec.command).toContain("curl -fsSL");
+		expect(spec.instanceName).toBe("h3-control-test");
+
+		const stored = db.getInstance("uuid-1");
+		expect(stored?.status).toBe("ready");
+		expect(stored?.volumeIds).toEqual(["vol-1"]);
+	});
+
+	test("resolves the image by id without listing images", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({
+			massed: { ...makeSettings().massed, imageId: 9, imageName: null },
+		});
+		await provisioner.ensureInstance();
+		expect((massed.launchCalls[0] as LaunchSpec).imageId).toBe(9);
+	});
+
+	test("fails when the product is not offered", async () => {
+		massed.inventoryResult = [h200({ name: "other" })];
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("product not offered");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("fails when the image name does not resolve", async () => {
+		massed.imagesResult = [{ id: 1, name: "other" }];
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("image not found");
+	});
+
+	test("stays launching when capacity is unavailable", async () => {
+		massed.inventoryResult = [h200({ capacityAvailable: false })];
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("launching");
+		expect(record.lastError).toContain("no capacity");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("fails when no SSH key is registered", async () => {
+		massed.sshKeysResult = [];
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("SSH key");
+	});
+
+	test("is idempotent while an instance is ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		await provisioner.ensureInstance();
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("opens the named tunnels before reaching ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(tunnels.opened).toEqual(["h3", "qwen", "comfyui"]);
+	});
+
+	test("fails to error when a tunnel cannot be established", async () => {
+		massed.instance = massedInstance();
+		tunnels.failures = ["qwen"];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("tunnel");
+		expect(tunnels.opened).toEqual(["h3"]);
+	});
+
+	test("keeps polling boot through a transient getInstance error", async () => {
+		massed.getInstanceResponses.push(
+			new MassedTransportError("network reset"),
+			massedInstance(),
+		);
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+	});
+
+	test("treats a not-found instance during boot as gone", async () => {
+		massed.getInstanceResponses.push(
+			new MassedNotFoundError(404, "not_found", "gone"),
+		);
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
+	});
+});
+
+describe("InstanceProvisioner SSH key selection", () => {
+	test("fails with a prerequisite error when no key name is configured", async () => {
+		const provisioner = makeProvisioner({
+			massed: { ...makeSettings().massed, sshKeyName: null },
+		});
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("MASSED_SSH_KEY_NAME");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("fails when the configured key name is not registered", async () => {
+		massed.sshKeysResult = [{ id: "key-1", name: "other", publicKey: "ssh-ed25519 AAAA" }];
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("not registered");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+});
+
+describe("InstanceProvisioner volume warning policy", () => {
+	test("errors when a persistent source is configured and the volume fails to attach", async () => {
+		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.launchWarning).toBe("volume failed to attach");
+		expect(record.lastError).toContain("volume failed to attach");
+		expect(ssh.connectCalls).toBe(0);
+	});
+
+	test("continues degraded when all sources are non-persistent", async () => {
+		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({ artifacts: artifacts("control-server") });
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		expect(record.degraded).toBe(true);
+		expect(record.launchWarning).toBe("volume failed to attach");
+	});
+
+	test("continues degraded when the volume cannot be resolved for non-persistent sources", async () => {
+		volumes.error = new Error("403 forbidden");
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download") });
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		expect(record.volumeIds).toEqual([]);
+	});
+
+	test("errors when a persistent source is configured and the volume cannot be resolved", async () => {
+		volumes.error = new Error("403 forbidden");
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("volume unavailable");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+});
+
+describe("InstanceProvisioner failure modes", () => {
+	test("402 billing is terminal and not retried", async () => {
+		massed.launchErrors.push(new MassedBillingError(402, "billing", "billing not configured"));
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("403 permission is terminal", async () => {
+		massed.launchErrors.push(new MassedPermissionError(403, "forbidden", "missing scope"));
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("422 validation is terminal", async () => {
+		massed.launchErrors.push(new MassedValidationError(422, "invalid", "bad imageId"));
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("429 is retried with backoff and then succeeds", async () => {
+		massed.launchErrors.push(new MassedRateLimitError(429, "rate", "slow down"));
+		massed.launchResults.push({ uuid: "uuid-1" });
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		expect(massed.launchCalls).toHaveLength(2);
+	});
+
+	test("restarts once then terminates and errors when the instance never boots", async () => {
+		massed.instance = massedInstance({ osBooted: false, active: true });
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("never booted");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("restarts once then terminates and errors when SSH is unreachable", async () => {
+		massed.instance = massedInstance();
+		ssh.trueThrows = true;
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("SSH unreachable");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("recovers a crashed container through up.sh before ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({
+			code: 0,
+			stdout: JSON.stringify({
+				host: { phase: "ready", ready: false, error: null },
+				models: [{ name: "h3", running: true, health: "down" }],
+			}),
+			stderr: "",
+		});
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		expect(ssh.upCalls).toEqual(["'host/up.sh' 'h3'"]);
+	});
+
+	test("terminate retries after a failure and confirms termination", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.terminateErrors.push(new Error("transient terminate failure"));
+
+		await provisioner.terminate("manual");
+
+		expect(massed.terminateCalls).toHaveLength(2);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(provisioner.current()).toBeNull();
+	});
+
+	test("terminate surfaces an error and stays tearing-down when the budget is exhausted", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new Error("still failing"));
+
+		await expect(provisioner.terminate("manual")).rejects.toThrow(/terminate failed/);
+		expect(db.getInstance("uuid-1")?.status).toBe("tearing-down");
+	});
+
+	test("refresh marks an out-of-band termination as error", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.instance = null;
+		const record = await provisioner.refresh();
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
+	});
+});

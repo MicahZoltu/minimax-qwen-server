@@ -46,8 +46,8 @@ export interface GpuSku {
 	name: string;
 	priceCentsPerHour: number;
 	specs: {
-		gpu: string;
-		vramGb: number;
+		gpu?: string;
+		vramGb?: number;
 		vcpu: number;
 		ramGb: number;
 		localDiskGb: number;
@@ -109,8 +109,9 @@ export interface MassedClient {
 
 export interface BillingClient {
 	balance(): Promise<
-		{ status: "available"; cents: number } | { status: "unavailable" }
+		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
 	>;
+	billingConfigured(): Promise<boolean>;
 	sessionSpend(instance: MassedInstance): number;
 }
 
@@ -149,6 +150,13 @@ export interface Provisioner {
 	refresh(): Promise<InstanceRecord>;
 	restart(): Promise<InstanceRecord>;
 	terminate(reason: string): Promise<void>;
+	markIdle(idleSince: string | null): void;
+}
+
+export interface ExclusiveGate {
+	exclusive(): boolean;
+	acquire(): boolean;
+	release(): void;
 }
 
 export interface Watchdog {
@@ -176,6 +184,7 @@ export interface SshTransport {
 
 export interface Tunnel {
 	open(spec: TunnelSpec): Promise<TunnelHandle>;
+	openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle>;
 	closeAll(): Promise<void>;
 }
 
@@ -184,10 +193,12 @@ export interface QueueStore {
 	list(filter?: JobFilter): Job[];
 	get(id: string): Job | null;
 	next(): Job | null;
+	claimNext(): Job | null;
 	reorder(id: string, position: number): void;
 	setStatus(id: string, status: JobStatus, patch?: Partial<Job>): void;
 	cancel(id: string): boolean;
 	depth(): number;
+	username(userId: number): string;
 }
 
 export interface Dispatcher {
@@ -211,6 +222,8 @@ export interface ModelAdapter {
 	poll(handle: AdapterHandle): Promise<AdapterProgress>;
 	cancel(handle: AdapterHandle): Promise<void>;
 	collect(handle: AdapterHandle): Promise<OutputRef[]>;
+	resume?(job: Job, ctx: AdapterContext): AdapterHandle | null;
+	release?(handle: AdapterHandle): void;
 }
 
 export interface InstanceRecord {
@@ -501,6 +514,7 @@ export interface MassedSettings {
 	imageName: string | null;
 	volumeName: string;
 	instanceNamePrefix: string;
+	sshKeyName: string | null;
 	inventoryPollSec: number;
 	launchTimeoutSec: number;
 }

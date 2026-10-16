@@ -1,0 +1,444 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { adminCredentialsFromEnv, Auth, type AdminCredentials } from "./auth.ts";
+import { loadSettings, resolvePaths, resolveRoot, type Paths } from "./config.ts";
+import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
+import { Store } from "./db.ts";
+import { Logger, parseLogLevel } from "./logger.ts";
+import { createBillingClient } from "./massed/billing.ts";
+import { createMassedClient } from "./massed/client.ts";
+import { ComfyAdapter } from "./models/comfy.ts";
+import { H3Adapter } from "./models/h3.ts";
+import { QwenAdapter } from "./models/qwen.ts";
+import type { OutputRecorder } from "./models/support.ts";
+import { HostAdmission, SshHostStatusProvider, type HostStatusProvider } from "./queue/admission.ts";
+import {
+	QueueDispatcher,
+	type AdapterRegistry,
+	type InstanceState,
+	type QueuePresenter,
+} from "./queue/dispatcher.ts";
+import { DbQueueStore } from "./queue/store.ts";
+import { createProvisioner } from "./provisioner/instance.ts";
+import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
+import { SshCliTransport } from "./remote/ssh.ts";
+import { TunnelManager } from "./remote/tunnel.ts";
+import { registerRoutes } from "./routes/index.ts";
+import { handleComfyProxy } from "./routes/tools.ts";
+import { toJobView } from "./routes/shared.ts";
+import { createArtifactSources, type ArtifactRegistry } from "./storage/artifacts.ts";
+import { createVolumeStore } from "./storage/volumes.ts";
+import { SseHub } from "./sse.ts";
+import { ensureTls } from "./tls.ts";
+import type {
+	Admission,
+	BillingClient,
+	ExclusiveGate,
+	InstanceRecord,
+	InstanceStatus,
+	MassedClient,
+	ModelAdapter,
+	ModelId,
+	Output,
+	OutputRef,
+	Provisioner,
+	QueueStore,
+	Settings,
+	SshTarget,
+	SshTransport,
+	Tunnel,
+	TunnelHandle,
+	TunnelName,
+	TunnelSpec,
+	VolumeStore,
+	Watchdog,
+} from "./types.ts";
+
+export interface TunnelControllerLike extends Tunnel {
+	sync(record: InstanceRecord | null): Promise<void>;
+}
+
+export interface AppDeps {
+	settings: Settings;
+	paths: Paths;
+	webDir?: string;
+	logger?: Logger;
+	store?: Store;
+	auth?: Auth;
+	sse?: SseHub;
+	massed?: MassedClient;
+	billing?: BillingClient;
+	volumes?: VolumeStore;
+	artifacts?: ArtifactRegistry;
+	ssh?: SshTransport;
+	tunnels?: TunnelControllerLike;
+	queue?: QueueStore;
+	admission?: Admission;
+	hostStatus?: HostStatusProvider;
+	dispatcher?: DispatcherHandle;
+	adapters?: AdapterRegistry;
+	provisioner?: Provisioner;
+	watchdog?: Watchdog;
+	fetch?: typeof fetch;
+	now?: () => number;
+	adminCredentials?: AdminCredentials | null;
+	statusIntervalMs?: number;
+}
+
+export interface App {
+	context: AppContext;
+	start(): void;
+	stop(): Promise<void>;
+	tick(): Promise<void>;
+}
+
+class TunnelController implements TunnelControllerLike {
+	private manager: TunnelManager | null = null;
+	private key = "";
+
+	constructor(
+		private readonly settings: Settings,
+		private readonly logger: Logger,
+	) {}
+
+	private async ensureManager(target: SshTarget): Promise<TunnelManager> {
+		const key = `${target.host}:${target.user}`;
+		if (this.manager !== null && this.key === key) return this.manager;
+		await this.closeAll();
+		const { ssh } = this.settings;
+		this.manager = new TunnelManager({
+			target,
+			security: {
+				knownHostsPath: ssh.knownHostsPath,
+				connectTimeoutSec: ssh.connectTimeoutSec,
+				keepaliveSec: ssh.keepaliveSec,
+			},
+			tunnels: ssh.tunnels,
+		});
+		this.key = key;
+		return this.manager;
+	}
+
+	async openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
+		const manager = await this.ensureManager(target);
+		return manager.start(name);
+	}
+
+	async open(spec: TunnelSpec): Promise<TunnelHandle> {
+		if (this.manager === null) throw new Error("tunnels are not open");
+		return this.manager.open(spec);
+	}
+
+	async sync(record: InstanceRecord | null): Promise<void> {
+		const { ssh } = this.settings;
+		if (
+			record === null ||
+			record.status !== "ready" ||
+			record.ip === null ||
+			ssh.privateKeyPath === null
+		) {
+			await this.closeAll();
+			return;
+		}
+		const target: SshTarget = {
+			host: record.ip,
+			user: record.sshUser ?? ssh.user,
+			port: ssh.port,
+			privateKeyPath: ssh.privateKeyPath,
+		};
+		for (const name of ["comfyui", "h3", "qwen"] as const) {
+			try {
+				await this.openNamed(target, name);
+			} catch (err) {
+				this.logger.warn("tunnel start failed", {
+					name,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	}
+
+	async closeAll(): Promise<void> {
+		const manager = this.manager;
+		this.manager = null;
+		this.key = "";
+		if (manager !== null) await manager.closeAll();
+	}
+}
+
+function toOutputRef(output: Output): OutputRef {
+	return {
+		id: output.id,
+		jobId: output.jobId,
+		ownerUserId: output.ownerUserId,
+		model: output.model,
+		filename: output.filename,
+		mime: output.mime,
+		sizeBytes: output.sizeBytes,
+		state: output.state,
+		localPath: output.localPath,
+		persistentPath: output.persistentPath,
+		createdAt: output.createdAt,
+	};
+}
+
+function createAdapters(settings: Settings, recorder: OutputRecorder): AdapterRegistry {
+	const port = settings.ssh.tunnels;
+	const adapters: Record<ModelId, ModelAdapter> = {
+		h3: new H3Adapter({ recorder, baseUrl: `http://127.0.0.1:${port.h3}`, port: port.h3 }),
+		qwen: new QwenAdapter({ recorder, baseUrl: `http://127.0.0.1:${port.qwen}`, port: port.qwen }),
+		comfy: new ComfyAdapter({
+			recorder,
+			baseUrl: `http://127.0.0.1:${port.comfyui}`,
+			port: port.comfyui,
+		}),
+	};
+	return { get: (model) => adapters[model] };
+}
+
+function createPresenter(store: Store): QueuePresenter {
+	return { queue: () => store.listJobs().map((job) => toJobView(store, job)) };
+}
+
+function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): InstanceState {
+	return {
+		status: () => provisioner.current()?.status ?? "absent",
+		exclusive: () => gate.exclusive(),
+		ensureInstance: () => provisioner.ensureInstance(),
+	};
+}
+
+export async function buildApp(deps: AppDeps): Promise<App> {
+	const { settings, paths } = deps;
+	const logger = deps.logger ?? new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+	const store = deps.store ?? Store.open(paths.dbPath);
+	const auth =
+		deps.auth ??
+		new Auth(store, {
+			sessionHours: settings.web.sessionHours,
+			maxLoginAttempts: settings.security.maxLoginAttempts,
+			lockoutMinutes: settings.security.lockoutMinutes,
+		});
+	const sse = deps.sse ?? new SseHub();
+	const massedConfig = {
+		baseUrl: settings.massed.baseUrl,
+		token: settings.massed.token,
+		launchTimeoutMs: settings.massed.launchTimeoutSec * 1000,
+	};
+	const massed = deps.massed ?? createMassedClient(massedConfig, logger);
+	const billing = deps.billing ?? createBillingClient({ config: massedConfig });
+	const ssh =
+		deps.ssh ??
+		new SshCliTransport({
+			knownHostsPath: settings.ssh.knownHostsPath,
+			connectTimeoutSec: settings.ssh.connectTimeoutSec,
+			keepaliveSec: settings.ssh.keepaliveSec,
+		});
+	const artifacts =
+		deps.artifacts ??
+		createArtifactSources(settings.artifacts, {
+			persistentMount: settings.storage.persistentMount,
+			volumeName: settings.massed.volumeName,
+			controlServerBaseUrl: settings.web.publicOrigin,
+		});
+	const volumes =
+		deps.volumes ??
+		createVolumeStore(massedConfig, { store, persistentMount: settings.storage.persistentMount, logger });
+	const tunnels = deps.tunnels ?? new TunnelController(settings, logger);
+	const gate = new TeardownGate();
+	const queue = deps.queue ?? new DbQueueStore(store);
+	const hostStatus =
+		deps.hostStatus ??
+		new SshHostStatusProvider({ transport: ssh, statusScript: settings.host.statusScript });
+	const admission = deps.admission ?? new HostAdmission(hostStatus);
+	const recorder: OutputRecorder = {
+		record: (input) => toOutputRef(store.createOutput(input)),
+	};
+	const adapters = deps.adapters ?? createAdapters(settings, recorder);
+	const provisioner =
+		deps.provisioner ??
+		createProvisioner({
+			store,
+			massed,
+			volumes,
+			ssh,
+			tunnels,
+			settings,
+			hub: sse,
+			logger,
+			controlUrl: settings.web.publicOrigin,
+			sshKeyName: settings.massed.sshKeyName,
+		});
+	const watchdog =
+		deps.watchdog ??
+		createWatchdog({
+			queue,
+			activity: storeActivity(store),
+			hub: sse,
+			provisioner,
+			settings,
+			gate,
+			ssh,
+			logger,
+		});
+	ssh.on("close", () => {
+		logger.warn("ssh transport closed; instance may be lost");
+	});
+	const dispatcher =
+		deps.dispatcher ??
+		new QueueDispatcher({
+			store: queue,
+			admission,
+			adapters,
+			instance: createInstanceState(provisioner, gate),
+			hub: sse,
+			presenter: createPresenter(store),
+			logger,
+			fetch: deps.fetch,
+			config: {
+				jobTimeoutMs: settings.queue.defaultTimeoutSec * 1000,
+				outputsDir: paths.outputs,
+			},
+		});
+
+	const webDir = deps.webDir ?? join(paths.control, "src", "web");
+	const context = createContext({
+		settings,
+		paths,
+		webDir,
+		logger,
+		store,
+		auth,
+		sse,
+		massed,
+		billing,
+		volumes,
+		artifacts,
+		ssh,
+		tunnels,
+		queue,
+		admission,
+		hostStatus,
+		dispatcher,
+		adapters,
+		provisioner,
+		watchdog,
+		fetch: deps.fetch,
+		now: deps.now,
+	});
+	registerRoutes(context.router);
+
+	store.markRunningJobsInterrupted();
+	await auth.ensureAdmin(
+		deps.adminCredentials === undefined ? adminCredentialsFromEnv() : deps.adminCredentials,
+	);
+	if (provisioner.current() !== null) {
+		try {
+			await provisioner.refresh();
+		} catch (err) {
+			logger.warn("instance refresh on boot failed", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}
+
+	let statusTimer: ReturnType<typeof setInterval> | null = null;
+	let lastStatus: InstanceStatus | "absent" | null = null;
+
+	const tick = async (): Promise<void> => {
+		const record = provisioner.current();
+		try {
+			await tunnels.sync(record);
+		} catch (err) {
+			logger.warn("tunnel sync failed", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+		const status = record?.status ?? "absent";
+		if (status !== "absent" && status !== lastStatus) {
+			lastStatus = status;
+			sse.emit({ type: "instance.status", status });
+		}
+	};
+
+	return {
+		context,
+		start() {
+			dispatcher.start();
+			watchdog.start();
+			if (statusTimer === null) {
+				statusTimer = setInterval(() => {
+					void tick();
+				}, deps.statusIntervalMs ?? 5000);
+			}
+		},
+		async stop() {
+			dispatcher.stop();
+			watchdog.stop();
+			if (statusTimer !== null) {
+				clearInterval(statusTimer);
+				statusTimer = null;
+			}
+			await tunnels.closeAll();
+		},
+		tick,
+	};
+}
+
+export async function main(): Promise<void> {
+	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+	let settings: Settings;
+	let paths: Paths;
+	try {
+		const root = resolveRoot();
+		paths = resolvePaths(root);
+		settings = loadSettings(root);
+	} catch (err) {
+		logger.error("configuration failed", {
+			error: err instanceof Error ? err.message : String(err),
+		});
+		process.exitCode = 1;
+		return;
+	}
+	const app = await buildApp({ settings, paths, logger });
+	app.start();
+	const tls =
+		existsSync(paths.tlsCert) && existsSync(paths.tlsKey)
+			? { cert: paths.tlsCert, key: paths.tlsKey }
+			: await ensureTls(paths.secrets, settings.web.host);
+	const server = Bun.serve({
+		hostname: settings.web.host,
+		port: settings.web.port,
+		idleTimeout: 0,
+		tls: { cert: readFileSync(tls.cert), key: readFileSync(tls.key) },
+		fetch: async (req, srv) => {
+			const url = new URL(req.url);
+			if (url.pathname === "/comfy" || url.pathname.startsWith("/comfy/")) {
+				return handleComfyProxy(req, app.context);
+			}
+			const ip = srv.requestIP(req)?.address ?? "unknown";
+			return app.context.router.handle(req, ip);
+		},
+	});
+	logger.info("control plane listening", { host: settings.web.host, port: server.port });
+
+	let shuttingDown = false;
+	const shutdown = async (signal: string): Promise<void> => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		logger.info("shutting down", { signal });
+		await app.stop();
+		server.stop(true);
+		app.context.store.close();
+	};
+	process.on("SIGINT", () => {
+		void shutdown("SIGINT");
+	});
+	process.on("SIGTERM", () => {
+		void shutdown("SIGTERM");
+	});
+}
+
+if (import.meta.main) {
+	await main();
+}

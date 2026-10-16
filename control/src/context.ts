@@ -1,0 +1,96 @@
+import type { Auth } from "./auth.ts";
+import type { Paths } from "./config.ts";
+import type { Store } from "./db.ts";
+import type { Logger } from "./logger.ts";
+import type { HostStatusProvider } from "./queue/admission.ts";
+import type { AdapterRegistry } from "./queue/dispatcher.ts";
+import { Router, type RouterContext } from "./router.ts";
+import type { SseHub } from "./sse.ts";
+import type { ArtifactRegistry } from "./storage/artifacts.ts";
+import type {
+	Admission,
+	BillingClient,
+	Dispatcher,
+	MassedClient,
+	Provisioner,
+	QueueStore,
+	Settings,
+	SshTransport,
+	Tunnel,
+	VolumeStore,
+	Watchdog,
+} from "./types.ts";
+
+export interface DispatcherHandle extends Dispatcher {
+	cancel(id: string): boolean;
+	isBusy(): boolean;
+}
+
+export interface AppContext extends RouterContext {
+	settings: Settings;
+	paths: Paths;
+	webDir: string;
+	logger: Logger;
+	store: Store;
+	auth: Auth;
+	sse: SseHub;
+	router: Router<AppContext>;
+	massed: MassedClient;
+	billing: BillingClient;
+	volumes: VolumeStore;
+	artifacts: ArtifactRegistry;
+	ssh: SshTransport;
+	tunnels: Tunnel;
+	queue: QueueStore;
+	admission: Admission;
+	hostStatus: HostStatusProvider;
+	dispatcher: DispatcherHandle;
+	adapters: AdapterRegistry;
+	provisioner: Provisioner;
+	watchdog: Watchdog;
+	fetch: typeof fetch;
+	now: () => number;
+}
+
+export interface AppContextDeps {
+	settings: Settings;
+	paths: Paths;
+	webDir: string;
+	logger: Logger;
+	store: Store;
+	auth: Auth;
+	sse: SseHub;
+	massed: MassedClient;
+	billing: BillingClient;
+	volumes: VolumeStore;
+	artifacts: ArtifactRegistry;
+	ssh: SshTransport;
+	tunnels: Tunnel;
+	queue: QueueStore;
+	admission: Admission;
+	hostStatus: HostStatusProvider;
+	dispatcher: DispatcherHandle;
+	adapters: AdapterRegistry;
+	provisioner: Provisioner;
+	watchdog: Watchdog;
+	fetch?: typeof fetch;
+	now?: () => number;
+}
+
+export function createContext(deps: AppContextDeps): AppContext {
+	const context = {
+		...deps,
+		fetch: deps.fetch ?? globalThis.fetch,
+		now: deps.now ?? Date.now,
+	} as unknown as AppContext;
+	const router = new Router<AppContext>(context, {
+		webDir: deps.webDir,
+		trustProxy: deps.settings.web.trustProxy,
+		logError: (message, error) =>
+			deps.logger.error(message, {
+				error: error instanceof Error ? error.message : String(error),
+			}),
+	});
+	context.router = router;
+	return context;
+}

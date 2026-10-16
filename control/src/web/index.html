@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Control plane</title>
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<div id="loginView" class="view login-view">
+		<form id="loginForm" class="login-card" autocomplete="off">
+			<h1>Control plane</h1>
+			<p class="muted">H200 NVL &middot; MiniMax H3 + Qwen-Image</p>
+			<label for="username">Username</label>
+			<input id="username" name="username" type="text" autocomplete="username" required>
+			<label for="password">Password</label>
+			<input id="password" name="password" type="password" autocomplete="current-password" required>
+			<button type="submit">Sign in</button>
+			<p id="loginError" class="inline-error" aria-live="polite" hidden></p>
+		</form>
+	</div>
+
+	<div id="appView" class="view" hidden>
+		<header class="topbar">
+			<div class="brand">Control plane</div>
+			<nav class="tabs" id="tabs">
+				<button type="button" class="tab" data-tab="dashboard">Dashboard</button>
+				<button type="button" class="tab" data-tab="queue">Queue</button>
+				<button type="button" class="tab" data-tab="outputs">Outputs</button>
+				<button type="button" class="tab" data-tab="tools">Tools</button>
+				<button type="button" class="tab" data-tab="logs">Logs</button>
+			</nav>
+			<div class="topbar-actions">
+				<span id="connection" class="conn conn-off" role="status" aria-live="polite">connecting</span>
+				<span id="whoami" class="muted"></span>
+				<button id="logoutBtn" type="button" class="ghost">Log out</button>
+			</div>
+		</header>
+
+		<div id="notice" class="notice" hidden></div>
+
+		<main>
+			<section class="panel" id="view-dashboard">
+				<div class="panel-head">
+					<h2>Instance</h2>
+					<button id="refreshDashboard" type="button" class="ghost small">Refresh</button>
+				</div>
+				<div id="instanceError" class="inline-error" hidden></div>
+				<dl id="instanceInfo" class="kv"></dl>
+				<div class="button-row" id="instanceActions">
+					<button id="launchBtn" type="button" class="admin-only">Launch</button>
+					<button id="restartBtn" type="button" class="ghost admin-only">Restart</button>
+					<button id="terminateBtn" type="button" class="danger admin-only">Terminate</button>
+				</div>
+				<div class="subhead">Availability &amp; cost</div>
+				<dl id="costInfo" class="kv"></dl>
+			</section>
+
+			<section class="panel" id="view-queue">
+				<div class="panel-head">
+					<h2>Queue</h2>
+					<span id="queueDepth" class="muted"></span>
+				</div>
+				<div id="queueError" class="inline-error" hidden></div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr><th>#</th><th>Job</th><th>Owner</th><th>Tag</th><th>Status</th><th>Actions</th></tr>
+						</thead>
+						<tbody id="queueBody"></tbody>
+					</table>
+				</div>
+				<div class="subhead">Add job</div>
+				<form id="jobForm" class="form-grid">
+					<label>Model
+						<select id="jobModel">
+							<option value="h3">h3</option>
+							<option value="qwen">qwen</option>
+							<option value="comfy">comfy</option>
+						</select>
+					</label>
+					<label>Kind <input id="jobKind" type="text" placeholder="t2va / t2i / workflow" required></label>
+					<label>Tag <input id="jobTag" type="text" placeholder="optional"></label>
+					<label class="wide">Params (JSON)
+						<textarea id="jobParams" rows="4" spellcheck="false">{}</textarea>
+					</label>
+					<div class="button-row"><button type="submit">Submit</button></div>
+				</form>
+			</section>
+
+			<section class="panel" id="view-outputs">
+				<div class="panel-head">
+					<h2>Outputs</h2>
+					<div class="filters">
+						<label>User <input id="filterUser" type="text" placeholder="any"></label>
+						<label>Model
+							<select id="filterModel">
+								<option value="">any</option>
+								<option value="h3">h3</option>
+								<option value="qwen">qwen</option>
+								<option value="comfy">comfy</option>
+							</select>
+						</label>
+						<label>Status
+							<select id="filterStatus">
+								<option value="">any</option>
+								<option value="available">available</option>
+								<option value="copying">copying</option>
+								<option value="lost">lost</option>
+							</select>
+						</label>
+						<button id="applyFilters" type="button" class="ghost small">Apply</button>
+					</div>
+				</div>
+				<div id="outputsError" class="inline-error" hidden></div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr><th>ID</th><th>Owner</th><th>Model</th><th>File</th><th>Size</th><th>State</th><th>Preview</th></tr>
+						</thead>
+						<tbody id="outputsBody"></tbody>
+					</table>
+				</div>
+			</section>
+
+			<section class="panel" id="view-tools">
+				<div class="panel-head"><h2>Tools</h2></div>
+				<ul id="toolList" class="tool-list"></ul>
+				<div class="subhead">ComfyUI</div>
+				<p class="muted">ComfyUI is proxied through the control-plane origin over the reverse tunnel.</p>
+				<iframe id="comfyFrame" class="tool-frame" title="ComfyUI" hidden></iframe>
+			</section>
+
+			<section class="panel" id="view-logs">
+				<div class="panel-head">
+					<h2>Logs &amp; status</h2>
+					<button id="refreshStatus" type="button" class="ghost small">Refresh</button>
+				</div>
+				<div id="statusError" class="inline-error" hidden></div>
+				<div class="subhead">Status snapshot</div>
+				<pre id="statusView" class="log-view"></pre>
+				<div class="subhead">Job log</div>
+				<div class="log-controls">
+					<label>Job <select id="logJobSelect"></select></label>
+					<button id="loadLog" type="button" class="ghost small">Load</button>
+				</div>
+				<pre id="jobLogView" class="log-view"></pre>
+			</section>
+		</main>
+	</div>
+
+	<div id="previewModal" class="modal" role="dialog" aria-modal="true" hidden>
+		<div class="modal-body" tabindex="-1">
+			<div class="modal-head">
+				<span id="previewTitle"></span>
+				<button id="previewClose" type="button" class="ghost small">Close</button>
+			</div>
+			<div id="previewContent"></div>
+		</div>
+	</div>
+
+	<script src="app.js"></script>
+</body>
+</html>

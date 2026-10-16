@@ -304,6 +304,7 @@ export function loadSettings(root: string): Settings {
 	const apiBaseEnv = process.env.MASSED_API_BASE?.trim();
 	const tokenEnv = process.env.MASSED_API_TOKEN;
 	const sshKeyEnv = process.env.MASSED_SSH_KEY_FILE;
+	const sshKeyNameEnv = process.env.MASSED_SSH_KEY_NAME?.trim();
 	const knownHostsEnv = process.env.CONTROL_SSH_KNOWN_HOSTS?.trim();
 	const trustProxyEnv = process.env.CONTROL_TRUST_PROXY;
 
@@ -335,6 +336,10 @@ export function loadSettings(root: string): Settings {
 				massed.instanceNamePrefix,
 				"settings.massed.instanceNamePrefix",
 			),
+			sshKeyName:
+				sshKeyNameEnv !== undefined && sshKeyNameEnv.length > 0
+					? sshKeyNameEnv
+					: optionalString(massed.sshKeyName, "settings.massed.sshKeyName"),
 			inventoryPollSec: requirePositiveInt(
 				massed.inventoryPollSec,
 				"settings.massed.inventoryPollSec",

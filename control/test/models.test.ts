@@ -1,0 +1,326 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { H3Adapter } from "../src/models/h3.ts";
+import { QwenAdapter } from "../src/models/qwen.ts";
+import { ComfyAdapter } from "../src/models/comfy.ts";
+import type { OutputRecordInput, OutputRecorder } from "../src/models/support.ts";
+import {
+	AdapterError,
+	adapterError,
+	isRetryableError,
+} from "../src/models/support.ts";
+import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
+
+let outputsDir: string;
+
+interface Captured {
+	method: string;
+	url: string;
+	body: RequestInit["body"];
+}
+
+type Route = [RegExp, (url: string, init: RequestInit | undefined) => Response];
+
+function fakeFetch(routes: Route[], captured: Captured[] = []): typeof fetch {
+	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+		const url =
+			typeof input === "string"
+				? input
+				: input instanceof URL
+					? input.toString()
+					: input.url;
+		captured.push({ method: init?.method ?? "GET", url, body: init?.body });
+		for (const [pattern, handler] of routes) {
+			if (pattern.test(url)) return handler(url, init);
+		}
+		return new Response("not found", { status: 404 });
+	}) as unknown as typeof fetch;
+}
+
+function recorder(): { recorder: OutputRecorder; recorded: OutputRecordInput[] } {
+	const recorded: OutputRecordInput[] = [];
+	let next = 1;
+	return {
+		recorded,
+		recorder: {
+			record: (input: OutputRecordInput): OutputRef => {
+				recorded.push(input);
+				return { id: next++, ...input };
+			},
+		},
+	};
+}
+
+function makeCtx(fetchImpl: typeof fetch): AdapterContext {
+	return {
+		baseUrl: (port) => `http://127.0.0.1:${port}`,
+		mediaMount: "/media",
+		outputsDir,
+		fetch: fetchImpl,
+		now: () => "2026-01-01T00:00:00.000Z",
+		signal: new AbortController().signal,
+		log: () => {},
+		progress: () => {},
+	};
+}
+
+function makeJob(overrides: Partial<Job> = {}): Job {
+	return {
+		id: "job-1",
+		ownerUserId: 7,
+		model: "h3",
+		kind: "t2va",
+		status: "queued",
+		position: 0,
+		params: { prompt: "hello" },
+		remoteId: null,
+		outputId: null,
+		error: null,
+		attempt: 0,
+		submittedAt: "2026-01-01T00:00:00.000Z",
+		admittedAt: null,
+		startedAt: null,
+		finishedAt: null,
+		...overrides,
+	};
+}
+
+beforeEach(() => {
+	outputsDir = mkdtempSync(join(tmpdir(), "control-models-"));
+});
+
+afterEach(() => {
+	rmSync(outputsDir, { recursive: true, force: true });
+});
+
+describe("h3 adapter (asynchronous)", () => {
+	test("submit, poll, and collect map the wire protocol", async () => {
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[
+				[/\/health$/, () => new Response("ok")],
+				[
+					/\/v1\/videos$/,
+					(_url, init) => {
+						expect(init?.method).toBe("POST");
+						return Response.json({ id: "vid-1" });
+					},
+				],
+				[
+					/\/v1\/videos\/vid-1\/content$/,
+					() =>
+						new Response(new Uint8Array([1, 2, 3, 4]), {
+							headers: { "content-type": "video/mp4" },
+						}),
+				],
+				[/\/v1\/videos\/vid-1$/, () => Response.json({ status: "completed" })],
+			],
+			captured,
+		);
+		const rec = recorder();
+		const adapter = new H3Adapter({
+			recorder: rec.recorder,
+			baseUrl: "http://127.0.0.1:30010",
+			fetch: fetchImpl,
+		});
+		await adapter.preflight();
+		const ctx = makeCtx(fetchImpl);
+		const job = makeJob({ params: { prompt: "hello", priority: 5, tag: "note" } });
+		const handle = await adapter.submit(job, ctx);
+		expect(handle).toEqual({ jobId: job.id, model: "h3", remoteId: "vid-1" });
+
+		const progress = await adapter.poll(handle);
+		expect(progress.status).toBe("completed");
+
+		const outputs = await adapter.collect(handle);
+		expect(outputs).toHaveLength(1);
+		expect(outputs[0]?.mime).toBe("video/mp4");
+		expect(outputs[0]?.ownerUserId).toBe(7);
+		expect(rec.recorded[0]?.filename).toBe("job-1.mp4");
+		expect(existsSync(join(outputsDir, "job-1.mp4"))).toBe(true);
+		expect(readFileSync(join(outputsDir, "job-1.mp4")).length).toBe(4);
+
+		const submitBody = JSON.parse(String(captured[1]?.body)) as Record<string, unknown>;
+		expect(submitBody.prompt).toBe("hello");
+		expect(submitBody.priority).toBeUndefined();
+		expect(submitBody.tag).toBeUndefined();
+	});
+
+	test("poll reports running for non-terminal status", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/videos$/, () => Response.json({ id: "vid-2" })],
+			[/\/v1\/videos\/vid-2$/, () => Response.json({ status: "in_progress" })],
+		]);
+		const rec = recorder();
+		const adapter = new H3Adapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const handle = await adapter.submit(makeJob(), makeCtx(fetchImpl));
+		expect((await adapter.poll(handle)).status).toBe("running");
+	});
+
+	test("preflight rejects when health is not ok", async () => {
+		const fetchImpl = fakeFetch([[/\/health$/, () => new Response("bad", { status: 503 })]]);
+		const adapter = new H3Adapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		await expect(adapter.preflight()).rejects.toThrow();
+	});
+
+	test("collect releases the session", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/videos$/, () => Response.json({ id: "vid-3" })],
+			[/\/v1\/videos\/vid-3\/content$/, () => new Response(new Uint8Array([1]))],
+		]);
+		const adapter = new H3Adapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const handle = await adapter.submit(makeJob(), makeCtx(fetchImpl));
+		await adapter.collect(handle);
+		await expect(adapter.poll(handle)).rejects.toThrow();
+	});
+
+	test("resumes an existing remote handle", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/videos\/vid-9$/, () => Response.json({ status: "completed" })],
+		]);
+		const adapter = new H3Adapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const job = makeJob({ remoteId: "vid-9" });
+		const handle = adapter.resume(job, makeCtx(fetchImpl));
+		expect(handle).toEqual({ jobId: job.id, model: "h3", remoteId: "vid-9" });
+		expect((await adapter.poll(handle as NonNullable<typeof handle>)).status).toBe("completed");
+	});
+
+	test("cannot resume without a remote handle", () => {
+		const adapter = new H3Adapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fakeFetch([]),
+		});
+		expect(adapter.resume(makeJob(), makeCtx(fakeFetch([])))).toBeNull();
+	});
+});
+
+describe("qwen adapter (synchronous)", () => {
+	test("submit decodes inline base64 and collect writes it", async () => {
+		const payload = btoa("hello-image");
+		const fetchImpl = fakeFetch([
+			[/\/health$/, () => new Response("ok")],
+			[/\/v1\/images\/generations$/, () => Response.json({ data: [{ b64_json: payload }] })],
+		]);
+		const rec = recorder();
+		const adapter = new QwenAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const ctx = makeCtx(fetchImpl);
+		const job = makeJob({ model: "qwen", kind: "t2i" });
+		const handle = await adapter.submit(job, ctx);
+		expect(handle.remoteId).toBeNull();
+		expect((await adapter.poll(handle)).status).toBe("completed");
+		const outputs = await adapter.collect(handle);
+		expect(outputs[0]?.mime).toBe("image/png");
+		expect(readFileSync(join(outputsDir, "job-1.png"), "utf8")).toBe("hello-image");
+	});
+
+	test("cancel aborts and releases the session", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/images\/generations$/, () => Response.json({ data: [{ b64_json: btoa("x") }] })],
+		]);
+		const adapter = new QwenAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const handle = await adapter.submit(makeJob({ model: "qwen" }), makeCtx(fetchImpl));
+		await adapter.cancel(handle);
+		await expect(adapter.poll(handle)).rejects.toThrow();
+	});
+
+	test("cannot resume a synchronous request", () => {
+		const adapter = new QwenAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fakeFetch([]),
+		});
+		expect(adapter.resume(makeJob({ model: "qwen", remoteId: null }), makeCtx(fakeFetch([])))).toBeNull();
+	});
+});
+
+describe("comfy adapter (workflow)", () => {
+	test("submit, poll via history, and collect view outputs", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/system_stats$/, () => new Response("{}")],
+			[/\/prompt$/, () => Response.json({ prompt_id: "p1" })],
+			[
+				/\/history\/p1$/,
+				() =>
+					Response.json({
+						p1: {
+							outputs: { "9": { images: [{ filename: "out.png", subfolder: "", type: "output" }] } },
+							status: { completed: true, status_str: "success" },
+						},
+					}),
+			],
+			[
+				/\/view\?/,
+				() => new Response(new Uint8Array([9, 8, 7]), { headers: { "content-type": "image/png" } }),
+			],
+		]);
+		const rec = recorder();
+		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
+		await adapter.preflight();
+		const ctx = makeCtx(fetchImpl);
+		const job = makeJob({ model: "comfy", kind: "workflow-1", params: { graph: { "1": {} } } });
+		const handle = await adapter.submit(job, ctx);
+		expect(handle.remoteId).toBe("p1");
+		expect((await adapter.poll(handle)).status).toBe("completed");
+		const outputs = await adapter.collect(handle);
+		expect(outputs).toHaveLength(1);
+		expect(rec.recorded[0]?.filename).toBe("job-1-out.png");
+		expect(readFileSync(join(outputsDir, "job-1-out.png")).length).toBe(3);
+	});
+
+	test("poll reports running until the prompt appears in history", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/prompt$/, () => Response.json({ prompt_id: "p2" })],
+			[/\/history\/p2$/, () => Response.json({})],
+		]);
+		const adapter = new ComfyAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const handle = await adapter.submit(
+			makeJob({ model: "comfy", params: { graph: {} } }),
+			makeCtx(fetchImpl),
+		);
+		expect((await adapter.poll(handle)).status).toBe("running");
+	});
+
+	test("submit requires a graph", async () => {
+		const adapter = new ComfyAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fakeFetch([]),
+		});
+		await expect(
+			adapter.submit(makeJob({ model: "comfy", params: {} }), makeCtx(fakeFetch([]))),
+		).rejects.toThrow();
+	});
+
+	test("resumes an existing prompt id", async () => {
+		const fetchImpl = fakeFetch([
+			[
+				/\/history\/p9$/,
+				() => Response.json({ p9: { outputs: {}, status: { completed: true, status_str: "success" } } }),
+			],
+		]);
+		const adapter = new ComfyAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const job = makeJob({ model: "comfy", remoteId: "p9" });
+		const handle = adapter.resume(job, makeCtx(fetchImpl));
+		expect(handle).toEqual({ jobId: job.id, model: "comfy", remoteId: "p9" });
+		expect((await adapter.poll(handle as NonNullable<typeof handle>)).status).toBe("completed");
+	});
+});
+
+describe("adapter error classification", () => {
+	test("marks 5xx and 429 retryable and 4xx terminal", () => {
+		expect(adapterError("x", 503).retryable).toBe(true);
+		expect(adapterError("x", 429).retryable).toBe(true);
+		expect(adapterError("x", 408).retryable).toBe(true);
+		expect(adapterError("x", 422).retryable).toBe(false);
+		expect(adapterError("x", 400).retryable).toBe(false);
+	});
+
+	test("treats unknown errors as retryable and typed errors by their flag", () => {
+		expect(isRetryableError(new Error("network"))).toBe(true);
+		expect(isRetryableError(new AdapterError("terminal"))).toBe(false);
+		expect(isRetryableError(new AdapterError("retry", { retryable: true }))).toBe(true);
+	});
+});

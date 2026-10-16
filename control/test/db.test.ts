@@ -376,6 +376,13 @@ describe("outputs", () => {
 		expect(updated?.sizeBytes).toBe(2048);
 	});
 
+	test("deletes an output and reports whether a row was removed", () => {
+		const output = createOutput(null);
+		expect(store.deleteOutput(output.id)).toBe(true);
+		expect(store.getOutput(output.id)).toBeNull();
+		expect(store.deleteOutput(output.id)).toBe(false);
+	});
+
 	test("filters outputs by owner, model, job and state", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
 		createOutput(job.id);

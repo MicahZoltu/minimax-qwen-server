@@ -1,0 +1,227 @@
+import type {
+	AdapterContext,
+	AdapterHandle,
+	AdapterProgress,
+	Job,
+	ModelAdapter,
+	OutputRef,
+} from "../types.ts";
+import {
+	AdapterError,
+	adapterError,
+	jsonRequest,
+	linkAbort,
+	request,
+	sanitizeFilename,
+	writeOutput,
+	type OutputRecorder,
+} from "./support.ts";
+
+const COMFY_PORT = 8188;
+const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
+
+interface ComfyDescriptor {
+	filename?: unknown;
+	subfolder?: unknown;
+	type?: unknown;
+}
+
+interface ComfyHistoryEntry {
+	outputs?: Record<string, { images?: ComfyDescriptor[]; gifs?: ComfyDescriptor[]; videos?: ComfyDescriptor[] }>;
+	status?: { completed?: unknown; status_str?: unknown };
+}
+
+interface ComfySession {
+	job: Job;
+	ctx: AdapterContext;
+	promptId: string | null;
+	controller: AbortController;
+	cancelled: boolean;
+	history: ComfyHistoryEntry | null;
+}
+
+export interface ComfyAdapterOptions {
+	recorder: OutputRecorder;
+	baseUrl: string;
+	fetch?: typeof fetch;
+	port?: number;
+	requestTimeoutMs?: number;
+}
+
+export class ComfyAdapter implements ModelAdapter {
+	readonly model: "comfy" = "comfy";
+	private readonly recorder: OutputRecorder;
+	private readonly baseUrl: string;
+	private readonly fetchImpl: typeof fetch;
+	private readonly port: number;
+	private readonly requestTimeoutMs: number;
+	private readonly sessions = new Map<string, ComfySession>();
+
+	constructor(options: ComfyAdapterOptions) {
+		this.recorder = options.recorder;
+		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+		this.fetchImpl = options.fetch ?? globalThis.fetch;
+		this.port = options.port ?? COMFY_PORT;
+		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+	}
+
+	async preflight(): Promise<void> {
+		const res = await this.fetchImpl(`${this.baseUrl}/system_stats`, {
+			signal: AbortSignal.timeout(this.requestTimeoutMs),
+		});
+		if (!res.ok) throw new Error(`comfy health check failed: ${res.status}`);
+	}
+
+	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
+		const graph = job.params.graph ?? job.params.prompt ?? job.params.workflow;
+		if (graph === undefined) throw new AdapterError("comfy params missing graph");
+		const controller = new AbortController();
+		linkAbort(ctx.signal, controller);
+		const session: ComfySession = {
+			job,
+			ctx,
+			promptId: null,
+			controller,
+			cancelled: false,
+			history: null,
+		};
+		this.sessions.set(job.id, session);
+		const base = ctx.baseUrl(this.port);
+		const res = await request(
+			`${base}/prompt`,
+			jsonRequest({ prompt: graph, client_id: job.id }),
+			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
+		);
+		if (!res.ok) throw adapterError(`comfy submit failed: ${res.status}`, res.status);
+		const body = (await res.json()) as { prompt_id?: unknown };
+		if (typeof body.prompt_id !== "string" || body.prompt_id.length === 0) {
+			throw new AdapterError("comfy submit response missing prompt_id");
+		}
+		session.promptId = body.prompt_id;
+		return { jobId: job.id, model: "comfy", remoteId: body.prompt_id };
+	}
+
+	resume(job: Job, ctx: AdapterContext): AdapterHandle | null {
+		if (job.remoteId === null) return null;
+		const controller = new AbortController();
+		linkAbort(ctx.signal, controller);
+		this.sessions.set(job.id, {
+			job,
+			ctx,
+			promptId: job.remoteId,
+			controller,
+			cancelled: false,
+			history: null,
+		});
+		return { jobId: job.id, model: "comfy", remoteId: job.remoteId };
+	}
+
+	async poll(handle: AdapterHandle): Promise<AdapterProgress> {
+		const session = this.require(handle.jobId);
+		const entry = await this.fetchHistory(session);
+		if (entry === null) {
+			return { status: "running", current: null, total: null, step: "queued" };
+		}
+		const statusStr = entry.status?.status_str;
+		if (statusStr === "error") {
+			return { status: "failed", current: null, total: null, step: "error" };
+		}
+		return { status: "completed", current: null, total: null, step: "done" };
+	}
+
+	async collect(handle: AdapterHandle): Promise<OutputRef[]> {
+		const session = this.require(handle.jobId);
+		const entry = session.history ?? (await this.fetchHistory(session));
+		if (entry === null) throw new Error(`comfy history missing for ${handle.jobId}`);
+		const base = session.ctx.baseUrl(this.port);
+		const refs: OutputRef[] = [];
+		for (const node of Object.values(entry.outputs ?? {})) {
+			const descriptors = [...(node.images ?? []), ...(node.gifs ?? []), ...(node.videos ?? [])];
+			for (const descriptor of descriptors) {
+				if (typeof descriptor.filename !== "string") continue;
+				const params = new URLSearchParams({ filename: descriptor.filename });
+				if (typeof descriptor.subfolder === "string") params.set("subfolder", descriptor.subfolder);
+				if (typeof descriptor.type === "string") params.set("type", descriptor.type);
+				const res = await request(
+					`${base}/view?${params.toString()}`,
+					{ method: "GET" },
+					{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
+				);
+				if (!res.ok) throw adapterError(`comfy view failed: ${res.status}`, res.status);
+				const mime = (res.headers.get("content-type")?.split(";")[0] ?? "").trim();
+				const bytes = new Uint8Array(await res.arrayBuffer());
+				const resolvedMime = mime.length > 0 ? mime : "application/octet-stream";
+				const filename = `${session.job.id}-${sanitizeFilename(descriptor.filename)}`;
+				const localPath = await writeOutput(session.ctx.outputsDir, filename, bytes);
+				refs.push(
+					this.recorder.record({
+						jobId: session.job.id,
+						ownerUserId: session.job.ownerUserId,
+						model: "comfy",
+						filename,
+						mime: resolvedMime,
+						sizeBytes: bytes.byteLength,
+						state: "available",
+						localPath,
+						persistentPath: null,
+						createdAt: session.ctx.now(),
+					}),
+				);
+			}
+		}
+		this.sessions.delete(session.job.id);
+		return refs;
+	}
+
+	async cancel(handle: AdapterHandle): Promise<void> {
+		const session = this.sessions.get(handle.jobId);
+		if (session === undefined) return;
+		session.cancelled = true;
+		session.controller.abort();
+		const base = session.ctx.baseUrl(this.port);
+		try {
+			await request(
+				`${base}/interrupt`,
+				{ method: "POST" },
+				{ fetch: session.ctx.fetch, signal: AbortSignal.timeout(this.requestTimeoutMs), timeoutMs: this.requestTimeoutMs },
+			);
+			if (session.promptId !== null) {
+				await request(
+					`${base}/queue`,
+					jsonRequest({ delete: [session.promptId] }),
+					{ fetch: session.ctx.fetch, signal: AbortSignal.timeout(this.requestTimeoutMs), timeoutMs: this.requestTimeoutMs },
+				);
+			}
+		} catch {
+			this.sessions.delete(handle.jobId);
+			return;
+		}
+		this.sessions.delete(handle.jobId);
+	}
+
+	release(handle: AdapterHandle): void {
+		this.sessions.delete(handle.jobId);
+	}
+
+	private async fetchHistory(session: ComfySession): Promise<ComfyHistoryEntry | null> {
+		if (session.promptId === null) return null;
+		const base = session.ctx.baseUrl(this.port);
+		const res = await request(
+			`${base}/history/${encodeURIComponent(session.promptId)}`,
+			{ method: "GET" },
+			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
+		);
+		if (!res.ok) throw adapterError(`comfy history failed: ${res.status}`, res.status);
+		const body = (await res.json()) as Record<string, ComfyHistoryEntry>;
+		const entry = body[session.promptId];
+		if (entry === undefined) return null;
+		session.history = entry;
+		return entry;
+	}
+
+	private require(jobId: string): ComfySession {
+		const session = this.sessions.get(jobId);
+		if (session === undefined) throw new Error(`unknown comfy session: ${jobId}`);
+		return session;
+	}
+}

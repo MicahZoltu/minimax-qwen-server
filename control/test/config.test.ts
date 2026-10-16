@@ -16,6 +16,7 @@ const ENV_KEYS = [
 	"MASSED_API_BASE",
 	"MASSED_API_TOKEN",
 	"MASSED_SSH_KEY_FILE",
+	"MASSED_SSH_KEY_NAME",
 ];
 
 const SETTINGS = {
@@ -34,6 +35,7 @@ const SETTINGS = {
 		imageName: null,
 		volumeName: "h3-artifacts",
 		instanceNamePrefix: "h3-control",
+		sshKeyName: null,
 		inventoryPollSec: 60,
 		launchTimeoutSec: 300,
 	},
@@ -361,6 +363,20 @@ describe("environment overrides", () => {
 		expect(loadSettings(root).ssh.privateKeyPath).toBeNull();
 		process.env.MASSED_SSH_KEY_FILE = "/etc/control/id_ed25519";
 		expect(loadSettings(root).ssh.privateKeyPath).toBe("/etc/control/id_ed25519");
+	});
+
+	test("MASSED_SSH_KEY_NAME overrides the registered key name", () => {
+		writeSettings(SETTINGS);
+		expect(loadSettings(root).massed.sshKeyName).toBeNull();
+		process.env.MASSED_SSH_KEY_NAME = "  control-key  ";
+		expect(loadSettings(root).massed.sshKeyName).toBe("control-key");
+	});
+
+	test("reads massed.sshKeyName from the config file", () => {
+		const withKey = clone();
+		(withKey.massed as { sshKeyName: string | null }).sshKeyName = "config-key";
+		writeSettings(withKey);
+		expect(loadSettings(root).massed.sshKeyName).toBe("config-key");
 	});
 
 	test("CONTROL_TRUST_PROXY overrides web.trustProxy", () => {

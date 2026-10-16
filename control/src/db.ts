@@ -918,6 +918,11 @@ export class Store {
 		return row === null ? null : outputFromRow(row);
 	}
 
+	deleteOutput(id: number): boolean {
+		const result = this.db.query("DELETE FROM outputs WHERE id = ?").run(id);
+		return Number(result.changes) > 0;
+	}
+
 	listOutputs(filter: OutputFilter = {}): Output[] {
 		const clauses: string[] = [];
 		const values: BindValue[] = [];

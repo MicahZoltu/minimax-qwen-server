@@ -85,8 +85,8 @@ images, instances, launch/restart/terminate, ssh-keys, and token validation
 only; storage-volume methods live on `VolumeStore` and billing lives on
 `BillingClient`.
 
-`BillingClient.balance()` returns `{ status: "unavailable" }` until Massed ships
-a balance endpoint, and the UI degrades accordingly (section 6); keeping
+`BillingClient.balance()` returns `{ status: "unavailable", reason }` until Massed
+ships a balance endpoint, and the UI degrades accordingly (section 6); keeping
 `balance()` behind its own interface means only the implementation changes when
 the endpoint arrives.
 
@@ -96,54 +96,62 @@ A factory wires the real client:
 function createMassedClient(config: MassedConfig, logger: Logger): MassedClient
 ```
 
-### 2.2 Wire types (from Massed API docs)
+### 2.2 Wire types (from the live Massed API)
 
-Field names below are the **wire** names exactly as documented, including the
-inconsistency between camelCase launch requests and snake_case responses. The
-client maps these to the internal camelCase types (`GpuSku`, `VmImage`,
-`MassedInstance`, `LaunchSpec`, `SshKey`, `Volume`) defined in
-`architecture.md` §9; nothing else sees the wire shape.
+Field names below are the **wire** names exactly as returned by the live API,
+including the envelope keys (`gpu_inventory`, `images`, `runningInstances`,
+`runningInstance`, `sshKeys`, `sshKey`, `storageVolumes`, `storageVolume`), the
+snake_case response fields, and the camelCase launch request. The client maps
+these to the internal camelCase types (`GpuSku`, `VmImage`, `MassedInstance`,
+`LaunchSpec`, `SshKey`, `Volume`) defined in `architecture.md` §9; nothing else
+sees the wire shape. Every endpoint tolerates both the enveloped and a bare
+shape where cheap.
 
 ```ts
-type GpuInventoryWire = Record<string, {
+type GpuInventoryWire = { gpu_inventory: Record<string, {
 	instance_type: {
 		name: string
+		description: string
 		price_cents_per_hour: number
 		specs: GpuSpecsWire
 	}
-	regions_with_capacity_available: string[]
-	capacity_available: boolean
-}>
+	regions_with_capacity_available?: Array<string | { name: string; description?: string }>
+	capacity_available: number
+}> }
 
 interface GpuSpecsWire {
-	gpu: string
-	vram_gb: number
-	vcpu: number
-	ram_gb: number
-	local_disk_gb: number
+	vcpu_count: number
+	memory_gib: number
+	storage_gb: number
 }
+
+type ImagesWire = { images: VmImageWire[] }
 
 interface VmImageWire {
 	vm_image_id: number
 	vm_image_name: string
+	vm_image_description?: string
 }
+
+type InstanceListWire = { runningInstances: MassedInstanceWire[] }
+type InstanceGetWire = { runningInstance: MassedInstanceWire | null }
 
 interface MassedInstanceWire {
 	uuid: string
 	name: string
-	ip: string
+	ip: string | null
 	username: string
-	password: string
+	password: string | number | null
 	status: string
-	os_booted: boolean
-	active: boolean
+	os_booted: boolean | number
+	active: boolean | number
 	command_startup: string
-	image: string
+	image: string | { id?: number; name?: string; description?: string }
 	product: {
 		name: string
-		price_hr: number
-		final_price_hr: number
-	}
+		price_hr: number | string
+		final_price_hr: number | string
+	} | null
 }
 
 interface LaunchSpecWire {
@@ -157,10 +165,18 @@ interface LaunchSpecWire {
 	volumeIds?: string[]
 }
 
+interface LaunchResponseWire {
+	response: string
+	warning?: string
+}
+
+type SshKeyListWire = { sshKeys: SshKeyWire[] }
+type SshKeyCreateWire = { sshKey: { id: string; name: string } }
+
 interface SshKeyWire {
 	id: string
 	name: string
-	publicKey: string
+	public_key?: string
 }
 
 interface NewSshKeyWire {
@@ -168,9 +184,20 @@ interface NewSshKeyWire {
 	publicKey: string
 }
 
-interface BillingInfoWire {
-	recharge: Record<string, unknown>
+interface TokenValidationWire {
+	message?: string
 }
+
+interface BillingInfoWire {
+	billingMethod?: string
+	rechargeThresholdCents?: number
+	rechargeThreshold?: number
+	rechargeAmountCents?: number
+	rechargeAmount?: number
+}
+
+type StorageVolumeListWire = { storageVolumes: StorageVolumeWire[] }
+type StorageVolumeCreateWire = { storageVolume: StorageVolumeWire; warning?: string }
 ```
 
 The `*Wire` names are wire shapes only; the internal camelCase types (`GpuSku`,
@@ -178,13 +205,21 @@ The `*Wire` names are wire shapes only; the internal camelCase types (`GpuSku`,
 `architecture.md` §9.
 
 The launch result (`{ uuid, warning? }`), the balance result
-(`{ status: "available"; cents } | { status: "unavailable" }`), and the token
-validation result (`{ valid, scope }`) are internal shapes defined in
+(`{ status: "available"; cents } | { status: "unavailable"; reason }`), and the
+token validation result (`{ valid, scope }`) are internal shapes defined in
 `architecture.md` §9, not wire types.
 
 `volumeIds` carries at most eight ids (documented cap). `sshKeys` carries key
 **names** as registered with Massed, not public-key bodies (inferred from
-`{name, publicKey}` registration).
+`{name, publicKey}` registration). The SSH key **list** returns `public_key`,
+while the create response returns only `{id, name}`; the client fills the
+`publicKey` from the value it submitted. The inventory carries only
+`vcpu_count`/`memory_gib`/`storage_gb` (no GPU model or VRAM), so
+`GpuSku.specs.gpu`/`vramGb` are optional and left unset. `GET /account/billing`
+returns recharge settings directly, with no `recharge` wrapper and no balance.
+`POST /account/token/validation` returns only `{message}` and no scope, so a
+read-only token cannot be distinguished from a full-access one — `scope` is
+`"unknown"` unless the response happens to carry it.
 
 ### 2.3 Transport, auth, base URL
 
@@ -202,9 +237,23 @@ validation result (`{ valid, scope }`) are internal shapes defined in
 
 ### 2.4 Error taxonomy
 
-All non-2xx responses are converted to a single `MassedError` carrying
-`status`, `code`, `message`, and the raw body (redacted). Behaviour is driven by
-status:
+All failures are instances of the `MassedError` hierarchy
+(`control/src/massed/types.ts`). Transport failures are `MassedTransportError`
+(retryable), with `MassedTimeoutError` a subclass. HTTP failures are
+`MassedApiError`, carrying `status`, `code`, `message`, and the raw body
+(redacted), and are further subclassed by status so callers can branch without
+inspecting `status`:
+
+- `MassedAuthError` (401), `MassedBillingError` (402), `MassedPermissionError`
+  (403), `MassedNotFoundError` (404), `MassedConflictError` (409),
+  `MassedValidationError` (422), `MassedRateLimitError` (429), and
+  `MassedUnavailableError` (5xx).
+
+`MassedApiError.retryable` is `true` only for `429` and `5xx`; transport errors
+are always retryable. `getInstance` maps `MassedNotFoundError` to `null`
+(instance gone); the provisioner treats a bare `MassedNotFoundError` from a boot
+poll the same way while continuing to poll through transport/timeout errors.
+Behaviour is driven by status:
 
 | Status | Meaning | Action |
 |--------|---------|--------|
@@ -246,13 +295,17 @@ console (all of these are one-time, per account):
    manage storage. The launch path requires full-access.
 3. **"Manage persistent storage" permission and beta enrollment.** Required to
    create or delete storage volumes (`storage.md`); without it, volume
-   provisioning returns `403`. The GPU instance itself can still be launched
-   without a volume, but artifacts then fall back to a non-persistent source
-   (section 4.1).
-4. **At least one SSH key registered** via `POST /ssh-keys`, and the matching
-   private key present on the control plane at `MASSED_SSH_KEY_FILE` (mode
-   `0600`). The launch supplies key names; the control plane holds the private
-   half only.
+   provisioning returns `403`. A launch may still proceed without a volume, but
+   the volume-warning policy in `bootstrap.md` §3b applies: if **any**
+   configured `ArtifactSource` is `massed-persistent` and the volume is not
+   mounted, `bootstrap.sh` stops with exit `20`, the control plane marks the
+   instance `error`, and the idle watchdog tears it down; only when all sources
+   are non-persistent does the launch continue degraded (section 4.1).
+4. **The named SSH key registered** via `POST /ssh-keys`, with the name set in
+   `massed.sshKeyName` (or `MASSED_SSH_KEY_NAME`), and the matching private key
+   present on the control plane at `MASSED_SSH_KEY_FILE` (mode `0600`). The
+   launch supplies that key name; the control plane holds the private half only
+   and never falls back to an arbitrary account key.
 
 Startup performs a non-fatal prerequisite probe:
 `validateToken()` + `inventory()` + `images()` + `listSshKeys()`. A failure is
@@ -274,11 +327,14 @@ that attach/detach is website-only). The volume id is passed as
 
 The volume-warning policy is single-sourced in `bootstrap.md` §3b. In short: if
 any configured `ArtifactSource` is `massed-persistent` and the volume did not
-mount, `bootstrap.sh` stops with exit `20`, and the control plane alerts the
-operator and offers relaunch. Otherwise (all sources non-persistent) the launch
-continues degraded: the control plane sets `instances.degraded = 1` and the
-volume is used only for best-effort outputs. A launch `warning` (volume failed
-to attach) follows the same policy.
+mount, `bootstrap.sh` stops with exit `20`; the control plane marks the instance
+`error` and alerts the operator, and the idle watchdog tears the instance down.
+There is **no auto-relaunch loop**: `ensureInstance()` returns the live `error`
+record instead of launching again until teardown confirms the instance is gone.
+Otherwise (all sources non-persistent) the launch continues degraded: the
+control plane sets `instances.degraded = 1` and the volume is used only for
+best-effort outputs. A launch `warning` (volume failed to attach) follows the
+same policy.
 
 ### 4.2 Resolve product and image
 
@@ -294,8 +350,11 @@ to attach) follows the same policy.
 
 ### 4.3 Choose SSH key and build `command`
 
-- Use the SSH key registered with Massed for the control plane; fail with a
-  prerequisite error if it is not registered. The private half is at
+- Use the SSH key **named by** `massed.sshKeyName` (env override
+  `MASSED_SSH_KEY_NAME`) and registered with Massed; fail with a prerequisite
+  error if the name is unset or is not in the account's key list. There is no
+  `keys[0]` fallback: selecting an arbitrary key would silently launch an
+  instance the control plane cannot reach. The private half is at
   `MASSED_SSH_KEY_FILE` (`architecture.md` §5).
 - Set `command` to the exact one-line `curl | bash` from `bootstrap.md` §2. The
   instance makes an **outbound HTTPS** fetch of the host payload tarball from
@@ -328,8 +387,9 @@ Handle the response:
 - `202` **with a non-empty `warning`** -> the volume failed to attach (the
   documented warning case). Follow the volume-warning policy single-sourced in
   `bootstrap.md` §3b: if any `ArtifactSource` is `massed-persistent`, the host
-  stops with `20` and the control plane alerts the operator and offers relaunch;
-  otherwise the launch continues degraded with `instances.degraded = 1`.
+  stops with `20`, the control plane marks the instance `error` and alerts the
+  operator, and the idle watchdog tears the instance down (no auto-relaunch
+  loop); otherwise the launch continues degraded with `instances.degraded = 1`.
 - `402`/`403`/`422` -> terminal, transition to `error` with the mapped reason.
 - `429`/`5xx`/timeout -> backoff per section 2.5; before retrying after a
   timeout, reconcile with `GET /instance` (section 8).
@@ -340,9 +400,12 @@ Poll `GET /instance/{uuid}` (there are no webhooks) until **all** hold:
 
 1. `os_booted === true` and `active === true`;
 2. `ip` is populated;
-3. SSH is reachable and the reverse tunnel is established
-   (`control/src/remote/ssh.ts`, `tunnel.ts`);
-4. the instance reports healthy via `host/status.sh --guard` (`bootstrap.md`).
+3. SSH is reachable;
+4. the reverse tunnels `h3`, `qwen`, and `comfyui` are established
+   (`control/src/remote/ssh.ts`, `tunnel.ts`); the provisioner opens each named
+   tunnel through the injected `Tunnel` **before** the health check and fails
+   the launch to `error` if any tunnel cannot be opened;
+5. the instance reports healthy via `host/status.sh --guard` (`bootstrap.md`).
 
 The poll ceiling comes from `provision.bootTimeoutSec` and
 `provision.sshTimeoutSec` (`architecture.md` §10). On success, transition
@@ -460,8 +523,12 @@ pending reminders.
 
 ### 7.3 Auto-teardown sequence
 
-1. **Freeze admission.** Close the admission gate (`queue/admission.ts`) so no
-   new job starts; transition to `tearing-down`.
+1. **Freeze admission.** Acquire the shared exclusive gate
+   (`ExclusiveGate`/`TeardownGate`) that the dispatcher already consults through
+   `instance.exclusive()`, so no new job starts; the gate is held for the whole
+   teardown and released afterwards. Re-check queue depth and any `running` job
+   before and during the teardown retry loop; if work is admitted, abort the
+   teardown and release the gate without terminating.
 2. **Drain.** Wait for the in-flight job, bounded by
    `provision.teardownTimeoutSec`. The queue persists across the teardown, so
    unstarted jobs survive for the next instance.
@@ -541,10 +608,11 @@ error        -> terminated     instance confirmed gone
 - **Launch `202` with a volume warning.** Volume did not attach. Follow the
   volume-warning policy single-sourced in `bootstrap.md` §3b: if **any**
   configured `ArtifactSource` is `massed-persistent`, the host stops with exit
-  `20` and the control plane alerts the operator and offers relaunch; only when
-  all configured sources are non-persistent does the launch proceed as `booting`
-  with `instances.degraded = 1`, and then outputs are best-effort and must be
-  copied back before terminate.
+  `20`, the control plane marks the instance `error` and alerts the operator,
+  and the idle watchdog tears the instance down; there is no auto-relaunch loop.
+  Only when all configured sources are non-persistent does the launch proceed as
+  `booting` with `instances.degraded = 1`, and then outputs are best-effort and
+  must be copied back before terminate.
 - **Instance never boots.** Poll ceiling (`provision.bootTimeoutSec`) reached
   without `os_booted && active`. Attempt one `POST /instance/restart`; if the
   second ceiling is also reached, terminate and transition `error`.
@@ -557,7 +625,9 @@ error        -> terminated     instance confirmed gone
   observed time, and alert.
 - **Teardown failure.** `terminate` is retried with exponential backoff within
   `provision.teardownTimeoutSec`. Between attempts, re-run `host/teardown.sh` in
-  case the instance came back. If the budget is exhausted, remain `tearing-down` with
+  case the instance came back, but re-check queue depth and any `running` job
+  first: if work has been admitted, abort the teardown and release the exclusive
+  gate rather than tearing down under a live job. If the budget is exhausted, remain `tearing-down` with
   a persistent alert and keep retrying at a slow cadence — never mark `absent`
   until Massed confirms the instance is gone. Billing stops only on confirmed
   termination, so an unconfirmed teardown is always surfaced.
@@ -580,7 +650,10 @@ error        -> terminated     instance confirmed gone
   they reach logs or the UI. A `MassedError` never carries the token or the
   password.
 - `validateToken()` is the only place a token is presented for inspection; it
-  reports scope (`full-access`/`read-only`) and validity, never the token.
+  reports validity and, when the response carries one, scope
+  (`full-access`/`read-only`), never the token. The live endpoint returns only
+  `{message}`, so `scope` is normally `"unknown"` and a read-only token cannot be
+  detected from it.
 
 ## 10. Config keys
 
@@ -591,7 +664,8 @@ schema. The relevant blocks are `massed`, `provision`, `watchdog`, and
 `storage`:
 
 - `massed.regionName`, `massed.productName`, `massed.imageId` / `imageName`,
-  `massed.volumeName`, `massed.instanceNamePrefix`,
+  `massed.volumeName`, `massed.instanceNamePrefix`, `massed.sshKeyName`
+  (env override `MASSED_SSH_KEY_NAME`),
   `massed.inventoryPollSec`, `massed.launchTimeoutSec`.
 - `provision.bootTimeoutSec`, `provision.sshTimeoutSec`,
   `provision.teardownTimeoutSec`.

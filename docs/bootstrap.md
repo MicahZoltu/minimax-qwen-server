@@ -241,8 +241,10 @@ then `mv` it into place) and exits `0`. The control plane polls this file, or
 runs `status.sh`, over SSH. The status JSON is the machine-readable readiness
 signal; the `host.phase` and `host.ready` fields are authoritative.
 
-The control plane may also open the reverse tunnel during this step so it can
-reach the host services without any public exposure (`architecture.md`).
+The control plane opens the named reverse tunnels (`h3`, `qwen`, `comfyui`)
+after SSH is reachable and before it polls the health JSON, so it can reach the
+host services without any public exposure (`architecture.md`; failure to open a
+tunnel marks the launch `error` — `provisioning.md` §4.5).
 
 **Status JSON** (also the output of `status.sh`, `§4`). This section is the
 canonical schema; `architecture.md` §3 and `queue.md` point here. `status.sh`
