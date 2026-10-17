@@ -17,7 +17,8 @@ A moved or retagged upstream source cannot change a build, because the build fet
 
 ## The residual
 
-PyPI and the PyTorch wheel index have no immutable snapshot, so the pip installs are not integrity-pinned and remain the one unverified input in these builds.
+PyPI and the PyTorch wheel index have no immutable snapshot, so the ComfyUI image's pip installs are not integrity-pinned and remain the one unverified input in these builds.
+The SGLang image installs nothing from pip, because its base already contains the `all` extra (including `diffusion`).
 Closing that residual needs a hash-locked requirements file installed with `pip install --require-hashes`, generated in a trusted build and committed alongside the Dockerfile.
 
 ## Regenerating the snapshot digests

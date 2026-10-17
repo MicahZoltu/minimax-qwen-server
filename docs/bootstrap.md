@@ -154,7 +154,7 @@ if [ -f "$WORK_DIR/images/$IMAGE_TARBALL" ]; then
 elif [ "$IMAGE_SOURCE" = registry ]; then
 	docker pull "$IMAGE_REF"
 else
-	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" \
+	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" \
 		-f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker"
 fi
 
@@ -163,14 +163,14 @@ if [ -f "$WORK_DIR/images/$COMFY_IMAGE_TARBALL" ]; then
 elif [ "$IMAGE_SOURCE" = registry ]; then
 	docker pull "$COMFY_IMAGE"
 else
-	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" \
+	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" --build-arg COMFYUI_COMMIT="$COMFYUI_COMMIT" \
 		-f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR"
 fi
 docker image inspect "$IMAGE_TAG" >/dev/null
 docker image inspect "$COMFY_IMAGE" >/dev/null
 ```
 
-The SGLang-Diffusion Dockerfile is carried over from the legacy tree (`§10`) and pins `BASE_IMAGE` and `SGLANG_REF`; the ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` and `COMFYUI_REF`.
+The SGLang-Diffusion Dockerfile is carried over from the legacy tree (`§10`) and pins `BASE_IMAGE` by digest; the ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` by digest plus `COMFYUI_REF` and `COMFYUI_COMMIT`.
 Because a build can consume tens of GB of layer store, free space is re-checked (`§7`) before and after each load/build.
 
 ### 3e. Start the servers on the single GPU
@@ -331,12 +331,12 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
 | `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
 | `IMAGE_REF` | `$IMAGE_TAG` | no |
-| `BASE_IMAGE` | `lmsysorg/sglang:v0.5.21` (pinned) | no |
-| `SGLANG_REF` | `v0.5.21` (pinned) | no |
+| `BASE_IMAGE` | `lmsysorg/sglang:v0.5.22-runtime` (digest-pinned) | no |
 | `COMFY_IMAGE` | `massed/comfyui:h3-qi21` | no |
 | `COMFY_IMAGE_TARBALL` | `comfyui-h3-qi21.tar` | no |
-| `COMFY_BASE_IMAGE` | `nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (pinned) | no |
-| `COMFYUI_REF` | `v0.3.60` (pinned) | no |
+| `COMFY_BASE_IMAGE` | `nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04` (digest-pinned) | no |
+| `COMFYUI_REF` | `v0.3.60` (pinned tag) | no |
+| `COMFYUI_COMMIT` | `b8730510db30c8858e1e5d8e126ef19eac395560` (pinned commit) | no |
 | `H3_GPU` | `0` | no |
 | `H3_NGPUS` | `1` | no |
 | `H3_PORT` / `QWEN_PORT` / `COMFY_PORT` | `30010` / `30011` / `8188` | no |
@@ -357,7 +357,7 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
 
-**Pinning and unconfirmed flags.** `BASE_IMAGE`, `SGLANG_REF`, `COMFY_BASE_IMAGE`, and `COMFYUI_REF` are pinned to tags, not floating refs; freeze `BASE_IMAGE` to a known-good digest and record it here once one is validated on the target host. `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`); that flag's availability on the pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects it.
+**Pinning and unconfirmed flags.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`); that flag's availability on the pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects it.
 
 ## 10. Relationship to the legacy root scripts and `h3bench`
 

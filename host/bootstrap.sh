@@ -482,7 +482,7 @@ populate_sglang_image() {
 			docker tag "$IMAGE_REF" "$IMAGE_TAG" || return 1
 		fi
 	else
-		docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || return 1
+		docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || return 1
 	fi
 	docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || return 1
 	save_image "$IMAGE_TAG" "$dest" || return 1
@@ -693,7 +693,7 @@ elif [ "$IMAGE_SOURCE" = registry ]; then
 		docker tag "$IMAGE_REF" "$IMAGE_TAG" || fail "$EXIT_IMAGE" load-image "docker tag failed"
 	fi
 else
-	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg SGLANG_REF="$SGLANG_REF" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || fail "$EXIT_IMAGE" load-image "docker build failed"
+	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || fail "$EXIT_IMAGE" load-image "docker build failed"
 fi
 docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $IMAGE_TAG not present after load/build"
 

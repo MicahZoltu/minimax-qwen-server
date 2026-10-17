@@ -4,9 +4,6 @@
 ARG BASE_IMAGE=lmsysorg/sglang:v0.5.22-runtime@sha256:c3d99f078c329a5b2d0c0c02c4237cf8b0dcd1dc6f875a943ae163c1720854cb
 FROM ${BASE_IMAGE}
 
-# The source is pinned by commit, not by the movable release tag, so the checkout cannot drift.
-ARG SGLANG_REF=baa9befa381511cd4d56f83980951e5a45fffc6d
-
 ENV DEBIAN_FRONTEND=noninteractive
 ENV HF_HUB_ENABLE_HF_TRANSFER=1
 
@@ -24,37 +21,17 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 		9d4f4371a10ab9d6210c4cc1c2be3bce6f650aaabce43c654bf1b810adb0b915  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
 		48244416c2ef14cc7aff0da4cd845bfcdcc89173c817ae1fced363831098663b  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-security_InRelease
 	SUMS
-	apt-get install -y --no-install-recommends ffmpeg jq curl git unzip ca-certificates iproute2 pciutils python3-pip
+	apt-get install -y --no-install-recommends ffmpeg jq curl git unzip ca-certificates iproute2 pciutils
 	rm -rf /var/lib/apt/lists/*
 EOF
 
-# PyPI and the PyTorch index expose no immutable snapshot, so pip installs here are not integrity-pinned.
-# A hash-locked requirements file generated in a trusted build is what would close that residual.
-
-# Fetch the pinned commit by SHA and install the diffusion extra from that checkout.
-RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
-	set -eux
-	git init /opt/sglang-src
-	cd /opt/sglang-src
-	git remote add origin https://github.com/sgl-project/sglang.git
-	git fetch --depth 1 origin "${SGLANG_REF}"
-	git checkout --detach FETCH_HEAD
-	python3 -m pip install --upgrade -e "python[diffusion]"
-EOF
-
-# comfy-kitchen is needed only by the INT8 ConvRot / W4A8 paths this build excludes, so a failure is a warning rather than an error.
-RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
-	set -eux
-	if ! python3 -m pip install --upgrade comfy-kitchen; then
-		echo "WARNING: comfy-kitchen unavailable; the INT8 ConvRot / W4A8 paths will not work"
-	fi
-EOF
-
+# The base image ships the `all` extra (which includes `diffusion`), so no source checkout or pip install is needed, and the import check below guards that assumption.
 # Fail the build early if the CLI is missing or torch cannot see CUDA.
 RUN <<-EOF
 	set -eux
 	command -v sglang
 	python3 -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
+	python3 -c "import diffusers, imageio, moviepy, cv2, skimage; print('diffusion deps present')"
 EOF
 
 # These paths are bind-mounted by the host at runtime, so declaring them documents the container's writable surface.
