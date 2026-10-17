@@ -522,6 +522,7 @@ export function makeContext(
 		launchSecrets: createLaunchSecrets(),
 		prerequisites: new MutablePrerequisiteState(),
 		fetch: fetch.fetch,
+		now: () => Date.now(),
 		...overrides,
 	});
 	return {

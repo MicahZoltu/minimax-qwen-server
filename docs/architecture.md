@@ -251,6 +251,8 @@ are listed separately in `bootstrap.md` §9.
 | `CONTROL_CONFIG` | Path to `settings.json` when not the default. |
 | `CONTROL_DB_PATH` | SQLite database path. |
 | `CONTROL_SECRETS_DIR` | Directory for UI-supplied secrets, mode `0600` (default `<CONTROL_ROOT>/control/secrets`). |
+| `CONTROL_OUTPUTS_DIR` | Directory for adapter job outputs (default `<CONTROL_ROOT>/control/outputs`). |
+| `CONTROL_LOGS_DIR` | Directory for log files (default `<CONTROL_ROOT>/control/logs`). |
 | `CONTROL_HOST` / `CONTROL_PORT` | Listen host/port for the plain-HTTP server (default `127.0.0.1:8080`). |
 | `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
 | `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
@@ -1054,7 +1056,8 @@ the UI:
 - `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) — honour
   `X-Forwarded-For`.
 - `CONTROL_ROOT`, `CONTROL_CONFIG`, `CONTROL_DB_PATH`, `CONTROL_SECRETS_DIR`,
-  `CONTROL_LOG_LEVEL` — paths and logging (§5).
+  `CONTROL_OUTPUTS_DIR`, `CONTROL_LOGS_DIR`, `CONTROL_LOG_LEVEL` — paths and
+  logging (§5).
 
 `control/config/settings.json` is optional and holds `deployment` and a
 `runtime` seed block:

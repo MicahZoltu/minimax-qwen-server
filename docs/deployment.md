@@ -20,18 +20,64 @@ mounted volumes. There is no TLS and no secret baked into the image.
 The build context is the repository root so `host/` and `tools/` are available.
 Docker reads only the ignore file at the **build-context root**, so the
 repo-root `.dockerignore` is the effective one; `control/.dockerignore` is
-inert. The root file keeps `node_modules`, local `data`/`secrets`, databases,
-and test artifacts out of the image:
+inert. The root file keeps `node_modules`, local `data`/`secrets`, and
+databases out of the image. `control/test/` is deliberately **included**: the
+image build runs `bun test` as a validation gate before the image is accepted.
 
-```bash
-docker build -f control/Dockerfile -t control-plane:latest .
+The base image is pinned by digest, not by tag, so a rebuild always starts from
+the same root filesystem:
+
+```text
+oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b
 ```
 
-The image:
+That base image bakes in a Debian snapshot: its
+`/etc/apt/sources.list.d/debian.sources` lists the snapshot URLs commented out
+directly above the live mirrors. The build comments the live `URIs:` lines,
+re-enables the snapshot URLs, refreshes the lists from the snapshot with
+`Acquire::Check-Valid-Until=false`, verifies the three snapshot `InRelease`
+files against known SHA-256 digests, installs the runtime packages
+(`ca-certificates gzip openssh-client rsync tar`, `--no-install-recommends`),
+asserts `/etc/ssl/certs/ca-certificates.crt` is non-empty, and drops the apt
+lists again.
+
+The three `InRelease` digests (and the apt list paths, which embed the snapshot
+timestamp) are not known until they are read out of the pinned base image. The
+Dockerfile ships clearly marked `PLACEHOLDER` lines and the build fails until
+they are filled in. Extract the exact values with:
+
+```bash
+docker run --rm --entrypoint bash \
+	oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b \
+	-c 'sed -i "s|^URIs: |# URIs: |" /etc/apt/sources.list.d/debian.sources; \
+	    sed -i "s|^# URIs: http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
+	    sed -i "s|^# http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
+	    apt-get update -o Acquire::Check-Valid-Until=false >/dev/null; \
+	    sha256sum /var/lib/apt/lists/*_dists_trixie_InRelease \
+	              /var/lib/apt/lists/*_dists_trixie-updates_InRelease \
+	              /var/lib/apt/lists/*_dists_trixie-security_InRelease'
+```
+
+Paste each printed `<sha256>  <path>` line over the matching `PLACEHOLDER` line
+in the Dockerfile, then build. Pass the commit being built as `BUILD_SHA`; it is
+written to `/app/build-info.json` as `{"sha":"<commit>"}`:
+
+```bash
+docker build -f control/Dockerfile \
+	--build-arg BUILD_SHA="$(git rev-parse HEAD)" \
+	-t control-plane:latest .
+```
+
+The build also copies the manifests first, installs dependencies (with a host
+package cache), then copies the source and runs `bun run typecheck` and
+`bun test`; `node_modules` is removed afterwards because the app has no runtime
+dependencies (`bun run start` executes `src/index.ts` directly). The image:
 
 - runs as the non-root `bun` user (uid 1000) from `/app/control`;
 - contains `/app/control`, `/app/host`, and `/app/tools` so `CONTROL_ROOT=/app`
   resolves the host payload and ComfyUI config;
+- declares `VOLUME /data` and `VOLUME /secrets`, and creates both (plus
+  `/data/outputs` and `/data/logs`) owned by `bun`;
 - exposes `8080` and starts with `bun run start`.
 
 ## Run with Docker Compose
@@ -48,7 +94,8 @@ The compose file:
 - mounts named volumes `control-data` at `/data` (SQLite) and `control-secrets`
   at `/secrets` (secret files, mode `0600`);
 - sets `CONTROL_ROOT=/app`, `CONTROL_DB_PATH=/data/control.sqlite`,
-  `CONTROL_SECRETS_DIR=/secrets`, `CONTROL_HOST=0.0.0.0`, `CONTROL_PORT=8080`,
+  `CONTROL_SECRETS_DIR=/secrets`, `CONTROL_OUTPUTS_DIR=/data/outputs`,
+  `CONTROL_LOGS_DIR=/data/logs`, `CONTROL_HOST=0.0.0.0`, `CONTROL_PORT=8080`,
   `CONTROL_LOG_LEVEL=info`, and `CONTROL_TRUST_PROXY=true`;
 - healthchecks the unauthenticated liveness endpoint `GET /healthz`.
 
@@ -73,12 +120,17 @@ used by plain Compose.
 
 | Mount | Contents | Notes |
 |---|---|---|
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings) and `artifacts/` | The only durable control-plane state. Back it up while the service is stopped. |
+| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `artifacts/`, `outputs/`, and `logs/` | The only durable control-plane state. Back it up while the service is stopped. |
 | `/secrets` | `massed.token`, `ssh_key`, `hf_token` (mode `0600`) | Written through the admin UI; never in the image, the compose file, or the database. |
 
-The image pre-creates `/data` and `/secrets` owned by uid 1000, so a fresh named
-volume is writable by the service. A bind mount instead of a named volume
-requires the host directory to be owned by uid 1000.
+The image pre-creates `/data`, `/data/outputs`, `/data/logs`, and `/secrets`
+owned by uid 1000 (the non-root `bun` user the service runs as), so a fresh
+named volume is writable by the service. A bind mount instead of a named volume
+requires the host directory to be owned by uid 1000. `CONTROL_OUTPUTS_DIR`
+points the adapter output directory at the `/data` volume; without it outputs
+would default under `/app/control` and be lost when the container is recreated.
+`CONTROL_LOGS_DIR` overrides the log directory path the same way (the service
+currently writes structured logs to stdout, so the directory is reserved).
 
 `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the
 database directory, so under the compose layout it is `/data/artifacts` and

@@ -67,6 +67,20 @@ describe("DbSettingsStore", () => {
 		expect(reopened.runtime().queue.maxDepth).toBe(25);
 	});
 
+	test("fails fast without overwriting a corrupt stored document", () => {
+		const corrupt = "{ this is not json";
+		store.setKv(SETTINGS_KV_KEY, corrupt);
+		expect(() => makeStore()).toThrow(/not valid JSON/);
+		expect(store.getKv(SETTINGS_KV_KEY)).toBe(corrupt);
+	});
+
+	test("fails fast without overwriting a stored document that fails validation", () => {
+		const invalid = JSON.stringify({ queue: { concurrency: 2 } });
+		store.setKv(SETTINGS_KV_KEY, invalid);
+		expect(() => makeStore()).toThrow(/settings\.queue\.concurrency/);
+		expect(store.getKv(SETTINGS_KV_KEY)).toBe(invalid);
+	});
+
 	test("rejects an invalid patch and leaves the stored document unchanged", () => {
 		const settingsStore = makeStore();
 		expect(() => settingsStore.update({ queue: { concurrency: 2 } })).toThrow(

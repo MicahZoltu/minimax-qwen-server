@@ -81,17 +81,25 @@ export interface AppContextDeps {
 	watchdog: Watchdog;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
-	fetch?: typeof fetch;
-	now?: () => number;
+	fetch: typeof fetch;
+	now: () => number;
 }
 
 export function createContext(deps: AppContextDeps): AppContext {
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(deps.settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
-	const context = {
+	let router: Router<AppContext> | null = null;
+	const context: AppContext = {
 		...deps,
 		settingsStore,
 		secrets,
+		get settings() {
+			return settingsStore.get();
+		},
+		get router() {
+			if (router === null) throw new Error("router is not initialized");
+			return router;
+		},
 		reprobe: async (): Promise<PrerequisiteReport> => {
 			const report = await runPrerequisiteProbe({
 				massed: deps.massed,
@@ -102,15 +110,10 @@ export function createContext(deps: AppContextDeps): AppContext {
 			deps.prerequisites.set(report);
 			return report;
 		},
-		fetch: deps.fetch ?? globalThis.fetch,
-		now: deps.now ?? Date.now,
-	} as unknown as AppContext;
-	Object.defineProperty(context, "settings", {
-		get: () => settingsStore.get(),
-		enumerable: true,
-		configurable: true,
-	});
-	const router = new Router<AppContext>(context, {
+		fetch: deps.fetch,
+		now: deps.now,
+	};
+	router = new Router<AppContext>(context, {
 		webDir: deps.webDir,
 		trustProxy: deps.settings.web.trustProxy,
 		logError: (message, error) =>
@@ -118,6 +121,5 @@ export function createContext(deps: AppContextDeps): AppContext {
 				error: error instanceof Error ? error.message : String(error),
 			}),
 	});
-	context.router = router;
 	return context;
 }

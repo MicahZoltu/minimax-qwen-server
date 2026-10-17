@@ -371,8 +371,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		watchdog,
 		launchSecrets,
 		prerequisites,
-		fetch: deps.fetch,
-		now: deps.now,
+		fetch: deps.fetch ?? fetch,
+		now: deps.now ?? Date.now,
 	});
 	registerRoutes(context.router);
 

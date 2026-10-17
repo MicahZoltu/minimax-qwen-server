@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store, newId } from "../src/db.ts";
+import { Store, createIdGenerator, newId } from "../src/db.ts";
 import type { OutputInput } from "../src/db.ts";
 import type { InstanceRecord, Volume } from "../src/types.ts";
 
@@ -461,13 +461,14 @@ describe("migrations", () => {
 		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
 			{ version: 1 },
 			{ version: 2 },
+			{ version: 3 },
 		]);
 		raw.close();
 
 		Store.open(path).close();
 		const again = new Database(path);
 		expect(again.query("SELECT COUNT(*) AS count FROM schema_migrations").get()).toEqual({
-			count: 2,
+			count: 3,
 		});
 		again.close();
 	});
@@ -522,3 +523,135 @@ describe("newId", () => {
 		expect(ids).toEqual([...ids].sort());
 	});
 });
+
+describe("id generator", () => {
+	test("stays monotonic and unique with an injected clock, including a backwards clock", () => {
+		let time = 1000;
+		const generator = createIdGenerator({ now: () => time, randomBits: () => 1n });
+
+		const first = generator.next();
+		expect(first).toHaveLength(26);
+
+		const sameMillisecond: string[] = [first];
+		let last = first;
+		for (let i = 0; i < 50; i += 1) {
+			const next = generator.next();
+			sameMillisecond.push(next);
+			last = next;
+		}
+		expect(new Set(sameMillisecond).size).toBe(51);
+		expect(sameMillisecond).toEqual([...sameMillisecond].sort());
+
+		time = 500;
+		const backwards = generator.next();
+		expect(backwards > last).toBe(true);
+		expect(backwards).toHaveLength(26);
+
+		time = 2000;
+		expect(generator.next() > backwards).toBe(true);
+	});
+});
+
+describe("row decoding", () => {
+	test("decodes valid rows into fully typed domain records", () => {
+		store.upsertInstance(makeInstance({ status: "ready", volumeIds: ["a"], degraded: true }));
+		const instance = store.getInstance("uuid-1");
+		expect(instance?.status).toBe("ready");
+		expect(instance?.degraded).toBe(true);
+		expect(instance?.volumeIds).toEqual(["a"]);
+
+		const job = store.enqueue({
+			ownerUserId: userId,
+			model: "qwen",
+			kind: "image",
+			params: { prompt: "x" },
+		});
+		const readJob = store.getJob(job.id);
+		expect(readJob?.model).toBe("qwen");
+		expect(readJob?.status).toBe("queued");
+		expect(readJob?.params).toEqual({ prompt: "x", priority: 0 });
+
+		const output = store.createOutput({
+			jobId: job.id,
+			ownerUserId: userId,
+			model: "comfy",
+			filename: "o.png",
+			mime: "image/png",
+			sizeBytes: 3,
+			state: "copying",
+			localPath: null,
+			persistentPath: null,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+		expect(store.getOutput(output.id)?.state).toBe("copying");
+
+		store.appendActivity(userId, "job-end", null);
+		expect(store.recentActivity()[0]?.kind).toBe("job-end");
+
+		store.upsertVolume(makeVolume({ status: "creating" }));
+		expect(store.getVolume("vol-1")?.status).toBe("creating");
+	});
+
+	test("fails fast with the column name and value when an enum is invalid", () => {
+		const path = join(dir, "invalid-enum.sqlite");
+		const seeded = Store.open(path);
+		seeded.upsertVolume(makeVolume());
+		seeded.close();
+
+		const raw = new Database(path);
+		raw.exec("PRAGMA ignore_check_constraints = ON;");
+		raw.exec("UPDATE volumes SET state = 'bogus' WHERE id = 'vol-1'");
+		raw.close();
+
+		const reopened = Store.open(path);
+		expect(() => reopened.getVolume("vol-1")).toThrow(
+			/invalid value for column "state" in table "volumes": expected one of creating, active, deleting, error, got "bogus"/,
+		);
+		reopened.close();
+	});
+
+	test("fails fast when a boolean flag is outside 0 and 1", () => {
+		const path = join(dir, "invalid-flag.sqlite");
+		const seeded = Store.open(path);
+		seeded.upsertVolume(makeVolume());
+		seeded.close();
+
+		const raw = new Database(path);
+		raw.exec("UPDATE volumes SET can_manage = 5 WHERE id = 'vol-1'");
+		raw.close();
+
+		const reopened = Store.open(path);
+		expect(() => reopened.getVolume("vol-1")).toThrow(
+			/invalid value for column "can_manage" in table "volumes": expected 0 or 1, got 5/,
+		);
+		reopened.close();
+	});
+
+	test("enforces enum columns with CHECK constraints at the database layer", () => {
+		const path = join(dir, "check.sqlite");
+		const seeded = Store.open(path);
+		seeded.upsertVolume(makeVolume());
+		seeded.close();
+
+		const raw = new Database(path);
+		expect(() =>
+			raw
+				.query(
+					"INSERT INTO volumes (id, name, state, mount_path, can_manage, attached_to, hidden_attached_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				)
+				.run(
+					"vol-2",
+					"bad",
+					"bogus",
+					"/m",
+					0,
+					"[]",
+					0,
+					"2026-01-01T00:00:00.000Z",
+					"2026-01-01T00:00:00.000Z",
+				),
+		).toThrow();
+		raw.close();
+	});
+});
+

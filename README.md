@@ -74,3 +74,7 @@ paths, the reverse-proxy sample, first-run admin, and runtime config.
     docs/storage.md        persistent storage and the cross-lifecycle safety net
     docs/bootstrap.md      host payload bootstrap and model bring-up
     docs/deployment.md     Docker image and stack deployment runbook
+
+## Contributing
+
+See `CONTRIBUTING.md` for the repository layout, conventions, development environment, and the validation commands to run before declaring work done.

@@ -1,10 +1,11 @@
-import type {
-	GpuInventoryWire,
-	LaunchResponseWire,
-	MassedInstanceWire,
-	SshKeyWire,
-	TokenValidationWire,
-	VmImageWire,
+import {
+	type GpuInventoryWire,
+	type LaunchResponseWire,
+	type MassedInstanceWire,
+	type SshKeyWire,
+	type TokenValidationWire,
+	type VmImageWire,
+	isRecord,
 } from "../src/massed/types.ts";
 
 export interface MockResponse {
@@ -158,7 +159,7 @@ export class MockMassed {
 			route("POST", "/instance/terminate", () => ({ status: 202, body: { response: {} } })),
 			route("GET", "/ssh-keys", () => ({ body: { sshKeys: this.sshKeys } })),
 			route("POST", "/ssh-keys", (request) => {
-				const body = asRecord(request.body);
+				const body = isRecord(request.body) ? request.body : null;
 				const key: SshKeyWire = {
 					id: `key-${this.sshKeys.length + 1}`,
 					name: typeof body?.name === "string" ? body.name : "",
@@ -256,9 +257,9 @@ function matchRoute(
 ): Record<string, string> | null {
 	if (route.method !== method || route.segments.length !== segments.length) return null;
 	const params: Record<string, string> = {};
-	for (let i = 0; i < route.segments.length; i += 1) {
-		const expected = route.segments[i] as string;
-		const actual = segments[i] as string;
+	for (const [index, expected] of route.segments.entries()) {
+		const actual = segments[index];
+		if (actual === undefined) return null;
 		if (expected.startsWith(":")) {
 			params[expected.slice(1)] = decodeURIComponent(actual);
 		} else if (expected !== actual) {
@@ -276,13 +277,6 @@ async function readBody(request: Request): Promise<unknown> {
 	} catch {
 		return text;
 	}
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-		return value as Record<string, unknown>;
-	}
-	return null;
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {

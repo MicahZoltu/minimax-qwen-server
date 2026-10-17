@@ -67,12 +67,10 @@ beforeEach(() => {
 	webDir = mkdtempSync(join(tmpdir(), "control-router-"));
 	writeFileSync(join(webDir, "index.html"), "<!doctype html><title>app</title>", "utf8");
 	writeFileSync(join(webDir, "app.js"), "console.log('app')", "utf8");
-	delete process.env.CONTROL_TRUST_PROXY;
 });
 
 afterEach(() => {
 	rmSync(webDir, { recursive: true, force: true });
-	delete process.env.CONTROL_TRUST_PROXY;
 });
 
 describe("authentication gate", () => {
@@ -193,9 +191,10 @@ describe("routing", () => {
 	test("parses and caches the JSON body", async () => {
 		const router = buildRouter(MEMBER);
 		router.add("POST", "/api/echo", async (req) => {
-			const first = await body<{ value: number }>(req);
-			const second = await body<{ value: number }>(req);
-			return json({ same: first === second, value: first?.value ?? null });
+			const first = await body(req);
+			const second = await body(req);
+			const value = first !== null && typeof first.value === "number" ? first.value : null;
+			return json({ same: first === second, value });
 		});
 		const res = await router.handle(
 			authed("/api/echo", {
@@ -272,8 +271,12 @@ describe("client ip", () => {
 		);
 		expect(await res.json()).toEqual({ ip: "198.51.100.7" });
 
-		process.env.CONTROL_TRUST_PROXY = "yes";
-		const envRouter = new Router(context(MEMBER), { webDir, trustProxy: false, logError: () => {} });
+		const envRouter = new Router(context(MEMBER), {
+			webDir,
+			trustProxy: false,
+			trustProxyEnv: "yes",
+			logError: () => {},
+		});
 		envRouter.add("GET", "/api/ip", (_req, _params, _ctx, info) => json({ ip: info.clientIp }));
 		const envRes = await envRouter.handle(
 			request("/api/ip", {

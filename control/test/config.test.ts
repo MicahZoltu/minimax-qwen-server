@@ -9,6 +9,8 @@ const ENV_KEYS = [
 	"CONTROL_CONFIG",
 	"CONTROL_DB_PATH",
 	"CONTROL_SECRETS_DIR",
+	"CONTROL_LOGS_DIR",
+	"CONTROL_OUTPUTS_DIR",
 	"CONTROL_HOST",
 	"CONTROL_PORT",
 	"CONTROL_TRUST_PROXY",
@@ -126,10 +128,14 @@ describe("resolvePaths", () => {
 	test("honours the control env overrides", () => {
 		process.env.CONTROL_DB_PATH = "/var/lib/control/db.sqlite";
 		process.env.CONTROL_SECRETS_DIR = "/var/lib/control/secrets";
+		process.env.CONTROL_LOGS_DIR = "/data/logs";
+		process.env.CONTROL_OUTPUTS_DIR = "/data/outputs";
 		process.env.CONTROL_CONFIG = "/etc/control/settings.json";
 		const paths = resolvePaths("/srv/repo");
 		expect(paths.dbPath).toBe("/var/lib/control/db.sqlite");
 		expect(paths.secrets).toBe("/var/lib/control/secrets");
+		expect(paths.logs).toBe("/data/logs");
+		expect(paths.outputs).toBe("/data/outputs");
 		expect(paths.settingsPath).toBe("/etc/control/settings.json");
 	});
 });

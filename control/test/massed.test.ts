@@ -66,16 +66,15 @@ describe("MassedClient inventory and images", () => {
 		const client = makeClient();
 		const skus = await client.inventory();
 		expect(skus).toHaveLength(1);
-		const sku = skus[0] as (typeof skus)[number];
-		expect(sku.name).toBe("gpu_1x_h200_nvl");
-		expect(sku.priceCentsPerHour).toBe(362);
-		expect(sku.specs).toEqual({
+		expect(skus[0]?.name).toBe("gpu_1x_h200_nvl");
+		expect(skus[0]?.priceCentsPerHour).toBe(362);
+		expect(skus[0]?.specs).toEqual({
 			vcpu: 16,
 			ramGb: 180,
 			localDiskGb: 750,
 		});
-		expect(sku.regionsWithCapacityAvailable).toEqual(["any"]);
-		expect(sku.capacityAvailable).toBe(true);
+		expect(skus[0]?.regionsWithCapacityAvailable).toEqual(["any"]);
+		expect(skus[0]?.capacityAvailable).toBe(true);
 	});
 
 	test("tolerates bare inventory and missing region/capacity fields", async () => {
@@ -127,6 +126,26 @@ describe("MassedClient inventory and images", () => {
 			server.stop(true);
 		}
 	});
+
+	test("rejects a malformed inventory payload with a typed error", async () => {
+		mock.always("GET", "/gpu-inventory", {
+			body: { gpu_inventory: { gpu_1x_h200_nvl: "nope" } },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.inventory());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("rejects a malformed images payload with a typed error", async () => {
+		mock.always("GET", "/images", {
+			body: { images: [{ vm_image_id: "seven", vm_image_name: "sglang-diffusion" }] },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.images());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
 });
 
 describe("MassedClient instances", () => {
@@ -135,13 +154,13 @@ describe("MassedClient instances", () => {
 		const client = makeClient();
 		const instances = await client.listInstances();
 		expect(instances.map((instance) => instance.uuid)).toEqual(["a", "b"]);
-		const first = instances[0] as MassedInstance;
-		expect(first.product).toEqual({ name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 });
-		expect(first.osBooted).toBe(true);
-		expect(first.active).toBe(true);
-		expect(first.image).toBe("sglang-diffusion");
-		expect(Object.hasOwn(first, "password")).toBe(false);
-		expect(first.ip).toBe("203.0.113.10");
+		const first = instances[0];
+		expect(first?.product).toEqual({ name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 });
+		expect(first?.osBooted).toBe(true);
+		expect(first?.active).toBe(true);
+		expect(first?.image).toBe("sglang-diffusion");
+		expect(Object.hasOwn(first ?? {}, "password")).toBe(false);
+		expect(first?.ip).toBe("203.0.113.10");
 	});
 
 	test("maps a booting instance with null ip and no product", async () => {
@@ -155,11 +174,11 @@ describe("MassedClient instances", () => {
 			},
 		];
 		const client = makeClient();
-		const instance = (await client.listInstances())[0] as MassedInstance;
-		expect(instance.ip).toBeNull();
-		expect(instance.osBooted).toBe(false);
-		expect(instance.active).toBe(false);
-		expect(instance.product).toEqual({ name: "", priceHr: 0, finalPriceHr: 0 });
+		const instance = (await client.listInstances())[0];
+		expect(instance?.ip).toBeNull();
+		expect(instance?.osBooted).toBe(false);
+		expect(instance?.active).toBe(false);
+		expect(instance?.product).toEqual({ name: "", priceHr: 0, finalPriceHr: 0 });
 	});
 
 	test("getInstance returns the mapped instance", async () => {
@@ -181,6 +200,22 @@ describe("MassedClient instances", () => {
 		const err = await capture(client.getInstance("abc"));
 		expect(err).toBeInstanceOf(MassedUnavailableError);
 	});
+
+	test("rejects a malformed instance list with a typed error", async () => {
+		mock.always("GET", "/instance", { body: { runningInstances: [{ uuid: 1 }] } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("rejects a malformed single instance with a typed error", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstance: 5 } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.getInstance("abc"));
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
 });
 
 describe("MassedClient launch, restart, terminate", () => {
@@ -196,8 +231,7 @@ describe("MassedClient launch, restart, terminate", () => {
 			volumeIds: ["vol-1"],
 		});
 		expect(result).toEqual({ uuid: "instance-uuid-1" });
-		const body = mock.requests.at(-1)?.body as Record<string, unknown>;
-		expect(body).toEqual({
+		expect(mock.requests.at(-1)?.body).toEqual({
 			imageId: 7,
 			productName: "gpu_1x_h200_nvl",
 			regionName: "any",
@@ -271,6 +305,14 @@ describe("MassedClient launch, restart, terminate", () => {
 		expect(last?.path).toBe("/instance/terminate");
 		expect(last?.body).toEqual({ instanceUuids: ["a"] });
 	});
+
+	test("rejects a malformed launch response with a typed error", async () => {
+		mock.always("POST", "/instance/launch", { status: 202, body: { response: 123 } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.launch({ imageId: 7, productName: "p", regionName: "any" }));
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
 });
 
 describe("MassedClient ssh keys", () => {
@@ -287,6 +329,22 @@ describe("MassedClient ssh keys", () => {
 		const last = mock.requests.at(-1);
 		expect(last?.method).toBe("DELETE");
 		expect(last?.path).toBe("/ssh-keys/key-1");
+	});
+
+	test("rejects a malformed ssh key list with a typed error", async () => {
+		mock.always("GET", "/ssh-keys", { body: { sshKeys: [{ id: 1, name: "control" }] } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listSshKeys());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("rejects a malformed add-key response with a typed error", async () => {
+		mock.always("POST", "/ssh-keys", { body: { sshKey: 5 } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.addSshKey("laptop", "ssh-ed25519 BBBB"));
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
 	});
 });
 
@@ -324,6 +382,14 @@ describe("MassedClient token validation", () => {
 		mock.tokenValidation.body = { valid: true };
 		const client = makeClient();
 		expect(await client.validateToken()).toEqual({ valid: true, scope: "unknown" });
+	});
+
+	test("rejects a malformed token validation payload with a typed error", async () => {
+		mock.always("POST", "/account/token/validation", { body: { tokenValidation: 5 } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.validateToken());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
 	});
 });
 
@@ -518,6 +584,15 @@ describe("BillingClient", () => {
 
 	test("billingConfigured is false when the endpoint fails", async () => {
 		mock.fail("GET", "/account/billing", 503, { message: "upstream", code: "upstream_error" });
+		const billing = new MassedBillingClient({
+			config: { baseUrl: mock.url, token: "user-uuid.api-key" },
+			deps: { random: () => 1, sleep: async () => {}, maxAttempts: 1 },
+		});
+		expect(await billing.billingConfigured()).toBe(false);
+	});
+
+	test("billingConfigured is false for a malformed payload", async () => {
+		mock.always("GET", "/account/billing", { body: { billing: "nope" } });
 		const billing = new MassedBillingClient({
 			config: { baseUrl: mock.url, token: "user-uuid.api-key" },
 			deps: { random: () => 1, sleep: async () => {}, maxAttempts: 1 },

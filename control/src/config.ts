@@ -48,10 +48,10 @@ export function resolvePaths(root: string): Paths {
 		control,
 		config: join(control, "config"),
 		data,
-		logs: join(control, "logs"),
+		logs: process.env.CONTROL_LOGS_DIR ?? join(control, "logs"),
 		secrets,
 		models: join(control, "models"),
-		outputs: join(control, "outputs"),
+		outputs: process.env.CONTROL_OUTPUTS_DIR ?? join(control, "outputs"),
 		host: join(root, "host"),
 		tools: join(root, "tools"),
 		dbPath: process.env.CONTROL_DB_PATH ?? join(data, "control.sqlite"),
@@ -65,7 +65,7 @@ function stripJsonComments(text: string): string {
 	let inLine = false;
 	let inBlock = false;
 	for (let i = 0; i < text.length; i += 1) {
-		const ch = text[i] as string;
+		const ch = text.charAt(i);
 		const next = text[i + 1];
 		if (inLine) {
 			if (ch === "\n") {
@@ -118,7 +118,7 @@ function stripTrailingCommas(text: string): string {
 	let out = "";
 	let inString = false;
 	for (let i = 0; i < text.length; i += 1) {
-		const ch = text[i] as string;
+		const ch = text.charAt(i);
 		if (inString) {
 			out += ch;
 			if (ch === "\\") {
@@ -139,7 +139,7 @@ function stripTrailingCommas(text: string): string {
 		}
 		if (ch === ",") {
 			let j = i + 1;
-			while (j < text.length && /\s/.test(text[j] as string)) j += 1;
+			while (j < text.length && /\s/.test(text.charAt(j))) j += 1;
 			const next = text[j];
 			if (next === "}" || next === "]") continue;
 		}
@@ -149,18 +149,12 @@ function stripTrailingCommas(text: string): string {
 }
 
 function readJsonc(path: string): unknown {
-	let text: string;
+	const text = readFileSync(path, "utf8");
 	try {
-		text = readFileSync(path, "utf8");
-	} catch {
-		throw new Error(`cannot read config file: ${path}`);
-	}
-	try {
-		return JSON.parse(stripTrailingCommas(stripJsonComments(text))) as unknown;
-	} catch (err) {
-		throw new Error(
-			`invalid JSON in ${path}: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		return JSON.parse(stripTrailingCommas(stripJsonComments(text)));
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		throw new Error(`invalid JSON in ${path}: ${error.message}`);
 	}
 }
 

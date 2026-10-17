@@ -9,19 +9,23 @@ import type {
 } from "../types.ts";
 import { MassedHttp, type MassedHttpDeps } from "./http.ts";
 import {
-	asArray,
+	decodeGpuInventory,
+	decodeLaunchResponse,
+	decodeRunningInstance,
+	decodeRunningInstances,
+	decodeSshKeyEnvelope,
+	decodeSshKeys,
+	decodeTokenValidation,
+	decodeVmImages,
 	type GpuInventoryEntryWire,
-	type GpuInventoryWire,
 	isRecord,
-	type LaunchResponseWire,
 	type LaunchSpecWire,
 	type MassedHttpConfig,
+	type MassedInstanceImageWire,
 	type MassedInstanceWire,
 	MassedNotFoundError,
 	type SshKeyWire,
 	type TokenValidationWire,
-	unwrapEnvelope,
-	type VmImageWire,
 } from "./types.ts";
 
 export interface TokenValidation {
@@ -41,39 +45,35 @@ export class MassedHttpClient implements MassedClient {
 	}
 
 	async inventory(): Promise<GpuSku[]> {
-		const body = await this.http.request<unknown>("GET", "/gpu-inventory");
-		const wire = unwrapEnvelope<GpuInventoryWire>(body, "gpu_inventory");
-		if (!isRecord(wire)) return [];
+		const wire = await this.http.requestDecoded("GET", "/gpu-inventory", decodeGpuInventory);
 		return Object.values(wire).map(toGpuSku);
 	}
 
 	async images(): Promise<VmImage[]> {
-		const body = await this.http.request<unknown>("GET", "/images");
-		const wire = unwrapEnvelope<VmImageWire[]>(body, "images");
-		return asArray<VmImageWire>(wire).map((image) => ({
+		const wire = await this.http.requestDecoded("GET", "/images", decodeVmImages);
+		return wire.map((image) => ({
 			id: image.vm_image_id,
 			name: image.vm_image_name,
 		}));
 	}
 
 	async listInstances(): Promise<MassedInstance[]> {
-		const body = await this.http.request<unknown>("GET", "/instance");
-		const wire = unwrapEnvelope<MassedInstanceWire[]>(body, "runningInstances");
-		return asArray<MassedInstanceWire>(wire).map(toInstance);
+		const wire = await this.http.requestDecoded("GET", "/instance", decodeRunningInstances);
+		return wire.map(toInstance);
 	}
 
 	async getInstance(uuid: string): Promise<MassedInstance | null> {
 		try {
-			const body = await this.http.request<unknown>(
+			const wire = await this.http.requestDecoded(
 				"GET",
 				`/instance/${encodeURIComponent(uuid)}`,
+				decodeRunningInstance,
 			);
-			const wire = unwrapEnvelope<MassedInstanceWire | null>(body, "runningInstance");
-			if (!isRecord(wire)) return null;
-			return toInstance(wire as unknown as MassedInstanceWire);
-		} catch (err) {
-			if (err instanceof MassedNotFoundError) return null;
-			throw err;
+			if (wire === null) return null;
+			return toInstance(wire);
+		} catch (error) {
+			if (error instanceof MassedNotFoundError) return null;
+			throw error;
 		}
 	}
 
@@ -95,9 +95,10 @@ export class MassedHttpClient implements MassedClient {
 				: this.launchTimeoutMs;
 		if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
 
-		const wire = await this.http.request<LaunchResponseWire>(
+		const wire = await this.http.requestDecoded(
 			"POST",
 			"/instance/launch",
+			decodeLaunchResponse,
 			body,
 			options,
 		);
@@ -117,16 +118,18 @@ export class MassedHttpClient implements MassedClient {
 	}
 
 	async listSshKeys(): Promise<SshKey[]> {
-		const body = await this.http.request<unknown>("GET", "/ssh-keys");
-		const wire = unwrapEnvelope<SshKeyWire[]>(body, "sshKeys");
-		return asArray<SshKeyWire>(wire).map((key) => toSshKey(key));
+		const wire = await this.http.requestDecoded("GET", "/ssh-keys", decodeSshKeys);
+		return wire.map((key) => toSshKey(key));
 	}
 
 	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
-		const body = await this.http.request<unknown>("POST", "/ssh-keys", { name, publicKey });
-		const wire = unwrapEnvelope<SshKeyWire>(body, "sshKey");
-		if (!isRecord(wire)) return { id: "", name, publicKey };
-		return toSshKey(wire as unknown as SshKeyWire, publicKey);
+		const wire = await this.http.requestDecoded(
+			"POST",
+			"/ssh-keys",
+			decodeSshKeyEnvelope,
+			{ name, publicKey },
+		);
+		return toSshKey(wire, publicKey);
 	}
 
 	async deleteSshKey(id: string): Promise<void> {
@@ -134,10 +137,13 @@ export class MassedHttpClient implements MassedClient {
 	}
 
 	async validateToken(): Promise<TokenValidation> {
-		const body = await this.http.request<unknown>("POST", "/account/token/validation", {});
-		const wire = unwrapEnvelope<TokenValidationWire>(body, "tokenValidation");
-		const parsed = isRecord(wire) ? (wire as TokenValidationWire) : {};
-		return { valid: isTokenValid(parsed), scope: parseScope(parsed) };
+		const wire = await this.http.requestDecoded(
+			"POST",
+			"/account/token/validation",
+			decodeTokenValidation,
+			{},
+		);
+		return { valid: isTokenValid(wire), scope: parseScope(wire) };
 	}
 }
 
@@ -151,14 +157,14 @@ export function createMassedClient(
 
 function toGpuSku(entry: GpuInventoryEntryWire): GpuSku {
 	const instanceType = entry.instance_type;
-	const specs = instanceType?.specs;
+	const specs = instanceType.specs;
 	return {
-		name: instanceType?.name ?? "",
-		priceCentsPerHour: toNumber(instanceType?.price_cents_per_hour),
+		name: instanceType.name,
+		priceCentsPerHour: instanceType.price_cents_per_hour,
 		specs: {
-			vcpu: toNumber(specs?.vcpu_count),
-			ramGb: toNumber(specs?.memory_gib),
-			localDiskGb: toNumber(specs?.storage_gb),
+			vcpu: specs.vcpu_count,
+			ramGb: specs.memory_gib,
+			localDiskGb: specs.storage_gb,
 		},
 		regionsWithCapacityAvailable: toRegionNames(entry.regions_with_capacity_available),
 		capacityAvailable: toCapacity(entry.capacity_available),
@@ -180,45 +186,42 @@ function toRegionNames(value: unknown): string[] {
 	return out;
 }
 
-function toCapacity(value: unknown): boolean {
+function toCapacity(value: number | boolean): boolean {
 	if (typeof value === "boolean") return value;
-	if (typeof value === "number") return value > 0;
-	return false;
+	return value > 0;
 }
 
 function toInstance(wire: MassedInstanceWire): MassedInstance {
-	const product = wire.product ?? null;
+	const product = wire.product;
 	return {
 		uuid: wire.uuid,
 		name: wire.name,
-		ip: typeof wire.ip === "string" && wire.ip.length > 0 ? wire.ip : null,
+		ip: wire.ip !== null && wire.ip.length > 0 ? wire.ip : null,
 		username: wire.username,
 		status: wire.status,
 		osBooted: toBool(wire.os_booted),
 		active: toBool(wire.active),
-		commandStartup: typeof wire.command_startup === "string" ? wire.command_startup : "",
+		commandStartup: wire.command_startup,
 		image: toImageName(wire.image),
 		product: {
-			name: typeof product?.name === "string" ? product.name : "",
+			name: product?.name ?? "",
 			priceHr: toNumber(product?.price_hr),
 			finalPriceHr: toNumber(product?.final_price_hr),
 		},
 	};
 }
 
-function toImageName(image: MassedInstanceWire["image"]): string {
+function toImageName(image: string | MassedInstanceImageWire): string {
 	if (typeof image === "string") return image;
-	if (isRecord(image) && typeof image.name === "string") return image.name;
-	return "";
+	return image.name ?? "";
 }
 
-function toBool(value: boolean | number | null | undefined): boolean {
+function toBool(value: boolean | number): boolean {
 	if (typeof value === "boolean") return value;
-	if (typeof value === "number") return value !== 0;
-	return false;
+	return value !== 0;
 }
 
-function toNumber(value: number | string | null | undefined): number {
+function toNumber(value: number | string | undefined): number {
 	const parsed = typeof value === "string" ? Number(value) : value;
 	return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : 0;
 }

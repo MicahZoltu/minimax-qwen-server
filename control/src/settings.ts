@@ -2,7 +2,6 @@ import type { Store } from "./db.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
 	ArtifactConfig,
-	ArtifactKind,
 	ArtifactSourceName,
 	ArtifactsSettings,
 	DeploymentSettings,
@@ -20,8 +19,6 @@ import type {
 } from "./types.ts";
 
 export const SETTINGS_KV_KEY = "runtime.settings";
-
-const ARTIFACT_KINDS: readonly ArtifactKind[] = ["models", "image", "cases"];
 
 const ARTIFACT_SOURCES: readonly ArtifactSourceName[] = [
 	"massed-persistent",
@@ -128,15 +125,20 @@ function requirePositiveInt(value: unknown, where: string): number {
 	return n;
 }
 
+function isEnumValue<T extends string>(value: unknown, allowed: readonly T[]): value is T {
+	if (typeof value !== "string") return false;
+	return allowed.some((allowedValue) => allowedValue === value);
+}
+
 function requireEnum<T extends string>(
 	value: unknown,
 	allowed: readonly T[],
 	where: string,
 ): T {
-	if (typeof value !== "string" || !allowed.includes(value as T)) {
+	if (!isEnumValue(value, allowed)) {
 		throw new Error(`${where} must be one of: ${allowed.join(", ")}`);
 	}
-	return value as T;
+	return value;
 }
 
 function requirePort(value: unknown, where: string): number {
@@ -157,21 +159,18 @@ function optionalInt(value: unknown, where: string): number | null {
 	return requireInt(value, where);
 }
 
+function parseArtifactConfig(raw: unknown, where: string): ArtifactConfig {
+	const entry = requireRecord(raw, where);
+	return { source: requireEnum(entry.source, ARTIFACT_SOURCES, `${where}.source`) };
+}
+
 function parseArtifacts(raw: unknown): ArtifactsSettings {
 	const rec = requireRecord(raw, "settings.artifacts");
-	const artifacts = {} as ArtifactsSettings;
-	for (const kind of ARTIFACT_KINDS) {
-		const entry = requireRecord(rec[kind], `settings.artifacts.${kind}`);
-		const config: ArtifactConfig = {
-			source: requireEnum(
-				entry.source,
-				ARTIFACT_SOURCES,
-				`settings.artifacts.${kind}.source`,
-			),
-		};
-		artifacts[kind] = config;
-	}
-	return artifacts;
+	return {
+		models: parseArtifactConfig(rec.models, "settings.artifacts.models"),
+		image: parseArtifactConfig(rec.image, "settings.artifacts.image"),
+		cases: parseArtifactConfig(rec.cases, "settings.artifacts.cases"),
+	};
 }
 
 function parseReminderMinutes(raw: unknown, idleMinutes: number): number[] {
@@ -181,40 +180,32 @@ function parseReminderMinutes(raw: unknown, idleMinutes: number): number[] {
 	const reminders = raw.map((entry, index) =>
 		requirePositiveInt(entry, `settings.watchdog.reminderMinutes[${index}]`),
 	);
-	for (let i = 0; i < reminders.length; i += 1) {
-		const value = reminders[i] as number;
+	for (const [index, value] of reminders.entries()) {
 		if (value >= idleMinutes) {
 			throw new Error(
-				`settings.watchdog.reminderMinutes[${i}] must be less than settings.watchdog.idleMinutes`,
+				`settings.watchdog.reminderMinutes[${index}] must be less than settings.watchdog.idleMinutes`,
 			);
 		}
-		if (i > 0 && value >= (reminders[i - 1] as number)) {
+		const previous = reminders[index - 1];
+		if (previous !== undefined && value >= previous) {
 			throw new Error("settings.watchdog.reminderMinutes must be strictly descending");
 		}
 	}
 	return reminders;
 }
 
-function deepMergeRecords(
-	base: Record<string, unknown>,
-	patch: unknown,
-): Record<string, unknown> {
-	if (!isRecord(patch)) return { ...base };
-	const out: Record<string, unknown> = { ...base };
+function deepMerge(base: unknown, patch: unknown): unknown {
+	if (!isRecord(patch)) return patch;
+	if (!isRecord(base)) return patch;
+	const merged: Record<string, unknown> = { ...base };
 	for (const [key, value] of Object.entries(patch)) {
-		const current = out[key];
-		if (isRecord(current) && isRecord(value)) {
-			out[key] = deepMergeRecords(current, value);
-		} else {
-			out[key] = value;
-		}
+		merged[key] = deepMerge(base[key], value);
 	}
-	return out;
+	return merged;
 }
 
 export function validateRuntimeSettings(input: unknown, defaults: RuntimeSettings): RuntimeSettings {
-	const merged = deepMergeRecords(defaults as unknown as Record<string, unknown>, input);
-	const raw = requireRecord(merged, "settings");
+	const raw = requireRecord(deepMerge(defaults, input), "settings");
 	const web = requireRecord(raw.web, "settings.web");
 	const massed = requireRecord(raw.massed, "settings.massed");
 	const provision = requireRecord(raw.provision, "settings.provision");
@@ -424,6 +415,28 @@ export function mergeSettings(
 	};
 }
 
+interface ParsedJsonText {
+	kind: "parsed";
+	value: unknown;
+}
+
+interface UnparsedJsonText {
+	kind: "not-json";
+	description: string;
+}
+
+// JSON.parse is the runtime's only JSON reader and reports malformed input only by throwing, so this single boundary translates that failure into a typed result; any other exception is a programming error and propagates.
+function parseJsonText(text: string): ParsedJsonText | UnparsedJsonText {
+	try {
+		return { kind: "parsed", value: JSON.parse(text) };
+	} catch (error) {
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "not-json", description: error.message };
+		}
+		throw error;
+	}
+}
+
 export class DbSettingsStore implements RuntimeSettingsStore {
 	private cache: RuntimeSettings;
 
@@ -438,14 +451,13 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 		if (existing === null) {
 			this.cache = validateRuntimeSettings(seed, seed);
 			store.setKv(SETTINGS_KV_KEY, JSON.stringify(this.cache));
-		} else {
-			try {
-				this.cache = validateRuntimeSettings(JSON.parse(existing), seed);
-			} catch {
-				this.cache = validateRuntimeSettings(seed, seed);
-				store.setKv(SETTINGS_KV_KEY, JSON.stringify(this.cache));
-			}
+			return;
 		}
+		const parsed = parseJsonText(existing);
+		if (parsed.kind === "not-json") {
+			throw new Error(`stored runtime settings are not valid JSON: ${parsed.description}`);
+		}
+		this.cache = validateRuntimeSettings(parsed.value, seed);
 	}
 
 	runtime(): RuntimeSettings {
@@ -457,7 +469,7 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 	}
 
 	update(patch: unknown): RuntimeSettings {
-		const next = validateRuntimeSettings(deepMergeRecords(this.cache as unknown as Record<string, unknown>, patch), this.cache);
+		const next = validateRuntimeSettings(patch, this.cache);
 		this.cache = next;
 		this.store.setKv(SETTINGS_KV_KEY, JSON.stringify(next));
 		return next;

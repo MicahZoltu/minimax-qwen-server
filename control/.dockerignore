@@ -6,7 +6,6 @@
 **/models
 **/outputs
 **/artifacts
-**/test
 **/*.db
 **/*.sqlite
 **/*.sqlite-shm

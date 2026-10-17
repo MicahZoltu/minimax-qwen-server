@@ -33,6 +33,7 @@ export type Handler<C extends RouterContext = RouterContext> = (
 export interface RouterOptions {
 	webDir: string;
 	trustProxy?: boolean;
+	trustProxyEnv?: string;
 	logError?: (message: string, error: unknown) => void;
 }
 
@@ -69,6 +70,21 @@ const CONTENT_TYPES: Record<string, string> = {
 
 const bodyCache = new WeakMap<Request, unknown>();
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// JSON.parse reports malformed input only by throwing, so this single boundary turns that failure into a null body; any other exception is a programming error and propagates.
+function parseJsonText(text: string): unknown {
+	if (text.trim().length === 0) return null;
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		if (error instanceof SyntaxError) return null;
+		throw error;
+	}
+}
+
 export function json(
 	value: unknown,
 	status = 200,
@@ -91,25 +107,20 @@ export function cookieValue(header: string | null, name: string): string | undef
 	return undefined;
 }
 
-export async function body<T = unknown>(req: Request): Promise<T> {
-	if (bodyCache.has(req)) return bodyCache.get(req) as T;
-	const text = await req.text();
-	let parsed: unknown = null;
-	if (text.trim().length > 0) {
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			parsed = null;
-		}
+// The type parameter is retained so callers may annotate the shape they will narrow to; the boundary returns the validated JSON object (or null) and never asserts the caller's type.
+export async function body<T = Record<string, unknown>>(
+	req: Request,
+): Promise<Record<string, unknown> | null> {
+	if (bodyCache.has(req)) {
+		const cached = bodyCache.get(req);
+		return isRecord(cached) ? cached : null;
 	}
+	const parsed = parseJsonText(await req.text());
 	bodyCache.set(req, parsed);
-	return parsed as T;
+	return isRecord(parsed) ? parsed : null;
 }
 
-export function resolveTrustProxy(
-	configured: boolean,
-	env: string | undefined = process.env.CONTROL_TRUST_PROXY,
-): boolean {
+export function resolveTrustProxy(configured: boolean, env: string | undefined): boolean {
 	if (env === undefined) return configured;
 	const value = env.trim().toLowerCase();
 	if (TRUE_VALUES.has(value)) return true;
@@ -172,9 +183,9 @@ function splitPath(pathname: string): string[] {
 function matchRoute(pattern: string[], path: string[]): Record<string, string> | null {
 	if (pattern.length !== path.length) return null;
 	const params: Record<string, string> = {};
-	for (let i = 0; i < pattern.length; i += 1) {
-		const segment = pattern[i] as string;
-		const value = path[i] as string;
+	for (const [index, segment] of pattern.entries()) {
+		const value = path[index];
+		if (value === undefined) return null;
 		if (segment.startsWith(":")) {
 			params[segment.slice(1)] = decodeURIComponent(value);
 		} else if (segment !== value) {
@@ -194,7 +205,7 @@ export class Router<C extends RouterContext = RouterContext> {
 	constructor(ctx: C, options: RouterOptions) {
 		this.ctx = ctx;
 		this.webDir = resolve(options.webDir);
-		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false);
+		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false, options.trustProxyEnv);
 		this.logError =
 			options.logError ??
 			((message, error) => {
@@ -232,8 +243,9 @@ export class Router<C extends RouterContext = RouterContext> {
 			if (routed !== null) return routed;
 			if (pathname.startsWith("/api")) return json({ error: "not found" }, 404);
 			return await this.serveStatic(req, pathname);
-		} catch (err) {
-			this.logError("request failed", err);
+		} catch (error) {
+			// This is the HTTP request boundary: a thrown handler error must become a response rather than crash the server, so the detail is logged and a generic 500 returned.
+			this.logError("request failed", error);
 			return json({ error: "internal error" }, 500);
 		}
 	}

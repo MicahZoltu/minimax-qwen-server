@@ -1,10 +1,13 @@
 import type { Logger } from "../logger.ts";
 import {
+	type JsonDecoder,
 	type MassedApiError,
 	type MassedHttpConfig,
+	MassedDecodeError,
 	MassedTimeoutError,
 	MassedTransportError,
 	createMassedApiError,
+	isRecord,
 } from "./types.ts";
 
 export interface MassedHttpDeps {
@@ -28,6 +31,8 @@ const MAX_BACKOFF_MS = 60_000;
 const MAX_RETRY_AFTER_MS = 300_000;
 
 const SECRET_KEY = /token|password|secret|authorization|api[_-]?key|private[_-]?key/i;
+
+const identityDecoder: JsonDecoder<unknown> = (value) => value;
 
 export class MassedHttp {
 	private readonly baseUrl: string;
@@ -63,11 +68,32 @@ export class MassedHttp {
 		return this.tokenProvider !== null ? this.tokenProvider() : this.token;
 	}
 
+	// The type parameter is retained only so existing callers that pass one explicitly still compile; the result is deliberately untyped and callers must decode it.
 	async request<T = void>(
 		method: string,
 		path: string,
 		body?: unknown,
 		options: MassedRequestOptions = {},
+	): Promise<unknown> {
+		return this.execute(method, path, body, options, identityDecoder);
+	}
+
+	async requestDecoded<T>(
+		method: string,
+		path: string,
+		decode: JsonDecoder<T>,
+		body?: unknown,
+		options: MassedRequestOptions = {},
+	): Promise<T> {
+		return this.execute(method, path, body, options, decode);
+	}
+
+	private async execute<T>(
+		method: string,
+		path: string,
+		body: unknown,
+		options: MassedRequestOptions,
+		decode: JsonDecoder<T>,
 	): Promise<T> {
 		const url = `${this.currentBaseUrl()}${path}`;
 		const token = this.currentToken();
@@ -84,19 +110,20 @@ export class MassedHttp {
 			let response: Response;
 			try {
 				response = await this.fetchOnce(method, url, headers, payload, timeoutMs);
-			} catch (err) {
-				const transport = toTransportError(err);
-				const timeoutBlocked = transport instanceof MassedTimeoutError && options.retryTimeout === false;
-				if (!retry || timeoutBlocked || attempt + 1 >= this.maxAttempts) throw transport;
+			} catch (error) {
+				if (!(error instanceof MassedTransportError)) throw error;
+				const timeoutBlocked = error instanceof MassedTimeoutError && options.retryTimeout === false;
+				if (!retry || timeoutBlocked || attempt + 1 >= this.maxAttempts) throw error;
 				const delay = this.backoffDelay(attempt);
 				this.logRetry(method, path, null, attempt, delay);
 				await this.sleep(delay);
 				continue;
 			}
 
-			if (response.ok) return await parseBody<T>(response);
+			if (response.ok) return await parseBody(response, decode);
 
-			const raw = await safeText(response);
+			const textResult = await readResponseText(response);
+			const raw = textResult.kind === "text" ? textResult.value : "";
 			const apiError = toApiError(response, raw);
 			if (!retry || !apiError.retryable || attempt + 1 >= this.maxAttempts) throw apiError;
 
@@ -123,11 +150,11 @@ export class MassedHttp {
 				body: payload,
 				signal: controller.signal,
 			});
-		} catch (err) {
+		} catch (error) {
 			if (controller.signal.aborted) {
 				throw new MassedTimeoutError(`${method} ${url} timed out after ${timeoutMs}ms`);
 			}
-			throw err;
+			throw toTransportError(error);
 		} finally {
 			clearTimeout(timer);
 		}
@@ -155,9 +182,46 @@ export class MassedHttp {
 	}
 }
 
-async function parseBody<T>(response: Response): Promise<T> {
-	if (response.status === 204) return undefined as T;
-	const text = await response.text();
+type JsonTextParseResult =
+	| { readonly kind: "parsed"; readonly value: unknown }
+	| { readonly kind: "not-json"; readonly description: string };
+
+function parseJsonText(text: string): JsonTextParseResult {
+	try {
+		return { kind: "parsed", value: JSON.parse(text) };
+	} catch (error) {
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "not-json", description: error.message };
+		}
+		throw error;
+	}
+}
+
+type ResponseTextResult =
+	| { readonly kind: "text"; readonly value: string }
+	| { readonly kind: "unreadable"; readonly description: string };
+
+async function readResponseText(response: Response): Promise<ResponseTextResult> {
+	try {
+		return { kind: "text", value: await response.text() };
+	} catch (error) {
+		return { kind: "unreadable", description: describeError(error) };
+	}
+}
+
+function describeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+async function parseBody<T>(response: Response, decode: JsonDecoder<T>): Promise<T> {
+	if (response.status === 204) return decodeAtStatus(decode, undefined, response.status);
+	const textResult = await readResponseText(response);
+	if (textResult.kind === "unreadable") {
+		throw new MassedTransportError(
+			`could not read the ${response.status} response body: ${textResult.description}`,
+		);
+	}
+	const text = textResult.value;
 	if (text.length === 0) {
 		throw createMassedApiError(
 			response.status,
@@ -165,9 +229,8 @@ async function parseBody<T>(response: Response): Promise<T> {
 			`${response.status} response carried an empty body`,
 		);
 	}
-	try {
-		return JSON.parse(text) as T;
-	} catch {
+	const parsed = parseJsonText(text);
+	if (parsed.kind === "not-json") {
 		throw createMassedApiError(
 			response.status,
 			"invalid_response",
@@ -175,20 +238,23 @@ async function parseBody<T>(response: Response): Promise<T> {
 			text.slice(0, 2000),
 		);
 	}
+	return decodeAtStatus(decode, parsed.value, response.status);
 }
 
-async function safeText(response: Response): Promise<string> {
+function decodeAtStatus<T>(decode: JsonDecoder<T>, value: unknown, status: number): T {
 	try {
-		return await response.text();
-	} catch {
-		return "";
+		return decode(value);
+	} catch (error) {
+		if (error instanceof MassedDecodeError) {
+			throw createMassedApiError(status, "invalid_response", error.message);
+		}
+		throw error;
 	}
 }
 
-function toTransportError(err: unknown): MassedTransportError {
-	if (err instanceof MassedTransportError) return err;
-	const message = err instanceof Error ? err.message : String(err);
-	return new MassedTransportError(message, { cause: err });
+function toTransportError(error: unknown): MassedTransportError {
+	if (error instanceof MassedTransportError) return error;
+	return new MassedTransportError(describeError(error), { cause: error });
 }
 
 function toApiError(response: Response, raw: string): MassedApiError {
@@ -200,15 +266,9 @@ function toApiError(response: Response, raw: string): MassedApiError {
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
 	if (raw.length === 0) return null;
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
-		}
-		return null;
-	} catch {
-		return null;
-	}
+	const parsed = parseJsonText(raw);
+	if (parsed.kind === "not-json") return null;
+	return isRecord(parsed.value) ? parsed.value : null;
 }
 
 function pickMessage(parsed: Record<string, unknown> | null): string | null {
@@ -229,9 +289,9 @@ function redactBody(raw: string): string {
 function redactValue(value: unknown, depth: number): unknown {
 	if (depth > 6) return "[deep]";
 	if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
-	if (typeof value !== "object" || value === null) return value;
+	if (!isRecord(value)) return value;
 	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+	for (const [key, entry] of Object.entries(value)) {
 		out[key] = SECRET_KEY.test(key) ? "[redacted]" : redactValue(entry, depth + 1);
 	}
 	return out;

@@ -22,6 +22,8 @@ import type {
 	VolumeStatus,
 } from "./types.ts";
 
+type BindValue = string | number | bigint | boolean | null | Uint8Array;
+
 const MIGRATION_V1 = `
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,6 +153,119 @@ const MIGRATION_V2 = `
 ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
 `;
 
+const MIGRATION_V3 = `
+CREATE TABLE instances_new (
+  uuid TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  region TEXT NOT NULL,
+  image_id INTEGER NOT NULL,
+  ip TEXT,
+  ssh_user TEXT,
+  status TEXT NOT NULL CHECK (status IN ('launching', 'booting', 'ready', 'tearing-down', 'terminated', 'error')),
+  os_booted INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 0,
+  degraded INTEGER NOT NULL DEFAULT 0,
+  price_cents_per_hour INTEGER,
+  volume_ids TEXT NOT NULL DEFAULT '[]',
+  launch_warning TEXT,
+  launched_at TEXT,
+  ready_at TEXT,
+  idle_since TEXT,
+  terminated_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO instances_new SELECT * FROM instances;
+DROP TABLE instances;
+ALTER TABLE instances_new RENAME TO instances;
+
+CREATE TABLE jobs_new (
+  id TEXT PRIMARY KEY,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+  position INTEGER NOT NULL,
+  params TEXT NOT NULL DEFAULT '{}',
+  remote_id TEXT,
+  output_id INTEGER,
+  error TEXT,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  submitted_at TEXT NOT NULL,
+  admitted_at TEXT,
+  started_at TEXT,
+  finished_at TEXT
+);
+INSERT INTO jobs_new SELECT * FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_new RENAME TO jobs;
+CREATE INDEX IF NOT EXISTS idx_jobs_status_position ON jobs (status, position);
+CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_user_id);
+
+CREATE TABLE outputs_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT REFERENCES jobs(id),
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
+  filename TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
+  local_path TEXT,
+  persistent_path TEXT,
+  created_at TEXT NOT NULL
+);
+INSERT INTO outputs_new SELECT * FROM outputs;
+DROP TABLE outputs;
+ALTER TABLE outputs_new RENAME TO outputs;
+CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
+
+CREATE TABLE activity_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('login', 'ui', 'submit', 'job-start', 'job-end', 'output-view', 'queue-reorder', 'instance-op')),
+  detail TEXT,
+  ts TEXT NOT NULL
+);
+INSERT INTO activity_new SELECT * FROM activity;
+DROP TABLE activity;
+ALTER TABLE activity_new RENAME TO activity;
+CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
+
+CREATE TABLE artifacts_new (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('models', 'image', 'cases')),
+  strategy TEXT NOT NULL CHECK (strategy IN ('massed-persistent', 'control-server', 'registry', 'hf-download')),
+  location TEXT NOT NULL,
+  size_bytes INTEGER,
+  checksum TEXT,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO artifacts_new SELECT * FROM artifacts;
+DROP TABLE artifacts;
+ALTER TABLE artifacts_new RENAME TO artifacts;
+
+CREATE TABLE volumes_new (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK (state IN ('creating', 'active', 'deleting', 'error')),
+  status_message TEXT,
+  mount_path TEXT NOT NULL,
+  instance_group TEXT,
+  instance_group_name TEXT,
+  can_manage INTEGER NOT NULL DEFAULT 0,
+  attached_to TEXT NOT NULL DEFAULT '[]',
+  hidden_attached_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO volumes_new SELECT * FROM volumes;
+DROP TABLE volumes;
+ALTER TABLE volumes_new RENAME TO volumes;
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -159,6 +274,7 @@ interface Migration {
 const MIGRATIONS: readonly Migration[] = [
 	{ version: 1, sql: MIGRATION_V1 },
 	{ version: 2, sql: MIGRATION_V2 },
+	{ version: 3, sql: MIGRATION_V3 },
 ];
 
 function migrate(db: Database): void {
@@ -166,131 +282,359 @@ function migrate(db: Database): void {
 		"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
 	);
 	const applied = new Set(
-		(db.query("SELECT version FROM schema_migrations").all() as { version: number }[]).map(
-			(row) => row.version,
-		),
+		db.query("SELECT version FROM schema_migrations").all().map(decodeMigrationVersion),
 	);
-	for (const migration of MIGRATIONS) {
-		if (applied.has(migration.version)) continue;
+	const pending = MIGRATIONS.filter((migration) => !applied.has(migration.version));
+	if (pending.length === 0) return;
+	// Table rebuilds must run with foreign keys disabled, which SQLite only honours outside a transaction; a final check rolls the whole batch back if a rebuild ever leaves a dangling reference.
+	db.exec("PRAGMA foreign_keys = OFF;");
+	try {
 		const tx = db.transaction(() => {
-			db.exec(migration.sql);
-			db.query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(
-				migration.version,
-				nowIso(),
-			);
+			for (const migration of pending) {
+				db.exec(migration.sql);
+				db.query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(
+					migration.version,
+					nowIso(),
+				);
+			}
+			const violations = db.query("PRAGMA foreign_key_check").all();
+			if (violations.length > 0) {
+				throw new Error(`migrations left ${violations.length} foreign key violation(s)`);
+			}
 		});
 		tx();
+	} finally {
+		db.exec("PRAGMA foreign_keys = ON;");
 	}
 }
 
-type BindValue = string | number | bigint | boolean | null | Uint8Array;
+type Row = Record<string, unknown>;
 
-interface UserRow {
-	id: number;
-	username: string;
-	password_hash: string;
-	is_admin: number;
-	disabled: number;
-	must_change_password: number;
-	created_at: string;
-	updated_at: string;
+const MODEL_IDS: readonly ModelId[] = ["h3", "qwen", "comfy"];
+const JOB_STATUSES: readonly JobStatus[] = [
+	"queued",
+	"running",
+	"completed",
+	"failed",
+	"cancelled",
+	"interrupted",
+];
+const INSTANCE_STATUSES: readonly InstanceStatus[] = [
+	"launching",
+	"booting",
+	"ready",
+	"tearing-down",
+	"terminated",
+	"error",
+];
+const VOLUME_STATUSES: readonly VolumeStatus[] = ["creating", "active", "deleting", "error"];
+const OUTPUT_STATES: readonly OutputState[] = ["copying", "available", "lost"];
+const ACTIVITY_KINDS: readonly ActivityKind[] = [
+	"login",
+	"ui",
+	"submit",
+	"job-start",
+	"job-end",
+	"output-view",
+	"queue-reorder",
+	"instance-op",
+];
+
+function isRow(value: unknown): value is Row {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-interface SessionRow {
-	token_hash: string;
-	user_id: number;
-	expires_at: string;
-	created_at: string;
-	last_seen_at: string;
+function requireRow(value: unknown, table: string): Row {
+	if (!isRow(value)) {
+		throw new Error(`expected a row object from table "${table}", got ${describeValue(value)}`);
+	}
+	return value;
 }
 
-interface AttemptRow {
-	count: number;
-	locked_until: string | null;
+function describeValue(value: unknown): string {
+	if (value === null) return "null";
+	if (value === undefined) return "undefined";
+	if (typeof value === "string") return JSON.stringify(value);
+	if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+		return String(value);
+	}
+	return typeof value;
 }
 
-interface InstanceRow {
-	uuid: string;
-	name: string;
-	product_name: string;
-	region: string;
-	image_id: number;
-	ip: string | null;
-	ssh_user: string | null;
-	status: string;
-	os_booted: number;
-	active: number;
-	degraded: number;
-	price_cents_per_hour: number | null;
-	volume_ids: string;
-	launch_warning: string | null;
-	launched_at: string | null;
-	ready_at: string | null;
-	idle_since: string | null;
-	terminated_at: string | null;
-	last_error: string | null;
-	created_at: string;
-	updated_at: string;
+function columnError(table: string, column: string, expected: string, value: unknown): Error {
+	return new Error(
+		`invalid value for column "${column}" in table "${table}": expected ${expected}, got ${describeValue(value)}`,
+	);
 }
 
-interface JobRow {
-	id: string;
-	owner_user_id: number;
-	model: string;
-	kind: string;
-	status: string;
-	position: number;
-	params: string;
-	remote_id: string | null;
-	output_id: number | null;
-	error: string | null;
-	attempt: number;
-	submitted_at: string;
-	admitted_at: string | null;
-	started_at: string | null;
-	finished_at: string | null;
+function requireString(row: Row, table: string, column: string): string {
+	const value = row[column];
+	if (typeof value !== "string") throw columnError(table, column, "a string", value);
+	return value;
 }
 
-interface OutputRow {
-	id: number;
-	job_id: string | null;
-	owner_user_id: number;
-	model: string;
-	filename: string;
-	mime: string;
-	size_bytes: number | null;
-	state: string;
-	local_path: string | null;
-	persistent_path: string | null;
-	created_at: string;
+function requireNullableString(row: Row, table: string, column: string): string | null {
+	const value = row[column];
+	if (value === null) return null;
+	if (typeof value !== "string") throw columnError(table, column, "a string or null", value);
+	return value;
 }
 
-interface ActivityRow {
-	id: number;
-	user_id: number | null;
-	kind: string;
-	detail: string | null;
-	ts: string;
+function requireInteger(row: Row, table: string, column: string): number {
+	const value = row[column];
+	if (typeof value !== "number" || !Number.isInteger(value)) {
+		throw columnError(table, column, "an integer", value);
+	}
+	return value;
 }
 
-interface VolumeRow {
-	id: string;
-	name: string;
-	state: string;
-	status_message: string | null;
-	mount_path: string;
-	instance_group: string | null;
-	instance_group_name: string | null;
-	can_manage: number;
-	attached_to: string;
-	hidden_attached_count: number;
-	created_at: string;
-	updated_at: string;
+function requireNullableInteger(row: Row, table: string, column: string): number | null {
+	const value = row[column];
+	if (value === null) return null;
+	if (typeof value !== "number" || !Number.isInteger(value)) {
+		throw columnError(table, column, "an integer or null", value);
+	}
+	return value;
 }
 
-interface LastActivityRow {
-	user_id: number;
-	ts: string;
+function requireBooleanFlag(row: Row, table: string, column: string): boolean {
+	const value = row[column];
+	if (value === 1) return true;
+	if (value === 0) return false;
+	throw columnError(table, column, "0 or 1", value);
+}
+
+function isOneOf<const Values extends readonly string[]>(
+	value: unknown,
+	allowed: Values,
+): value is Values[number] {
+	if (typeof value !== "string") return false;
+	for (const candidate of allowed) {
+		if (candidate === value) return true;
+	}
+	return false;
+}
+
+function requireEnum<const Values extends readonly string[]>(
+	row: Row,
+	table: string,
+	column: string,
+	allowed: Values,
+): Values[number] {
+	const value = row[column];
+	if (!isOneOf(value, allowed)) {
+		throw columnError(table, column, `one of ${allowed.join(", ")}`, value);
+	}
+	return value;
+}
+
+type JsonTextParseResult =
+	| { kind: "parsed"; value: unknown }
+	| { kind: "invalid"; description: string };
+
+function parseJsonText(text: string): JsonTextParseResult {
+	try {
+		return { kind: "parsed", value: JSON.parse(text) };
+	} catch (error) {
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "invalid", description: error.message };
+		}
+		throw error;
+	}
+}
+
+function isStringArray(value: unknown): value is string[] {
+	if (!Array.isArray(value)) return false;
+	const items: unknown[] = value;
+	for (const item of items) {
+		if (typeof item !== "string") return false;
+	}
+	return true;
+}
+
+function isStringKeyedRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireJsonStringArray(row: Row, table: string, column: string): string[] {
+	const text = requireString(row, table, column);
+	const parsed = parseJsonText(text);
+	if (parsed.kind !== "parsed" || !isStringArray(parsed.value)) {
+		throw columnError(table, column, "a JSON array of strings", text);
+	}
+	return parsed.value;
+}
+
+function requireJsonObject(row: Row, table: string, column: string): Record<string, unknown> {
+	const text = requireString(row, table, column);
+	const parsed = parseJsonText(text);
+	if (parsed.kind !== "parsed" || !isStringKeyedRecord(parsed.value)) {
+		throw columnError(table, column, "a JSON object", text);
+	}
+	return parsed.value;
+}
+
+function decodeUser(value: unknown): User {
+	const row = requireRow(value, "users");
+	return {
+		id: requireInteger(row, "users", "id"),
+		username: requireString(row, "users", "username"),
+		passwordHash: requireString(row, "users", "password_hash"),
+		isAdmin: requireBooleanFlag(row, "users", "is_admin"),
+		disabled: requireBooleanFlag(row, "users", "disabled"),
+		mustChangePassword: requireBooleanFlag(row, "users", "must_change_password"),
+		createdAt: requireString(row, "users", "created_at"),
+		updatedAt: requireString(row, "users", "updated_at"),
+	};
+}
+
+function decodeSession(value: unknown): Session {
+	const row = requireRow(value, "sessions");
+	return {
+		tokenHash: requireString(row, "sessions", "token_hash"),
+		userId: requireInteger(row, "sessions", "user_id"),
+		expiresAt: requireString(row, "sessions", "expires_at"),
+		createdAt: requireString(row, "sessions", "created_at"),
+		lastSeenAt: requireString(row, "sessions", "last_seen_at"),
+	};
+}
+
+function decodeLoginAttempt(value: unknown): { count: number; lockedUntil: string | null } {
+	const row = requireRow(value, "login_attempts");
+	return {
+		count: requireInteger(row, "login_attempts", "count"),
+		lockedUntil: requireNullableString(row, "login_attempts", "locked_until"),
+	};
+}
+
+function decodeInstance(value: unknown): InstanceRecord {
+	const row = requireRow(value, "instances");
+	return {
+		uuid: requireString(row, "instances", "uuid"),
+		name: requireString(row, "instances", "name"),
+		productName: requireString(row, "instances", "product_name"),
+		region: requireString(row, "instances", "region"),
+		imageId: requireInteger(row, "instances", "image_id"),
+		ip: requireNullableString(row, "instances", "ip"),
+		sshUser: requireNullableString(row, "instances", "ssh_user"),
+		status: requireEnum(row, "instances", "status", INSTANCE_STATUSES),
+		osBooted: requireBooleanFlag(row, "instances", "os_booted"),
+		active: requireBooleanFlag(row, "instances", "active"),
+		degraded: requireBooleanFlag(row, "instances", "degraded"),
+		priceCentsPerHour: requireNullableInteger(row, "instances", "price_cents_per_hour"),
+		volumeIds: requireJsonStringArray(row, "instances", "volume_ids"),
+		launchWarning: requireNullableString(row, "instances", "launch_warning"),
+		launchedAt: requireNullableString(row, "instances", "launched_at"),
+		readyAt: requireNullableString(row, "instances", "ready_at"),
+		idleSince: requireNullableString(row, "instances", "idle_since"),
+		terminatedAt: requireNullableString(row, "instances", "terminated_at"),
+		lastError: requireNullableString(row, "instances", "last_error"),
+		createdAt: requireString(row, "instances", "created_at"),
+		updatedAt: requireString(row, "instances", "updated_at"),
+	};
+}
+
+function decodeJob(value: unknown): Job {
+	const row = requireRow(value, "jobs");
+	return {
+		id: requireString(row, "jobs", "id"),
+		ownerUserId: requireInteger(row, "jobs", "owner_user_id"),
+		model: requireEnum(row, "jobs", "model", MODEL_IDS),
+		kind: requireString(row, "jobs", "kind"),
+		status: requireEnum(row, "jobs", "status", JOB_STATUSES),
+		position: requireInteger(row, "jobs", "position"),
+		params: requireJsonObject(row, "jobs", "params"),
+		remoteId: requireNullableString(row, "jobs", "remote_id"),
+		outputId: requireNullableInteger(row, "jobs", "output_id"),
+		error: requireNullableString(row, "jobs", "error"),
+		attempt: requireInteger(row, "jobs", "attempt"),
+		submittedAt: requireString(row, "jobs", "submitted_at"),
+		admittedAt: requireNullableString(row, "jobs", "admitted_at"),
+		startedAt: requireNullableString(row, "jobs", "started_at"),
+		finishedAt: requireNullableString(row, "jobs", "finished_at"),
+	};
+}
+
+function decodeOutput(value: unknown): Output {
+	const row = requireRow(value, "outputs");
+	return {
+		id: requireInteger(row, "outputs", "id"),
+		jobId: requireNullableString(row, "outputs", "job_id"),
+		ownerUserId: requireInteger(row, "outputs", "owner_user_id"),
+		model: requireEnum(row, "outputs", "model", MODEL_IDS),
+		filename: requireString(row, "outputs", "filename"),
+		mime: requireString(row, "outputs", "mime"),
+		sizeBytes: requireNullableInteger(row, "outputs", "size_bytes"),
+		state: requireEnum(row, "outputs", "state", OUTPUT_STATES),
+		localPath: requireNullableString(row, "outputs", "local_path"),
+		persistentPath: requireNullableString(row, "outputs", "persistent_path"),
+		createdAt: requireString(row, "outputs", "created_at"),
+	};
+}
+
+function decodeActivity(value: unknown): Activity {
+	const row = requireRow(value, "activity");
+	return {
+		id: requireInteger(row, "activity", "id"),
+		userId: requireNullableInteger(row, "activity", "user_id"),
+		kind: requireEnum(row, "activity", "kind", ACTIVITY_KINDS),
+		detail: requireNullableString(row, "activity", "detail"),
+		ts: requireString(row, "activity", "ts"),
+	};
+}
+
+function decodeVolume(value: unknown): Volume {
+	const row = requireRow(value, "volumes");
+	const volume: Volume = {
+		id: requireString(row, "volumes", "id"),
+		name: requireString(row, "volumes", "name"),
+		status: requireEnum(row, "volumes", "state", VOLUME_STATUSES),
+		createdAt: requireString(row, "volumes", "created_at"),
+		mountPath: requireString(row, "volumes", "mount_path"),
+		canManage: requireBooleanFlag(row, "volumes", "can_manage"),
+		attachedTo: requireJsonStringArray(row, "volumes", "attached_to"),
+		hiddenAttachedCount: requireInteger(row, "volumes", "hidden_attached_count"),
+	};
+	const statusMessage = requireNullableString(row, "volumes", "status_message");
+	if (statusMessage !== null) volume.statusMessage = statusMessage;
+	const instanceGroup = requireNullableString(row, "volumes", "instance_group");
+	if (instanceGroup !== null) volume.instanceGroup = instanceGroup;
+	const instanceGroupName = requireNullableString(row, "volumes", "instance_group_name");
+	if (instanceGroupName !== null) volume.instanceGroupName = instanceGroupName;
+	return volume;
+}
+
+function decodeMigrationVersion(value: unknown): number {
+	const row = requireRow(value, "schema_migrations");
+	return requireInteger(row, "schema_migrations", "version");
+}
+
+function decodeJobPosition(value: unknown): number {
+	const row = requireRow(value, "jobs");
+	return requireInteger(row, "jobs", "position");
+}
+
+function decodeJobId(value: unknown): string {
+	const row = requireRow(value, "jobs");
+	return requireString(row, "jobs", "id");
+}
+
+function decodeJobCount(value: unknown): number {
+	const row = requireRow(value, "jobs");
+	return requireInteger(row, "jobs", "count");
+}
+
+function decodeLastActivity(value: unknown): { userId: number; ts: string } {
+	const row = requireRow(value, "activity");
+	return {
+		userId: requireInteger(row, "activity", "user_id"),
+		ts: requireString(row, "activity", "ts"),
+	};
+}
+
+function decodeKvValue(value: unknown): string {
+	const row = requireRow(value, "kv");
+	return requireString(row, "kv", "value");
 }
 
 export interface NewUser {
@@ -329,7 +673,7 @@ function encodeBase32(value: bigint, length: number): string {
 	let v = value;
 	for (let i = 0; i < length; i += 1) {
 		const index = Number(v & 31n);
-		out = (ULID_ALPHABET[index] as string) + out;
+		out = ULID_ALPHABET.charAt(index) + out;
 		v >>= 5n;
 	}
 	return out;
@@ -337,8 +681,35 @@ function encodeBase32(value: bigint, length: number): string {
 
 const RANDOM_MAX = 1n << 80n;
 
-let lastIdTime = 0;
-let lastIdRand = 0n;
+export interface IdGeneratorDependencies {
+	now: () => number;
+	randomBits: () => bigint;
+}
+
+export interface IdGenerator {
+	next(): string;
+}
+
+export function createIdGenerator(dependencies: IdGeneratorDependencies): IdGenerator {
+	let lastTime = 0;
+	let lastRand = 0n;
+	return {
+		next(): string {
+			const now = dependencies.now();
+			if (now > lastTime) {
+				lastTime = now;
+				lastRand = dependencies.randomBits();
+			} else {
+				lastRand += 1n;
+				if (lastRand >= RANDOM_MAX) {
+					lastTime += 1;
+					lastRand = dependencies.randomBits();
+				}
+			}
+			return encodeBase32(BigInt(lastTime), 10) + encodeBase32(lastRand, 16);
+		},
+	};
+}
 
 function randomIdBits(): bigint {
 	const bytes = new Uint8Array(10);
@@ -348,142 +719,27 @@ function randomIdBits(): bigint {
 	return rand;
 }
 
+// newId is a zero-argument export for callers outside Store, so it is backed by a process-wide generator; Store holds its own instance so job ids are not shared global state.
+const standaloneIdGenerator = createIdGenerator({
+	now: () => Date.now(),
+	randomBits: randomIdBits,
+});
+
 export function newId(): string {
-	const now = Date.now();
-	if (now > lastIdTime) {
-		lastIdTime = now;
-		lastIdRand = randomIdBits();
-	} else {
-		lastIdRand += 1n;
-		if (lastIdRand >= RANDOM_MAX) {
-			lastIdTime += 1;
-			lastIdRand = randomIdBits();
-		}
-	}
-	return encodeBase32(BigInt(lastIdTime), 10) + encodeBase32(lastIdRand, 16);
+	return standaloneIdGenerator.next();
 }
 
 export function nowIso(): string {
 	return new Date().toISOString();
 }
 
-function userFromRow(row: UserRow): User {
-	return {
-		id: row.id,
-		username: row.username,
-		passwordHash: row.password_hash,
-		isAdmin: row.is_admin === 1,
-		disabled: row.disabled === 1,
-		mustChangePassword: row.must_change_password === 1,
-		createdAt: row.created_at,
-		updatedAt: row.updated_at,
-	};
-}
-
-function sessionFromRow(row: SessionRow): Session {
-	return {
-		tokenHash: row.token_hash,
-		userId: row.user_id,
-		expiresAt: row.expires_at,
-		createdAt: row.created_at,
-		lastSeenAt: row.last_seen_at,
-	};
-}
-
-function instanceFromRow(row: InstanceRow): InstanceRecord {
-	return {
-		uuid: row.uuid,
-		name: row.name,
-		productName: row.product_name,
-		region: row.region,
-		imageId: row.image_id,
-		ip: row.ip,
-		sshUser: row.ssh_user,
-		status: row.status as InstanceStatus,
-		osBooted: row.os_booted === 1,
-		active: row.active === 1,
-		degraded: row.degraded === 1,
-		priceCentsPerHour: row.price_cents_per_hour,
-		volumeIds: JSON.parse(row.volume_ids) as string[],
-		launchWarning: row.launch_warning,
-		launchedAt: row.launched_at,
-		readyAt: row.ready_at,
-		idleSince: row.idle_since,
-		terminatedAt: row.terminated_at,
-		lastError: row.last_error,
-		createdAt: row.created_at,
-		updatedAt: row.updated_at,
-	};
-}
-
-function jobFromRow(row: JobRow): Job {
-	return {
-		id: row.id,
-		ownerUserId: row.owner_user_id,
-		model: row.model as ModelId,
-		kind: row.kind,
-		status: row.status as JobStatus,
-		position: row.position,
-		params: JSON.parse(row.params) as Record<string, unknown>,
-		remoteId: row.remote_id,
-		outputId: row.output_id,
-		error: row.error,
-		attempt: row.attempt,
-		submittedAt: row.submitted_at,
-		admittedAt: row.admitted_at,
-		startedAt: row.started_at,
-		finishedAt: row.finished_at,
-	};
-}
-
-function outputFromRow(row: OutputRow): Output {
-	return {
-		id: row.id,
-		jobId: row.job_id,
-		ownerUserId: row.owner_user_id,
-		model: row.model as ModelId,
-		filename: row.filename,
-		mime: row.mime,
-		sizeBytes: row.size_bytes,
-		state: row.state as OutputState,
-		localPath: row.local_path,
-		persistentPath: row.persistent_path,
-		createdAt: row.created_at,
-	};
-}
-
-function activityFromRow(row: ActivityRow): Activity {
-	return {
-		id: row.id,
-		userId: row.user_id,
-		kind: row.kind as ActivityKind,
-		detail: row.detail,
-		ts: row.ts,
-	};
-}
-
-function volumeFromRow(row: VolumeRow): Volume {
-	const volume: Volume = {
-		id: row.id,
-		name: row.name,
-		status: row.state as VolumeStatus,
-		createdAt: row.created_at,
-		mountPath: row.mount_path,
-		canManage: row.can_manage === 1,
-		attachedTo: JSON.parse(row.attached_to) as string[],
-		hiddenAttachedCount: row.hidden_attached_count,
-	};
-	if (row.status_message !== null) volume.statusMessage = row.status_message;
-	if (row.instance_group !== null) volume.instanceGroup = row.instance_group;
-	if (row.instance_group_name !== null) volume.instanceGroupName = row.instance_group_name;
-	return volume;
-}
-
 export class Store {
 	private readonly db: Database;
+	private readonly idGenerator: IdGenerator;
 
-	private constructor(db: Database) {
+	private constructor(db: Database, idGenerator: IdGenerator) {
 		this.db = db;
+		this.idGenerator = idGenerator;
 	}
 
 	static open(path: string): Store {
@@ -493,7 +749,8 @@ export class Store {
 		db.exec("PRAGMA foreign_keys = ON;");
 		db.exec("PRAGMA busy_timeout = 5000;");
 		migrate(db);
-		return new Store(db);
+		const idGenerator = createIdGenerator({ now: () => Date.now(), randomBits: randomIdBits });
+		return new Store(db, idGenerator);
 	}
 
 	close(): void {
@@ -520,22 +777,18 @@ export class Store {
 	}
 
 	getUser(id: number): User | null {
-		const row = this.db.query("SELECT * FROM users WHERE id = ?").get(id) as UserRow | null;
-		return row === null ? null : userFromRow(row);
+		const row = this.db.query("SELECT * FROM users WHERE id = ?").get(id);
+		return row === null ? null : decodeUser(row);
 	}
 
 	getUserByUsername(username: string): User | null {
-		const row = this.db
-			.query("SELECT * FROM users WHERE username = ?")
-			.get(username) as UserRow | null;
-		return row === null ? null : userFromRow(row);
+		const row = this.db.query("SELECT * FROM users WHERE username = ?").get(username);
+		return row === null ? null : decodeUser(row);
 	}
 
 	listUsers(): User[] {
-		const rows = this.db
-			.query("SELECT * FROM users ORDER BY username ASC")
-			.all() as UserRow[];
-		return rows.map(userFromRow);
+		const rows = this.db.query("SELECT * FROM users ORDER BY username ASC").all();
+		return rows.map(decodeUser);
 	}
 
 	updateUser(id: number, patch: UserPatch): User | null {
@@ -592,8 +845,8 @@ export class Store {
 	getSession(tokenHash: string): Session | null {
 		const row = this.db
 			.query("SELECT * FROM sessions WHERE token_hash = ?")
-			.get(tokenHash) as SessionRow | null;
-		return row === null ? null : sessionFromRow(row);
+			.get(tokenHash);
+		return row === null ? null : decodeSession(row);
 	}
 
 	deleteSession(tokenHash: string): void {
@@ -608,12 +861,10 @@ export class Store {
 	getLoginAttempts(clientKey: string): LoginAttempt {
 		const row = this.db
 			.query("SELECT count, locked_until FROM login_attempts WHERE client_key = ?")
-			.get(clientKey) as AttemptRow | null;
-		return {
-			clientKey,
-			count: row === null ? 0 : row.count,
-			lockedUntil: row === null ? null : row.locked_until,
-		};
+			.get(clientKey);
+		if (row === null) return { clientKey, count: 0, lockedUntil: null };
+		const attempt = decodeLoginAttempt(row);
+		return { clientKey, count: attempt.count, lockedUntil: attempt.lockedUntil };
 	}
 
 	recordLoginFailure(clientKey: string, max: number, lockoutMinutes: number): void {
@@ -688,17 +939,15 @@ export class Store {
 	}
 
 	getInstance(uuid: string): InstanceRecord | null {
-		const row = this.db
-			.query("SELECT * FROM instances WHERE uuid = ?")
-			.get(uuid) as InstanceRow | null;
-		return row === null ? null : instanceFromRow(row);
+		const row = this.db.query("SELECT * FROM instances WHERE uuid = ?").get(uuid);
+		return row === null ? null : decodeInstance(row);
 	}
 
 	listInstances(): InstanceRecord[] {
 		const rows = this.db
 			.query("SELECT * FROM instances ORDER BY created_at DESC, uuid ASC")
-			.all() as InstanceRow[];
-		return rows.map(instanceFromRow);
+			.all();
+		return rows.map(decodeInstance);
 	}
 
 	latestInstance(): InstanceRecord | null {
@@ -706,12 +955,12 @@ export class Store {
 			.query(
 				"SELECT * FROM instances ORDER BY updated_at DESC, created_at DESC, uuid DESC LIMIT 1",
 			)
-			.get() as InstanceRow | null;
-		return row === null ? null : instanceFromRow(row);
+			.get();
+		return row === null ? null : decodeInstance(row);
 	}
 
 	enqueue(input: NewJob): Job {
-		const id = newId();
+		const id = this.idGenerator.next();
 		const params: Record<string, unknown> = {
 			...input.params,
 			priority: input.priority ?? 0,
@@ -743,8 +992,8 @@ export class Store {
 	private nextPosition(): number {
 		const row = this.db
 			.query("SELECT COALESCE(MAX(position), -1) + 1 AS position FROM jobs")
-			.get() as { position: number };
-		return row.position;
+			.get();
+		return decodeJobPosition(row);
 	}
 
 	private listQueuedOrdered(): Job[] {
@@ -752,8 +1001,8 @@ export class Store {
 			.query(
 				"SELECT * FROM jobs WHERE status = 'queued' ORDER BY position ASC, id ASC",
 			)
-			.all() as JobRow[];
-		return rows.map(jobFromRow);
+			.all();
+		return rows.map(decodeJob);
 	}
 
 	listJobs(filter: JobFilter = {}): Job[] {
@@ -774,13 +1023,13 @@ export class Store {
 		const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
 		const rows = this.db
 			.query(`SELECT * FROM jobs${where} ORDER BY position ASC, id ASC`)
-			.all(...values) as JobRow[];
-		return rows.map(jobFromRow);
+			.all(...values);
+		return rows.map(decodeJob);
 	}
 
 	getJob(id: string): Job | null {
-		const row = this.db.query("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | null;
-		return row === null ? null : jobFromRow(row);
+		const row = this.db.query("SELECT * FROM jobs WHERE id = ?").get(id);
+		return row === null ? null : decodeJob(row);
 	}
 
 	updateJob(id: string, patch: Partial<Job>): void {
@@ -872,16 +1121,17 @@ export class Store {
 				.query(
 					"SELECT id FROM jobs WHERE status = 'queued' ORDER BY position ASC, id ASC LIMIT 1",
 				)
-				.get() as { id: string } | null;
+				.get();
 			if (row === null) return null;
+			const id = decodeJobId(row);
 			const now = nowIso();
 			const result = this.db
 				.query(
 					"UPDATE jobs SET status = 'running', admitted_at = COALESCE(admitted_at, ?), started_at = ? WHERE id = ? AND status = 'queued'",
 				)
-				.run(now, now, row.id);
+				.run(now, now, id);
 			if (Number(result.changes) === 0) return null;
-			return row.id;
+			return id;
 		});
 		const id = tx();
 		return id === null ? null : this.getJob(id);
@@ -899,8 +1149,8 @@ export class Store {
 	depth(): number {
 		const row = this.db
 			.query("SELECT COUNT(*) AS count FROM jobs WHERE status = 'queued'")
-			.get() as { count: number };
-		return row.count;
+			.get();
+		return decodeJobCount(row);
 	}
 
 	markRunningJobsInterrupted(): number {
@@ -936,8 +1186,8 @@ export class Store {
 	}
 
 	getOutput(id: number): Output | null {
-		const row = this.db.query("SELECT * FROM outputs WHERE id = ?").get(id) as OutputRow | null;
-		return row === null ? null : outputFromRow(row);
+		const row = this.db.query("SELECT * FROM outputs WHERE id = ?").get(id);
+		return row === null ? null : decodeOutput(row);
 	}
 
 	deleteOutput(id: number): boolean {
@@ -967,8 +1217,8 @@ export class Store {
 		const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
 		const rows = this.db
 			.query(`SELECT * FROM outputs${where} ORDER BY created_at DESC, id DESC`)
-			.all(...values) as OutputRow[];
-		return rows.map(outputFromRow);
+			.all(...values);
+		return rows.map(decodeOutput);
 	}
 
 	updateOutput(id: number, patch: OutputPatch): Output | null {
@@ -1027,16 +1277,16 @@ export class Store {
 			.run(userId, kind, detail, ts);
 		const row = this.db
 			.query("SELECT * FROM activity WHERE id = ?")
-			.get(Number(result.lastInsertRowid)) as ActivityRow | null;
+			.get(Number(result.lastInsertRowid));
 		if (row === null) throw new Error("failed to read created activity");
-		return activityFromRow(row);
+		return decodeActivity(row);
 	}
 
 	recentActivity(limit = 100): Activity[] {
 		const rows = this.db
 			.query("SELECT * FROM activity ORDER BY ts DESC, id DESC LIMIT ?")
-			.all(limit) as ActivityRow[];
-		return rows.map(activityFromRow);
+			.all(limit);
+		return rows.map(decodeActivity);
 	}
 
 	lastActivityPerUser(): Map<number, string> {
@@ -1044,9 +1294,12 @@ export class Store {
 			.query(
 				"SELECT user_id, MAX(ts) AS ts FROM activity WHERE user_id IS NOT NULL GROUP BY user_id",
 			)
-			.all() as LastActivityRow[];
+			.all();
 		const result = new Map<number, string>();
-		for (const row of rows) result.set(row.user_id, row.ts);
+		for (const row of rows) {
+			const entry = decodeLastActivity(row);
+			result.set(entry.userId, entry.ts);
+		}
 		return result;
 	}
 
@@ -1084,22 +1337,18 @@ export class Store {
 	}
 
 	getVolume(id: string): Volume | null {
-		const row = this.db.query("SELECT * FROM volumes WHERE id = ?").get(id) as VolumeRow | null;
-		return row === null ? null : volumeFromRow(row);
+		const row = this.db.query("SELECT * FROM volumes WHERE id = ?").get(id);
+		return row === null ? null : decodeVolume(row);
 	}
 
 	getVolumeByName(name: string): Volume | null {
-		const row = this.db
-			.query("SELECT * FROM volumes WHERE name = ?")
-			.get(name) as VolumeRow | null;
-		return row === null ? null : volumeFromRow(row);
+		const row = this.db.query("SELECT * FROM volumes WHERE name = ?").get(name);
+		return row === null ? null : decodeVolume(row);
 	}
 
 	listVolumes(): Volume[] {
-		const rows = this.db
-			.query("SELECT * FROM volumes ORDER BY name ASC")
-			.all() as VolumeRow[];
-		return rows.map(volumeFromRow);
+		const rows = this.db.query("SELECT * FROM volumes ORDER BY name ASC").all();
+		return rows.map(decodeVolume);
 	}
 
 	deleteVolume(id: string): boolean {
@@ -1132,10 +1381,8 @@ export class Store {
 	}
 
 	getKv(key: string): string | null {
-		const row = this.db.query("SELECT value FROM kv WHERE key = ?").get(key) as {
-			value: string;
-		} | null;
-		return row === null ? null : row.value;
+		const row = this.db.query("SELECT value FROM kv WHERE key = ?").get(key);
+		return row === null ? null : decodeKvValue(row);
 	}
 
 	setKv(key: string, value: string): void {

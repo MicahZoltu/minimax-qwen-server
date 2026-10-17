@@ -12,7 +12,7 @@ const SECRET_FILES: Record<SecretName, string> = {
 };
 
 export function isSecretName(value: string): value is SecretName {
-	return (SECRET_NAMES as readonly string[]).includes(value);
+	return SECRET_NAMES.some((name) => name === value);
 }
 
 export function secretPath(dir: string, name: SecretName): string {
@@ -35,12 +35,10 @@ export class FileSecretsStore implements SecretsStore {
 	}
 
 	read(name: SecretName): string | null {
-		try {
-			const value = readFileSync(secretPath(this.dir, name), "utf8").trim();
-			return value.length > 0 ? value : null;
-		} catch {
-			return null;
-		}
+		const path = secretPath(this.dir, name);
+		if (!existsSync(path)) return null;
+		const value = readFileSync(path, "utf8").trim();
+		return value.length > 0 ? value : null;
 	}
 
 	write(name: SecretName, value: string): void {
