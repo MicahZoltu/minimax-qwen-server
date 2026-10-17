@@ -1,3 +1,4 @@
+import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { isRecord } from "../massed/types.ts";
 import { SshError, isSshError, shellQuote } from "../remote/ssh.ts";
@@ -43,22 +44,6 @@ const MODEL_NAMES: Record<ModelId, string> = {
 	qwen: "qwen-image",
 	comfy: "comfy",
 };
-
-type JsonTextParseResult =
-	| { readonly kind: "parsed"; readonly value: unknown }
-	| { readonly kind: "not-json"; readonly description: string };
-
-// JSON.parse reports malformed input only by throwing, so this thin boundary turns that failure into a typed result; any other exception is a programming error and propagates.
-function parseJsonText(text: string): JsonTextParseResult {
-	try {
-		return { kind: "parsed", value: JSON.parse(text) };
-	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) {
-			return { kind: "not-json", description: error.message };
-		}
-		throw error;
-	}
-}
 
 export function parseHostStatus(text: string): HostStatusReport {
 	const parsed = parseJsonText(text);

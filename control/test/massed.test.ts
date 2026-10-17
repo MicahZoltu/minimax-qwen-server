@@ -27,7 +27,7 @@ beforeEach(() => {
 	mock = new MockMassed({ sleep: immediateSleep });
 });
 
-function makeClient(deps: MassedHttpDeps = {}, config: Partial<MassedHttpConfig> = {}): MassedHttpClient {
+function makeClient(deps: Partial<MassedHttpDeps> = {}, config: Partial<MassedHttpConfig> = {}): MassedHttpClient {
 	return new MassedHttpClient(
 		{ baseUrl: BASE_URL, token: "user-uuid.api-key", ...config },
 		{ fetch: mock.fetch, random: () => 1, sleep: async () => {}, ...deps },

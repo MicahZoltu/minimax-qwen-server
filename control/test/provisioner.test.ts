@@ -17,6 +17,7 @@ import {
 	parseHostState,
 	buildLaunchCommand,
 } from "../src/provisioner/instance.ts";
+import { SshError } from "../src/remote/ssh.ts";
 import type {
 	ArtifactsSettings,
 	ExecOptions,
@@ -102,7 +103,7 @@ class FakeSsh implements SshTransport {
 	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
 		this.execCalls.push(command);
 		if (command === "true") {
-			if (this.trueThrows) throw new Error("ssh connection refused");
+			if (this.trueThrows) throw new SshError("ssh connection refused");
 			return { code: 0, stdout: "", stderr: "" };
 		}
 		if (command.includes("status")) {
@@ -130,7 +131,7 @@ class FakeTunnel implements Tunnel {
 		return { localPort: 0, close: async () => {} };
 	}
 	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
-		if (this.failures.includes(name)) throw new Error(`tunnel ${name} refused`);
+		if (this.failures.includes(name)) throw new SshError(`tunnel ${name} refused`);
 		this.opened.push(name);
 		return { localPort: 0, close: async () => {} };
 	}
@@ -710,7 +711,7 @@ describe("InstanceProvisioner volume warning policy", () => {
 	});
 
 	test("continues degraded when the volume cannot be resolved for non-persistent sources", async () => {
-		volumes.error = new Error("403 forbidden");
+		volumes.error = new MassedTransportError("403 forbidden");
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download") });
@@ -720,7 +721,7 @@ describe("InstanceProvisioner volume warning policy", () => {
 	});
 
 	test("errors when a persistent source is configured and the volume cannot be resolved", async () => {
-		volumes.error = new Error("403 forbidden");
+		volumes.error = new MassedTransportError("403 forbidden");
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("error");
@@ -779,15 +780,12 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.launchCalls).toHaveLength(2);
 	});
 
-	test("does not mask a non-massed adoption listing error", async () => {
+	test("propagates a non-massed adoption listing error instead of masking it", async () => {
 		massed.launchErrors.push(new MassedTimeoutError("launch timed out"));
 		massed.listInstancesError = new TypeError("adoption bug");
 		const provisioner = makeProvisioner();
 
-		const record = await provisioner.ensureInstance();
-
-		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("adoption bug");
+		await expect(provisioner.ensureInstance()).rejects.toThrow("adoption bug");
 	});
 
 	test("restarts once then terminates and errors when the instance never boots", async () => {
@@ -833,7 +831,7 @@ describe("InstanceProvisioner failure modes", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
 		await provisioner.ensureInstance();
-		massed.terminateErrors.push(new Error("transient terminate failure"));
+		massed.terminateErrors.push(new MassedTransportError("transient terminate failure"));
 
 		await provisioner.terminate("manual");
 
@@ -860,10 +858,27 @@ describe("InstanceProvisioner failure modes", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
 		await provisioner.ensureInstance();
-		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new Error("still failing"));
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new MassedTransportError("still failing"));
 
 		await expect(provisioner.terminate("manual")).rejects.toThrow(/terminate failed/);
 		expect(db.getInstance("uuid-1")?.status).toBe("tearing-down");
+	});
+
+	test("propagates a non-massed error from launch instead of converting it", async () => {
+		massed.launchErrors.push(new TypeError("launch bug"));
+		const provisioner = makeProvisioner();
+
+		await expect(provisioner.ensureInstance()).rejects.toThrow("launch bug");
+	});
+
+	test("propagates a non-massed error from refresh instead of converting it", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.getInstanceResponses.push(new TypeError("refresh bug"));
+
+		await expect(provisioner.refresh()).rejects.toThrow("refresh bug");
 	});
 
 	test("refresh marks an out-of-band termination as error", async () => {

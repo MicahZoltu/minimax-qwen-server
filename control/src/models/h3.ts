@@ -33,7 +33,7 @@ interface H3Session {
 export interface H3AdapterOptions {
 	recorder: OutputRecorder;
 	baseUrl: string | (() => string);
-	fetch?: typeof fetch;
+	fetch: typeof fetch;
 	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
@@ -56,7 +56,7 @@ export class H3Adapter implements ModelAdapter {
 	constructor(options: H3AdapterOptions) {
 		this.recorder = options.recorder;
 		this.baseUrl = options.baseUrl;
-		this.fetchImpl = options.fetch ?? globalThis.fetch;
+		this.fetchImpl = options.fetch;
 		this.port = options.port ?? H3_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}

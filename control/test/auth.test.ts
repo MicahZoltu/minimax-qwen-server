@@ -105,6 +105,15 @@ describe("verifyLogin", () => {
 		expect(await auth.verifyLogin("nobody", "secret", "1.1.1.1")).toEqual({ error: "invalid" });
 	});
 
+	test("treats a stored hash with malformed scrypt parameters as an invalid login", async () => {
+		store.createUser({
+			username: "broken",
+			passwordHash: "scrypt$3$8$1$00112233445566778899aabbccddeeff$deadbeef",
+		});
+		const auth = makeAuth();
+		expect(await auth.verifyLogin("broken", "whatever", "1.1.1.1")).toEqual({ error: "invalid" });
+	});
+
 	test("refuses disabled users", async () => {
 		const auth = makeAuth();
 		const user = await auth.createUser("alice", "secret");

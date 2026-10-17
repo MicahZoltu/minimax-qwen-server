@@ -1,6 +1,7 @@
 import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
 import { newId } from "../db.ts";
 import type { Store } from "../db.ts";
+import { parseJsonText } from "../json.ts";
 import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import {
@@ -15,7 +16,7 @@ import {
 	isMassedError,
 	isRecord,
 } from "../massed/types.ts";
-import { shellQuote, type Sleep } from "../remote/ssh.ts";
+import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	ArtifactsSettings,
@@ -140,22 +141,6 @@ export function buildLaunchCommand(
 	return `${prefix} bash -lc ${shellQuote(inner)}`;
 }
 
-type JsonTextParseResult =
-	| { readonly kind: "parsed"; readonly value: unknown }
-	| { readonly kind: "not-json"; readonly description: string };
-
-// JSON.parse reports malformed input only by throwing, so this thin boundary turns that failure into a typed result; any other exception is a programming error and propagates.
-function parseJsonText(text: string): JsonTextParseResult {
-	try {
-		return { kind: "parsed", value: JSON.parse(text) };
-	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) {
-			return { kind: "not-json", description: error.message };
-		}
-		throw error;
-	}
-}
-
 export function parseHostState(text: string): HostState {
 	const parsed = parseJsonText(text);
 	if (parsed.kind === "not-json") {
@@ -225,16 +210,6 @@ export function hasPersistentSource(artifacts: ArtifactsSettings): boolean {
 	return ARTIFACT_KINDS.some((kind) => artifacts[kind].source === "massed-persistent");
 }
 
-export function deriveInstanceState(
-	record: InstanceRecord | null,
-	opts: { running: boolean; idle: boolean },
-): "busy" | "idle" | null {
-	if (record === null || record.status !== "ready") return null;
-	if (opts.running) return "busy";
-	if (opts.idle) return "idle";
-	return null;
-}
-
 export function toInstanceView(
 	record: InstanceRecord | null,
 	derived: "busy" | "idle" | null,
@@ -277,23 +252,25 @@ interface Classified {
 	retryable: boolean;
 }
 
-function classifyMassedError(err: unknown): Classified {
-	const message = errorMessage(err);
-	if (err instanceof MassedBillingError) return { kind: "billing", message, retryable: false };
-	if (err instanceof MassedPermissionError) {
+function classifyMassedError(error: unknown): Classified {
+	const message = errorMessage(error);
+	if (error instanceof MassedBillingError) return { kind: "billing", message, retryable: false };
+	if (error instanceof MassedPermissionError) {
 		return { kind: "permission", message, retryable: false };
 	}
-	if (err instanceof MassedValidationError) {
+	if (error instanceof MassedValidationError) {
 		return { kind: "validation", message, retryable: false };
 	}
-	if (err instanceof MassedConflictError) {
+	if (error instanceof MassedConflictError) {
 		return { kind: "conflict", message, retryable: false };
 	}
-	if (err instanceof MassedTransportError) return { kind: "transport", message, retryable: true };
-	if (err instanceof MassedApiError) {
-		return { kind: "transport", message, retryable: err.retryable };
+	if (error instanceof MassedTransportError) return { kind: "transport", message, retryable: true };
+	if (error instanceof MassedApiError) {
+		return { kind: "transport", message, retryable: error.retryable };
 	}
-	return { kind: "transport", message, retryable: false };
+	// Every remaining MassedError (for example a decode failure) is a response-level failure; anything that is not a MassedError is a programming error and propagates rather than being mislabeled as transport.
+	if (isMassedError(error)) return { kind: "transport", message, retryable: false };
+	throw error;
 }
 
 function blankRecord(now: string): InstanceRecord {
@@ -410,9 +387,10 @@ export class InstanceProvisioner implements Provisioner {
 		let instance: MassedInstance | null;
 		try {
 			instance = await this.massed.getInstance(record.uuid);
-		} catch (err) {
-			const cls = classifyMassedError(err);
-			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: err });
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			const cls = classifyMassedError(error);
+			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
 		}
 		if (instance === null || !instance.active) {
 			if (record.status === "tearing-down") {
@@ -467,8 +445,9 @@ export class InstanceProvisioner implements Provisioner {
 					});
 					return;
 				}
-			} catch (err) {
-				this.log.warn("terminate attempt failed", { attempt: attempt + 1, error: errorMessage(err) });
+			} catch (error) {
+				if (!isMassedError(error)) throw error;
+				this.log.warn("terminate attempt failed", { attempt: attempt + 1, error: errorMessage(error) });
 			}
 			attempt += 1;
 			if (attempt >= this.maxTeardownAttempts) {
@@ -497,12 +476,9 @@ export class InstanceProvisioner implements Provisioner {
 			const target = await this.resolveTarget();
 			sku = target.sku;
 			imageId = target.imageId;
-		} catch (err) {
-			const failure =
-				err instanceof ProvisionError
-					? err
-					: new ProvisionError("transport", errorMessage(err), { cause: err });
-			return this.failRecord(failure.message);
+		} catch (error) {
+			if (!(error instanceof ProvisionError)) throw error;
+			return this.failRecord(error.message);
 		}
 
 		this.persist({
@@ -525,12 +501,13 @@ export class InstanceProvisioner implements Provisioner {
 				this.settings.massed.volumeName,
 				allowInstance,
 			);
-		} catch (err) {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
 			if (hasPersistentSource(this.settings.artifacts)) {
-				return this.failRecord(`volume unavailable: ${errorMessage(err)}`);
+				return this.failRecord(`volume unavailable: ${errorMessage(error)}`);
 			}
 			this.log.warn("launching degraded without persistent volume", {
-				error: errorMessage(err),
+				error: errorMessage(error),
 			});
 		}
 		if (volumeId !== null) this.persist({ volumeIds: [volumeId] });
@@ -538,12 +515,9 @@ export class InstanceProvisioner implements Provisioner {
 		let sshKeyName: string;
 		try {
 			sshKeyName = await this.resolveSshKey();
-		} catch (err) {
-			const failure =
-				err instanceof ProvisionError
-					? err
-					: new ProvisionError("ssh-key", errorMessage(err), { cause: err });
-			return this.failRecord(failure.message);
+		} catch (error) {
+			if (!(error instanceof ProvisionError)) throw error;
+			return this.failRecord(error.message);
 		}
 
 		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
@@ -566,12 +540,10 @@ export class InstanceProvisioner implements Provisioner {
 		let result: { uuid: string; warning?: string };
 		try {
 			result = await this.launchWithRetry(spec);
-		} catch (err) {
-			const failure =
-				err instanceof ProvisionError
-					? err
-					: new ProvisionError(classifyMassedError(err).kind, errorMessage(err), { cause: err });
-			return this.failRecord(failure.message);
+		} catch (error) {
+			if (error instanceof ProvisionError) return this.failRecord(error.message);
+			if (!isMassedError(error)) throw error;
+			return this.failRecord(classifyMassedError(error).message);
 		}
 
 		this.persist({
@@ -600,10 +572,11 @@ export class InstanceProvisioner implements Provisioner {
 		let inventory: GpuSku[];
 		try {
 			inventory = await this.massed.inventory();
-		} catch (err) {
-			throw new ProvisionError("transport", `inventory failed: ${errorMessage(err)}`, {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			throw new ProvisionError("transport", `inventory failed: ${errorMessage(error)}`, {
 				retryable: true,
-				cause: err,
+				cause: error,
 			});
 		}
 		const sku = inventory.find((entry) => entry.name === this.settings.massed.productName);
@@ -625,8 +598,9 @@ export class InstanceProvisioner implements Provisioner {
 		let images: VmImage[];
 		try {
 			images = await this.massed.images();
-		} catch (err) {
-			throw new ProvisionError("transport", `images failed: ${errorMessage(err)}`, { cause: err });
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			throw new ProvisionError("transport", `images failed: ${errorMessage(error)}`, { cause: error });
 		}
 		const match = images.find((entry) => entry.name === imageName);
 		if (match === undefined) throw new ProvisionError("image", `image not found: ${imageName}`);
@@ -641,10 +615,11 @@ export class InstanceProvisioner implements Provisioner {
 		let keys: SshKey[];
 		try {
 			keys = await this.massed.listSshKeys();
-		} catch (err) {
-			throw new ProvisionError("ssh-key", `could not list SSH keys: ${errorMessage(err)}`, {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			throw new ProvisionError("ssh-key", `could not list SSH keys: ${errorMessage(error)}`, {
 				retryable: true,
-				cause: err,
+				cause: error,
 			});
 		}
 		if (!keys.some((key) => key.name === sshKeyName)) {
@@ -658,19 +633,20 @@ export class InstanceProvisioner implements Provisioner {
 		for (;;) {
 			try {
 				return await this.massed.launch(spec);
-			} catch (err) {
-				if (err instanceof MassedTimeoutError || err instanceof MassedConflictError) {
+			} catch (error) {
+				if (error instanceof MassedTimeoutError || error instanceof MassedConflictError) {
 					const adopted = await this.adoptExisting();
 					if (adopted !== null) return { uuid: adopted };
-					if (err instanceof MassedConflictError) {
-						throw new ProvisionError("conflict", errorMessage(err), { cause: err });
+					if (error instanceof MassedConflictError) {
+						throw new ProvisionError("conflict", errorMessage(error), { cause: error });
 					}
 				}
-				const cls = classifyMassedError(err);
+				if (!isMassedError(error)) throw error;
+				const cls = classifyMassedError(error);
 				if (!cls.retryable || attempt + 1 >= this.maxLaunchAttempts) {
 					throw new ProvisionError(cls.kind, cls.message, {
 						retryable: cls.retryable,
-						cause: err,
+						cause: error,
 					});
 				}
 				attempt += 1;
@@ -706,9 +682,9 @@ export class InstanceProvisioner implements Provisioner {
 		}
 		try {
 			await this.openTunnels();
-		} catch (err) {
-			const message = err instanceof ProvisionError ? err.message : errorMessage(err);
-			return this.failRecord(`tunnel setup failed: ${message}`);
+		} catch (error) {
+			if (!(error instanceof ProvisionError)) throw error;
+			return this.failRecord(`tunnel setup failed: ${error.message}`);
 		}
 		return this.waitForHealth();
 	}
@@ -718,10 +694,11 @@ export class InstanceProvisioner implements Provisioner {
 		for (const name of ["h3", "qwen", "comfyui"] as const) {
 			try {
 				await this.tunnels.openNamed(target, name);
-			} catch (err) {
-				throw new ProvisionError("tunnel", `failed to open ${name} tunnel: ${errorMessage(err)}`, {
+			} catch (error) {
+				if (!isSshError(error)) throw error;
+				throw new ProvisionError("tunnel", `failed to open ${name} tunnel: ${errorMessage(error)}`, {
 					retryable: true,
-					cause: err,
+					cause: error,
 				});
 			}
 		}
@@ -734,10 +711,11 @@ export class InstanceProvisioner implements Provisioner {
 			let instance: MassedInstance | null;
 			try {
 				instance = await this.massed.getInstance(uuid);
-			} catch (err) {
-				if (err instanceof MassedNotFoundError) return "gone";
+			} catch (error) {
+				if (error instanceof MassedNotFoundError) return "gone";
+				if (!isMassedError(error)) throw error;
 				this.log.warn("getInstance failed during boot; will retry", {
-					error: errorMessage(err),
+					error: errorMessage(error),
 				});
 				if (this.clock() >= deadline) return "timeout";
 				await this.sleep(this.pollIntervalMs);
@@ -763,8 +741,9 @@ export class InstanceProvisioner implements Provisioner {
 				await this.ssh.connect(this.sshTarget());
 				const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
 				if (result.code === 0) return true;
-			} catch (err) {
-				this.log.debug("ssh probe failed", { error: errorMessage(err) });
+			} catch (error) {
+				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+				this.log.debug("ssh probe failed", { error: errorMessage(error) });
 			}
 			if (this.clock() >= deadline) return false;
 			await this.sleep(this.pollIntervalMs);
@@ -777,8 +756,9 @@ export class InstanceProvisioner implements Provisioner {
 			let status: HostState | null = null;
 			try {
 				status = await this.readHostState();
-			} catch (err) {
-				this.log.debug("status read failed", { error: errorMessage(err) });
+			} catch (error) {
+				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+				this.log.debug("status read failed", { error: errorMessage(error) });
 			}
 			if (status !== null) {
 				if (status.phase === "failed") {
@@ -845,10 +825,11 @@ export class InstanceProvisioner implements Provisioner {
 					`${shellQuote(upScript)} ${shellQuote(model.name)}`,
 					{ timeoutMs: CONTAINER_RECOVER_TIMEOUT_MS },
 				);
-			} catch (err) {
+			} catch (error) {
+				if (!isSshError(error)) throw error;
 				this.log.warn("container recovery failed", {
 					model: model.name,
-					error: errorMessage(err),
+					error: errorMessage(error),
 				});
 			}
 		}
@@ -859,16 +840,18 @@ export class InstanceProvisioner implements Provisioner {
 		if (uuid === undefined || uuid.length === 0) return;
 		try {
 			await this.massed.restart([uuid]);
-		} catch (err) {
-			this.log.warn("restart attempt failed", { error: errorMessage(err) });
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			this.log.warn("restart attempt failed", { error: errorMessage(error) });
 		}
 	}
 
 	private async terminateAndFail(reason: string): Promise<InstanceRecord> {
 		try {
 			await this.terminate(reason);
-		} catch (err) {
-			this.log.warn("terminate during failure path failed", { error: errorMessage(err) });
+		} catch (error) {
+			if (!(error instanceof ProvisionError)) throw error;
+			this.log.warn("terminate during failure path failed", { error: errorMessage(error) });
 		}
 		return this.failRecord(reason);
 	}

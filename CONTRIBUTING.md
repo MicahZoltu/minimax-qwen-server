@@ -26,7 +26,7 @@ The new system is implemented under `control/` and `host/`. The legacy benchmark
 
 ## Development environment
 
-The dev environment has `bun` (1.3.x) but **no** Docker, NVIDIA tooling, or Python. Anything that talks to SGLang must be testable against the in-repo mock server. There is no `shellcheck`; `bash -n` plus careful review is the substitute. Do not claim a script was executed on GPUs if it was not.
+The dev environment has `bun` (1.3.x) but **no** Docker, NVIDIA tooling, or Python; the shipped image (`control/Dockerfile`) pins `oven/bun:1.4.3-debian`, so verify against the pinned image when runtime differences matter. Anything that talks to SGLang must be testable against the in-repo mock server. There is no `shellcheck`; `bash -n` plus careful review is the substitute. Do not claim a script was executed on GPUs if it was not.
 
 ## Testing and validation
 

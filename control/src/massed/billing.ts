@@ -2,16 +2,15 @@ import type { BillingClient } from "../types.ts";
 import { MassedHttp, type MassedHttpDeps } from "./http.ts";
 import { type BillingInfoWire, type MassedHttpConfig, decodeBillingInfo, isMassedError } from "./types.ts";
 
-export interface BillingClientOptions {
-	config?: MassedHttpConfig;
-	deps?: MassedHttpDeps;
-}
+export type BillingClientOptions =
+	| { config: MassedHttpConfig; deps: MassedHttpDeps }
+	| { config?: undefined; deps?: MassedHttpDeps };
 
 export class MassedBillingClient implements BillingClient {
 	private readonly http: MassedHttp | null;
 
 	constructor(options: BillingClientOptions = {}) {
-		this.http = options.config ? new MassedHttp(options.config, options.deps) : null;
+		this.http = options.config !== undefined ? new MassedHttp(options.config, options.deps) : null;
 	}
 
 	async balance(): Promise<

@@ -1,4 +1,5 @@
 import type { Store } from "./db.ts";
+import { parseJsonText } from "./json.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
 	ArtifactConfig,
@@ -413,28 +414,6 @@ export function mergeSettings(
 		},
 		host: runtime.host,
 	};
-}
-
-interface ParsedJsonText {
-	kind: "parsed";
-	value: unknown;
-}
-
-interface UnparsedJsonText {
-	kind: "not-json";
-	description: string;
-}
-
-// JSON.parse is the runtime's only JSON reader and reports malformed input only by throwing, so this single boundary translates that failure into a typed result; any other exception is a programming error and propagates.
-function parseJsonText(text: string): ParsedJsonText | UnparsedJsonText {
-	try {
-		return { kind: "parsed", value: JSON.parse(text) };
-	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) {
-			return { kind: "not-json", description: error.message };
-		}
-		throw error;
-	}
 }
 
 export class DbSettingsStore implements RuntimeSettingsStore {

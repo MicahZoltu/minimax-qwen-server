@@ -1,9 +1,15 @@
 import type { AppContext } from "../context.ts";
+import { isMassedError } from "../massed/types.ts";
 import { body, json, type Router } from "../router.ts";
 import { isSecretName, SECRET_NAMES } from "../secrets.ts";
 import { validateRuntimeSettings } from "../settings.ts";
 import type { RuntimeSettings } from "../types.ts";
 import { badRequest } from "./shared.ts";
+
+// The settings validator reports invalid input with a plain Error, so this distinguishes that expected failure from a subclass (for example TypeError) that signals a programming error.
+function isPlainError(error: unknown): error is Error {
+	return error instanceof Error && error.constructor === Error;
+}
 
 function secretStatus(ctx: AppContext): Record<string, boolean> {
 	const status: Record<string, boolean> = {};
@@ -13,9 +19,8 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 
 function reprobeInBackground(ctx: AppContext): void {
 	void ctx.reprobe().catch((error) => {
-		ctx.logger.error("prerequisite reprobe failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
+		if (!isMassedError(error)) throw error;
+		ctx.logger.error("prerequisite reprobe failed", { error: error.message });
 	});
 }
 
@@ -25,7 +30,7 @@ function validateSettingsPatch(patch: unknown, defaults: RuntimeSettings): strin
 		validateRuntimeSettings(patch, defaults);
 		return null;
 	} catch (error) {
-		if (error instanceof Error) return error.message;
+		if (isPlainError(error)) return error.message;
 		throw error;
 	}
 }

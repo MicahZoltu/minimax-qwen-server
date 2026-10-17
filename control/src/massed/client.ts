@@ -38,7 +38,7 @@ export class MassedHttpClient implements MassedClient {
 	private readonly launchTimeoutMs: number | undefined;
 	private readonly launchTimeoutProvider: (() => number) | null;
 
-	constructor(config: MassedHttpConfig, deps: MassedHttpDeps = {}) {
+	constructor(config: MassedHttpConfig, deps: MassedHttpDeps) {
 		this.http = new MassedHttp(config, deps);
 		this.launchTimeoutMs = config.launchTimeoutMs;
 		this.launchTimeoutProvider = config.launchTimeoutProvider ?? null;
@@ -149,8 +149,8 @@ export class MassedHttpClient implements MassedClient {
 
 export function createMassedClient(
 	config: MassedHttpConfig,
-	logger?: Logger,
-	deps: MassedHttpDeps = {},
+	logger: Logger | undefined,
+	deps: MassedHttpDeps,
 ): MassedClient {
 	return new MassedHttpClient(config, { ...deps, logger: deps.logger ?? logger });
 }

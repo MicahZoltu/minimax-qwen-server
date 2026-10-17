@@ -1,10 +1,11 @@
 import { hostScriptPath } from "../config.ts";
 import type { AppContext } from "../context.ts";
+import { parseJsonText } from "../json.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { shellQuote } from "../remote/ssh.ts";
 import { json, type Router } from "../router.ts";
 import type { ExecResult, ModelStatus, SshTransport, StatusSnapshot } from "../types.ts";
-import { computeSpendCents, deriveInstance, isRecord, parseJsonText } from "./shared.ts";
+import { computeSpendCents, deriveInstance, isRecord } from "./shared.ts";
 
 const STATUS_TIMEOUT_MS = 30_000;
 

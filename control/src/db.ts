@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { parseJsonText } from "./json.ts";
 import type {
 	Activity,
 	ActivityKind,
@@ -426,21 +427,6 @@ function requireEnum<const Values extends readonly string[]>(
 		throw columnError(table, column, `one of ${allowed.join(", ")}`, value);
 	}
 	return value;
-}
-
-type JsonTextParseResult =
-	| { kind: "parsed"; value: unknown }
-	| { kind: "invalid"; description: string };
-
-function parseJsonText(text: string): JsonTextParseResult {
-	try {
-		return { kind: "parsed", value: JSON.parse(text) };
-	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) {
-			return { kind: "invalid", description: error.message };
-		}
-		throw error;
-	}
 }
 
 function isStringArray(value: unknown): value is string[] {

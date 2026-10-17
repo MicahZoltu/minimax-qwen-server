@@ -128,8 +128,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
 	let derived: Buffer;
 	try {
 		derived = await deriveKey(password, salt, expected.length, { N: n, r, p });
-	} catch {
-		return false;
+	} catch (error) {
+		// scrypt reports malformed stored parameters only by throwing a RangeError, so that failure returns false; any other exception is a programming error and propagates.
+		if (error instanceof RangeError) return false;
+		throw error;
 	}
 	return derived.length === expected.length && timingSafeEqual(derived, expected);
 }

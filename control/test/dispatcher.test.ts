@@ -28,7 +28,11 @@ import type {
 	QueueStore,
 	SseEvent,
 } from "../src/types.ts";
-import { makeInstanceRecord, makeSettings } from "./fakes.ts";
+import { defineFetch, makeInstanceRecord, makeSettings } from "./fakes.ts";
+
+const throwingFetch = defineFetch(async () => {
+	throw new Error("network is not available in dispatcher tests");
+});
 
 interface RunTracker {
 	active: number;
@@ -40,6 +44,8 @@ interface RunTracker {
 
 interface ScriptedOptions {
 	submitError?: unknown;
+	pollError?: unknown;
+	collectError?: unknown;
 }
 
 class ScriptedAdapter implements ModelAdapter {
@@ -85,6 +91,7 @@ class ScriptedAdapter implements ModelAdapter {
 	}
 
 	async poll(handle: AdapterHandle): Promise<AdapterProgress> {
+		if (this.options.pollError !== undefined) throw this.options.pollError;
 		const plan = this.plan.get(handle.jobId) ?? [];
 		const status = plan.shift() ?? "completed";
 		return { status, current: null, total: null, step: status };
@@ -93,6 +100,7 @@ class ScriptedAdapter implements ModelAdapter {
 	async cancel(): Promise<void> {}
 
 	async collect(handle: AdapterHandle): Promise<OutputRef[]> {
+		if (this.options.collectError !== undefined) throw this.options.collectError;
 		this.tracker.active -= 1;
 		this.tracker.events.push(`collect:${handle.jobId}`);
 		return [
@@ -177,7 +185,7 @@ function makeDispatcher(
 		hub,
 		presenter: presenterFor(queueStore),
 		logger: new Logger("error", () => {}),
-		fetch: globalThis.fetch,
+		fetch: throwingFetch,
 		clock: options.clock ?? (() => Date.now()),
 		settingsProvider: options.settingsProvider,
 		config: { pollIntervalMs: 1_000_000, backoffBaseMs: 0, ...options.config },
@@ -532,6 +540,41 @@ describe("dispatcher retry classification", () => {
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("failed");
 		expect(store.get(a)?.error).toBe("bad parameters");
+	});
+
+	test("propagates a non-adapter programming error from submit instead of retrying it", async () => {
+		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
+			submitError: new TypeError("submit bug"),
+		});
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("h3");
+
+		await expect(dispatcher.pump()).rejects.toThrow("submit bug");
+		expect(store.get(a)?.status).toBe("running");
+	});
+
+	test("propagates a non-adapter programming error from poll instead of failing the job", async () => {
+		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
+			pollError: new TypeError("poll bug"),
+		});
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("h3");
+
+		await expect(dispatcher.pump()).rejects.toThrow("poll bug");
+		expect(store.get(a)?.status).toBe("running");
+	});
+
+	test("propagates a non-adapter programming error from collect instead of failing the job", async () => {
+		const plan = new Map<string, JobStatus[]>();
+		const adapter = new ScriptedAdapter("h3", tracker, plan, {
+			collectError: new TypeError("collect bug"),
+		});
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("h3");
+		plan.set(a, ["completed"]);
+
+		await expect(dispatcher.pump()).rejects.toThrow("collect bug");
+		expect(store.get(a)?.status).toBe("running");
 	});
 
 	test("claims the head transactionally through claimNext", async () => {

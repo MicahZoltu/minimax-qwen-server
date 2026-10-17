@@ -1,3 +1,4 @@
+import { parseJsonText } from "../json.ts";
 import type { Logger } from "../logger.ts";
 import {
 	type JsonDecoder,
@@ -11,9 +12,9 @@ import {
 } from "./types.ts";
 
 export interface MassedHttpDeps {
-	fetch?: typeof fetch;
-	sleep?: (ms: number) => Promise<void>;
-	random?: () => number;
+	fetch: typeof fetch;
+	sleep: (ms: number) => Promise<void>;
+	random: () => number;
 	logger?: Logger;
 	timeoutMs?: number;
 	maxAttempts?: number;
@@ -46,16 +47,16 @@ export class MassedHttp {
 	private readonly random: () => number;
 	private readonly logger: Logger | undefined;
 
-	constructor(config: MassedHttpConfig, deps: MassedHttpDeps = {}) {
+	constructor(config: MassedHttpConfig, deps: MassedHttpDeps) {
 		this.baseUrl = config.baseUrl.replace(/\/+$/, "");
 		this.token = config.token;
 		this.baseUrlProvider = config.baseUrlProvider ?? null;
 		this.tokenProvider = config.tokenProvider ?? null;
 		this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.maxAttempts = Math.max(1, deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
-		this.fetchImpl = deps.fetch ?? fetch;
-		this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-		this.random = deps.random ?? Math.random;
+		this.fetchImpl = deps.fetch;
+		this.sleep = deps.sleep;
+		this.random = deps.random;
 		this.logger = deps.logger;
 	}
 
@@ -179,21 +180,6 @@ export class MassedHttp {
 			attempt: attempt + 1,
 			delayMs,
 		});
-	}
-}
-
-type JsonTextParseResult =
-	| { readonly kind: "parsed"; readonly value: unknown }
-	| { readonly kind: "not-json"; readonly description: string };
-
-function parseJsonText(text: string): JsonTextParseResult {
-	try {
-		return { kind: "parsed", value: JSON.parse(text) };
-	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) {
-			return { kind: "not-json", description: error.message };
-		}
-		throw error;
 	}
 }
 

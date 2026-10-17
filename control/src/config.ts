@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parseJsonText } from "./json.ts";
 import { defaultRuntimeSettings, validateRuntimeSettings } from "./settings.ts";
 import type { DeploymentSettings, RuntimeSettings } from "./types.ts";
 
@@ -150,12 +151,11 @@ function stripTrailingCommas(text: string): string {
 
 function readJsonc(path: string): unknown {
 	const text = readFileSync(path, "utf8");
-	try {
-		return JSON.parse(stripTrailingCommas(stripJsonComments(text)));
-	} catch (error) {
-		if (!(error instanceof SyntaxError)) throw error;
-		throw new Error(`invalid JSON in ${path}: ${error.message}`);
+	const parsed = parseJsonText(stripTrailingCommas(stripJsonComments(text)));
+	if (parsed.kind === "not-json") {
+		throw new Error(`invalid JSON in ${path}: ${parsed.description}`);
 	}
+	return parsed.value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

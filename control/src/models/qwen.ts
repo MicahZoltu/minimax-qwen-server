@@ -35,7 +35,7 @@ interface QwenSession {
 export interface QwenAdapterOptions {
 	recorder: OutputRecorder;
 	baseUrl: string | (() => string);
-	fetch?: typeof fetch;
+	fetch: typeof fetch;
 	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
@@ -52,7 +52,7 @@ export class QwenAdapter implements ModelAdapter {
 	constructor(options: QwenAdapterOptions) {
 		this.recorder = options.recorder;
 		this.baseUrl = options.baseUrl;
-		this.fetchImpl = options.fetch ?? globalThis.fetch;
+		this.fetchImpl = options.fetch;
 		this.port = options.port ?? QWEN_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}

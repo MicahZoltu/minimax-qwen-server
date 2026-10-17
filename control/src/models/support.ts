@@ -111,7 +111,7 @@ export function linkAbort(parent: AbortSignal, child: AbortController): void {
 	parent.addEventListener("abort", () => child.abort(parent.reason), { once: true });
 }
 
-export function combineSignals(signals: AbortSignal[]): AbortSignal {
+function combineSignals(signals: AbortSignal[]): AbortSignal {
 	const controller = new AbortController();
 	for (const signal of signals) {
 		if (signal.aborted) {

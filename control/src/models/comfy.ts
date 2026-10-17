@@ -82,7 +82,7 @@ interface ComfySession {
 export interface ComfyAdapterOptions {
 	recorder: OutputRecorder;
 	baseUrl: string | (() => string);
-	fetch?: typeof fetch;
+	fetch: typeof fetch;
 	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
@@ -99,7 +99,7 @@ export class ComfyAdapter implements ModelAdapter {
 	constructor(options: ComfyAdapterOptions) {
 		this.recorder = options.recorder;
 		this.baseUrl = options.baseUrl;
-		this.fetchImpl = options.fetch ?? globalThis.fetch;
+		this.fetchImpl = options.fetch;
 		this.port = options.port ?? COMFY_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}

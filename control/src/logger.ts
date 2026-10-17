@@ -42,10 +42,6 @@ function redactValue(value: unknown, depth: number): unknown {
 	return out;
 }
 
-function writeLineToStdout(line: string): void {
-	process.stdout.write(line);
-}
-
 export class Logger {
 	private readonly minLevel: LogLevel;
 	private readonly sink: LogSink;
@@ -96,9 +92,3 @@ export class Logger {
 		this.write("error", message, fields);
 	}
 }
-
-export function createLogger(minLevel: LogLevel, sink: LogSink): Logger {
-	return new Logger(minLevel, sink);
-}
-
-export const logger = createLogger("info", writeLineToStdout);

@@ -70,7 +70,7 @@ export class MassedVolumeStore implements VolumeStore {
 	private readonly now: () => number;
 	private readonly logger: Logger | undefined;
 
-	constructor(config: MassedHttpConfig, options: VolumeStoreOptions, deps: MassedHttpDeps = {}) {
+	constructor(config: MassedHttpConfig, options: VolumeStoreOptions, deps: MassedHttpDeps) {
 		this.http = new MassedHttp(config, deps);
 		this.store = options.store;
 		this.persistentMount = options.persistentMount ?? "/persistent";
@@ -239,7 +239,7 @@ export class MassedVolumeStore implements VolumeStore {
 export function createVolumeStore(
 	config: MassedHttpConfig,
 	options: VolumeStoreOptions,
-	deps: MassedHttpDeps = {},
+	deps: MassedHttpDeps,
 ): VolumeStore {
 	return new MassedVolumeStore(config, options, deps);
 }

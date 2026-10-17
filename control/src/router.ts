@@ -1,6 +1,6 @@
 import { extname, join, resolve, sep } from "node:path";
 import type { AuthUser } from "./auth.ts";
-import { logger } from "./logger.ts";
+import { parseJsonText } from "./json.ts";
 
 export const COOKIE_NAME = "control_session";
 export const CSRF_HEADER = "x-control-csrf";
@@ -41,7 +41,7 @@ export interface RouterOptions {
 	files: FileAccess;
 	trustProxy?: boolean;
 	trustProxyEnv?: string;
-	logError?: (message: string, error: unknown) => void;
+	logError: (message: string, error: unknown) => void;
 }
 
 interface Route<C extends RouterContext> {
@@ -81,15 +81,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// JSON.parse reports malformed input only by throwing, so this single boundary turns that failure into a null body; any other exception is a programming error and propagates.
-function parseJsonText(text: string): unknown {
+function parseBodyText(text: string): unknown {
 	if (text.trim().length === 0) return null;
-	try {
-		return JSON.parse(text);
-	} catch (error) {
-		if (error instanceof SyntaxError) return null;
-		throw error;
-	}
+	const parsed = parseJsonText(text);
+	return parsed.kind === "parsed" ? parsed.value : null;
 }
 
 export function json(
@@ -122,7 +117,7 @@ export async function body<T = Record<string, unknown>>(
 		const cached = bodyCache.get(req);
 		return isRecord(cached) ? cached : null;
 	}
-	const parsed = parseJsonText(await req.text());
+	const parsed = parseBodyText(await req.text());
 	bodyCache.set(req, parsed);
 	return isRecord(parsed) ? parsed : null;
 }
@@ -215,13 +210,7 @@ export class Router<C extends RouterContext = RouterContext> {
 		this.webDir = resolve(options.webDir);
 		this.files = options.files;
 		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false, options.trustProxyEnv);
-		this.logError =
-			options.logError ??
-			((message, error) => {
-				logger.error(message, {
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+		this.logError = options.logError;
 	}
 
 	add(

@@ -17,6 +17,7 @@ import {
 } from "./settings.ts";
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
+import { isMassedError } from "./massed/types.ts";
 import { ComfyAdapter } from "./models/comfy.ts";
 import { H3Adapter } from "./models/h3.ts";
 import { QwenAdapter } from "./models/qwen.ts";
@@ -32,7 +33,7 @@ import {
 import { DbQueueStore } from "./queue/store.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
-import { BunCommandRunner, SshCliTransport, defaultSleep } from "./remote/ssh.ts";
+import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
@@ -105,6 +106,11 @@ export interface App {
 	tick(): Promise<void>;
 }
 
+// The config loader reports invalid input with a plain Error, so this distinguishes that expected failure from a subclass (for example TypeError) that signals a programming error.
+function isPlainError(error: unknown): error is Error {
+	return error instanceof Error && error.constructor === Error;
+}
+
 class TunnelController implements TunnelControllerLike {
 	private manager: TunnelManager | null = null;
 	private key = "";
@@ -140,14 +146,25 @@ class TunnelController implements TunnelControllerLike {
 		return this.manager;
 	}
 
+	// The ssh tunnel manager reports every failure by throwing a plain Error; this boundary translates that expected failure into SshError so callers classify it, while a subclass (a programming error) propagates.
+	private async spawn(start: () => Promise<TunnelHandle>): Promise<TunnelHandle> {
+		try {
+			return await start();
+		} catch (error) {
+			if (!isPlainError(error)) throw error;
+			throw new SshError(error.message, { cause: error });
+		}
+	}
+
 	async openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
 		const manager = await this.ensureManager(target);
-		return manager.start(name);
+		return this.spawn(() => manager.start(name));
 	}
 
 	async open(spec: TunnelSpec): Promise<TunnelHandle> {
-		if (this.manager === null) throw new Error("tunnels are not open");
-		return this.manager.open(spec);
+		const manager = this.manager;
+		if (manager === null) throw new Error("tunnels are not open");
+		return this.spawn(() => manager.open(spec));
 	}
 
 	async sync(record: InstanceRecord | null): Promise<void> {
@@ -171,10 +188,11 @@ class TunnelController implements TunnelControllerLike {
 			// Each tunnel is attempted independently: one forwarding failure must not prevent the others from coming up, and the failure is surfaced through the logger rather than swallowed.
 			try {
 				await this.openNamed(target, name);
-			} catch (err) {
+			} catch (error) {
+				if (!isSshError(error)) throw error;
 				this.logger.warn("tunnel start failed", {
 					name,
-					error: err instanceof Error ? err.message : String(err),
+					error: error.message,
 				});
 			}
 		}
@@ -207,7 +225,7 @@ function toOutputRef(output: Output): OutputRef {
 function createAdapters(
 	settingsProvider: SettingsProvider,
 	recorder: OutputRecorder,
-	fetchImpl?: typeof fetch,
+	fetchImpl: typeof fetch,
 ): AdapterRegistry {
 	const tunnel = (name: TunnelName): number => settingsProvider.get().ssh.tunnels[name];
 	const adapters: Record<ModelId, ModelAdapter> = {
@@ -281,8 +299,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		tokenProvider: () => settingsStore.get().massed.token,
 		launchTimeoutProvider: () => settingsStore.get().massed.launchTimeoutSec * 1000,
 	};
-	const massed = deps.massed ?? createMassedClient(massedConfig, logger);
-	const billing = deps.billing ?? createBillingClient({ config: massedConfig });
+	const httpDeps = { fetch: deps.fetch, sleep: defaultSleep, random: Math.random };
+	const massed = deps.massed ?? createMassedClient(massedConfig, logger, httpDeps);
+	const billing = deps.billing ?? createBillingClient({ config: massedConfig, deps: httpDeps });
 	const ssh =
 		deps.ssh ??
 		new SshCliTransport({
@@ -302,14 +321,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 	const volumes =
 		deps.volumes ??
-		createVolumeStore(massedConfig, {
-			store,
-			persistentMount: settings.storage.persistentMount,
-			persistentMountProvider: () => settingsStore.get().storage.persistentMount,
-			sleep: defaultSleep,
-			now: deps.now,
-			logger,
-		});
+		createVolumeStore(
+			massedConfig,
+			{
+				store,
+				persistentMount: settings.storage.persistentMount,
+				persistentMountProvider: () => settingsStore.get().storage.persistentMount,
+				sleep: defaultSleep,
+				now: deps.now,
+				logger,
+			},
+			httpDeps,
+		);
 	const tunnels = deps.tunnels ?? new TunnelController(settings, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
@@ -437,10 +460,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 				});
 			}
 		})
-		.catch((err) => {
-			logger.warn("startup prerequisite probe failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+		.catch((error) => {
+			if (!isMassedError(error)) throw error;
+			logger.warn("startup prerequisite probe failed", { error: error.message });
 		});
 	if (provisioner.current() !== null) {
 		try {
@@ -459,10 +481,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		// Tunnel reconciliation runs on a timer: a transient failure is surfaced and retried on the next tick rather than tearing down the loop.
 		try {
 			await tunnels.sync(record);
-		} catch (err) {
-			logger.warn("tunnel sync failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+		} catch (error) {
+			if (!isSshError(error)) throw error;
+			logger.warn("tunnel sync failed", { error: error.message });
 		}
 		const status = record?.status ?? "absent";
 		if (status !== "absent" && status !== lastStatus) {
@@ -501,10 +522,9 @@ export async function main(): Promise<void> {
 	// Configuration is a precondition for every downstream dependency, so a load failure exits non-zero rather than booting a partially configured control plane.
 	try {
 		config = loadConfig(resolveRoot());
-	} catch (err) {
-		logger.error("configuration failed", {
-			error: err instanceof Error ? err.message : String(err),
-		});
+	} catch (error) {
+		if (!isPlainError(error)) throw error;
+		logger.error("configuration failed", { error: error.message });
 		process.exitCode = 1;
 		return;
 	}

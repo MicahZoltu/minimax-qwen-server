@@ -1,7 +1,7 @@
 import { hostScriptPath } from "../config.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
-import { shellQuote, type Sleep } from "../remote/ssh.ts";
+import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	ActivityKind,
@@ -207,8 +207,9 @@ export class IdleWatchdog implements Watchdog {
 		if (this.timer !== null) return;
 		const intervalMs = this.settings.watchdog.pollIntervalSec * 1000;
 		this.timer = setInterval(() => {
-			void this.runOnce(this.clock()).catch((err) => {
-				this.log.warn("watchdog tick failed", { error: errorMessage(err) });
+			void this.runOnce(this.clock()).catch((error) => {
+				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+				this.log.warn("watchdog tick failed", { error: errorMessage(error) });
 			});
 		}, intervalMs);
 	}
@@ -283,10 +284,11 @@ export class IdleWatchdog implements Watchdog {
 			try {
 				const result = await this.ssh.exec(shellQuote(script), { timeoutMs });
 				if (result.code === 0) return this.verifyTeardown();
-			} catch (err) {
+			} catch (error) {
+				if (!isSshError(error)) throw error;
 				this.log.warn("host teardown attempt failed", {
 					attempt: attempt + 1,
-					error: errorMessage(err),
+					error: errorMessage(error),
 				});
 			}
 			attempt += 1;
@@ -311,8 +313,9 @@ export class IdleWatchdog implements Watchdog {
 				return { synced: false, detail: `status.sh exit ${result.code}` };
 			}
 			state = parseHostState(result.stdout);
-		} catch (err) {
-			return { synced: false, detail: `could not read host status: ${errorMessage(err)}` };
+		} catch (error) {
+			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+			return { synced: false, detail: `could not read host status: ${errorMessage(error)}` };
 		}
 		const volume = state.volume;
 		if (volume === undefined || volume === null) return { synced: true, detail: "" };

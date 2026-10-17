@@ -37,7 +37,7 @@ function advance(ms: number): Promise<void> {
 
 function makeVolumeStore(
 	overrides: Partial<VolumeStoreOptions> = {},
-	deps: MassedHttpDeps = {},
+	deps: Partial<MassedHttpDeps> = {},
 ): MassedVolumeStore {
 	return new MassedVolumeStore(
 		{ baseUrl: BASE_URL, token: "user-uuid.api-key" },

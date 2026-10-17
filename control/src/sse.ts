@@ -17,11 +17,11 @@ export const SSE_HEADERS: Record<string, string> = {
 
 const encoder = new TextEncoder();
 
-export function encodeFrame(id: number, event: SseEvent): string {
+function encodeFrame(id: number, event: SseEvent): string {
 	return `id: ${id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-export function parseLastEventId(header: string | null): number {
+function parseLastEventId(header: string | null): number {
 	if (header === null) return 0;
 	const value = Number(header);
 	return Number.isInteger(value) && value >= 0 ? value : 0;

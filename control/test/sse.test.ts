@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-	DEFAULT_HEARTBEAT_MS,
-	encodeFrame,
-	parseLastEventId,
-	SseHub,
-} from "../src/sse.ts";
+import { DEFAULT_HEARTBEAT_MS, SseHub } from "../src/sse.ts";
 import type { SseEvent } from "../src/types.ts";
 
 function reminder(minutesRemaining: number): SseEvent {
@@ -63,24 +58,39 @@ function frames(text: string): Frame[] {
 	return out;
 }
 
-describe("frame helpers", () => {
-	test("encodes id, event and data", () => {
-		expect(encodeFrame(7, reminder(5))).toBe(
-			`id: 7\nevent: watchdog.reminder\ndata: ${JSON.stringify(reminder(5))}\n\n`,
-		);
-	});
-
-	test("parses Last-Event-ID defensively", () => {
-		expect(parseLastEventId(null)).toBe(0);
-		expect(parseLastEventId("12")).toBe(12);
-		expect(parseLastEventId("0")).toBe(0);
-		expect(parseLastEventId("-1")).toBe(0);
-		expect(parseLastEventId("abc")).toBe(0);
-		expect(parseLastEventId("3.5")).toBe(0);
-	});
-});
-
 describe("SseHub", () => {
+	test("encodes id, event and data in each frame", async () => {
+		const hub = new SseHub();
+		const id = hub.emit(reminder(5));
+		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		try {
+			const parsed = frames(await readChunks(reader, 2));
+			expect(parsed).toHaveLength(1);
+			expect(parsed[0]?.id).toBe(id);
+			expect(parsed[0]?.event).toBe("watchdog.reminder");
+			expect(parsed[0]?.data).toEqual(reminder(5));
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	test("treats a malformed Last-Event-ID as zero and replays from the start", async () => {
+		const hub = new SseHub();
+		hub.emit(reminder(5));
+		hub.emit(reminder(4));
+		for (const header of ["abc", "-1", "3.5"]) {
+			const reader = bodyOf(
+				hub.stream(request("/api/events", { "last-event-id": header })),
+			).getReader();
+			try {
+				const parsed = frames(await readChunks(reader, 3));
+				expect(parsed.map((frame) => frame.id)).toEqual([1, 2]);
+			} finally {
+				await reader.cancel();
+			}
+		}
+	});
+
 	test("assigns monotonically increasing event ids", () => {
 		const hub = new SseHub();
 		expect(hub.emit(reminder(5))).toBe(1);

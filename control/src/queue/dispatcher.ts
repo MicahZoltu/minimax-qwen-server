@@ -1,5 +1,5 @@
 import { Logger, errorMessage } from "../logger.ts";
-import { isRetryableError } from "../models/support.ts";
+import { AdapterError, isRetryableError } from "../models/support.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
@@ -143,11 +143,12 @@ export class QueueDispatcher implements Dispatcher {
 		void this.runTick();
 	}
 
-	// The dispatcher is a background loop, so a rejected tick must not become an unhandled rejection that stops the interval; expected failures are classified and retried inside pump.
+	// The dispatcher is a background loop; expected adapter failures are classified and retried inside pump, so only a typed adapter error is logged here and any other error propagates rather than being swallowed.
 	private async runTick(): Promise<void> {
 		try {
 			await this.pump();
 		} catch (error) {
+			if (!(error instanceof AdapterError)) throw error;
 			this.log.error("dispatcher tick failed", { error: errorMessage(error) });
 		}
 	}
@@ -178,8 +179,9 @@ export class QueueDispatcher implements Dispatcher {
 		if (active !== null && active.job.id === id) {
 			active.cancelled = true;
 			active.controller.abort();
-			// Adapter cancellation is best-effort because the abort signal is the authoritative cancellation channel; the job is already marked cancelled, so a failure here must not be swallowed silently but also must not crash the request.
+			// Adapter cancellation is best-effort because the abort signal is the authoritative cancellation channel; a typed adapter failure is logged, while any other error propagates as an unhandled rejection rather than being mislabeled as a cancel failure.
 			void active.adapter.cancel(active.handle).catch((error: unknown) => {
+				if (!(error instanceof AdapterError)) throw error;
 				this.log.debug("adapter cancel failed", { jobId: id, error: errorMessage(error) });
 			});
 			return true;
@@ -326,8 +328,9 @@ export class QueueDispatcher implements Dispatcher {
 		}
 		try {
 			await this.preflight(adapter);
-		} catch (err) {
-			this.requeue(job, errorMessage(err), "model-down");
+		} catch (error) {
+			if (!(error instanceof AdapterError)) throw error;
+			this.requeue(job, errorMessage(error), "model-down");
 			return;
 		}
 		this.setPhase({ phase: "dispatching", jobId: job.id });
@@ -348,18 +351,22 @@ export class QueueDispatcher implements Dispatcher {
 		let handle: AdapterHandle;
 		try {
 			handle = await adapter.submit(job, ctx);
-		} catch (err) {
+		} catch (error) {
 			if (run.cancelled || controller.signal.aborted) {
 				this.complete(run, "cancelled", null);
 				return;
 			}
-			if (isRetryableError(err)) {
+			if (!(error instanceof AdapterError)) {
+				this.abandon(run);
+				throw error;
+			}
+			if (isRetryableError(error)) {
 				this.release(run);
 				this.active = null;
-				this.requeue(run.job, errorMessage(err), "submit");
+				this.requeue(run.job, errorMessage(error), "submit");
 				return;
 			}
-			this.complete(run, "failed", errorMessage(err));
+			this.complete(run, "failed", errorMessage(error));
 			return;
 		}
 		run.handle = handle;
@@ -380,12 +387,16 @@ export class QueueDispatcher implements Dispatcher {
 		let progress: AdapterProgress;
 		try {
 			progress = await run.adapter.poll(run.handle);
-		} catch (err) {
+		} catch (error) {
 			if (run.cancelled || run.controller.signal.aborted) {
 				this.complete(run, "cancelled", null);
 				return;
 			}
-			this.complete(run, "failed", errorMessage(err));
+			if (!(error instanceof AdapterError)) {
+				this.abandon(run);
+				throw error;
+			}
+			this.complete(run, "failed", errorMessage(error));
 			return;
 		}
 		if (run.cancelled) {
@@ -422,12 +433,16 @@ export class QueueDispatcher implements Dispatcher {
 		let outputs: OutputRef[];
 		try {
 			outputs = await run.adapter.collect(run.handle);
-		} catch (err) {
+		} catch (error) {
 			if (run.cancelled || run.controller.signal.aborted) {
 				this.complete(run, "cancelled", null);
 				return;
 			}
-			this.complete(run, "failed", errorMessage(err));
+			if (!(error instanceof AdapterError)) {
+				this.abandon(run);
+				throw error;
+			}
+			this.complete(run, "failed", errorMessage(error));
 			return;
 		}
 		for (const output of outputs) {
@@ -459,6 +474,11 @@ export class QueueDispatcher implements Dispatcher {
 
 	private release(run: ActiveRun): void {
 		run.adapter.release?.(run.handle);
+	}
+
+	private abandon(run: ActiveRun): void {
+		this.release(run);
+		this.active = null;
 	}
 
 	private finish(id: string, status: JobStatus, error: string | null): void {
