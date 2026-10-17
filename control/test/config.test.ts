@@ -141,7 +141,7 @@ describe("loadConfig", () => {
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
 		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
-		expect(config.runtime.storage.artifactsDir).toBe(join(root, "control", "artifacts"));
+		expect(config.runtime.storage.artifactsDir).toBe(join(root, "control", "data", "artifacts"));
 		expect(config.runtime.artifacts.models.source).toBe("massed-persistent");
 	});
 

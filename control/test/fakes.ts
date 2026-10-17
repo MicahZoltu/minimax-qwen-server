@@ -12,12 +12,9 @@ import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
-import { ArtifactRegistry } from "../src/storage/artifacts.ts";
 import type {
 	Admission,
 	AdmissionResult,
-	ArtifactSource,
-	ArtifactSourceName,
 	BillingClient,
 	ExecOptions,
 	ExecResult,
@@ -167,6 +164,7 @@ export class FakeMassed implements MassedClient {
 			capacityAvailable: true,
 		},
 	];
+	validateTokenCalls = 0;
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
@@ -193,6 +191,7 @@ export class FakeMassed implements MassedClient {
 	}
 	async deleteSshKey(): Promise<void> {}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
+		this.validateTokenCalls += 1;
 		return { valid: true, scope: "full-access" };
 	}
 }
@@ -245,19 +244,6 @@ function volume(name: string): Volume {
 		attachedTo: [],
 		hiddenAttachedCount: 0,
 	};
-}
-
-export class FakeArtifactSource implements ArtifactSource {
-	readonly name: ArtifactSourceName = "massed-persistent";
-	canServe(): boolean {
-		return true;
-	}
-	async fetch(): Promise<void> {}
-}
-
-export function fakeArtifacts(): ArtifactRegistry {
-	const source = new FakeArtifactSource();
-	return new ArtifactRegistry({ models: source, image: source, cases: source });
 }
 
 export class FakeSsh implements SshTransport {

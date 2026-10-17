@@ -56,6 +56,14 @@ function jsonSend(token: string, method: string, path: string, body: unknown): R
 	});
 }
 
+async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
+	for (let i = 0; i < max; i += 1) {
+		if (predicate()) return;
+		await Bun.sleep(1);
+	}
+	throw new Error("condition not met");
+}
+
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "control-api-"));
 	store = Store.open(join(dir, "test.sqlite"));
@@ -901,6 +909,51 @@ describe("settings and secrets routes", () => {
 			authed(MEMBER_TOKEN, "/api/settings/secrets"),
 		);
 		expect(secretsRes.status).toBe(403);
+	});
+
+	test("re-runs the prerequisite probe on demand for admins", async () => {
+		const forbidden = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/prerequisites", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(forbidden.status).toBe(403);
+
+		const res = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/prerequisites", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(200);
+		const data = (await res.json()) as {
+			prerequisites: {
+				ok: boolean;
+				checkedAt: string | null;
+				items: { name: string; ok: boolean; detail: string }[];
+			};
+		};
+		expect(data.prerequisites.checkedAt).not.toBeNull();
+		expect(data.prerequisites.items.length).toBeGreaterThan(0);
+		expect(local.context.prerequisites.current()).toEqual(data.prerequisites);
+	});
+
+	test("re-probes automatically after settings and secrets are written", async () => {
+		const beforeSettings = local.massed.validateTokenCalls;
+		const settingsRes = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { queue: { maxDepth: 7 } }),
+		);
+		expect(settingsRes.status).toBe(200);
+		await waitFor(() => local.context.prerequisites.current() !== null);
+		expect(local.massed.validateTokenCalls).toBeGreaterThan(beforeSettings);
+
+		const beforeSecret = local.massed.validateTokenCalls;
+		const secretRes = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/hfToken", { value: "hf_x" }),
+		);
+		expect(secretRes.status).toBe(200);
+		await waitFor(() => local.massed.validateTokenCalls > beforeSecret);
 	});
 });
 

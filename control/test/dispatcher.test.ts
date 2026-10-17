@@ -11,6 +11,7 @@ import {
 	type InstanceState,
 } from "../src/queue/dispatcher.ts";
 import { AdapterError, adapterError } from "../src/models/support.ts";
+import type { SettingsProvider } from "../src/settings.ts";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -160,7 +161,12 @@ let hub: FakeHub;
 
 function makeDispatcher(
 	adapters: AdapterRegistry,
-	options: { config?: Record<string, unknown>; clock?: () => number; store?: QueueStore } = {},
+	options: {
+		config?: Record<string, unknown>;
+		clock?: () => number;
+		store?: QueueStore;
+		settingsProvider?: SettingsProvider;
+	} = {},
 ): QueueDispatcher {
 	return new QueueDispatcher({
 		store: options.store ?? store,
@@ -169,6 +175,7 @@ function makeDispatcher(
 		instance,
 		hub,
 		clock: options.clock,
+		settingsProvider: options.settingsProvider,
 		config: { pollIntervalMs: 1_000_000, backoffBaseMs: 0, ...options.config },
 	});
 }
@@ -471,6 +478,34 @@ describe("dispatcher retry classification", () => {
 		expect(store.get(a)?.status).toBe("failed");
 		expect(store.get(a)?.attempt).toBe(2);
 		expect(store.get(a)?.error).toContain("service unavailable");
+	});
+
+	test("reads the attempt cap live from the settings provider", async () => {
+		let now = 1_000_000;
+		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
+			submitError: adapterError("service unavailable", 503),
+		});
+		const settingsProvider = {
+			get: () => ({ queue: { maxAttempts: 2 } }),
+		} as unknown as SettingsProvider;
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{
+				clock: () => now,
+				settingsProvider,
+				config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 99 },
+			},
+		);
+		const a = enqueue("h3");
+
+		await dispatcher.pump();
+		expect(store.get(a)?.status).toBe("queued");
+		expect(store.get(a)?.attempt).toBe(1);
+
+		now += 1000;
+		await dispatcher.pump();
+		expect(store.get(a)?.status).toBe("failed");
+		expect(store.get(a)?.attempt).toBe(2);
 	});
 
 	test("fails a terminal submit failure", async () => {

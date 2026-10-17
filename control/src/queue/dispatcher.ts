@@ -1,5 +1,6 @@
 import { Logger, errorMessage } from "../logger.ts";
 import { isRetryableError } from "../models/support.ts";
+import type { SettingsProvider } from "../settings.ts";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -60,6 +61,7 @@ export interface DispatcherDeps {
 	logger?: Logger;
 	fetch?: typeof fetch;
 	clock?: () => number;
+	settingsProvider?: SettingsProvider;
 	config?: Partial<DispatcherConfig>;
 }
 
@@ -96,6 +98,7 @@ export class QueueDispatcher implements Dispatcher {
 	private readonly log: Logger;
 	private readonly fetchImpl: typeof fetch;
 	private readonly clock: () => number;
+	private readonly settingsProvider: SettingsProvider | null;
 	private readonly config: DispatcherConfig;
 
 	private active: ActiveRun | null = null;
@@ -117,7 +120,17 @@ export class QueueDispatcher implements Dispatcher {
 		this.log = deps.logger ?? new Logger("error", () => {});
 		this.fetchImpl = deps.fetch ?? globalThis.fetch;
 		this.clock = deps.clock ?? (() => Date.now());
+		this.settingsProvider = deps.settingsProvider ?? null;
 		this.config = { ...DEFAULT_CONFIG, ...deps.config };
+	}
+
+	private jobTimeoutMs(): number {
+		const live = this.settingsProvider?.get().queue.defaultTimeoutSec;
+		return live === undefined ? this.config.jobTimeoutMs : live * 1000;
+	}
+
+	private maxAttempts(): number {
+		return this.settingsProvider?.get().queue.maxAttempts ?? this.config.maxAttempts;
 	}
 
 	start(): void {
@@ -215,7 +228,7 @@ export class QueueDispatcher implements Dispatcher {
 			ctx,
 			controller,
 			progress,
-			deadlineAt: this.clock() + this.config.jobTimeoutMs,
+			deadlineAt: this.clock() + this.jobTimeoutMs(),
 			cancelled: false,
 		};
 	}
@@ -314,7 +327,7 @@ export class QueueDispatcher implements Dispatcher {
 			ctx,
 			controller,
 			progress,
-			deadlineAt: this.clock() + this.config.jobTimeoutMs,
+			deadlineAt: this.clock() + this.jobTimeoutMs(),
 			cancelled: false,
 		};
 		this.active = run;
@@ -443,12 +456,12 @@ export class QueueDispatcher implements Dispatcher {
 
 	private requeue(job: Job, error: string | null, reason: string): void {
 		const attempt = job.attempt + 1;
-		if (attempt >= this.config.maxAttempts) {
+		if (attempt >= this.maxAttempts()) {
 			this.store.setStatus(job.id, "failed", {
 				attempt,
 				remoteId: null,
 				finishedAt: this.nowIso(),
-				error: error ?? `attempt cap (${this.config.maxAttempts}) reached`,
+				error: error ?? `attempt cap (${this.maxAttempts()}) reached`,
 			});
 			const failed = this.store.get(job.id);
 			if (failed !== null) this.emitJob(failed);

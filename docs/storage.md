@@ -234,20 +234,24 @@ REST). Consequences the operator must know:
   precheck (`attachedTo` empty, `hiddenAttachedCount == 0`) is the enforcement
   point; the website is the escape hatch and the way to get it wrong.
 
-## 5. `ArtifactSource` abstraction
+## 5. Artifact distribution (host-driven)
 
-Lives at `control/src/storage/artifacts.ts`. Distribution is a **pluggable
-strategy per artifact kind** so the boot path can be benchmarked and changed
-without touching the provisioner. The default is `massed-persistent`. The
-`ArtifactSource`, `ArtifactKind` (`models | image | cases`), and
-`ArtifactSourceName` types are defined once in `architecture.md` §9; the
+Distribution is a **pluggable strategy per artifact kind**, but the strategy is
+executed by the **host**, not the control plane. `artifacts.<kind>.source`
+selects it (`architecture.md` §10) and the control plane passes the selection to
+`bootstrap.sh` as the `MODELS_SOURCE` / `IMAGE_SOURCE` / `CASES_SOURCE`
+environment variables in the launch `command` (`bootstrap.md` §2, §3c). The
+control plane never fetches artifacts itself; its only artifact role is serving
+files from `storage.artifactsDir` at `GET /artifacts/*` for the `control-server`
+strategy (`architecture.md` §7). The `ArtifactKind` (`models | image | cases`)
+and `ArtifactSourceName` types are defined once in `architecture.md` §9; the
 host-side fetch mechanics are in `bootstrap.md` §3c.
 
-Every artifact name that is joined into a path (`archive`, `filename`, or a
-case/`id`-derived name) must be a plain filename: not empty, not absolute, and
-free of `..`, path separators, and NUL. A violation raises `ArtifactFetchError`
-before any copy, download, or container command runs, so an untrusted spec
-cannot escape the target directory.
+The default is `massed-persistent`. Every artifact name that the host joins into
+a path (`archive`, `filename`, or a case/`id`-derived name) must be a plain
+filename: not empty, not absolute, and free of `..`, path separators, and NUL,
+so an untrusted spec cannot escape the target directory. Path safety is enforced
+by the host fetch mechanics (`bootstrap.md` §3c).
 
 The four strategies:
 
@@ -283,10 +287,10 @@ The four strategies:
   volume reads (and their download charges, section 7) at the cost of control
   plane egress. The image may move here if benchmarking shows it is cheaper.
 
-The TypeScript `ArtifactSource` classes in `control/src/storage/artifacts.ts`
-(`massed-persistent`, `control-server`, `registry`, `hf-download`) mirror this
-contract and are unit-tested; the `hf-download` source takes its token from the
-same short-lived secret channel as the host (`GET /host/secrets`).
+These four names are the contract; the implementation is the host's
+(`bootstrap.md` §3c), and there is no control-plane artifact-fetch class. The
+`hf-download` strategy takes its token from the same short-lived secret channel
+as the host (`GET /host/secrets`).
 
 ### `registry`
 
@@ -444,7 +448,7 @@ fewer, longer sessions keeps artifact reads under `3 × average stored GB` and
 collapses transfer cost to near zero. Shorter, more frequent sessions multiply
 the `$7.50` per-boot excess. Session sizing should therefore prefer fewer boots.
 
-### How the pluggable `ArtifactSource` mitigates it
+### How the pluggable artifact source mitigates it
 
 If `models.h3`, `models.qwen`, and `image.*` are served by `control-server`,
 `registry`, or `hf-download` instead of `massed-persistent`, the ~150 GB boot
@@ -479,8 +483,10 @@ the brief.)**
 
 The config schema is single-sourced in `architecture.md` §10; this document does
 not restate it. Artifact sources are `artifacts.<kind>.source` (`models`,
-`image`, `cases`), each defaulting to `massed-persistent`. Env-var placeholders
-only, and no real credentials, tokens, or hostnames appear in configuration.
+`image`, `cases`), each defaulting to `massed-persistent`; the selection is
+passed to the host as a launch-command env var and the control plane never
+fetches artifacts. Env-var placeholders only, and no real credentials, tokens,
+or hostnames appear in configuration.
 
 ## 10. Known unknowns / must-benchmark
 

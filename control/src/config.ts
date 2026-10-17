@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { defaultRuntimeSettings, validateRuntimeSettings } from "./settings.ts";
 import type { DeploymentSettings, RuntimeSettings } from "./types.ts";
 
@@ -228,7 +228,7 @@ function requireBoolean(value: unknown, where: string): boolean {
 
 export function loadConfig(root: string): LoadedConfig {
 	const paths = resolvePaths(root);
-	const defaults = defaultRuntimeSettings(join(paths.control, "artifacts"));
+	const defaults = defaultRuntimeSettings(join(dirname(paths.dbPath), "artifacts"));
 	let raw: Record<string, unknown> = {};
 	if (existsSync(paths.settingsPath)) {
 		raw = requireRecord(readJsonc(paths.settingsPath), "settings.json");

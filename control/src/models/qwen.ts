@@ -33,31 +33,40 @@ interface QwenSession {
 
 export interface QwenAdapterOptions {
 	recorder: OutputRecorder;
-	baseUrl: string;
+	baseUrl: string | (() => string);
 	fetch?: typeof fetch;
-	port?: number;
+	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
 
 export class QwenAdapter implements ModelAdapter {
 	readonly model: "qwen" = "qwen";
 	private readonly recorder: OutputRecorder;
-	private readonly baseUrl: string;
+	private readonly baseUrl: string | (() => string);
 	private readonly fetchImpl: typeof fetch;
-	private readonly port: number;
+	private readonly port: number | (() => number);
 	private readonly requestTimeoutMs: number;
 	private readonly sessions = new Map<string, QwenSession>();
 
 	constructor(options: QwenAdapterOptions) {
 		this.recorder = options.recorder;
-		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+		this.baseUrl = options.baseUrl;
 		this.fetchImpl = options.fetch ?? globalThis.fetch;
 		this.port = options.port ?? QWEN_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}
 
+	private baseUrlValue(): string {
+		const value = typeof this.baseUrl === "function" ? this.baseUrl() : this.baseUrl;
+		return value.replace(/\/+$/, "");
+	}
+
+	private portValue(): number {
+		return typeof this.port === "function" ? this.port() : this.port;
+	}
+
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrl}/health`, {
+		const res = await this.fetchImpl(`${this.baseUrlValue()}/health`, {
 			signal: AbortSignal.timeout(this.requestTimeoutMs),
 		});
 		if (!res.ok) throw new Error(`qwen health check failed: ${res.status}`);
@@ -75,7 +84,7 @@ export class QwenAdapter implements ModelAdapter {
 			mime: "image/png",
 		};
 		this.sessions.set(job.id, session);
-		const base = ctx.baseUrl(this.port);
+		const base = ctx.baseUrl(this.portValue());
 		const url = job.kind === "edit" ? `${base}/v1/images/edits` : `${base}/v1/images/generations`;
 		const init = job.kind === "edit" ? editRequest(job) : jsonRequest(stripQueueParams(job.params));
 		const res = await request(url, init, {

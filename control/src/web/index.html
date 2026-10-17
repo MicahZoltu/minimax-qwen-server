@@ -163,11 +163,13 @@
 					<label class="wide">Public origin
 						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
 					</label>
+					<label>Session hours <input id="setSessionHours" type="number" min="1"></label>
 					<label class="wide">Massed base URL
 						<input id="setMassedBaseUrl" type="text">
 					</label>
 					<label>Region <input id="setMassedRegion" type="text"></label>
 					<label>Product <input id="setMassedProduct" type="text"></label>
+					<label>Image id <input id="setMassedImageId" type="number" min="1" placeholder="(optional)"></label>
 					<label>Image name <input id="setMassedImageName" type="text" placeholder="(optional)"></label>
 					<label>Volume name <input id="setMassedVolume" type="text"></label>
 					<label>Instance prefix <input id="setMassedInstancePrefix" type="text"></label>
@@ -208,6 +210,13 @@
 					<label>Watchdog poll (s) <input id="setWatchdogPoll" type="number" min="1"></label>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
+
+				<div class="subhead">Prerequisites</div>
+				<p class="muted">Re-run the token / product / image / SSH-key probe after changing settings or secrets.</p>
+				<div class="button-row">
+					<button id="recheckPrereqs" type="button" class="ghost small">Re-check prerequisites</button>
+					<span id="recheckResult" class="muted"></span>
+				</div>
 
 				<div class="subhead">Secrets</div>
 				<p class="muted">Values are written to the mounted secrets volume and never returned by the API.</p>

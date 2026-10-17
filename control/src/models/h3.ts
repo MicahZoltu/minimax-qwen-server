@@ -31,9 +31,9 @@ interface H3Session {
 
 export interface H3AdapterOptions {
 	recorder: OutputRecorder;
-	baseUrl: string;
+	baseUrl: string | (() => string);
 	fetch?: typeof fetch;
-	port?: number;
+	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
 
@@ -46,22 +46,31 @@ function mapStatus(status: unknown): AdapterProgress["status"] {
 export class H3Adapter implements ModelAdapter {
 	readonly model: "h3" = "h3";
 	private readonly recorder: OutputRecorder;
-	private readonly baseUrl: string;
+	private readonly baseUrl: string | (() => string);
 	private readonly fetchImpl: typeof fetch;
-	private readonly port: number;
+	private readonly port: number | (() => number);
 	private readonly requestTimeoutMs: number;
 	private readonly sessions = new Map<string, H3Session>();
 
 	constructor(options: H3AdapterOptions) {
 		this.recorder = options.recorder;
-		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+		this.baseUrl = options.baseUrl;
 		this.fetchImpl = options.fetch ?? globalThis.fetch;
 		this.port = options.port ?? H3_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}
 
+	private baseUrlValue(): string {
+		const value = typeof this.baseUrl === "function" ? this.baseUrl() : this.baseUrl;
+		return value.replace(/\/+$/, "");
+	}
+
+	private portValue(): number {
+		return typeof this.port === "function" ? this.port() : this.port;
+	}
+
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrl}/health`, {
+		const res = await this.fetchImpl(`${this.baseUrlValue()}/health`, {
 			signal: AbortSignal.timeout(this.requestTimeoutMs),
 		});
 		if (!res.ok) throw new Error(`h3 health check failed: ${res.status}`);
@@ -72,7 +81,7 @@ export class H3Adapter implements ModelAdapter {
 		linkAbort(ctx.signal, controller);
 		const session: H3Session = { job, ctx, remoteId: null, controller, cancelled: false };
 		this.sessions.set(job.id, session);
-		const base = ctx.baseUrl(this.port);
+		const base = ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/v1/videos`,
 			jsonRequest(stripQueueParams(job.params)),
@@ -98,7 +107,7 @@ export class H3Adapter implements ModelAdapter {
 	async poll(handle: AdapterHandle): Promise<AdapterProgress> {
 		const session = this.require(handle.jobId);
 		if (session.remoteId === null) throw new Error(`h3 session ${handle.jobId} has no remote id`);
-		const base = session.ctx.baseUrl(this.port);
+		const base = session.ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/v1/videos/${encodeURIComponent(session.remoteId)}`,
 			{ method: "GET" },
@@ -122,7 +131,7 @@ export class H3Adapter implements ModelAdapter {
 	async collect(handle: AdapterHandle): Promise<OutputRef[]> {
 		const session = this.require(handle.jobId);
 		if (session.remoteId === null) throw new Error(`h3 session ${handle.jobId} has no remote id`);
-		const base = session.ctx.baseUrl(this.port);
+		const base = session.ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/v1/videos/${encodeURIComponent(session.remoteId)}/content`,
 			{ method: "GET" },

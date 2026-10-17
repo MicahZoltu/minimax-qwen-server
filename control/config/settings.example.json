@@ -35,7 +35,7 @@
 		"storage": {
 			"localRoot": "/scratch",
 			"persistentMount": "/persistent",
-			"artifactsDir": "/var/lib/control/artifacts",
+			"artifactsDir": "/data/artifacts",
 			"outputCopyTimeoutSec": 900,
 			"syncTimeoutSec": 900
 		},

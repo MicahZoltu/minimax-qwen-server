@@ -675,9 +675,11 @@ function renderDeployment(deployment) {
 
 function renderSettings(settings) {
 	$("setPublicOrigin").value = settings.web.publicOrigin;
+	$("setSessionHours").value = settings.web.sessionHours;
 	$("setMassedBaseUrl").value = settings.massed.baseUrl;
 	$("setMassedRegion").value = settings.massed.regionName;
 	$("setMassedProduct").value = settings.massed.productName;
+	$("setMassedImageId").value = settings.massed.imageId === null || settings.massed.imageId === undefined ? "" : settings.massed.imageId;
 	$("setMassedImageName").value = settings.massed.imageName || "";
 	$("setMassedVolume").value = settings.massed.volumeName;
 	$("setMassedInstancePrefix").value = settings.massed.instanceNamePrefix;
@@ -702,12 +704,17 @@ function collectSettings() {
 		.split(",")
 		.map(function (value) { return parseInt(value.trim(), 10); })
 		.filter(function (value) { return !Number.isNaN(value); });
+	const imageId = $("setMassedImageId").value.trim();
 	return {
-		web: { publicOrigin: $("setPublicOrigin").value.trim() },
+		web: {
+			publicOrigin: $("setPublicOrigin").value.trim(),
+			sessionHours: Number($("setSessionHours").value)
+		},
 		massed: {
 			baseUrl: $("setMassedBaseUrl").value.trim(),
 			regionName: $("setMassedRegion").value.trim(),
 			productName: $("setMassedProduct").value.trim(),
+			imageId: imageId === "" ? null : Number(imageId),
 			imageName: $("setMassedImageName").value.trim() || null,
 			volumeName: $("setMassedVolume").value.trim(),
 			instanceNamePrefix: $("setMassedInstancePrefix").value.trim(),
@@ -773,6 +780,21 @@ function saveSettings(event) {
 		});
 }
 
+function recheckPrerequisites() {
+	const result = $("recheckResult");
+	result.textContent = "checking\u2026";
+	return api("/api/prerequisites", { method: "POST" })
+		.then(function (data) {
+			renderPrerequisites(data.prerequisites);
+			result.textContent = data.prerequisites && data.prerequisites.ok ? "all ok" : "some checks failed";
+			notice("Prerequisite probe complete.");
+		})
+		.catch(function (err) {
+			result.textContent = "";
+			setError("settingsError", err.message);
+		});
+}
+
 function saveSecret(name) {
 	const input = $("secretValue-" + name);
 	const value = input.value;
@@ -821,6 +843,7 @@ function wire() {
 	$("changeForm").addEventListener("submit", onChangePassword);
 	$("settingsForm").addEventListener("submit", saveSettings);
 	$("refreshSettings").addEventListener("click", loadSettings);
+	$("recheckPrereqs").addEventListener("click", recheckPrerequisites);
 	document.querySelectorAll("[data-secret-save]").forEach(function (button) {
 		button.addEventListener("click", function () {
 			saveSecret(button.dataset.secretSave);

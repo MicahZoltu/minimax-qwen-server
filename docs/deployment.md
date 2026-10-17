@@ -18,10 +18,10 @@ mounted volumes. There is no TLS and no secret baked into the image.
 ## Build the image
 
 The build context is the repository root so `host/` and `tools/` are available.
-Because the context is the repo root, the repo-root `.dockerignore` is the one
-Docker reads; `control/.dockerignore` documents the same control-scoped
-exclusions. Both keep `node_modules`, local `data`/`secrets`, databases, and
-test artifacts out of the image:
+Docker reads only the ignore file at the **build-context root**, so the
+repo-root `.dockerignore` is the effective one; `control/.dockerignore` is
+inert. The root file keeps `node_modules`, local `data`/`secrets`, databases,
+and test artifacts out of the image:
 
 ```bash
 docker build -f control/Dockerfile -t control-plane:latest .
@@ -73,12 +73,20 @@ used by plain Compose.
 
 | Mount | Contents | Notes |
 |---|---|---|
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings) | The only durable control-plane state. Back it up while the service is stopped. |
+| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings) and `artifacts/` | The only durable control-plane state. Back it up while the service is stopped. |
 | `/secrets` | `massed.token`, `ssh_key`, `hf_token` (mode `0600`) | Written through the admin UI; never in the image, the compose file, or the database. |
 
 The image pre-creates `/data` and `/secrets` owned by uid 1000, so a fresh named
 volume is writable by the service. A bind mount instead of a named volume
 requires the host directory to be owned by uid 1000.
+
+`storage.artifactsDir` defaults to the `artifacts/` subdirectory of the
+database directory, so under the compose layout it is `/data/artifacts` and
+lives on the `control-data` volume. This is the directory served read-only at
+`GET /artifacts/*` for the `control-server` artifact source; an operator can
+place artifact files there and they survive container recreation. It is not
+created eagerly (an absent directory simply yields `404`), so create it before
+populating it.
 
 ## Reverse proxy
 
@@ -150,6 +158,11 @@ by SQLite and the `/secrets` volume:
 - Settings -> secrets (`PUT /api/settings/secrets/:name` for `massedToken`,
   `sshPrivateKey`, `hfToken`) to write the secret files on `/secrets`. Secret
   values are never returned by the API, written to the database, or logged.
+- Settings -> Prerequisites -> "Re-check prerequisites" (`POST
+  /api/prerequisites`) to re-run the token / product / image / SSH-key probe
+  after changing settings or secrets. The probe is also re-run automatically
+  after any settings or secret write, so the dashboard panel and
+  `GET /api/status` stop showing stale failures without a restart.
 
 Deployment-only knobs (`deployment.host`, `deployment.port`,
 `deployment.trustProxy`) are set by the `CONTROL_HOST`, `CONTROL_PORT`, and

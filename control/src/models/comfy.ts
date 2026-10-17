@@ -42,31 +42,40 @@ interface ComfySession {
 
 export interface ComfyAdapterOptions {
 	recorder: OutputRecorder;
-	baseUrl: string;
+	baseUrl: string | (() => string);
 	fetch?: typeof fetch;
-	port?: number;
+	port?: number | (() => number);
 	requestTimeoutMs?: number;
 }
 
 export class ComfyAdapter implements ModelAdapter {
 	readonly model: "comfy" = "comfy";
 	private readonly recorder: OutputRecorder;
-	private readonly baseUrl: string;
+	private readonly baseUrl: string | (() => string);
 	private readonly fetchImpl: typeof fetch;
-	private readonly port: number;
+	private readonly port: number | (() => number);
 	private readonly requestTimeoutMs: number;
 	private readonly sessions = new Map<string, ComfySession>();
 
 	constructor(options: ComfyAdapterOptions) {
 		this.recorder = options.recorder;
-		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+		this.baseUrl = options.baseUrl;
 		this.fetchImpl = options.fetch ?? globalThis.fetch;
 		this.port = options.port ?? COMFY_PORT;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}
 
+	private baseUrlValue(): string {
+		const value = typeof this.baseUrl === "function" ? this.baseUrl() : this.baseUrl;
+		return value.replace(/\/+$/, "");
+	}
+
+	private portValue(): number {
+		return typeof this.port === "function" ? this.port() : this.port;
+	}
+
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrl}/system_stats`, {
+		const res = await this.fetchImpl(`${this.baseUrlValue()}/system_stats`, {
 			signal: AbortSignal.timeout(this.requestTimeoutMs),
 		});
 		if (!res.ok) throw new Error(`comfy health check failed: ${res.status}`);
@@ -86,7 +95,7 @@ export class ComfyAdapter implements ModelAdapter {
 			history: null,
 		};
 		this.sessions.set(job.id, session);
-		const base = ctx.baseUrl(this.port);
+		const base = ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/prompt`,
 			jsonRequest({ prompt: graph, client_id: job.id }),
@@ -133,7 +142,7 @@ export class ComfyAdapter implements ModelAdapter {
 		const session = this.require(handle.jobId);
 		const entry = session.history ?? (await this.fetchHistory(session));
 		if (entry === null) throw new Error(`comfy history missing for ${handle.jobId}`);
-		const base = session.ctx.baseUrl(this.port);
+		const base = session.ctx.baseUrl(this.portValue());
 		const refs: OutputRef[] = [];
 		for (const node of Object.values(entry.outputs ?? {})) {
 			const descriptors = [...(node.images ?? []), ...(node.gifs ?? []), ...(node.videos ?? [])];
@@ -178,7 +187,7 @@ export class ComfyAdapter implements ModelAdapter {
 		if (session === undefined) return;
 		session.cancelled = true;
 		session.controller.abort();
-		const base = session.ctx.baseUrl(this.port);
+		const base = session.ctx.baseUrl(this.portValue());
 		try {
 			await request(
 				`${base}/interrupt`,
@@ -205,7 +214,7 @@ export class ComfyAdapter implements ModelAdapter {
 
 	private async fetchHistory(session: ComfySession): Promise<ComfyHistoryEntry | null> {
 		if (session.promptId === null) return null;
-		const base = session.ctx.baseUrl(this.port);
+		const base = session.ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/history/${encodeURIComponent(session.promptId)}`,
 			{ method: "GET" },

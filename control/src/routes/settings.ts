@@ -9,6 +9,10 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 	return status;
 }
 
+function reprobeInBackground(ctx: AppContext): void {
+	void ctx.reprobe().catch(() => {});
+}
+
 export function registerSettings(router: Router<AppContext>): void {
 	router.add(
 		"GET",
@@ -33,6 +37,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			}
 			try {
 				const runtime = ctx.settingsStore.update(payload);
+				reprobeInBackground(ctx);
 				return json({ runtime });
 			} catch (err) {
 				return badRequest(err instanceof Error ? err.message : "invalid settings");
@@ -58,6 +63,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			const value = typeof payload?.value === "string" ? payload.value : "";
 			if (value.length === 0) return badRequest("value is required");
 			ctx.secrets.write(name as SecretName, value);
+			reprobeInBackground(ctx);
 			return json({ ok: true });
 		},
 		{ admin: true },
@@ -70,6 +76,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			const name = params.name ?? "";
 			if (!isSecretName(name)) return badRequest("unknown secret name");
 			ctx.secrets.remove(name as SecretName);
+			reprobeInBackground(ctx);
 			return json({ ok: true });
 		},
 		{ admin: true },

@@ -52,6 +52,16 @@ async function readModels(ctx: AppContext): Promise<ModelStatus[]> {
 }
 
 export function registerStatus(router: Router<AppContext>): void {
+	router.add(
+		"POST",
+		"/api/prerequisites",
+		async (_req, _params, ctx) => {
+			const report = await ctx.reprobe();
+			return json({ prerequisites: report });
+		},
+		{ admin: true },
+	);
+
 	router.add("GET", "/api/status", async (_req, _params, ctx) => {
 		const record = ctx.provisioner.current();
 		const running = ctx.queue.list({ status: "running" }).length > 0;

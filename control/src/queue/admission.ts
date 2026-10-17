@@ -31,7 +31,7 @@ export interface GuardTransport {
 
 export interface SshHostStatusOptions {
 	transport: GuardTransport;
-	statusScript: string;
+	statusScript: string | (() => string);
 	timeoutMs?: number;
 }
 
@@ -76,7 +76,7 @@ export function parseHostStatus(text: string): HostStatusReport {
 
 export class SshHostStatusProvider implements HostStatusProvider {
 	private readonly transport: GuardTransport;
-	private readonly statusScript: string;
+	private readonly statusScript: string | (() => string);
 	private readonly timeoutMs: number;
 
 	constructor(options: SshHostStatusOptions) {
@@ -85,8 +85,12 @@ export class SshHostStatusProvider implements HostStatusProvider {
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_GUARD_TIMEOUT_MS;
 	}
 
+	private scriptPath(): string {
+		return typeof this.statusScript === "function" ? this.statusScript() : this.statusScript;
+	}
+
 	async guard(): Promise<GuardReport> {
-		const result = await this.transport.exec(`${shellQuote(this.statusScript)} --guard`, {
+		const result = await this.transport.exec(`${shellQuote(this.scriptPath())} --guard`, {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) {
@@ -97,7 +101,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 	}
 
 	async status(): Promise<HostStatusReport> {
-		const result = await this.transport.exec(`${shellQuote(this.statusScript)} --json`, {
+		const result = await this.transport.exec(`${shellQuote(this.scriptPath())} --json`, {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) throw new Error(`status.sh failed with exit ${result.code}`);

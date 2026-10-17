@@ -152,6 +152,7 @@ export interface MassedHttpConfig {
 	baseUrlProvider?: () => string;
 	tokenProvider?: () => string | null;
 	launchTimeoutMs?: number;
+	launchTimeoutProvider?: () => number;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

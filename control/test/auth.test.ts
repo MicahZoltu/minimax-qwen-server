@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Auth, hashToken, Semaphore } from "../src/auth.ts";
 import type { AuthConfig } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
+import type { SettingsProvider } from "../src/settings.ts";
 
 let dir: string;
 let store: Store;
@@ -146,6 +147,32 @@ describe("verifyLogin", () => {
 		now += 2 * 3_600_000;
 		expect(await auth.validate(result.token)).toBeNull();
 		expect(auth.expiry(result.token)).toBeNull();
+	});
+
+	test("reads session lifetime and lockout live from the settings provider", async () => {
+		let sessionHours = 1;
+		let maxLoginAttempts = 5;
+		const settingsProvider = {
+			get: () => ({
+				web: { sessionHours },
+				security: { maxLoginAttempts, lockoutMinutes: 15 },
+			}),
+		} as unknown as SettingsProvider;
+		const auth = new Auth(store, { settingsProvider });
+		await auth.createUser("alice", "secret");
+
+		const first = await auth.verifyLogin("alice", "secret", "1.1.1.1");
+		if (!("token" in first)) throw new Error("expected a token");
+		const firstExpiry = Date.parse(first.expiresAt);
+
+		sessionHours = 2;
+		const second = await auth.verifyLogin("alice", "secret", "2.2.2.2");
+		if (!("token" in second)) throw new Error("expected a token");
+		expect(Date.parse(second.expiresAt)).toBeGreaterThan(firstExpiry);
+
+		maxLoginAttempts = 1;
+		expect(await auth.verifyLogin("alice", "wrong", "3.3.3.3")).toEqual({ error: "invalid" });
+		expect(await auth.verifyLogin("alice", "secret", "3.3.3.3")).toEqual({ error: "locked" });
 	});
 });
 

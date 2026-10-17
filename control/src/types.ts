@@ -137,12 +137,6 @@ export interface VolumeStore {
 	attachForLaunch(name: string, allowInstance?: string): Promise<string>;
 }
 
-export interface ArtifactSource {
-	readonly name: ArtifactSourceName;
-	canServe(kind: ArtifactKind): boolean;
-	fetch(kind: ArtifactKind, spec: unknown, targetDir: string): Promise<void>;
-}
-
 export interface LaunchOptions {
 	regionName?: string;
 }

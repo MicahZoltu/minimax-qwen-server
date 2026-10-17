@@ -195,6 +195,21 @@ describe("h3 adapter (asynchronous)", () => {
 		});
 		expect(adapter.resume(makeJob(), makeCtx(fakeFetch([])))).toBeNull();
 	});
+
+	test("reads the base URL from its provider on every call", async () => {
+		const captured: Captured[] = [];
+		let origin = "http://a";
+		const fetchImpl = fakeFetch([[/\/health$/, () => new Response("ok")]], captured);
+		const adapter = new H3Adapter({
+			recorder: recorder().recorder,
+			baseUrl: () => origin,
+			fetch: fetchImpl,
+		});
+		await adapter.preflight();
+		origin = "http://b";
+		await adapter.preflight();
+		expect(captured.map((entry) => entry.url)).toEqual(["http://a/health", "http://b/health"]);
+	});
 });
 
 describe("qwen adapter (synchronous)", () => {

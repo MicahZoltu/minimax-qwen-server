@@ -53,6 +53,7 @@ export class VolumeAttachedError extends VolumeError {
 export interface VolumeStoreOptions {
 	store: Store;
 	persistentMount?: string;
+	persistentMountProvider?: () => string;
 	pollIntervalMs?: number;
 	activeTimeoutMs?: number;
 	deleteTimeoutMs?: number;
@@ -65,6 +66,7 @@ export class MassedVolumeStore implements VolumeStore {
 	private readonly http: MassedHttp;
 	private readonly store: Store;
 	private readonly persistentMount: string;
+	private readonly persistentMountProvider: (() => string) | null;
 	private readonly pollIntervalMs: number;
 	private readonly activeTimeoutMs: number;
 	private readonly deleteTimeoutMs: number;
@@ -76,6 +78,7 @@ export class MassedVolumeStore implements VolumeStore {
 		this.http = new MassedHttp(config, deps);
 		this.store = options.store;
 		this.persistentMount = options.persistentMount ?? "/persistent";
+		this.persistentMountProvider = options.persistentMountProvider ?? null;
 		this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.activeTimeoutMs = options.activeTimeoutMs ?? DEFAULT_ACTIVE_TIMEOUT_MS;
 		this.deleteTimeoutMs = options.deleteTimeoutMs ?? DEFAULT_DELETE_TIMEOUT_MS;
@@ -84,10 +87,16 @@ export class MassedVolumeStore implements VolumeStore {
 		this.logger = options.logger;
 	}
 
+	private mountValue(): string {
+		return this.persistentMountProvider !== null
+			? this.persistentMountProvider()
+			: this.persistentMount;
+	}
+
 	async list(): Promise<Volume[]> {
 		const raw = await this.http.request<unknown>("GET", "/storage-volumes");
 		const volumes = extractVolumeList(raw).map((wire) =>
-			toVolume(wire, this.persistentMount, this.now()),
+			toVolume(wire, this.mountValue(), this.now()),
 		);
 		for (const volume of volumes) this.store.upsertVolume(volume);
 		return volumes;
@@ -102,7 +111,7 @@ export class MassedVolumeStore implements VolumeStore {
 			this.translate(err, `create volume ${name}`, "name");
 		}
 		const { volume, warning } = extractCreatedVolume(raw);
-		const mapped = toVolume(volume, this.persistentMount, this.now());
+		const mapped = toVolume(volume, this.mountValue(), this.now());
 		this.store.upsertVolume(mapped);
 		if (warning !== null) {
 			this.logger?.warn("storage volume create warning", { name, warning });

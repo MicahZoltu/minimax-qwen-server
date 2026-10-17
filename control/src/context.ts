@@ -3,7 +3,7 @@ import type { Paths } from "./config.ts";
 import type { Store } from "./db.ts";
 import type { Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
-import type { PrerequisiteState } from "./provisioner/prerequisites.ts";
+import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
 import { Router, type RouterContext } from "./router.ts";
 import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
@@ -14,6 +14,7 @@ import type {
 	BillingClient,
 	Dispatcher,
 	MassedClient,
+	PrerequisiteReport,
 	Provisioner,
 	QueueStore,
 	Settings,
@@ -52,6 +53,7 @@ export interface AppContext extends RouterContext {
 	watchdog: Watchdog;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
+	reprobe(): Promise<PrerequisiteReport>;
 	fetch: typeof fetch;
 	now: () => number;
 }
@@ -90,6 +92,16 @@ export function createContext(deps: AppContextDeps): AppContext {
 		...deps,
 		settingsStore,
 		secrets,
+		reprobe: async (): Promise<PrerequisiteReport> => {
+			const report = await runPrerequisiteProbe({
+				massed: deps.massed,
+				settings: deps.settings,
+				settingsProvider: settingsStore,
+				clock: deps.now,
+			});
+			deps.prerequisites.set(report);
+			return report;
+		},
 		fetch: deps.fetch ?? globalThis.fetch,
 		now: deps.now ?? Date.now,
 	} as unknown as AppContext;

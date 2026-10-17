@@ -149,4 +149,20 @@ describe("ssh host status provider", () => {
 		const status = parseHostStatus("{}");
 		expect(status).toEqual({ ready: false, guardOk: false, admit: false, models: [] });
 	});
+
+	test("reads the status script path from a provider", async () => {
+		const calls: string[] = [];
+		const transport = {
+			exec: async (command: string): Promise<ExecResult> => {
+				calls.push(command);
+				return { code: 0, stdout: "{}", stderr: "" };
+			},
+		};
+		let script = "/host/status.sh";
+		const provider = new SshHostStatusProvider({ transport, statusScript: () => script });
+		await provider.guard();
+		script = "/opt/massed/host/status.sh";
+		await provider.guard();
+		expect(calls).toEqual(["'/host/status.sh' --guard", "'/opt/massed/host/status.sh' --guard"]);
+	});
 });

@@ -19,7 +19,7 @@ import { H3Adapter } from "./models/h3.ts";
 import { QwenAdapter } from "./models/qwen.ts";
 import type { OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
-import { MutablePrerequisiteState, runPrerequisiteProbe } from "./provisioner/prerequisites.ts";
+import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
 import {
 	QueueDispatcher,
 	type AdapterRegistry,
@@ -196,28 +196,28 @@ function toOutputRef(output: Output): OutputRef {
 }
 
 function createAdapters(
-	settings: Settings,
+	settingsProvider: SettingsProvider,
 	recorder: OutputRecorder,
 	fetchImpl?: typeof fetch,
 ): AdapterRegistry {
-	const port = settings.ssh.tunnels;
+	const tunnel = (name: TunnelName): number => settingsProvider.get().ssh.tunnels[name];
 	const adapters: Record<ModelId, ModelAdapter> = {
 		h3: new H3Adapter({
 			recorder,
-			baseUrl: `http://127.0.0.1:${port.h3}`,
-			port: port.h3,
+			baseUrl: () => `http://127.0.0.1:${tunnel("h3")}`,
+			port: () => tunnel("h3"),
 			fetch: fetchImpl,
 		}),
 		qwen: new QwenAdapter({
 			recorder,
-			baseUrl: `http://127.0.0.1:${port.qwen}`,
-			port: port.qwen,
+			baseUrl: () => `http://127.0.0.1:${tunnel("qwen")}`,
+			port: () => tunnel("qwen"),
 			fetch: fetchImpl,
 		}),
 		comfy: new ComfyAdapter({
 			recorder,
-			baseUrl: `http://127.0.0.1:${port.comfyui}`,
-			port: port.comfyui,
+			baseUrl: () => `http://127.0.0.1:${tunnel("comfyui")}`,
+			port: () => tunnel("comfyui"),
 			fetch: fetchImpl,
 		}),
 	};
@@ -245,9 +245,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const auth =
 		deps.auth ??
 		new Auth(store, {
-			sessionHours: settings.web.sessionHours,
-			maxLoginAttempts: settings.security.maxLoginAttempts,
-			lockoutMinutes: settings.security.lockoutMinutes,
+			settingsProvider: settingsStore,
 		});
 	const sse = deps.sse ?? new SseHub();
 	const massedConfig = {
@@ -255,7 +253,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		token: settings.massed.token,
 		baseUrlProvider: () => settingsStore.get().massed.baseUrl,
 		tokenProvider: () => settingsStore.get().massed.token,
-		launchTimeoutMs: settings.massed.launchTimeoutSec * 1000,
+		launchTimeoutProvider: () => settingsStore.get().massed.launchTimeoutSec * 1000,
 	};
 	const massed = deps.massed ?? createMassedClient(massedConfig, logger);
 	const billing = deps.billing ?? createBillingClient({ config: massedConfig });
@@ -276,7 +274,12 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 	const volumes =
 		deps.volumes ??
-		createVolumeStore(massedConfig, { store, persistentMount: settings.storage.persistentMount, logger });
+		createVolumeStore(massedConfig, {
+			store,
+			persistentMount: settings.storage.persistentMount,
+			persistentMountProvider: () => settingsStore.get().storage.persistentMount,
+			logger,
+		});
 	const tunnels = deps.tunnels ?? new TunnelController(settings, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
@@ -284,13 +287,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		deps.launchSecrets ??
 		createLaunchSecrets({ hfTokenProvider: () => secrets.read("hfToken") });
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
-	const statusScript = hostScriptPath(settings.host.payloadDir, settings.host.statusScript);
-	const hostStatus = new SshHostStatusProvider({ transport: ssh, statusScript });
+	const hostStatus = new SshHostStatusProvider({
+		transport: ssh,
+		statusScript: () => {
+			const current = settingsStore.get().host;
+			return hostScriptPath(current.payloadDir, current.statusScript);
+		},
+	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.createOutput(input)),
 	};
-	const adapters = deps.adapters ?? createAdapters(settings, recorder, deps.fetch);
+	const adapters = deps.adapters ?? createAdapters(settingsStore, recorder, deps.fetch);
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
@@ -332,11 +340,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			presenter: createPresenter(store),
 			logger,
 			fetch: deps.fetch,
+			settingsProvider: settingsStore,
 			config: {
-				jobTimeoutMs: settings.queue.defaultTimeoutSec * 1000,
 				outputsDir: paths.outputs,
 				resumeInterrupted: true,
-				maxAttempts: settings.queue.maxAttempts,
 			},
 		});
 
@@ -377,9 +384,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			password: bootstrap.password,
 		});
 	}
-	void runPrerequisiteProbe({ massed, settings, settingsProvider: settingsStore, clock: deps.now })
+	void context
+		.reprobe()
 		.then((report) => {
-			prerequisites.set(report);
 			if (!report.ok) {
 				logger.warn("startup prerequisite probe reported problems", {
 					items: report.items.filter((item) => !item.ok).map((item) => item.name),

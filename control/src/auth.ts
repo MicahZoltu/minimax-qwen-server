@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { Store, NewUser } from "./db.ts";
+import type { SettingsProvider } from "./settings.ts";
 import type { User } from "./types.ts";
 
 const scryptAsync = promisify(scrypt) as unknown as (
@@ -28,11 +29,12 @@ export type LoginResult =
 	| { error: LoginFailure };
 
 export interface AuthConfig {
-	sessionHours: number;
-	maxLoginAttempts: number;
-	lockoutMinutes: number;
+	sessionHours?: number;
+	maxLoginAttempts?: number;
+	lockoutMinutes?: number;
 	maxConcurrentHashes?: number;
 	now?: () => number;
+	settingsProvider?: SettingsProvider;
 }
 
 export interface AdminBootstrap {
@@ -119,19 +121,30 @@ export function hashToken(token: string): string {
 
 export class Auth {
 	private readonly store: Store;
-	private readonly sessionHours: number;
-	private readonly maxLoginAttempts: number;
-	private readonly lockoutMinutes: number;
+	private readonly config: AuthConfig;
 	private readonly now: () => number;
 	private readonly semaphore: Semaphore;
 
 	constructor(store: Store, config: AuthConfig) {
 		this.store = store;
-		this.sessionHours = config.sessionHours;
-		this.maxLoginAttempts = config.maxLoginAttempts;
-		this.lockoutMinutes = config.lockoutMinutes;
+		this.config = config;
 		this.now = config.now ?? Date.now;
 		this.semaphore = new Semaphore(config.maxConcurrentHashes ?? MAX_CONCURRENT_HASHES);
+	}
+
+	private sessionHours(): number {
+		const live = this.config.settingsProvider?.get().web.sessionHours;
+		return live ?? this.config.sessionHours ?? 168;
+	}
+
+	private maxLoginAttempts(): number {
+		const live = this.config.settingsProvider?.get().security.maxLoginAttempts;
+		return live ?? this.config.maxLoginAttempts ?? 5;
+	}
+
+	private lockoutMinutes(): number {
+		const live = this.config.settingsProvider?.get().security.lockoutMinutes;
+		return live ?? this.config.lockoutMinutes ?? 15;
 	}
 
 	get activeHashes(): number {
@@ -189,18 +202,18 @@ export class Auth {
 		}
 		const user = this.store.getUserByUsername(username.trim());
 		if (user === null || user.disabled) {
-			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts, this.lockoutMinutes);
+			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
 			return { error: "invalid" };
 		}
 		const valid = await this.withSlot(() => verifyPassword(password, user.passwordHash));
 		if (!valid) {
-			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts, this.lockoutMinutes);
+			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
 			return { error: "invalid" };
 		}
 		this.store.clearLoginFailures(clientKey);
 		this.store.deleteExpiredSessions(new Date(now).toISOString());
 		const token = randomBytes(TOKEN_BYTES).toString("hex");
-		const expiresAt = new Date(now + this.sessionHours * 3_600_000).toISOString();
+		const expiresAt = new Date(now + this.sessionHours() * 3_600_000).toISOString();
 		this.store.createSession(hashToken(token), user.id, expiresAt);
 		return { token, user: toAuthUser(user), expiresAt };
 	}

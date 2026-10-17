@@ -316,7 +316,10 @@ environment variable or a Docker secret.
 Startup performs a non-fatal prerequisite probe:
 `validateToken()` + `inventory()` + `images()` + `listSshKeys()`. A failure is
 recorded as a provisioning-blocking status in the UI, not a crash, so the
-control plane can still serve the queue and display why it cannot launch.
+control plane can still serve the queue and display why it cannot launch. The
+probe is re-run on demand at `POST /api/prerequisites` and automatically after
+any settings or secret write, so entering a token/SSH key/HF token in the UI
+refreshes the report without a restart.
 
 ## 4. Launch sequence
 
@@ -345,8 +348,8 @@ same policy.
 ### 4.2 Resolve product and image
 
 - Refresh `inventory()`; select the entry whose `instance_type.name` equals
-  `massed.productName` (placeholder `MASSED_PRODUCT_NAME`, default
-  `"<h200-nvl-1x-product-name>"`; unconfirmed — section 11). Confirm
+  `massed.productName` (placeholder literal `MASSED_PRODUCT_NAME`; unconfirmed —
+  section 11). Confirm
   `capacity_available` before launching; if false, remain in `launching` and
   surface a wait state (section 5).
 - Resolve `imageId` by matching `massed.imageName` against `images()`
@@ -712,9 +715,9 @@ These must be confirmed against the live account before launch is trusted, and
 the answers folded back into this document:
 
 1. **Exact `productName` for H200 NVL 1x.** The inventory `instance_type.name`
-   string is not confirmed; the placeholder literal is `MASSED_PRODUCT_NAME`,
-   default `"<h200-nvl-1x-product-name>"`. Until confirmed, launch fails fast on
-   a name mismatch rather than guessing.
+   string is not confirmed; the default is the placeholder literal
+   `MASSED_PRODUCT_NAME`. Until confirmed, launch fails fast on a name mismatch
+   rather than guessing.
 2. **Boot time.** Documented as ~90 s–4 min. The default `bootTimeoutSec` (240)
    assumes the slow end; measure and tighten it, and record boot time as data.
 3. **Balance API.** Requested from Massed; absent today. Until it ships,

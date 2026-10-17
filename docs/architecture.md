@@ -129,13 +129,12 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/models/h3.ts` | H3 adapter: async submit/poll/fetch, cancel between denoise steps. |
 | `src/models/qwen.ts` | Qwen-Image adapter: synchronous request, drop-connection cancel. |
 | `src/models/comfy.ts` | ComfyUI adapter: a ComfyUI job is a queue entry; drives the ComfyUI API. |
-| `src/storage/artifacts.ts` | Pluggable artifact sources: massed-persistent, control-server, registry, hf-download. |
 | `src/storage/volumes.ts` | `VolumeStore`: Massed storage-volume endpoints and the `volumes` table. |
 | `src/routes/auth.ts` | Login/logout/session and authenticated `change-password` endpoints. |
 | `src/routes/settings.ts` | Admin runtime-settings read/write and secret list/set/delete endpoints. |
 | `src/routes/users.ts` | Admin user management endpoints. |
 | `src/routes/instance.ts` | Instance status/launch/restart/terminate endpoints. |
-| `src/routes/host.ts` | Session-free, launch-token-gated host endpoints: `/host/payload.tar.gz`, `/host/bootstrap.sh`, `GET /host/secrets`, and `GET /artifacts/*`. The payload tarball contains `host/` and `tools/comfy/`. |
+| `src/routes/host.ts` | Session-free, launch-token-gated host endpoints: `/host/payload.tar.gz`, `/host/bootstrap.sh`, `GET /host/secrets`, and `GET /artifacts/*`. The payload tarball contains `host/`, `tools/comfy/`, and `examples/`. |
 | `src/routes/queue.ts` | Queue list/submit/reorder/cancel endpoints. |
 | `src/routes/outputs.ts` | Output listing, metadata, download, delete. |
 | `src/routes/tools.ts` | Tool catalog and ComfyUI proxy. |
@@ -205,6 +204,8 @@ Type=simple
 User=control
 WorkingDirectory=/opt/control
 EnvironmentFile=/etc/control/control.env
+Environment=CONTROL_DB_PATH=/var/lib/control/control.sqlite
+Environment=CONTROL_SECRETS_DIR=/var/lib/control/secrets
 ExecStart=/usr/local/bin/bun run /opt/control/src/index.ts
 Restart=on-failure
 RestartSec=3
@@ -215,6 +216,15 @@ ReadWritePaths=/var/lib/control
 [Install]
 WantedBy=multi-user.target
 ```
+
+The two `Environment=` lines pin the writable state under the single
+`ReadWritePaths` entry: the default secrets location is
+`<CONTROL_ROOT>/control/secrets`, which the unit would otherwise place under
+`ProtectSystem=strict`; setting `CONTROL_SECRETS_DIR` (and `CONTROL_DB_PATH`)
+keeps both the SQLite database and the secret files inside
+`/var/lib/control`. `storage.artifactsDir` defaults to `<data dir>/artifacts`
+(here `/var/lib/control/artifacts`), so it is covered too. An operator who
+prefers the built-in paths can instead add them to `ReadWritePaths`.
 
 **Reverse proxy.** The control plane speaks plain HTTP and never terminates TLS
 itself. It binds a private interface (default `127.0.0.1:8080`) and sits behind a
@@ -337,10 +347,11 @@ matching status code.
 | GET | `/api/outputs/:id` | auth | — | `OutputView` | Metadata only. |
 | GET | `/api/outputs/:id/content` | auth | — | binary stream | Download; `Content-Type` from record. |
 | DELETE | `/api/outputs/:id` | auth | — | `{ok:true}` | Owner or admin. |
-| GET | `/api/tools` | auth | — | `{tools:Tool[]}` | Available tools incl. ComfyUI. |
-| GET | `/api/status` | auth | — | `StatusSnapshot` | Instance, models, queue depth, spend. |
+| GET | `/api/tools` | auth | — | `{tools:Tool[], items:Tool[]}` | Available tools incl. ComfyUI; `items` mirrors `tools`. |
+| GET | `/api/status` | auth | — | `StatusSnapshot` | Instance, models, volume, queue depth, spend. |
+| POST | `/api/prerequisites` | admin | — | `{prerequisites:PrerequisiteReport}` | Re-runs the prerequisite probe and updates the report. Also re-run automatically after a settings or secret write. |
 | GET | `/api/events` | auth | — | SSE stream | `Last-Event-ID` replay; heartbeat. |
-| GET | `/host/payload.tar.gz` | token | `Authorization: Bearer <launch token>` | gzip tarball | Host payload (`host/` + `tools/comfy/`); session-free but launch-token-gated. |
+| GET | `/host/payload.tar.gz` | token | `Authorization: Bearer <launch token>` | gzip tarball | Host payload (`host/` + `tools/comfy/` + `examples/`); session-free but launch-token-gated. |
 | GET | `/host/bootstrap.sh` | token | `Authorization: Bearer <launch token>` | shell script | Convenience direct fetch; launch-token-gated. |
 | GET | `/host/secrets` | token | `Authorization: Bearer <launch token>` | `{...secrets}` | Short-lived per-launch token; returns `HF_TOKEN`. |
 | GET | `/artifacts/*` | token | `Authorization: Bearer <launch token>` | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected; launch-token-gated. |
@@ -383,10 +394,12 @@ the control-plane origin before any session exists, so the host routes are
 **session-free**. They are not open, however: every `/host/*` and `/artifacts/*`
 route requires the short-lived, per-launch capability token carried in the
 launch command as `Authorization: Bearer <launch token>`; an invalid or expired
-token is `401`. The tarball contains the repository `host/` directory at `host/`
-and the ComfyUI config at `tools/comfy/`; it is extracted into `host.payloadDir`
-(default `/opt/massed`), so the host scripts run from `<payloadDir>/host/` and
-the ComfyUI build context is at `<payloadDir>/tools/comfy/`.
+token is `401`. The tarball contains the repository `host/` directory at `host/`,
+the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it
+is extracted into `host.payloadDir` (default `/opt/massed`), so the host scripts
+run from `<payloadDir>/host/`, the ComfyUI build context is at
+`<payloadDir>/tools/comfy/`, and the POPULATE phase can seed `cases/` from
+`<payloadDir>/examples/`.
 `GET /artifacts/*` serves read-only files from `storage.artifactsDir` (path
 traversal rejected) for the `control-server` artifact source;
 `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves
@@ -717,12 +730,6 @@ export interface VolumeStore {
   attachForLaunch(name: string, allowInstance?: string): Promise<string>;
 }
 
-export interface ArtifactSource {
-  readonly name: ArtifactSourceName;
-  canServe(kind: ArtifactKind): boolean;
-  fetch(kind: ArtifactKind, spec: unknown, targetDir: string): Promise<void>;
-}
-
 export interface LaunchOptions {
   regionName?: string;
 }
@@ -932,9 +939,26 @@ export interface PrerequisiteReport {
   items: PrerequisiteItem[];
 }
 
+export interface HostVolumeProgress {
+  step: string;
+  index: number;
+  total: number;
+}
+
+export interface HostVolumeState {
+  name: string;
+  mounted: boolean;
+  populated: boolean;
+  state: "empty" | "populating" | "populated" | "error";
+  populatedAt: string | null;
+  syncedAt: string | null;
+  progress: HostVolumeProgress | null;
+}
+
 export interface StatusSnapshot {
   instance: InstanceView;
   models: ModelStatus[];
+  volume: HostVolumeState | null;
   queueDepth: number;
   spendCents: number | null;
   prerequisites: PrerequisiteReport | null;
@@ -1013,9 +1037,10 @@ export type DispatcherPhase =
 token at use-time; `VolumeStore` owns the Massed storage-volume endpoints and
 persists to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child
 process and read the UI-supplied private key at connect time; `QueueStore` wraps
-SQLite; `ModelAdapter` instances are chosen per job by `model`.
-`ArtifactSource` implementations are selected per artifact kind by
-`artifacts.<kind>.source` (§10).
+SQLite; `ModelAdapter` instances are chosen per job by `model`. Artifact
+distribution is host-driven: `artifacts.<kind>.source` (§10) selects the
+strategy the **host** uses at boot, and the control plane's only artifact role
+is serving files from `storage.artifactsDir` at `GET /artifacts/*` (§7).
 
 ## 10. Config and the settings store
 
@@ -1061,7 +1086,7 @@ the UI:
     "storage": {
       "localRoot": "/scratch",
       "persistentMount": "/persistent",
-      "artifactsDir": "/var/lib/control/artifacts",
+      "artifactsDir": "/data/artifacts",
       "outputCopyTimeoutSec": 900,
       "syncTimeoutSec": 900
     },
@@ -1111,28 +1136,59 @@ Unknown keys (for example `web.host`) are dropped, so a runtime patch can never
 change deployment.
 
 **Live application.** Modules read settings at use-time rather than capturing
-frozen values, so an admin edit takes effect without a restart:
+frozen values, so an admin edit takes effect without a restart. The following
+are read from the `SettingsProvider` on every use:
 
-- Routes read `ctx.settings`, a getter backed by the provider.
-- The Massed client, volume store, and billing read `baseUrl` and `token` per
-  request through providers.
-- The provisioner, watchdog, tunnel controller, and prerequisite probe take a
-  `SettingsProvider` and call `get()` when they act, so launch-time values,
-  `ssh.user`, the SSH private key, and the artifact sources are live.
-- The SSH transport reads known-hosts/timeouts per command via a security
-  provider.
+- **Routes** read `ctx.settings`, a getter backed by the provider, so
+  `queue.maxDepth`, `queue.maxAttempts`, `watchdog.reminderMinutes`, and every
+  other route-visible value are live.
+- **Massed client / billing** read `massed.baseUrl`, the UI-supplied
+  `massed.token`, and `massed.launchTimeoutSec` per request.
+- **`VolumeStore`** reads `massed.baseUrl`, `massed.token`, and
+  `storage.persistentMount` per call.
+- **SSH transport** reads `ssh.knownHostsPath`, `ssh.connectTimeoutSec`, and
+  `ssh.keepaliveSec` per command via a security provider.
+- **Tunnel controller** reads `ssh.user`, `ssh.port`, `ssh.privateKeyPath`, and
+  `ssh.tunnels` each time it syncs or opens a named tunnel.
+- **Adapters** compute their base URL and port from the provider on every
+  `preflight`/`submit`/`poll`/`collect`/`cancel` call, so a `ssh.tunnels` edit
+  keeps them consistent with the tunnel controller.
+- **`SshHostStatusProvider`** builds the host status script path (from
+  `host.payloadDir` + `host.statusScript`) inside `guard()` and `status()`.
+- **Provisioner** reads launch-time values (`massed.*`, `provision.*`,
+  `storage.localRoot`, `host.payloadDir`, the host script paths, `ssh.user`, and
+  the SSH private key) when it acts.
+- **Watchdog** reads `watchdog.idleMinutes` and `watchdog.reminderMinutes` on
+  each `evaluate()`, and the teardown/status script paths on each teardown.
+- **Auth** reads `web.sessionHours`, `security.maxLoginAttempts`, and
+  `security.lockoutMinutes` on each login/verify.
+- **Dispatcher** reads `queue.defaultTimeoutSec` and `queue.maxAttempts` on each
+  use, so it agrees with `routes/jobs.ts`.
+- **Prerequisite probe** reads the effective settings each time it runs, and is
+  re-run on demand at `POST /api/prerequisites` and automatically after any
+  settings or secret write.
 
-Settings that only affect a started timer or a constructed dispatcher (for
-example `watchdog.pollIntervalSec` and the dispatcher job timeout) take effect
-on the next restart.
+**Restart-only.** The only settings that require a restart are those captured by
+a timer or interval when it is created:
+
+- `watchdog.pollIntervalSec` — the interval is fixed when `watchdog.start()`
+  installs the timer.
+
+Deployment settings (`deployment.host`/`port`/`trustProxy`) and the process env
+vars in §5 are fixed at process start and are not editable at all. No other
+runtime setting requires a restart; a started timer is the sole exception.
 
 **Derived values.** `massed.token` and `ssh.privateKeyPath` have no
 runtime-document key: they are derived at read time from the secrets store (§5).
 `massed.imageId` and `massed.imageName` remain mutually exclusive at launch
 (not at validation): the provisioner resolves exactly one and never guesses.
-`massed.productName` uses the placeholder literal `MASSED_PRODUCT_NAME` (default
-`"<h200-nvl-1x-product-name>"`, unconfirmed — §13). The single canonical names
-are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels`
+`massed.productName` defaults to the placeholder literal `MASSED_PRODUCT_NAME`
+(unconfirmed — §13). `storage.artifactsDir` defaults to the `artifacts/`
+subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives
+on the same durable volume as SQLite: `/data/artifacts` under the Docker layout,
+`/var/lib/control/artifacts` under the systemd example (§5). The single
+canonical names are volume `h3-artifacts` and instance-name prefix
+`h3-control`. `ssh.tunnels`
 keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy`
 container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty,
 strictly descending list of positive integers, each strictly less than
@@ -1220,8 +1276,8 @@ control plane must not corrupt state or lose completed runs.
   price plus accrued session spend (instance-hours × price), and
   `BillingClient.balance()` may return `available: false`.
 - Whether volume placement is region-constrained.
-- The exact `productName` for the H200 NVL 1x SKU (placeholder
-  `MASSED_PRODUCT_NAME`, default `"<h200-nvl-1x-product-name>"`).
+- The exact `productName` for the H200 NVL 1x SKU (placeholder literal
+  `MASSED_PRODUCT_NAME`).
 - The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY`
   should be enabled, which depends on the deployed proxy topology.
 - Whether operators want secret rotation to invalidate live sessions or

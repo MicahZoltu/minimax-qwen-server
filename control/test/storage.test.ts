@@ -4,13 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import type { MassedHttpDeps } from "../src/massed/http.ts";
-import type { CommandRunner, CommandSpec } from "../src/remote/ssh.ts";
-import {
-	ArtifactFetchError,
-	ArtifactRegistry,
-	type ArtifactDownloader,
-	createArtifactSources,
-} from "../src/storage/artifacts.ts";
 import {
 	MassedVolumeStore,
 	StoragePermissionError,
@@ -19,7 +12,6 @@ import {
 	VolumeError,
 	type VolumeStoreOptions,
 } from "../src/storage/volumes.ts";
-import type { ArtifactSourceName, ArtifactsSettings, ExecResult } from "../src/types.ts";
 import { MockMassed } from "./mock-massed.ts";
 
 let mock: MockMassed;
@@ -132,6 +124,17 @@ describe("VolumeStore list and mapping", () => {
 		expect(volume?.status).toBe("error");
 		expect(volume?.attachedTo).toEqual([]);
 		expect(volume?.hiddenAttachedCount).toBe(0);
+	});
+
+	test("derives mountPath from the live persistent mount provider", async () => {
+		mock.override("GET", "/storage-volumes", () => ({
+			body: { storageVolumes: [{ id: "vol-9", name: "vol-nine" }] },
+		}));
+		let mount = "/persistent";
+		const store = makeVolumeStore({ persistentMountProvider: () => mount });
+		expect((await store.list())[0]?.mountPath).toBe("/persistent/vol-nine");
+		mount = "/mnt/volumes";
+		expect((await store.list())[0]?.mountPath).toBe("/mnt/volumes/vol-nine");
 	});
 });
 
@@ -376,276 +379,5 @@ describe("VolumeStore persistence", () => {
 		db.close();
 		db = Store.open(dbPath);
 		expect(db.getVolumeByName("h3-artifacts")?.id).toBe("vol-1");
-	});
-});
-
-class FakeExec implements CommandRunner {
-	readonly calls: string[][] = [];
-
-	async run(spec: CommandSpec): Promise<ExecResult> {
-		this.calls.push(spec.argv);
-		return { code: 0, stdout: "", stderr: "" };
-	}
-}
-
-class FailingExec implements CommandRunner {
-	async run(): Promise<ExecResult> {
-		return { code: 1, stdout: "", stderr: "boom" };
-	}
-}
-
-class FakeDownloader implements ArtifactDownloader {
-	readonly calls: Array<{ url: string; dest: string; headers: Record<string, string> }> = [];
-
-	async download(
-		url: string,
-		dest: string,
-		headers: Record<string, string> = {},
-	): Promise<void> {
-		this.calls.push({ url, dest, headers });
-	}
-}
-
-function artifactSettings(source: ArtifactSourceName = "massed-persistent"): ArtifactsSettings {
-	return { models: { source }, image: { source }, cases: { source } };
-}
-
-function makeSources(
-	settings: ArtifactsSettings,
-	runner: CommandRunner,
-	downloader: ArtifactDownloader,
-	token: string | null = null,
-): ArtifactRegistry {
-	return createArtifactSources(settings, {
-		persistentMount: "/persistent",
-		volumeName: "h3-artifacts",
-		controlServerBaseUrl: CONTROL_ORIGIN,
-		hfBaseUrl: HF_ORIGIN,
-		hfToken: token,
-		runner,
-		downloader,
-	});
-}
-
-describe("ArtifactRegistry selection", () => {
-	test("selects a source per artifact kind from config", () => {
-		const registry = makeSources(
-			{
-				models: { source: "hf-download" },
-				image: { source: "registry" },
-				cases: { source: "massed-persistent" },
-			},
-			new FakeExec(),
-			new FakeDownloader(),
-		);
-		expect(registry.sourceFor("models").name).toBe("hf-download");
-		expect(registry.sourceFor("image").name).toBe("registry");
-		expect(registry.sourceFor("cases").name).toBe("massed-persistent");
-	});
-
-	test("canServe reflects the selected source capability", () => {
-		const registry = makeSources(
-			{
-				models: { source: "registry" },
-				image: { source: "registry" },
-				cases: { source: "hf-download" },
-			},
-			new FakeExec(),
-			new FakeDownloader(),
-		);
-		expect(registry.canServe("image")).toBe(true);
-		expect(registry.canServe("models")).toBe(false);
-		expect(registry.canServe("cases")).toBe(false);
-	});
-});
-
-describe("massed-persistent artifact source", () => {
-	test("fetches a model whole-file and extracts the tarball", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await registry.fetch("models", { archive: "h3.tar" }, "/work/models");
-		expect(exec.calls[0]).toEqual([
-			"rsync",
-			"--whole-file",
-			"--archive",
-			"/persistent/h3-artifacts/models/h3.tar",
-			"/work/models",
-		]);
-		expect(exec.calls[1]).toEqual([
-			"tar",
-			"-C",
-			"/work/models",
-			"-xf",
-			"/work/models/h3.tar",
-		]);
-	});
-
-	test("loads the image tarball with docker load", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await registry.fetch("image", { archive: "sglang.tar" }, "/work/images");
-		expect(exec.calls).toEqual([
-			["docker", "load", "-i", "/persistent/h3-artifacts/images/sglang.tar"],
-		]);
-	});
-
-	test("copies cases from the volume", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await registry.fetch("cases", {}, "/work/cases");
-		expect(exec.calls[0]).toEqual([
-			"rsync",
-			"--whole-file",
-			"--archive",
-			"/persistent/h3-artifacts/cases/",
-			"/work/cases/",
-		]);
-	});
-
-	test("surfaces a failing command as ArtifactFetchError", async () => {
-		const registry = makeSources(artifactSettings(), new FailingExec(), new FakeDownloader());
-		await expect(registry.fetch("image", { archive: "x.tar" }, "/work/images")).rejects.toBeInstanceOf(
-			ArtifactFetchError,
-		);
-	});
-
-	test("rejects a traversal model archive before running any command", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await expect(
-			registry.fetch("models", { archive: "../../etc/passwd" }, "/work/models"),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(exec.calls).toHaveLength(0);
-	});
-
-	test("rejects an absolute image archive", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await expect(
-			registry.fetch("image", { archive: "/etc/passwd" }, "/work/images"),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(exec.calls).toHaveLength(0);
-	});
-
-	test("rejects an id-derived name containing a path separator", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings(), exec, new FakeDownloader());
-		await expect(
-			registry.fetch("models", { id: "nested/model" }, "/work/models"),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(exec.calls).toHaveLength(0);
-	});
-});
-
-describe("control-server artifact source", () => {
-	test("downloads and extracts a model", async () => {
-		const exec = new FakeExec();
-		const downloader = new FakeDownloader();
-		const registry = makeSources(artifactSettings("control-server"), exec, downloader);
-		await registry.fetch("models", { archive: "h3.tar" }, "/work/models");
-		expect(downloader.calls[0]?.url).toBe(`${CONTROL_ORIGIN}/artifacts/models/h3.tar`);
-		expect(downloader.calls[0]?.dest).toBe("/work/models/h3.tar");
-		expect(exec.calls[0]).toEqual(["tar", "-C", "/work/models", "-xf", "/work/models/h3.tar"]);
-	});
-
-	test("downloads an image and docker loads it", async () => {
-		const exec = new FakeExec();
-		const downloader = new FakeDownloader();
-		const registry = makeSources(artifactSettings("control-server"), exec, downloader);
-		await registry.fetch("image", { archive: "sglang.tar" }, "/work/images");
-		expect(downloader.calls[0]?.url).toBe(`${CONTROL_ORIGIN}/artifacts/image/sglang.tar`);
-		expect(exec.calls[0]).toEqual(["docker", "load", "-i", "/work/images/sglang.tar"]);
-	});
-
-	test("rejects a nested archive and does not download", async () => {
-		const downloader = new FakeDownloader();
-		const registry = makeSources(artifactSettings("control-server"), new FakeExec(), downloader);
-		await expect(
-			registry.fetch("models", { archive: "sub/h3.tar" }, "/work/models"),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(downloader.calls).toHaveLength(0);
-	});
-});
-
-describe("registry artifact source", () => {
-	test("pulls the image", async () => {
-		const exec = new FakeExec();
-		const registry = makeSources(artifactSettings("registry"), exec, new FakeDownloader());
-		await registry.fetch("image", { imageRef: "ghcr.io/example/runtime:tag" }, "/work/images");
-		expect(exec.calls).toEqual([["docker", "pull", "ghcr.io/example/runtime:tag"]]);
-	});
-
-	test("refuses to serve a model", async () => {
-		const registry = makeSources(artifactSettings("registry"), new FakeExec(), new FakeDownloader());
-		await expect(registry.fetch("models", {}, "/work/models")).rejects.toBeInstanceOf(
-			ArtifactFetchError,
-		);
-	});
-});
-
-describe("hf-download artifact source", () => {
-	test("fetches a model with a bearer token", async () => {
-		const downloader = new FakeDownloader();
-		const registry = makeSources(
-			artifactSettings("hf-download"),
-			new FakeExec(),
-			downloader,
-			"hf-secret-token",
-		);
-		await registry.fetch(
-			"models",
-			{ repo: "MiniMaxAI/H3", filename: "model.safetensors" },
-			"/work/models",
-		);
-		expect(downloader.calls[0]?.url).toBe(`${HF_ORIGIN}/MiniMaxAI/H3/resolve/main/model.safetensors`);
-		expect(downloader.calls[0]?.headers.authorization).toBe("Bearer hf-secret-token");
-		expect(downloader.calls[0]?.dest).toBe("/work/models/model.safetensors");
-	});
-
-	test("rejects a traversal filename and does not download", async () => {
-		const downloader = new FakeDownloader();
-		const registry = makeSources(
-			artifactSettings("hf-download"),
-			new FakeExec(),
-			downloader,
-			"hf-secret-token",
-		);
-		await expect(
-			registry.fetch(
-				"models",
-				{ repo: "MiniMaxAI/H3", filename: "../secrets" },
-				"/work/models",
-			),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(downloader.calls).toHaveLength(0);
-	});
-
-	test("rejects a filename with a backslash separator", async () => {
-		const downloader = new FakeDownloader();
-		const registry = makeSources(
-			artifactSettings("hf-download"),
-			new FakeExec(),
-			downloader,
-			"hf-secret-token",
-		);
-		await expect(
-			registry.fetch(
-				"models",
-				{ repo: "MiniMaxAI/H3", filename: "..\\secrets" },
-				"/work/models",
-			),
-		).rejects.toBeInstanceOf(ArtifactFetchError);
-		expect(downloader.calls).toHaveLength(0);
-	});
-
-	test("refuses to serve an image", async () => {
-		const registry = makeSources(
-			artifactSettings("hf-download"),
-			new FakeExec(),
-			new FakeDownloader(),
-		);
-		await expect(registry.fetch("image", {}, "/work/images")).rejects.toBeInstanceOf(
-			ArtifactFetchError,
-		);
 	});
 });

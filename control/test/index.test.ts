@@ -22,7 +22,6 @@ import {
 	FakeTunnel,
 	FakeVolumes,
 	FakeWatchdog,
-	fakeArtifacts,
 	grantSession,
 	makeInstanceRecord,
 	makePaths,

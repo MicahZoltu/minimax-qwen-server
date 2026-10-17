@@ -32,10 +32,12 @@ export interface TokenValidation {
 export class MassedHttpClient implements MassedClient {
 	private readonly http: MassedHttp;
 	private readonly launchTimeoutMs: number | undefined;
+	private readonly launchTimeoutProvider: (() => number) | null;
 
 	constructor(config: MassedHttpConfig, deps: MassedHttpDeps = {}) {
 		this.http = new MassedHttp(config, deps);
 		this.launchTimeoutMs = config.launchTimeoutMs;
+		this.launchTimeoutProvider = config.launchTimeoutProvider ?? null;
 	}
 
 	async inventory(): Promise<GpuSku[]> {
@@ -87,7 +89,11 @@ export class MassedHttpClient implements MassedClient {
 		if (spec.volumeIds !== undefined) body.volumeIds = spec.volumeIds;
 
 		const options: { retry: false; timeoutMs?: number } = { retry: false };
-		if (this.launchTimeoutMs !== undefined) options.timeoutMs = this.launchTimeoutMs;
+		const timeoutMs =
+			this.launchTimeoutProvider !== null
+				? this.launchTimeoutProvider()
+				: this.launchTimeoutMs;
+		if (timeoutMs !== undefined) options.timeoutMs = timeoutMs;
 
 		const wire = await this.http.request<LaunchResponseWire>(
 			"POST",
