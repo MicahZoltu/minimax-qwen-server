@@ -1,28 +1,28 @@
 # syntax=docker/dockerfile:1
 
-# The base image is pinned by digest, not by tag, so every build starts from the exact same root filesystem.
-ARG BASE_IMAGE=lmsysorg/sglang:v0.5.21@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469
+# The base image is the slim -runtime variant of v0.5.22, pinned by digest, not by tag, so every build starts from the exact same root filesystem.
+ARG BASE_IMAGE=lmsysorg/sglang:v0.5.22-runtime@sha256:c3d99f078c329a5b2d0c0c02c4237cf8b0dcd1dc6f875a943ae163c1720854cb
 FROM ${BASE_IMAGE}
 
 # The source is pinned by commit, not by the movable release tag, so the checkout cannot drift.
-ARG SGLANG_REF=e00930c5489053f26d86b179cee0d087f846acbb
+ARG SGLANG_REF=baa9befa381511cd4d56f83980951e5a45fffc6d
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV HF_HUB_ENABLE_HF_TRANSFER=1
 
-# The base is Ubuntu 24.04 (noble), so apt is pinned to the Ubuntu snapshot 20261001T000000Z.
+# The base is Ubuntu 24.04 (noble), so apt is pinned to the Ubuntu snapshot 20261017T000000Z.
 # The snapshot's InRelease metadata is verified against the known SHA-256 digests below, giving strong hash-based pinning to every apt-get installed dependency.
 RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	set -eux
 	for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
 		[ -f "$f" ] || continue
-		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261001T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261001T000000Z|g' "$f"
+		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g' "$f"
 	done
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
-		a7152b836452e7581bd62e61c9162dfbd5680e1eb705da52ab39359f3f94118a  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261001T000000Z_dists_noble_InRelease
-		792713aba0f89670ae0173104e43a0be4e6fb7b77b6bfba54dd24bc9c92c4954  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261001T000000Z_dists_noble-updates_InRelease
-		990f9f9aabe29f7329ff48da42cfccbcbe42eee90ead2bd19d7aac1f8d8980af  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261001T000000Z_dists_noble-security_InRelease
+		a7152b836452e7581bd62e61c9162dfbd5680e1eb705da52ab39359f3f94118a  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
+		af64fc8a06cefe7a146e1335e91623ab897d3a5211a97b4af9b03e5bd7b6a95c  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
+		3815f7aeb05433e4ec442180902125617f7a4a07d60dd21d859769206b5641be  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-security_InRelease
 	SUMS
 	apt-get install -y --no-install-recommends ffmpeg jq curl git unzip ca-certificates iproute2 pciutils python3-pip
 	rm -rf /var/lib/apt/lists/*

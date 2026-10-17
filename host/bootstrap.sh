@@ -497,7 +497,7 @@ populate_comfy_image() {
 	elif [ "$IMAGE_SOURCE" = registry ]; then
 		docker pull "$COMFY_IMAGE" || return 1
 	else
-		docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || return 1
+		docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" --build-arg COMFYUI_COMMIT="$COMFYUI_COMMIT" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || return 1
 	fi
 	docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || return 1
 	save_image "$COMFY_IMAGE" "$dest" || return 1
@@ -702,7 +702,7 @@ if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
 elif [ "$IMAGE_SOURCE" = registry ]; then
 	docker pull "$COMFY_IMAGE" || fail "$EXIT_IMAGE" load-image "comfy docker pull failed"
 else
-	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || fail "$EXIT_IMAGE" load-image "comfy docker build failed"
+	docker build --build-arg BASE_IMAGE="$COMFY_BASE_IMAGE" --build-arg COMFYUI_REF="$COMFYUI_REF" --build-arg COMFYUI_COMMIT="$COMFYUI_COMMIT" -f "$COMFY_CONFIG_DIR/Dockerfile" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || fail "$EXIT_IMAGE" load-image "comfy docker build failed"
 fi
 docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $COMFY_IMAGE not present after load/build"
 
