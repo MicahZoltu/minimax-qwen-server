@@ -20,6 +20,19 @@ A moved or retagged upstream source cannot change a build, because the build fet
 PyPI and the PyTorch wheel index have no immutable snapshot, so the pip installs are not integrity-pinned and remain the one unverified input in these builds.
 Closing that residual needs a hash-locked requirements file installed with `pip install --require-hashes`, generated in a trusted build and committed alongside the Dockerfile.
 
+## Regenerating the snapshot digests
+
+The `InRelease` digests are SHA-256 over the raw file bytes, so compute them without a shell that strips a trailing newline.
+A `curl … | sha256sum` pipe is byte-exact, but capturing the body with `$(…)` command substitution strips the final newline and yields a digest that is off by one byte and fails the build.
+The safest method is to let apt fetch the files and hash them in place:
+
+```bash
+docker run --rm --entrypoint bash <base-image> -c '
+  sed -i "s|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/<timestamp>|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/<timestamp>|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources
+  apt-get update -o Acquire::Check-Valid-Until=false
+  sha256sum /var/lib/apt/lists/snapshot.ubuntu.com_*_InRelease'
+```
+
 ## How an operator verifies
 
 Pull an image by digest, which is what the pins name, or build the Dockerfiles, which carry the pins and enforce them during the build.

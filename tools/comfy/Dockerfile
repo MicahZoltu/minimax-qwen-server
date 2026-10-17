@@ -21,9 +21,9 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	done
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
-		a7152b836452e7581bd62e61c9162dfbd5680e1eb705da52ab39359f3f94118a  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble_InRelease
-		9a3ce294481e6e4edde8eca2eea34381d36f2539a925ff6ffe3f266fbfbc2901  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-updates_InRelease
-		0a091913d780e40d5f7503fad0b752a30b781aea1e30772bd0c2478a8e118558  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-security_InRelease
+		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble_InRelease
+		d4e72fabcf4342b65f535437409d0d177b31a30c7496a37420f795f8a2898168  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-updates_InRelease
+		9f5433c9c961bed9f4d088aec4da79caa2158b4d5651f237abbd8e8a89ce3bbe  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-security_InRelease
 	SUMS
 	apt-get install -y --no-install-recommends python3 python3-pip python3-venv git ffmpeg curl ca-certificates
 	rm -rf /var/lib/apt/lists/*

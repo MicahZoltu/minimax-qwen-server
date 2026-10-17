@@ -20,9 +20,9 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	done
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
-		a7152b836452e7581bd62e61c9162dfbd5680e1eb705da52ab39359f3f94118a  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
-		af64fc8a06cefe7a146e1335e91623ab897d3a5211a97b4af9b03e5bd7b6a95c  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
-		3815f7aeb05433e4ec442180902125617f7a4a07d60dd21d859769206b5641be  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-security_InRelease
+		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
+		9d4f4371a10ab9d6210c4cc1c2be3bce6f650aaabce43c654bf1b810adb0b915  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
+		48244416c2ef14cc7aff0da4cd845bfcdcc89173c817ae1fced363831098663b  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-security_InRelease
 	SUMS
 	apt-get install -y --no-install-recommends ffmpeg jq curl git unzip ca-certificates iproute2 pciutils python3-pip
 	rm -rf /var/lib/apt/lists/*
