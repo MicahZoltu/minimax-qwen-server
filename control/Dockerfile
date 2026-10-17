@@ -45,11 +45,6 @@ RUN <<-EOF
 	rm -rf node_modules
 EOF
 
-# Record the commit the image was built from.
-# The substitutions are bash-specific, so run the snippet under bash explicitly.
-ARG BUILD_SHA=unknown
-RUN bash -c 'printf "{\"sha\":\"%s\"}\n" "${BUILD_SHA//[\"\\]/}" > /app/build-info.json'
-
 # Writable runtime state lives on the two volumes, owned by the non-root user.
 RUN mkdir -p /data/outputs /data/logs /secrets \
 	&& chown -R bun:bun /data /secrets

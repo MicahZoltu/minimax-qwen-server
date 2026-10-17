@@ -23,6 +23,7 @@ The base image is pinned by digest, not by tag, so a rebuild always starts from 
 oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b
 ```
 
+The full supply-chain model (base digests, apt snapshots, commit pins, and the pip residual) is documented in `docs/reproducibility.md`.
 That base image bakes in a Debian snapshot: its `/etc/apt/sources.list.d/debian.sources` lists the snapshot URLs commented out directly above the live mirrors.
 The build comments the live `URIs:` lines, re-enables the snapshot URLs, refreshes the lists from the snapshot with `Acquire::Check-Valid-Until=false`, verifies the three snapshot `InRelease` files against known SHA-256 digests, installs the runtime packages (`ca-certificates gzip openssh-client rsync tar`, `--no-install-recommends`), asserts `/etc/ssl/certs/ca-certificates.crt` is non-empty, and drops the apt lists again.
 
