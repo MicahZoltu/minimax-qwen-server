@@ -42,15 +42,15 @@ asserts `/etc/ssl/certs/ca-certificates.crt` is non-empty, and drops the apt
 lists again.
 
 The three `InRelease` digests (and the apt list paths, which embed the snapshot
-timestamp) are not known until they are read out of the pinned base image. The
-Dockerfile ships clearly marked `PLACEHOLDER` lines and the build fails until
-they are filled in. Extract the exact values with:
+timestamp) pin the base image's Debian snapshot (`20261005T000000Z`, suites
+`trixie`, `trixie-updates`, `trixie-security`) and are baked into the
+Dockerfile. When the base image digest is bumped, re-extract them from the new
+image and replace the three lines in the `sha256sum -c` heredoc:
 
 ```bash
 docker run --rm --entrypoint bash \
-	oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b \
+	<new-base-image> \
 	-c 'sed -i "s|^URIs: |# URIs: |" /etc/apt/sources.list.d/debian.sources; \
-	    sed -i "s|^# URIs: http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
 	    sed -i "s|^# http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
 	    apt-get update -o Acquire::Check-Valid-Until=false >/dev/null; \
 	    sha256sum /var/lib/apt/lists/*_dists_trixie_InRelease \
@@ -58,9 +58,8 @@ docker run --rm --entrypoint bash \
 	              /var/lib/apt/lists/*_dists_trixie-security_InRelease'
 ```
 
-Paste each printed `<sha256>  <path>` line over the matching `PLACEHOLDER` line
-in the Dockerfile, then build. Pass the commit being built as `BUILD_SHA`; it is
-written to `/app/build-info.json` as `{"sha":"<commit>"}`:
+Pass the commit being built as `BUILD_SHA`; it is written to
+`/app/build-info.json` as `{"sha":"<commit>"}`:
 
 ```bash
 docker build -f control/Dockerfile \

@@ -13,22 +13,10 @@ FROM oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb
 # apt lists again.
 #
 # Snapshots are past their Valid-Until date, so apt is told not to reject them;
-# the sha256sum -c heredoc is the real integrity gate. The three digests (and
-# the exact apt list paths, which embed the snapshot timestamp) are NOT known
-# until they are read out of the pinned base image. Extract them with:
-#
-#   docker run --rm --entrypoint bash \
-#     oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b \
-#     -c 'sed -i "s|^URIs: |# URIs: |" /etc/apt/sources.list.d/debian.sources; \
-#         sed -i "s|^# URIs: http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
-#         sed -i "s|^# http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
-#         apt-get update -o Acquire::Check-Valid-Until=false >/dev/null; \
-#         sha256sum /var/lib/apt/lists/*_dists_trixie_InRelease \
-#                   /var/lib/apt/lists/*_dists_trixie-updates_InRelease \
-#                   /var/lib/apt/lists/*_dists_trixie-security_InRelease'
-#
-# Replace each PLACEHOLDER line in the SUMS heredoc with the matching output
-# line. The build fails until this is done, which is intentional.
+# the sha256sum -c heredoc is the real integrity gate. The digests and apt list
+# paths embed the base image's Debian snapshot (20261005T000000Z, suites trixie,
+# trixie-updates, trixie-security) and pin its InRelease metadata, so a changed
+# archive fails the build instead of silently installing different bytes.
 RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	set -eux
 	sed -i 's|^URIs: |# URIs: |' /etc/apt/sources.list.d/debian.sources
@@ -36,9 +24,9 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	sed -i 's|^# http://snapshot|URIs: http://snapshot|' /etc/apt/sources.list.d/debian.sources
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
-		PLACEHOLDER_TRIXIE_INRELEASE_SHA256  /var/lib/apt/lists/PLACEHOLDER_TRIXIE_INRELEASE_PATH
-		PLACEHOLDER_TRIXIE_UPDATES_INRELEASE_SHA256  /var/lib/apt/lists/PLACEHOLDER_TRIXIE_UPDATES_INRELEASE_PATH
-		PLACEHOLDER_TRIXIE_SECURITY_INRELEASE_SHA256  /var/lib/apt/lists/PLACEHOLDER_TRIXIE_SECURITY_INRELEASE_PATH
+		0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675  /var/lib/apt/lists/snapshot.debian.org_archive_debian_20261005T000000Z_dists_trixie_InRelease
+		ef1bab53128b164c03c968625d0f2e8841e3e754ff358ab010ccc2c7dbf6124a  /var/lib/apt/lists/snapshot.debian.org_archive_debian_20261005T000000Z_dists_trixie-updates_InRelease
+		1a25f10a8e266ba293823ac2c52325b7333e49dddbc2ef74de71f8d7c6d6b7f8  /var/lib/apt/lists/snapshot.debian.org_archive_debian-security_20261005T000000Z_dists_trixie-security_InRelease
 	SUMS
 	apt-get install -y --no-install-recommends ca-certificates gzip openssh-client rsync tar
 	test -s /etc/ssl/certs/ca-certificates.crt
