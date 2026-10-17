@@ -22,6 +22,7 @@ let clock: number;
 
 const CONTROL_ORIGIN = "https://control.example";
 const HF_ORIGIN = "https://hf.example";
+const BASE_URL = "https://massed.test";
 
 beforeEach(() => {
 	mock = new MockMassed();
@@ -36,7 +37,6 @@ afterEach(() => {
 		db.close();
 	} catch {}
 	rmSync(dir, { recursive: true, force: true });
-	mock.stop();
 });
 
 function advance(ms: number): Promise<void> {
@@ -49,7 +49,7 @@ function makeVolumeStore(
 	deps: MassedHttpDeps = {},
 ): MassedVolumeStore {
 	return new MassedVolumeStore(
-		{ baseUrl: mock.url, token: "user-uuid.api-key" },
+		{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
 		{
 			store: db,
 			persistentMount: "/persistent",
@@ -60,7 +60,7 @@ function makeVolumeStore(
 			now: () => clock,
 			...overrides,
 		},
-		{ random: () => 1, sleep: async () => {}, maxAttempts: 1, ...deps },
+		{ fetch: mock.fetch, random: () => 1, sleep: async () => {}, maxAttempts: 1, ...deps },
 	);
 }
 
@@ -262,7 +262,8 @@ describe("VolumeStore attachForLaunch", () => {
 		}));
 		const err = await capture(makeVolumeStore().attachForLaunch("h3-artifacts"));
 		expect(err).toBeInstanceOf(VolumeAttachedError);
-		expect((err as VolumeAttachedError).attachedTo).toEqual(["other-instance"]);
+		if (!(err instanceof VolumeAttachedError)) throw err;
+		expect(err.attachedTo).toEqual(["other-instance"]);
 	});
 
 	test("allows the instance being relaunched", async () => {
@@ -324,7 +325,8 @@ describe("VolumeStore delete", () => {
 		}));
 		const err = await capture(makeVolumeStore().delete("vol-1"));
 		expect(err).toBeInstanceOf(VolumeAttachedError);
-		expect((err as VolumeAttachedError).attachedTo).toEqual(["inst-1"]);
+		if (!(err instanceof VolumeAttachedError)) throw err;
+		expect(err.attachedTo).toEqual(["inst-1"]);
 	});
 
 	test("maps 403 to StoragePermissionError", async () => {
@@ -339,7 +341,8 @@ describe("VolumeStore delete", () => {
 		mock.fail("GET", "/storage-volumes", 503, { message: "upstream", code: "upstream_error" });
 		const err = await capture(makeVolumeStore().delete("vol-1"));
 		expect(err).toBeInstanceOf(VolumeAttachedError);
-		expect((err as VolumeAttachedError).attachedTo).toEqual([]);
+		if (!(err instanceof VolumeAttachedError)) throw err;
+		expect(err.attachedTo).toEqual([]);
 	});
 
 	test("retries a transient 503 then succeeds", async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Sourced by the other host scripts; deliberately sets no shell options so it cannot change the caller's shell.
 
 HOST_ROOT="${HOST_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 export HOST_ROOT

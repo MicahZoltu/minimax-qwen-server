@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { MassedBillingClient, createBillingClient } from "../src/massed/billing.ts";
 import { MassedHttpClient, createMassedClient } from "../src/massed/client.ts";
 import type { MassedHttpDeps } from "../src/massed/http.ts";
@@ -18,20 +18,18 @@ import {
 import type { MassedInstance } from "../src/types.ts";
 import { MockMassed, defaultInstance } from "./mock-massed.ts";
 
+const BASE_URL = "https://massed.test";
+
 let mock: MockMassed;
 
 beforeEach(() => {
 	mock = new MockMassed();
 });
 
-afterEach(() => {
-	mock.stop();
-});
-
 function makeClient(deps: MassedHttpDeps = {}, config: Partial<MassedHttpConfig> = {}): MassedHttpClient {
 	return new MassedHttpClient(
-		{ baseUrl: mock.url, token: "user-uuid.api-key", ...config },
-		{ random: () => 1, sleep: async () => {}, ...deps },
+		{ baseUrl: BASE_URL, token: "user-uuid.api-key", ...config },
+		{ fetch: mock.fetch, random: () => 1, sleep: async () => {}, ...deps },
 	);
 }
 
@@ -109,22 +107,11 @@ describe("MassedClient inventory and images", () => {
 	});
 
 	test("maps a non-JSON 2xx body to a typed MassedApiError", async () => {
-		const server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch: () => new Response("<html>nope</html>", { status: 200 }),
-		});
-		try {
-			const client = new MassedHttpClient(
-				{ baseUrl: `http://127.0.0.1:${server.port}`, token: null },
-				{ random: () => 1, sleep: async () => {}, maxAttempts: 1 },
-			);
-			const err = await capture(client.images());
-			expect(err).toBeInstanceOf(MassedApiError);
-			expect(err.code).toBe("invalid_response");
-		} finally {
-			server.stop(true);
-		}
+		mock.always("GET", "/images", { rawBody: "<html>nope</html>" });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.images());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
 	});
 
 	test("rejects a malformed inventory payload with a typed error", async () => {
@@ -404,8 +391,8 @@ describe("MassedClient transport", () => {
 
 	test("omits the authorization header when no token is configured", async () => {
 		const client = new MassedHttpClient(
-			{ baseUrl: mock.url, token: null },
-			{ random: () => 1, sleep: async () => {} },
+			{ baseUrl: BASE_URL, token: null },
+			{ fetch: mock.fetch, random: () => 1, sleep: async () => {} },
 		);
 		await client.inventory();
 		expect(mock.requests.at(-1)?.authorization).toBeNull();
@@ -413,9 +400,9 @@ describe("MassedClient transport", () => {
 
 	test("createMassedClient returns a working client", async () => {
 		const client = createMassedClient(
-			{ baseUrl: mock.url, token: "user-uuid.api-key" },
+			{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
 			undefined,
-			{ random: () => 1, sleep: async () => {} },
+			{ fetch: mock.fetch, random: () => 1, sleep: async () => {} },
 		);
 		expect(await client.images()).toHaveLength(1);
 	});
@@ -525,14 +512,9 @@ describe("MassedClient retry and backoff", () => {
 
 describe("MassedClient transport failures", () => {
 	test("maps a connection failure to MassedTransportError and retries", async () => {
-		const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
-		const deadUrl = `http://127.0.0.1:${probe.port}`;
-		probe.stop(true);
+		mock.always("GET", "/gpu-inventory", { networkError: "connection refused" });
 		const sleeps: number[] = [];
-		const client = new MassedHttpClient(
-			{ baseUrl: deadUrl, token: "user-uuid.api-key" },
-			{ random: () => 1, maxAttempts: 2, sleep: async (ms) => void sleeps.push(ms) },
-		);
+		const client = makeClient({ maxAttempts: 2, sleep: async (ms) => void sleeps.push(ms) });
 		await expect(client.inventory()).rejects.toBeInstanceOf(MassedTransportError);
 		expect(sleeps).toEqual([1000]);
 	});
@@ -572,8 +554,8 @@ describe("BillingClient", () => {
 
 	test("billingConfigured reads the live recharge settings", async () => {
 		const billing = new MassedBillingClient({
-			config: { baseUrl: mock.url, token: "user-uuid.api-key" },
-			deps: { random: () => 1, sleep: async () => {} },
+			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
+			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {} },
 		});
 		expect(await billing.billingConfigured()).toBe(true);
 	});
@@ -585,8 +567,8 @@ describe("BillingClient", () => {
 	test("billingConfigured is false when the endpoint fails", async () => {
 		mock.fail("GET", "/account/billing", 503, { message: "upstream", code: "upstream_error" });
 		const billing = new MassedBillingClient({
-			config: { baseUrl: mock.url, token: "user-uuid.api-key" },
-			deps: { random: () => 1, sleep: async () => {}, maxAttempts: 1 },
+			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
+			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {}, maxAttempts: 1 },
 		});
 		expect(await billing.billingConfigured()).toBe(false);
 	});
@@ -594,8 +576,8 @@ describe("BillingClient", () => {
 	test("billingConfigured is false for a malformed payload", async () => {
 		mock.always("GET", "/account/billing", { body: { billing: "nope" } });
 		const billing = new MassedBillingClient({
-			config: { baseUrl: mock.url, token: "user-uuid.api-key" },
-			deps: { random: () => 1, sleep: async () => {}, maxAttempts: 1 },
+			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
+			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {}, maxAttempts: 1 },
 		});
 		expect(await billing.billingConfigured()).toBe(false);
 	});

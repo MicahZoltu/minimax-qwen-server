@@ -5,14 +5,25 @@ import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
+import { createMassedClient } from "../src/massed/client.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
+import { MassedVolumeStore } from "../src/storage/volumes.ts";
 import type { Settings } from "../src/types.ts";
-import { FakeHostSsh, FakeTunnel, makePaths, makeSettings, WEB_DIR } from "./fakes.ts";
+import {
+	FakeHostSsh,
+	FakeTunnel,
+	immediateSleep,
+	makePaths,
+	makeSettings,
+	RecordingFetch,
+	WEB_DIR,
+} from "./fakes.ts";
 import { defaultInstance, MockMassed } from "./mock-massed.ts";
 import { MockSglang } from "./mock-sglang.ts";
 
 const MINUTE = 60_000;
+const MASSED_BASE_URL = "https://massed.test";
 
 class FakeClock {
 	now: number;
@@ -23,23 +34,6 @@ class FakeClock {
 	sleep = async (ms: number): Promise<void> => {
 		this.now += ms;
 	};
-}
-
-class RecordingFetch {
-	readonly calls: string[] = [];
-	readonly fetch = (async (
-		input: string | URL | Request,
-		init?: RequestInit,
-	): Promise<Response> => {
-		const url =
-			typeof input === "string"
-				? input
-				: input instanceof URL
-					? input.toString()
-					: input.url;
-		this.calls.push(url);
-		return globalThis.fetch(input, init);
-	}) as typeof fetch;
 }
 
 interface E2E {
@@ -90,16 +84,28 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 	seedMassed(massed);
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
-	const recordingFetch = new RecordingFetch();
+	const recordingFetch = new RecordingFetch(sglang.fetch);
 	const base = makeSettings();
 	const settings = makeSettings({
-		massed: { ...base.massed, baseUrl: massed.url, token: "test-token" },
-		ssh: {
-			...base.ssh,
-			tunnels: { comfyui: sglang.port, h3: sglang.port, qwen: sglang.port },
-		},
+		massed: { ...base.massed, baseUrl: MASSED_BASE_URL, token: "test-token" },
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },
 	});
+	const massedConfig = { baseUrl: MASSED_BASE_URL, token: "test-token" };
+	const massedClient = createMassedClient(massedConfig, undefined, {
+		fetch: massed.fetch,
+		random: () => 1,
+		sleep: immediateSleep,
+	});
+	const volumes = new MassedVolumeStore(
+		massedConfig,
+		{
+			store,
+			persistentMount: settings.storage.persistentMount,
+			sleep: immediateSleep,
+			now: () => Date.now(),
+		},
+		{ fetch: massed.fetch, random: () => 1, sleep: immediateSleep, maxAttempts: 1 },
+	);
 	const app = await buildApp({
 		settings,
 		paths: makePaths(dir),
@@ -107,6 +113,8 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 		store,
 		ssh,
 		tunnels,
+		massed: massedClient,
+		volumes,
 		fetch: recordingFetch.fetch,
 		now: () => Date.now(),
 		adminPassword: "secret",
@@ -120,13 +128,11 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 async function teardown(e2e: E2E): Promise<void> {
 	await e2e.app.stop();
 	e2e.store.close();
-	e2e.massed.stop();
-	e2e.sglang.stop();
 	rmSync(e2e.dir, { recursive: true, force: true });
 }
 
 function request(path: string, init: RequestInit = {}): Request {
-	return new Request(`https://localhost${path}`, init);
+	return new Request(`https://control.test${path}`, init);
 }
 
 async function drain(e2e: E2E, max = 100): Promise<void> {
@@ -136,9 +142,32 @@ async function drain(e2e: E2E, max = 100): Promise<void> {
 		const running = queue.list({ status: "running" }).length > 0;
 		if (!dispatcher.isBusy() && queue.depth() === 0 && !running) return;
 		await dispatcher.pump();
-		await Bun.sleep(1);
+		await immediateSleep(0);
 	}
 	throw new Error("queue did not drain");
+}
+
+function stringArray(value: unknown): string[] | null {
+	if (!Array.isArray(value)) return null;
+	const out: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string") return null;
+		out.push(entry);
+	}
+	return out;
+}
+
+function launchBody(value: unknown): { command: string; sshKeys: string[]; volumeIds: string[] } {
+	if (typeof value !== "object" || value === null) throw new Error("launch body is not an object");
+	if (!("command" in value) || typeof value.command !== "string") {
+		throw new Error("launch body has no command");
+	}
+	const sshKeys = "sshKeys" in value ? stringArray(value.sshKeys) : null;
+	const volumeIds = "volumeIds" in value ? stringArray(value.volumeIds) : null;
+	if (sshKeys === null || volumeIds === null) {
+		throw new Error("launch body has malformed sshKeys or volumeIds");
+	}
+	return { command: value.command, sshKeys, volumeIds };
 }
 
 let e2e: E2E | null = null;
@@ -167,7 +196,8 @@ describe("e2e: provisioning lifecycle", () => {
 
 		const launch = e2e.massed.requests.find((entry) => entry.path === "/instance/launch");
 		expect(launch).toBeDefined();
-		const body = launch?.body as { command: string; sshKeys: string[]; volumeIds: string[] };
+		if (launch === undefined) throw new Error("launch request was not recorded");
+		const body = launchBody(launch.body);
 		expect(body.sshKeys).toEqual(["control"]);
 		expect(body.volumeIds).toEqual(["vol-1"]);
 		expect(body.command).toContain("MASSED_CP_URL=");
@@ -287,7 +317,8 @@ describe("e2e: idle teardown", () => {
 		e2e = await setup();
 		const record = await e2e.app.context.provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		const base = Date.parse(record.readyAt as string);
+		if (record.readyAt === null) throw new Error("instance has no readyAt");
+		const base = Date.parse(record.readyAt);
 		const clock = new FakeClock(base);
 		const provisioner = e2e.app.context.provisioner;
 		const queue = e2e.app.context.queue;
@@ -345,7 +376,8 @@ describe("e2e: HTTP surface", () => {
 			}),
 		);
 		expect(login.status).toBe(200);
-		const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
+		const setCookie = login.headers.get("set-cookie") ?? "";
+		const cookie = setCookie.split(";")[0] ?? "";
 		expect(cookie.startsWith(`${COOKIE_NAME}=`)).toBe(true);
 
 		const submit = await context.router.handle(

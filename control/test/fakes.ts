@@ -449,22 +449,50 @@ export class FakeAdapters implements AdapterRegistry {
 	}
 }
 
+export function requestUrl(input: Parameters<typeof fetch>[0]): string {
+	if (typeof input === "string") return input;
+	if (input instanceof URL) return input.toString();
+	return input.url;
+}
+
+export function toRequest(input: Parameters<typeof fetch>[0], init?: RequestInit): Request {
+	if (input instanceof Request) return input;
+	if (input instanceof URL) return new Request(input.toString(), init);
+	return new Request(input, init);
+}
+
+// Bun's fetch type carries a preconnect property, so an in-memory fake must supply it to be assignable without a cast.
+export function defineFetch(
+	handler: (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>,
+): typeof fetch {
+	const implementation = (
+		input: Parameters<typeof fetch>[0],
+		init?: RequestInit,
+	): Promise<Response> => handler(input, init);
+	return Object.assign(implementation, { preconnect: (): void => {} });
+}
+
+export const immediateSleep = (_ms: number): Promise<void> =>
+	new Promise((resolve) => setImmediate(resolve));
+
 export class FakeFetch {
 	calls: Array<{ url: string; init: RequestInit | undefined }> = [];
 	response: Response = new Response("proxied", { status: 200 });
-	readonly fetch = (async (
-		input: string | URL | Request,
-		init?: RequestInit,
-	): Promise<Response> => {
-		const url =
-			typeof input === "string"
-				? input
-				: input instanceof URL
-					? input.toString()
-					: input.url;
-		this.calls.push({ url, init });
+	readonly fetch: typeof fetch = defineFetch(async (input, init) => {
+		this.calls.push({ url: requestUrl(input), init });
 		return this.response;
-	}) as typeof fetch;
+	});
+}
+
+export class RecordingFetch {
+	readonly calls: string[] = [];
+
+	constructor(private readonly target: typeof fetch) {}
+
+	readonly fetch: typeof fetch = defineFetch(async (input, init) => {
+		this.calls.push(requestUrl(input));
+		return this.target(input, init);
+	});
 }
 
 export interface Harness {

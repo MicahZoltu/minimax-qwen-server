@@ -7,12 +7,15 @@ import {
 	type VmImageWire,
 	isRecord,
 } from "../src/massed/types.ts";
+import { defineFetch, toRequest } from "./fakes.ts";
 
 export interface MockResponse {
 	status?: number;
 	body?: unknown;
 	headers?: Record<string, string>;
 	delayMs?: number;
+	rawBody?: string;
+	networkError?: string;
 }
 
 export interface MockRequestRecord {
@@ -73,7 +76,6 @@ export function defaultInstance(uuid = "instance-uuid-1"): MassedInstanceWire {
 }
 
 export class MockMassed {
-	readonly url: string;
 	readonly requests: MockRequestRecord[] = [];
 
 	inventory: GpuInventoryWire = defaultInventory();
@@ -89,26 +91,15 @@ export class MockMassed {
 		body: { message: "Valid Token" },
 	};
 
-	private readonly server: ReturnType<typeof Bun.serve>;
+	readonly fetch: typeof fetch = defineFetch(async (input, init) =>
+		this.handle(toRequest(input, init)),
+	);
+
 	private readonly defaults: Route[] = [];
 	private readonly overrides: Route[] = [];
 
 	constructor() {
-		this.server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch: (request) => this.handle(request),
-		});
-		this.url = `http://127.0.0.1:${this.port}`;
 		this.installDefaults();
-	}
-
-	get port(): number {
-		return this.server.port ?? 0;
-	}
-
-	stop(): void {
-		this.server.stop(true);
 	}
 
 	override(method: string, path: string, handler: MockHandler): void {
@@ -220,7 +211,14 @@ export class MockMassed {
 		match.route.calls += 1;
 		const response = await match.route.handler(record, call);
 		if (response.delayMs !== undefined && response.delayMs > 0) {
-			await Bun.sleep(response.delayMs);
+			await delayWithSignal(response.delayMs, request.signal);
+		}
+		if (response.networkError !== undefined) throw new Error(response.networkError);
+		if (response.rawBody !== undefined) {
+			return new Response(response.rawBody, {
+				status: response.status ?? 200,
+				headers: response.headers,
+			});
 		}
 		return json(response.body, response.status ?? 200, response.headers);
 	}
@@ -277,6 +275,25 @@ async function readBody(request: Request): Promise<unknown> {
 	} catch {
 		return text;
 	}
+}
+
+// The timeout tests depend on the fake request remaining pending until the caller aborts it, so the delay must reject on abort rather than run its full duration.
+function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(new DOMException("aborted", "AbortError"));
+			return;
+		}
+		const onAbort = (): void => {
+			clearTimeout(timer);
+			reject(new DOMException("aborted", "AbortError"));
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {

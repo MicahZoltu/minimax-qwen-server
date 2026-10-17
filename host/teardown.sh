@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Teardown is best-effort and must attempt every step even when one fails, so a non-zero intermediate command must not abort it; hence no -e.
 set -uo pipefail
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
