@@ -1,6 +1,7 @@
 # Contributing
 
-How to develop in this repository: the tools the environment provides, the layout, the conventions, and how to validate a change. The generic engineering rules (type safety, error handling, testing policy, architecture, module design, formatting, comments) live in `AGENTS.md`; this file covers only what is specific to this project.
+How to develop in this repository: the tools the environment provides, the layout, the conventions, and how to validate a change.
+The generic engineering rules (type safety, error handling, testing policy, architecture, module design, formatting, comments) live in `AGENTS.md`; this file covers only what is specific to this project.
 
 ## Repository layout
 
@@ -10,11 +11,15 @@ How to develop in this repository: the tools the environment provides, the layou
 - `docs/` — authoritative architecture contracts.
 - `examples/` — request payloads.
 
-The new system is implemented under `control/` and `host/`. The legacy benchmark harness (`h3bench/`), the root `env.sh`, `bin/`, `deploy.sh`, the root `docker/`, and `docs/scheduler-contract.md` have been removed. Their container-launch patterns, warmup ideas, and the SGLang-Diffusion Dockerfile were carried into `host/`; `docs/queue.md` supersedes `docs/scheduler-contract.md`.
+The new system is implemented under `control/` and `host/`.
+The legacy benchmark harness (`h3bench/`), the root `env.sh`, `bin/`, `deploy.sh`, the root `docker/`, and `docs/scheduler-contract.md` have been removed.
+Their container-launch patterns, warmup ideas, and the SGLang-Diffusion Dockerfile were carried into `host/`; `docs/queue.md` supersedes `docs/scheduler-contract.md`.
 
 ## Contracts
 
-`docs/` holds the authoritative architecture contracts: `architecture.md`, `provisioning.md`, `queue.md`, `storage.md`, `bootstrap.md`. Code must match them, and docs and code change together. Do not invent architecture beyond these contracts; defer detail to them.
+`docs/` holds the authoritative architecture contracts: `architecture.md`, `provisioning.md`, `queue.md`, `storage.md`, `bootstrap.md`.
+Code must match them, and docs and code change together.
+Do not invent architecture beyond these contracts; defer detail to them.
 
 ## Conventions
 
@@ -26,7 +31,10 @@ The new system is implemented under `control/` and `host/`. The legacy benchmark
 
 ## Development environment
 
-The dev environment has `bun` (1.3.x) but **no** Docker, NVIDIA tooling, or Python; the shipped image (`control/Dockerfile`) pins `oven/bun:1.4.3-debian`, so verify against the pinned image when runtime differences matter. Anything that talks to SGLang must be testable against the in-repo mock server. There is no `shellcheck`; `bash -n` plus careful review is the substitute. Do not claim a script was executed on GPUs if it was not.
+The dev environment has `bun` (1.3.x) but **no** Docker, NVIDIA tooling, or Python; the shipped image (`control/Dockerfile`) pins `oven/bun:1.4.3-debian`, so verify against the pinned image when runtime differences matter.
+Anything that talks to SGLang must be testable against the in-repo mock server.
+There is no `shellcheck`; `bash -n` plus careful review is the substitute.
+Do not claim a script was executed on GPUs if it was not.
 
 ## Testing and validation
 
@@ -46,4 +54,5 @@ bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 
 ## Commits
 
-Only commit when explicitly asked. Author/committer is set by the orchestrator.
+Only commit when explicitly asked.
+Author/committer is set by the orchestrator.

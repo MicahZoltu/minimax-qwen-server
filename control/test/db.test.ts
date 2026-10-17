@@ -608,4 +608,3 @@ describe("row decoding", () => {
 		).toThrow();
 	});
 });
-

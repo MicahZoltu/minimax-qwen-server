@@ -1,39 +1,29 @@
 # Architecture
 
-This file is the authoritative system contract. If code and this document
-disagree, one of them is a bug: either the code is wrong or this document is
-stale and must be corrected in the same change. Focused documents elaborate a
-single domain and defer to this file for system-wide rules:
+This file is the authoritative system contract.
+If code and this document disagree, one of them is a bug: either the code is wrong or this document is stale and must be corrected in the same change.
+Focused documents elaborate a single domain and defer to this file for system-wide rules:
 
 - `docs/provisioning.md` — Massed Compute lifecycle, launch, ready-gating, teardown.
 - `docs/queue.md` — queue semantics, admission, per-model adapters.
 - `docs/storage.md` — artifact sources, volume layout, output copying.
 - `docs/bootstrap.md` — host payload, image build, warmup.
 
-This document describes the implemented system. Code lives under `control/`,
-`host/`, and `tools/`; the GPU-free test suite (`control/test/`) is the
-executable form of the contracts in this document.
+This document describes the implemented system.
+Code lives under `control/`, `host/`, and `tools/`; the GPU-free test suite (`control/test/`) is the executable form of the contracts in this document.
 
 ## 1. Goal and non-goals
 
-**Goal.** A control plane on an always-on host provisions a single transient
-H200 NVL (141 GB) instance on demand from Massed Compute, runs MiniMax H3 FP8
-(~80 GB) and Qwen-Image 2.1 (Turbo) co-resident on that one GPU, exposes
-ComfyUI (initially) plus future custom tools to multiple trusted users, provides
-a persistent reorderable work queue with per-user output tagging and cross-user
-visibility, and automatically tears the instance down when idle.
+**Goal.**
+A control plane on an always-on host provisions a single transient H200 NVL (141 GB) instance on demand from Massed Compute, runs MiniMax H3 FP8 (~80 GB) and Qwen-Image 2.1 (Turbo) co-resident on that one GPU, exposes ComfyUI (initially) plus future custom tools to multiple trusted users, provides a persistent reorderable work queue with per-user output tagging and cross-user visibility, and automatically tears the instance down when idle.
 
 **Non-goals.**
 
 - No multi-GPU or multi-node execution. The instance is exactly one H200 NVL.
-- No public exposure of the GPU host. It has no inbound firewall opening to
-  users; all traffic reaches it through the control plane over SSH tunnels.
-- No quotas, fairness, anti-hogging, or rate limits per user. All users are
-  trusted; the queue is a shared, cooperative resource.
-- No general-purpose artifact archive or object-store product. Storage exists
-  only to serve the instance (see §4 and `docs/storage.md`).
-- No cloud-init, no platform idle-shutdown, no stop/resume. Massed offers a
-  single `command` string at launch and terminate-only teardown.
+- No public exposure of the GPU host. It has no inbound firewall opening to users; all traffic reaches it through the control plane over SSH tunnels.
+- No quotas, fairness, anti-hogging, or rate limits per user. All users are trusted; the queue is a shared, cooperative resource.
+- No general-purpose artifact archive or object-store product. Storage exists only to serve the instance (see §4 and `docs/storage.md`).
+- No cloud-init, no platform idle-shutdown, no stop/resume. Massed offers a single `command` string at launch and terminate-only teardown.
 - No host agent (deferred). Transport is SSH push plus reverse tunnels.
 - No email. Teardown reminders are in-UI only.
 
@@ -94,10 +84,9 @@ visibility, and automatically tears the instance down when idle.
                                                                                     +-------------------------------+
 ```
 
-The queue and the database are modules inside the control plane, not separate
-processes. The browser never talks to the GPU host or to Massed directly: it
-only talks to the control-plane origin. The GPU host likewise never talks to
-the browser; output and tool traffic flow back through the reverse tunnels.
+The queue and the database are modules inside the control plane, not separate processes.
+The browser never talks to the GPU host or to Massed directly: it only talks to the control-plane origin.
+The GPU host likewise never talks to the browser; output and tool traffic flow back through the reverse tunnels.
 
 ## 3. Component responsibilities
 
@@ -155,41 +144,34 @@ Host payload (`host/`, slim, pushed to the transient instance):
 | `env.sh` | Ports, GPU ids, mount paths; sourced by every host script relative to `BASH_SOURCE`. |
 | `docker/Dockerfile.sglang-diffusion` | Pinned SGLang-Diffusion runtime image (carried over from the removed legacy root `docker/`). |
 
-Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/`
-holds example request payloads; `docs/` holds the focused documents.
+Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/` holds example request payloads; `docs/` holds the focused documents.
 
 ## 4. Single-GPU co-residency model
 
-Both models share one H200 NVL (141 GB). H3 FP8 is launched with `--num-gpus 1`
-(no ulysses, no tensor parallelism) so it does not assume two cards; Qwen-Image
-2.1 runs on the same GPU. The residency budget is:
+Both models share one H200 NVL (141 GB).
+H3 FP8 is launched with `--num-gpus 1` (no ulysses, no tensor parallelism) so it does not assume two cards; Qwen-Image 2.1 runs on the same GPU.
+The residency budget is:
 
 ```
 sum(resident weights) + max(one model's activation peak) < usable VRAM
 ```
 
-Because the two activation peaks never coexist, execution is **serialized**
-across both models: **global concurrency is 1**. This is the central invariant
-of the whole system.
+Because the two activation peaks never coexist, execution is **serialized** across both models: **global concurrency is 1**.
+This is the central invariant of the whole system.
 
 Consequences:
 
-- The dispatcher holds exactly one in-flight job. It never runs an H3 job and a
-  Qwen-Image job at the same time.
-- Models stay resident. The scheduler refuses work when VRAM is hot; it never
-  stops a container to free memory (reload costs minutes and loses graph
-  capture).
+- The dispatcher holds exactly one in-flight job. It never runs an H3 job and a Qwen-Image job at the same time.
+- Models stay resident. The scheduler refuses work when VRAM is hot; it never stops a container to free memory (reload costs minutes and loses graph capture).
 - Admission consults the remote `status.sh --guard` before dispatch.
 - ComfyUI jobs are ordinary queue entries subject to the same single permit.
 
-The exact worst-case co-residency of H3 FP8 + Qwen-Image 2.1 within 141 GB is an
-open unknown (§13); the concurrency-1 rule is what keeps the system inside the
-card until it is measured.
+The exact worst-case co-residency of H3 FP8 + Qwen-Image 2.1 within 141 GB is an open unknown (§13); the concurrency-1 rule is what keeps the system inside the card until it is measured.
 
 ## 5. Deployment
 
-The control plane runs on an always-on host under systemd, executing Bun
-directly. A container is optional and not the default.
+The control plane runs on an always-on host under systemd, executing Bun directly.
+A container is optional and not the default.
 
 **Systemd unit** (`/etc/systemd/system/control.service`):
 
@@ -217,33 +199,22 @@ ReadWritePaths=/var/lib/control
 WantedBy=multi-user.target
 ```
 
-The two `Environment=` lines pin the writable state under the single
-`ReadWritePaths` entry: the default secrets location is
-`<CONTROL_ROOT>/control/secrets`, which the unit would otherwise place under
-`ProtectSystem=strict`; setting `CONTROL_SECRETS_DIR` (and `CONTROL_DB_PATH`)
-keeps both the SQLite database and the secret files inside
-`/var/lib/control`. `storage.artifactsDir` defaults to `<data dir>/artifacts`
-(here `/var/lib/control/artifacts`), so it is covered too. An operator who
-prefers the built-in paths can instead add them to `ReadWritePaths`.
+The two `Environment=` lines pin the writable state under the single `ReadWritePaths` entry: the default secrets location is `<CONTROL_ROOT>/control/secrets`, which the unit would otherwise place under `ProtectSystem=strict`; setting `CONTROL_SECRETS_DIR` (and `CONTROL_DB_PATH`) keeps both the SQLite database and the secret files inside `/var/lib/control`. `storage.artifactsDir` defaults to `<data dir>/artifacts` (here `/var/lib/control/artifacts`), so it is covered too.
+An operator who prefers the built-in paths can instead add them to `ReadWritePaths`.
 
-**Reverse proxy.** The control plane speaks plain HTTP and never terminates TLS
-itself. It binds a private interface (default `127.0.0.1:8080`) and sits behind a
-TLS-terminating reverse proxy. `web.publicOrigin` is the external HTTPS URL; the
-user-facing links and the host fetch base URL (`<publicOrigin>/host/...`,
-`<publicOrigin>/artifacts/...`) are built from it, and the host fetches over
-HTTPS with normal certificate validation. TLS, certificates, and trust are the
-proxy's job; there is no cert generation, no `CONTROL_TLS_*`, and no TLS bypass.
+**Reverse proxy.**
+The control plane speaks plain HTTP and never terminates TLS itself.
+It binds a private interface (default `127.0.0.1:8080`) and sits behind a TLS-terminating reverse proxy. `web.publicOrigin` is the external HTTPS URL; the user-facing links and the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) are built from it, and the host fetches over HTTPS with normal certificate validation.
+TLS, certificates, and trust are the proxy's job; there is no cert generation, no `CONTROL_TLS_*`, and no TLS bypass.
 
-**Config file.** `control/config/settings.json` (JSONC) is optional. It holds
-only deployment settings (`deployment.host`, `deployment.port`,
-`deployment.trustProxy`) and a `runtime` block that seeds the DB-backed runtime
-settings on first boot (§10). When the file is absent the app starts with
-built-in defaults and the prerequisite probe reports what is still missing.
+**Config file.** `control/config/settings.json` (JSONC) is optional.
+It holds only deployment settings (`deployment.host`, `deployment.port`, `deployment.trustProxy`) and a `runtime` block that seeds the DB-backed runtime settings on first boot (§10).
+When the file is absent the app starts with built-in defaults and the prerequisite probe reports what is still missing.
 
-**Deployment env vars** (`/etc/control/control.env`, mode `0600`, never in the
-repo). Names only; values are supplied by the operator. This is the only
-control-plane env-var table; other documents point here. Host-script env vars
-are listed separately in `bootstrap.md` §9.
+**Deployment env vars** (`/etc/control/control.env`, mode `0600`, never in the repo).
+Names only; values are supplied by the operator.
+This is the only control-plane env-var table; other documents point here.
+Host-script env vars are listed separately in `bootstrap.md` §9.
 
 | Variable | Purpose |
 |---|---|
@@ -257,60 +228,34 @@ are listed separately in `bootstrap.md` §9.
 | `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
 | `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
 
-**Secrets.** The Massed API token, the SSH private key, and the Hugging Face
-token are supplied **only** through the admin UI (`PUT /api/settings/secrets/:name`)
-and stored as mode-`0600` files under `CONTROL_SECRETS_DIR` (`massed.token`,
-`ssh_key`, `hf_token`). There are no env vars or Docker secrets for them; they
-are read at use-time by the Massed client, the SSH transport, and the artifact
-sources. They are never written to `settings.json`, the database, logs, or any
-API response.
+**Secrets.**
+The Massed API token, the SSH private key, and the Hugging Face token are supplied **only** through the admin UI (`PUT /api/settings/secrets/:name`) and stored as mode-`0600` files under `CONTROL_SECRETS_DIR` (`massed.token`, `ssh_key`, `hf_token`).
+There are no env vars or Docker secrets for them; they are read at use-time by the Massed client, the SSH transport, and the artifact sources.
+They are never written to `settings.json`, the database, logs, or any API response.
 
-**Bootstrapping the control plane.** Install Bun and the pinned dependencies,
-place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB
-migration on first start, then `systemctl enable --now control`. On first boot,
-while the `users` table is empty, the service creates the hardcoded `admin` user
-with a randomly generated password, prints it once to stdout as a structured
-log, and marks the account `mustChangePassword`; the API rejects every other
-authenticated action until the password is changed (§7). On restart the service
-reconnects to any live instance and resumes the queue (§12).
+**Bootstrapping the control plane.**
+Install Bun and the pinned dependencies, place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB migration on first start, then `systemctl enable --now control`.
+On first boot, while the `users` table is empty, the service creates the hardcoded `admin` user with a randomly generated password, prints it once to stdout as a structured log, and marks the account `mustChangePassword`; the API rejects every other authenticated action until the password is changed (§7).
+On restart the service reconnects to any live instance and resumes the queue (§12).
 
 ## 6. Security model
 
-- **Accounts.** Multi-user, admin-managed. Passwords are hashed with scrypt
-  (per-password salt, parameters stored alongside the hash). No self-service
-  signup. Admin-only routes are marked in §7.
-- **Sessions.** Opaque random tokens; only a SHA-256 hash is stored in SQLite.
-  The cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, with an expiry.
-  Logout and expiry delete the session row.
-- **CSRF.** Every mutating request (`POST`, `PATCH`, `DELETE`) on an
-  authenticated route must carry the CSRF header (`x-control-csrf: 1`).
-  `SameSite=Strict` is the primary defence; the header is defence in depth.
-- **Login lockout.** Repeated failures for a client key increment a counter and
-  lock the key for a configurable window.
-- **Forced password change.** The first-boot `admin` is created with
-  `mustChangePassword`; while it is set, every authenticated route except
-  `POST /api/auth/change-password`, `POST /api/auth/logout`, and
-  `GET /api/auth/session` is rejected with `403 { error: "password change
-  required" }`. The web UI forces the change screen. Enforcement is server-side.
-- **Secret custody.** The control plane is the sole holder of the Massed API
-  token, the SSH private key, and the Hugging Face token. They are supplied by an
-  admin through the UI, stored as mode-`0600` files under `CONTROL_SECRETS_DIR`,
-  read at use-time, and never leave the always-on host. They are never returned
-  by any API, written to `settings.json`, written to the database, or logged.
-- **No public GPU exposure.** The instance has no user-facing inbound port. All
-  user traffic to ComfyUI/SGLang is proxied through the control-plane origin over
-  reverse tunnels that the control plane initiates.
-- **Redaction.** Logger and error paths scrub tokens, passwords, and keys.
-  Responses never echo request credentials.
-- **Trust boundary.** All users are trusted peers. Cross-user visibility of
-  outputs and queue reordering is intentional, not a vulnerability.
+- **Accounts.** Multi-user, admin-managed. Passwords are hashed with scrypt (per-password salt, parameters stored alongside the hash). No self-service signup. Admin-only routes are marked in §7.
+- **Sessions.** Opaque random tokens; only a SHA-256 hash is stored in SQLite. The cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, with an expiry. Logout and expiry delete the session row.
+- **CSRF.** Every mutating request (`POST`, `PATCH`, `DELETE`) on an authenticated route must carry the CSRF header (`x-control-csrf: 1`). `SameSite=Strict` is the primary defence; the header is defence in depth.
+- **Login lockout.** Repeated failures for a client key increment a counter and lock the key for a configurable window.
+- **Forced password change.** The first-boot `admin` is created with `mustChangePassword`; while it is set, every authenticated route except `POST /api/auth/change-password`, `POST /api/auth/logout`, and `GET /api/auth/session` is rejected with `403 { error: "password change required" }`. The web UI forces the change screen. Enforcement is server-side.
+- **Secret custody.** The control plane is the sole holder of the Massed API token, the SSH private key, and the Hugging Face token. They are supplied by an admin through the UI, stored as mode-`0600` files under `CONTROL_SECRETS_DIR`, read at use-time, and never leave the always-on host. They are never returned by any API, written to `settings.json`, written to the database, or logged.
+- **No public GPU exposure.** The instance has no user-facing inbound port. All user traffic to ComfyUI/SGLang is proxied through the control-plane origin over reverse tunnels that the control plane initiates.
+- **Redaction.** Logger and error paths scrub tokens, passwords, and keys. Responses never echo request credentials.
+- **Trust boundary.** All users are trusted peers. Cross-user visibility of outputs and queue reordering is intentional, not a vulnerability.
 
 ## 7. HTTP API contract
 
-All routes are under `/api` unless noted. "Auth" means a valid session cookie is
-required; "Admin" additionally requires `is_admin`. Mutating routes require the
-CSRF header in addition to auth. Errors are JSON `{ "error": string }` with the
-matching status code.
+All routes are under `/api` unless noted.
+"Auth" means a valid session cookie is required; "Admin" additionally requires `is_admin`.
+Mutating routes require the CSRF header in addition to auth.
+Errors are JSON `{ "error": string }` with the matching status code.
 
 | Method | Path | Auth | Request | Response | Notes |
 |---|---|---|---|---|---|
@@ -359,13 +304,10 @@ matching status code.
 | GET | `/artifacts/*` | token | `Authorization: Bearer <launch token>` | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected; launch-token-gated. |
 | GET | `/healthz` | public | — | `{ok:true}` | Unauthenticated liveness probe for the container/orchestrator; not under `/api`. |
 
-`JobSubmit` carries `{model, kind, params}` where `model` selects the adapter
-(H3, Qwen-Image, ComfyUI) and `params` is adapter-specific (see `examples/`).
-`POST /api/queue` returns `429` when the queue depth has reached
-`queue.maxDepth`.
+`JobSubmit` carries `{model, kind, params}` where `model` selects the adapter (H3, Qwen-Image, ComfyUI) and `params` is adapter-specific (see `examples/`). `POST /api/queue` returns `429` when the queue depth has reached `queue.maxDepth`.
 
-**SSE event types** (`GET /api/events`). The hub (ring buffer, `Last-Event-ID`
-replay, heartbeat) is defined in §3; these are the event types it carries:
+**SSE event types** (`GET /api/events`).
+The hub (ring buffer, `Last-Event-ID` replay, heartbeat) is defined in §3; these are the event types it carries:
 
 | Event | Payload |
 |---|---|
@@ -378,44 +320,28 @@ replay, heartbeat) is defined in §3; these are the event types it carries:
 | `instance.teardown` | `{ synced, detail }` — host teardown outcome; `synced: false` means the durable volume sync could not be confirmed. |
 | `watchdog.reminder` | `{ minutesRemaining, deadline }` — escalating teardown reminder. |
 
-`Tool`, `InstanceView`, `JobView`, `OutputView`, and `StatusSnapshot` are
-defined in §9.
+`Tool`, `InstanceView`, `JobView`, `OutputView`, and `StatusSnapshot` are defined in §9.
 
-**ComfyUI proxy.** ComfyUI is not re-implemented; it is proxied. The control
-plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is
-**not** proxied today. The proxy authenticates the session cookie, enforces the
-CSRF header on mutating methods, and forwards over the reverse tunnel to
-`127.0.0.1:8188` on the instance. ComfyUI's own auth is disabled because the
-control-plane origin is the only reachable path. Progress is therefore obtained
-by polling the HTTP history/queue endpoints rather than by subscribing to the
-ComfyUI websocket; see `tools/comfy/README.md`. The same HTTP-only pattern
-applies to any future tool mounted under `/api/tools/<tool>/*`.
+**ComfyUI proxy.**
+ComfyUI is not re-implemented; it is proxied.
+The control plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is **not** proxied today.
+The proxy authenticates the session cookie, enforces the CSRF header on mutating methods, and forwards over the reverse tunnel to `127.0.0.1:8188` on the instance.
+ComfyUI's own auth is disabled because the control-plane origin is the only reachable path.
+Progress is therefore obtained by polling the HTTP history/queue endpoints rather than by subscribing to the ComfyUI websocket; see `tools/comfy/README.md`.
+The same HTTP-only pattern applies to any future tool mounted under `/api/tools/<tool>/*`.
 
-**Host payload and artifacts.** The instance fetches the bootstrap payload from
-the control-plane origin before any session exists, so the host routes are
-**session-free**. They are not open, however: every `/host/*` and `/artifacts/*`
-route requires the short-lived, per-launch capability token carried in the
-launch command as `Authorization: Bearer <launch token>`; an invalid or expired
-token is `401`. The tarball contains the repository `host/` directory at `host/`,
-the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it
-is extracted into `host.payloadDir` (default `/opt/massed`), so the host scripts
-run from `<payloadDir>/host/`, the ComfyUI build context is at
-`<payloadDir>/tools/comfy/`, and the POPULATE phase can seed `cases/` from
-`<payloadDir>/examples/`.
-`GET /artifacts/*` serves read-only files from `storage.artifactsDir` (path
-traversal rejected) for the `control-server` artifact source;
-`ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves
-the same token and returns the runtime secrets (`HF_TOKEN`) as JSON. Every other
-route is gated by a session.
+**Host payload and artifacts.**
+The instance fetches the bootstrap payload from the control-plane origin before any session exists, so the host routes are **session-free**.
+They are not open, however: every `/host/*` and `/artifacts/*` route requires the short-lived, per-launch capability token carried in the launch command as `Authorization: Bearer <launch token>`; an invalid or expired token is `401`.
+The tarball contains the repository `host/` directory at `host/`, the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it is extracted into `host.payloadDir` (default `/opt/massed`), so the host scripts run from `<payloadDir>/host/`, the ComfyUI build context is at `<payloadDir>/tools/comfy/`, and the POPULATE phase can seed `cases/` from `<payloadDir>/examples/`. `GET /artifacts/*` serves read-only files from `storage.artifactsDir` (path traversal rejected) for the `control-server` artifact source; `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves the same token and returns the runtime secrets (`HF_TOKEN`) as JSON.
+Every other route is gated by a session.
 
 ## 8. SQLite schema
 
-One database, WAL mode, foreign keys on, `PRAGMA busy_timeout = 5000`. The
-control plane is the sole writer (single-writer assumption); the busy timeout
-only covers brief overlap with an external inspection tool. The schema is
-versioned by `schema_migrations`: each numbered migration is applied once, in
-order, inside a transaction, and is written to be idempotent so a pre-migration
-database upgrades cleanly. Full `CREATE TABLE` statements:
+One database, WAL mode, foreign keys on, `PRAGMA busy_timeout = 5000`.
+The control plane is the sole writer (single-writer assumption); the busy timeout only covers brief overlap with an external inspection tool.
+The schema is versioned by `schema_migrations`: each numbered migration is applied once, in order, inside a transaction, and is written to be idempotent so a pre-migration database upgrades cleanly.
+Full `CREATE TABLE` statements:
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -549,8 +475,7 @@ CREATE TABLE IF NOT EXISTS kv (
 ```
 
 Migration `2` adds `users.must_change_password` to a pre-existing database.
-The `kv` table stores the single runtime-settings document under the key
-`runtime.settings` (§10); it is the source of truth after first-boot seeding.
+The `kv` table stores the single runtime-settings document under the key `runtime.settings` (§10); it is the source of truth after first-boot seeding.
 
 **Status enums.**
 
@@ -564,45 +489,22 @@ The `kv` table stores the single runtime-settings document under the key
 | `volumes.state` | `creating`, `active`, `deleting`, `error` |
 | `activity.kind` | `login`, `ui`, `submit`, `job-start`, `job-end`, `output-view`, `queue-reorder`, `instance-op` |
 
-`instances.status` is the only persisted instance state; `absent` means there is
-no `instances` row. `busy` and `idle` are **derived** (never persisted) from the
-queue/running-job state plus `instances.idle_since`, and are presented only in
-`InstanceView`. `instances.idle_since` is the timestamp at which the current
-idle window began: the watchdog writes the last-activity timestamp when the
-queue is empty and no job is running, clears it (`NULL`) while a job is
-running or queued, and resets it on activity. The derived `idle` state is
-`now - idle_since >= watchdog.reminderMinutes[0]`; `busy` always takes
-precedence. `instances.degraded` records a launch that proceeded without a
-working persistent volume (see `bootstrap.md` §3b).
+`instances.status` is the only persisted instance state; `absent` means there is no `instances` row. `busy` and `idle` are **derived** (never persisted) from the queue/running-job state plus `instances.idle_since`, and are presented only in `InstanceView`. `instances.idle_since` is the timestamp at which the current idle window began: the watchdog writes the last-activity timestamp when the queue is empty and no job is running, clears it (`NULL`) while a job is running or queued, and resets it on activity.
+The derived `idle` state is `now - idle_since >= watchdog.reminderMinutes[0]`; `busy` always takes precedence. `instances.degraded` records a launch that proceeded without a working persistent volume (see `bootstrap.md` §3b).
 
-The `volumes` table caches the Massed API `Volume` fields (§9). `state`, `name`,
-`mount_path`, `created_at`, and `updated_at` are control-plane-authoritative;
-`status_message`, `instance_group`, `instance_group_name`, `can_manage`,
-`attached_to`, and `hidden_attached_count` are refreshed from
-`GET /storage-volumes` on each `VolumeStore.list()` and are not authoritative
-locally. `mount_path` is derived locally as `/persistent/<name>` and is not an
-API field.
+The `volumes` table caches the Massed API `Volume` fields (§9). `state`, `name`, `mount_path`, `created_at`, and `updated_at` are control-plane-authoritative; `status_message`, `instance_group`, `instance_group_name`, `can_manage`, `attached_to`, and `hidden_attached_count` are refreshed from `GET /storage-volumes` on each `VolumeStore.list()` and are not authoritative locally. `mount_path` is derived locally as `/persistent/<name>` and is not an API field.
 
-`jobs.position` is the global queue order; reordering rewrites positions
-transactionally. There is no `priority` column: the ordering key is
-`position ASC, id ASC`, and "priority"/"bump" is expressed only by rewriting
-positions (see `queue.md` §3). `jobs.remote_id` is the adapter's handle (H3 video
-id, ComfyUI prompt id). `activity` is the watchdog's source of truth for per-user
-idle time.
+`jobs.position` is the global queue order; reordering rewrites positions transactionally.
+There is no `priority` column: the ordering key is `position ASC, id ASC`, and "priority"/"bump" is expressed only by rewriting positions (see `queue.md` §3). `jobs.remote_id` is the adapter's handle (H3 video id, ComfyUI prompt id). `activity` is the watchdog's source of truth for per-user idle time.
 
-Users are never hard-deleted. `DELETE /api/users/:id` soft-deletes (§7): it sets
-`users.disabled` and deletes the user's sessions, but keeps the `users` row so
-`jobs.owner_user_id`, `outputs.owner_user_id`, and `activity.user_id` retain
-per-user attribution and cross-user visibility. The foreign keys on those columns
-therefore never fire. There is no hard-purge because `jobs.owner_user_id` and
-`outputs.owner_user_id` are `NOT NULL`; deleting the row would either fail or
-destroy attribution.
+Users are never hard-deleted. `DELETE /api/users/:id` soft-deletes (§7): it sets `users.disabled` and deletes the user's sessions, but keeps the `users` row so `jobs.owner_user_id`, `outputs.owner_user_id`, and `activity.user_id` retain per-user attribution and cross-user visibility.
+The foreign keys on those columns therefore never fire.
+There is no hard-purge because `jobs.owner_user_id` and `outputs.owner_user_id` are `NOT NULL`; deleting the row would either fail or destroy attribution.
 
 ## 9. TypeScript module interfaces
 
-These interfaces are the injectable contract. Every external dependency (Massed
-API, billing, SSH, SGLang) is an interface so tests run with fakes and no GPU,
-Docker, or network.
+These interfaces are the injectable contract.
+Every external dependency (Massed API, billing, SSH, SGLang) is an interface so tests run with fakes and no GPU, Docker, or network.
 
 ```ts
 export type ModelId = "h3" | "qwen" | "comfy";
@@ -1035,32 +937,20 @@ export type DispatcherPhase =
   | { phase: "collecting"; jobId: string };
 ```
 
-`MassedClient` and `BillingClient` read the base URL and the UI-supplied Massed
-token at use-time; `VolumeStore` owns the Massed storage-volume endpoints and
-persists to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child
-process and read the UI-supplied private key at connect time; `QueueStore` wraps
-SQLite; `ModelAdapter` instances are chosen per job by `model`. Artifact
-distribution is host-driven: `artifacts.<kind>.source` (§10) selects the
-strategy the **host** uses at boot, and the control plane's only artifact role
-is serving files from `storage.artifactsDir` at `GET /artifacts/*` (§7).
+`MassedClient` and `BillingClient` read the base URL and the UI-supplied Massed token at use-time; `VolumeStore` owns the Massed storage-volume endpoints and persists to the `volumes` table; `SshTransport` and `Tunnel` wrap the SSH child process and read the UI-supplied private key at connect time; `QueueStore` wraps SQLite; `ModelAdapter` instances are chosen per job by `model`.
+Artifact distribution is host-driven: `artifacts.<kind>.source` (§10) selects the strategy the **host** uses at boot, and the control plane's only artifact role is serving files from `storage.artifactsDir` at `GET /artifacts/*` (§7).
 
 ## 10. Config and the settings store
 
 Configuration is split into two layers.
 
-**Deployment settings** are fixed at process start and are not editable from
-the UI:
+**Deployment settings** are fixed at process start and are not editable from the UI:
 
-- `deployment.host` / `deployment.port` (env `CONTROL_HOST` / `CONTROL_PORT`,
-  default `127.0.0.1:8080`) — the plain-HTTP listen address.
-- `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) — honour
-  `X-Forwarded-For`.
-- `CONTROL_ROOT`, `CONTROL_CONFIG`, `CONTROL_DB_PATH`, `CONTROL_SECRETS_DIR`,
-  `CONTROL_OUTPUTS_DIR`, `CONTROL_LOGS_DIR`, `CONTROL_LOG_LEVEL` — paths and
-  logging (§5).
+- `deployment.host` / `deployment.port` (env `CONTROL_HOST` / `CONTROL_PORT`, default `127.0.0.1:8080`) — the plain-HTTP listen address.
+- `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) — honour `X-Forwarded-For`.
+- `CONTROL_ROOT`, `CONTROL_CONFIG`, `CONTROL_DB_PATH`, `CONTROL_SECRETS_DIR`, `CONTROL_OUTPUTS_DIR`, `CONTROL_LOGS_DIR`, `CONTROL_LOG_LEVEL` — paths and logging (§5).
 
-`control/config/settings.json` is optional and holds `deployment` and a
-`runtime` seed block:
+`control/config/settings.json` is optional and holds `deployment` and a `runtime` seed block:
 
 ```jsonc
 {
@@ -1119,108 +1009,58 @@ the UI:
 }
 ```
 
-`host.payloadDir` is the remote install root the payload tarball extracts into;
-the control plane invokes every host script by its absolute remote path
-(`<payloadDir>/host/<script>`) and the payload's `tools/comfy/` lands at
-`<payloadDir>/tools/comfy/`. `down.sh`, `warmup.sh`, and `env.sh` remain in the
-payload but are invoked by `bootstrap.sh`/`teardown.sh`, not by the control
-plane, so they have no config key.
+`host.payloadDir` is the remote install root the payload tarball extracts into; the control plane invokes every host script by its absolute remote path (`<payloadDir>/host/<script>`) and the payload's `tools/comfy/` lands at `<payloadDir>/tools/comfy/`. `down.sh`, `warmup.sh`, and `env.sh` remain in the payload but are invoked by `bootstrap.sh`/`teardown.sh`, not by the control plane, so they have no config key.
 
-**Runtime settings store.** On first boot, `src/settings.ts` merges the built-in
-defaults with the `runtime` seed and writes the result to the `kv` table under
-the key `runtime.settings`. After that the DB document is authoritative and the
-file's `runtime` block is only a seed. Reads go through a `SettingsProvider`:
-`get()` returns the effective `Settings` (runtime merged with deployment and the
-secrets-derived `massed.token` / `ssh.privateKeyPath`), `runtime()` returns the
-editable document, and `update(patch)` deep-merges the patch, validates the
-merged document, and persists it. Every write is validated with the same rules
-as startup; an invalid field is rejected with its `settings.<path>` message.
-Unknown keys (for example `web.host`) are dropped, so a runtime patch can never
-change deployment.
+**Runtime settings store.**
+On first boot, `src/settings.ts` merges the built-in defaults with the `runtime` seed and writes the result to the `kv` table under the key `runtime.settings`.
+After that the DB document is authoritative and the file's `runtime` block is only a seed.
+Reads go through a `SettingsProvider`: `get()` returns the effective `Settings` (runtime merged with deployment and the secrets-derived `massed.token` / `ssh.privateKeyPath`), `runtime()` returns the editable document, and `update(patch)` deep-merges the patch, validates the merged document, and persists it.
+Every write is validated with the same rules as startup; an invalid field is rejected with its `settings.<path>` message.
+Unknown keys (for example `web.host`) are dropped, so a runtime patch can never change deployment.
 
-**Live application.** Modules read settings at use-time rather than capturing
-frozen values, so an admin edit takes effect without a restart. The following
-are read from the `SettingsProvider` on every use:
+**Live application.**
+Modules read settings at use-time rather than capturing frozen values, so an admin edit takes effect without a restart.
+The following are read from the `SettingsProvider` on every use:
 
-- **Routes** read `ctx.settings`, a getter backed by the provider, so
-  `queue.maxDepth`, `queue.maxAttempts`, `watchdog.reminderMinutes`, and every
-  other route-visible value are live.
-- **Massed client / billing** read `massed.baseUrl`, the UI-supplied
-  `massed.token`, and `massed.launchTimeoutSec` per request.
-- **`VolumeStore`** reads `massed.baseUrl`, `massed.token`, and
-  `storage.persistentMount` per call.
-- **SSH transport** reads `ssh.knownHostsPath`, `ssh.connectTimeoutSec`, and
-  `ssh.keepaliveSec` per command via a security provider.
-- **Tunnel controller** reads `ssh.user`, `ssh.port`, `ssh.privateKeyPath`, and
-  `ssh.tunnels` each time it syncs or opens a named tunnel.
-- **Adapters** compute their base URL and port from the provider on every
-  `preflight`/`submit`/`poll`/`collect`/`cancel` call, so a `ssh.tunnels` edit
-  keeps them consistent with the tunnel controller.
-- **`SshHostStatusProvider`** builds the host status script path (from
-  `host.payloadDir` + `host.statusScript`) inside `guard()` and `status()`.
-- **Provisioner** reads launch-time values (`massed.*`, `provision.*`,
-  `storage.localRoot`, `host.payloadDir`, the host script paths, `ssh.user`, and
-  the SSH private key) when it acts.
-- **Watchdog** reads `watchdog.idleMinutes` and `watchdog.reminderMinutes` on
-  each `evaluate()`, and the teardown/status script paths on each teardown.
-- **Auth** reads `web.sessionHours`, `security.maxLoginAttempts`, and
-  `security.lockoutMinutes` on each login/verify.
-- **Dispatcher** reads `queue.defaultTimeoutSec` and `queue.maxAttempts` on each
-  use, so it agrees with `routes/jobs.ts`.
-- **Prerequisite probe** reads the effective settings each time it runs, and is
-  re-run on demand at `POST /api/prerequisites` and automatically after any
-  settings or secret write.
+- **Routes** read `ctx.settings`, a getter backed by the provider, so `queue.maxDepth`, `queue.maxAttempts`, `watchdog.reminderMinutes`, and every other route-visible value are live.
+- **Massed client / billing** read `massed.baseUrl`, the UI-supplied `massed.token`, and `massed.launchTimeoutSec` per request.
+- **`VolumeStore`** reads `massed.baseUrl`, `massed.token`, and `storage.persistentMount` per call.
+- **SSH transport** reads `ssh.knownHostsPath`, `ssh.connectTimeoutSec`, and `ssh.keepaliveSec` per command via a security provider.
+- **Tunnel controller** reads `ssh.user`, `ssh.port`, `ssh.privateKeyPath`, and `ssh.tunnels` each time it syncs or opens a named tunnel.
+- **Adapters** compute their base URL and port from the provider on every `preflight`/`submit`/`poll`/`collect`/`cancel` call, so a `ssh.tunnels` edit keeps them consistent with the tunnel controller.
+- **`SshHostStatusProvider`** builds the host status script path (from `host.payloadDir` + `host.statusScript`) inside `guard()` and `status()`.
+- **Provisioner** reads launch-time values (`massed.*`, `provision.*`, `storage.localRoot`, `host.payloadDir`, the host script paths, `ssh.user`, and the SSH private key) when it acts.
+- **Watchdog** reads `watchdog.idleMinutes` and `watchdog.reminderMinutes` on each `evaluate()`, and the teardown/status script paths on each teardown.
+- **Auth** reads `web.sessionHours`, `security.maxLoginAttempts`, and `security.lockoutMinutes` on each login/verify.
+- **Dispatcher** reads `queue.defaultTimeoutSec` and `queue.maxAttempts` on each use, so it agrees with `routes/jobs.ts`.
+- **Prerequisite probe** reads the effective settings each time it runs, and is re-run on demand at `POST /api/prerequisites` and automatically after any settings or secret write.
 
-**Restart-only.** The only settings that require a restart are those captured by
-a timer or interval when it is created:
+**Restart-only.**
+The only settings that require a restart are those captured by a timer or interval when it is created:
 
-- `watchdog.pollIntervalSec` — the interval is fixed when `watchdog.start()`
-  installs the timer.
+- `watchdog.pollIntervalSec` — the interval is fixed when `watchdog.start()` installs the timer.
 
-Deployment settings (`deployment.host`/`port`/`trustProxy`) and the process env
-vars in §5 are fixed at process start and are not editable at all. No other
-runtime setting requires a restart; a started timer is the sole exception.
+Deployment settings (`deployment.host`/`port`/`trustProxy`) and the process env vars in §5 are fixed at process start and are not editable at all.
+No other runtime setting requires a restart; a started timer is the sole exception.
 
-**Derived values.** `massed.token` and `ssh.privateKeyPath` have no
-runtime-document key: they are derived at read time from the secrets store (§5).
-`massed.imageId` and `massed.imageName` remain mutually exclusive at launch
-(not at validation): the provisioner resolves exactly one and never guesses.
-`massed.productName` defaults to the placeholder literal `MASSED_PRODUCT_NAME`
-(unconfirmed — §13). `storage.artifactsDir` defaults to the `artifacts/`
-subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives
-on the same durable volume as SQLite: `/data/artifacts` under the Docker layout,
-`/var/lib/control/artifacts` under the systemd example (§5). The single
-canonical names are volume `h3-artifacts` and instance-name prefix
-`h3-control`. `ssh.tunnels`
-keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy`
-container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty,
-strictly descending list of positive integers, each strictly less than
-`watchdog.idleMinutes`; a violation is a validation error.
+**Derived values.** `massed.token` and `ssh.privateKeyPath` have no runtime-document key: they are derived at read time from the secrets store (§5). `massed.imageId` and `massed.imageName` remain mutually exclusive at launch (not at validation): the provisioner resolves exactly one and never guesses. `massed.productName` defaults to the placeholder literal `MASSED_PRODUCT_NAME` (unconfirmed — §13). `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives on the same durable volume as SQLite: `/data/artifacts` under the Docker layout, `/var/lib/control/artifacts` under the systemd example (§5).
+The single canonical names are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels` keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy` container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty, strictly descending list of positive integers, each strictly less than `watchdog.idleMinutes`; a violation is a validation error.
 
-**Host/env knobs.** Host-script environment variables (`WORK_DIR`,
-`PERSISTENT_MOUNT`, `H3_PORT`, `QWEN_PORT`, `GPU_WARN_MB`, container names, and
-the rest) are defined once in `bootstrap.md` §9; this document does not restate
-them.
+**Host/env knobs.**
+Host-script environment variables (`WORK_DIR`, `PERSISTENT_MOUNT`, `H3_PORT`, `QWEN_PORT`, `GPU_WARN_MB`, container names, and the rest) are defined once in `bootstrap.md` §9; this document does not restate them.
 
 ## 11. Testing strategy
 
-Tests are GPU-free, Docker-free, and network-free. External systems are replaced
-by in-process fakes and fixtures:
+Tests are GPU-free, Docker-free, and network-free.
+External systems are replaced by in-process fakes and fixtures:
 
-- **Mock Massed API server** — a local HTTP server implementing the documented
-  endpoints, including launch `202`, `402`, and `429` paths, and a fake
-  `GET /instance` state machine.
-- **Mock SGLang** — async H3 video endpoints and synchronous Qwen-Image
-  endpoint, plus `/health`.
-- **Mock SSH transport** — an in-memory `SshTransport` that records commands and
-  returns scripted stdout (including `status.sh --guard` outputs).
-- **Fixtures** — sample job payloads, instance records, volume records, and
-  output files.
+- **Mock Massed API server** — a local HTTP server implementing the documented endpoints, including launch `202`, `402`, and `429` paths, and a fake `GET /instance` state machine.
+- **Mock SGLang** — async H3 video endpoints and synchronous Qwen-Image endpoint, plus `/health`.
+- **Mock SSH transport** — an in-memory `SshTransport` that records commands and returns scripted stdout (including `status.sh --guard` outputs).
+- **Fixtures** — sample job payloads, instance records, volume records, and output files.
 
-Injectable clients mean the dispatcher, admission, watchdog, and routes are
-tested by injecting fakes; no test starts a real process. Resumability tests
-open a fresh `QueueStore` against the same SQLite file and assert queue order and
-statuses survive.
+Injectable clients mean the dispatcher, admission, watchdog, and routes are tested by injecting fakes; no test starts a real process.
+Resumability tests open a fresh `QueueStore` against the same SQLite file and assert queue order and statuses survive.
 
 Commands:
 
@@ -1231,68 +1071,27 @@ bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 
 ## 12. Resumability and failure modes
 
-State lives in SQLite plus the Massed volume, so killing and restarting the
-control plane must not corrupt state or lose completed runs.
+State lives in SQLite plus the Massed volume, so killing and restarting the control plane must not corrupt state or lose completed runs.
 
-- **Control-plane restart.** On boot: migrate DB, mark any `running` jobs
-  `interrupted`, reconnect SSH/tunnels to a live instance if one exists,
-  re-read instance state from Massed, and resume the dispatcher. The queue order
-  is preserved.
-- **Instance dies unexpectedly.** The `SshTransport` `close` event and polling
-  `GET /instance` both signal loss. `SshCliTransport` opens a fresh SSH process
-  per command, so a dropped instance does not by itself raise `close`; the
-  transport synthesizes the event after `failureThreshold` (default 3)
-  consecutive connection failures (SSH exit `255` or a spawn error) while a
-  regular command is tracked, and resets the counter on any success. Boot-time
-  probes (`waitForSsh`) never count, so a not-yet-reachable host is not mistaken
-  for a lost one. In-flight job becomes `failed` (or `interrupted` if retryable);
-  instance record becomes `terminated`; the next submission triggers a fresh
-  launch. Partial outputs are best-effort.
-- **Launch warning (volume failed to attach).** `POST /instance/launch` can
-  return `202` with a `warning`. The policy is single-sourced in `bootstrap.md`
-  §3b: if **any** configured `ArtifactSource` is `massed-persistent` and the
-  volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane
-  marks the instance `error` and alerts the operator, and the idle watchdog
-  tears the instance down; there is no auto-relaunch loop (the dispatcher backs
-  off while a live `error` instance remains). Only when all configured sources
-  are non-persistent does the launch continue degraded with
-  `instances.degraded = 1`. The warning is stored on the instance record and
-  surfaced in the UI either way.
-- **SSH loss.** Tunnels drop and are re-established with backoff. Jobs whose
-  remote handles cannot be polled are marked `interrupted` and may be requeued.
-- **Teardown failure.** The on-host sequence is `host/teardown.sh`
-  (`bootstrap.md` §6); the control-plane trigger and retry policy are in
-  `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits
-  non-zero; the watchdog retries, and if it still fails it surfaces a
-  partial-sync `instance.teardown` event rather than silently terminating. If
-  terminate itself fails, the watchdog retries with backoff and the instance is
-  flagged `error` in the UI; a failed terminate is never silently ignored
-  because it costs money per minute.
+- **Control-plane restart.** On boot: migrate DB, mark any `running` jobs `interrupted`, reconnect SSH/tunnels to a live instance if one exists, re-read instance state from Massed, and resume the dispatcher. The queue order is preserved.
+- **Instance dies unexpectedly.** The `SshTransport` `close` event and polling `GET /instance` both signal loss. `SshCliTransport` opens a fresh SSH process per command, so a dropped instance does not by itself raise `close`; the transport synthesizes the event after `failureThreshold` (default 3) consecutive connection failures (SSH exit `255` or a spawn error) while a regular command is tracked, and resets the counter on any success. Boot-time probes (`waitForSsh`) never count, so a not-yet-reachable host is not mistaken for a lost one. In-flight job becomes `failed` (or `interrupted` if retryable); instance record becomes `terminated`; the next submission triggers a fresh launch. Partial outputs are best-effort.
+- **Launch warning (volume failed to attach).** `POST /instance/launch` can return `202` with a `warning`. The policy is single-sourced in `bootstrap.md` §3b: if **any** configured `ArtifactSource` is `massed-persistent` and the volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane marks the instance `error` and alerts the operator, and the idle watchdog tears the instance down; there is no auto-relaunch loop (the dispatcher backs off while a live `error` instance remains). Only when all configured sources are non-persistent does the launch continue degraded with `instances.degraded = 1`. The warning is stored on the instance record and surfaced in the UI either way.
+- **SSH loss.** Tunnels drop and are re-established with backoff. Jobs whose remote handles cannot be polled are marked `interrupted` and may be requeued.
+- **Teardown failure.** The on-host sequence is `host/teardown.sh` (`bootstrap.md` §6); the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries, and if it still fails it surfaces a partial-sync `instance.teardown` event rather than silently terminating. If terminate itself fails, the watchdog retries with backoff and the instance is flagged `error` in the UI; a failed terminate is never silently ignored because it costs money per minute.
 
 ## 13. Known unknowns / must-benchmark
 
-- Whether H3 FP8 + Qwen-Image 2.1 co-reside within 141 GB at worst-case
-  activation peaks.
-- Real throughput of a ~150 GB copy from `/persistent` to local NVMe, and thus
-  boot-to-ready time.
-- Whether the requested balance API materializes; until then the UI degrades to
-  price plus accrued session spend (instance-hours × price), and
-  `BillingClient.balance()` may return `available: false`.
+- Whether H3 FP8 + Qwen-Image 2.1 co-reside within 141 GB at worst-case activation peaks.
+- Real throughput of a ~150 GB copy from `/persistent` to local NVMe, and thus boot-to-ready time.
+- Whether the requested balance API materializes; until then the UI degrades to price plus accrued session spend (instance-hours × price), and `BillingClient.balance()` may return `available: false`.
 - Whether volume placement is region-constrained.
-- The exact `productName` for the H200 NVL 1x SKU (placeholder literal
-  `MASSED_PRODUCT_NAME`).
-- The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY`
-  should be enabled, which depends on the deployed proxy topology.
-- Whether operators want secret rotation to invalidate live sessions or
-  in-flight launches; today a rotated token/key is picked up on the next
-  use-time read without restarting the service.
+- The exact `productName` for the H200 NVL 1x SKU (placeholder literal `MASSED_PRODUCT_NAME`).
+- The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY` should be enabled, which depends on the deployed proxy topology.
+- Whether operators want secret rotation to invalidate live sessions or in-flight launches; today a rotated token/key is picked up on the next use-time read without restarting the service.
 
 ## 14. Relationship to the legacy tree
 
-The legacy benchmark harness (`h3bench/`) and the root `env.sh`, `bin/`,
-`deploy.sh`, and root `docker/` have been removed. Their reusable pieces were
-carried into this system before removal: the HTTP router, SSE hub, SQLite store,
-structured logger, GPU-free test infrastructure (mock SGLang, fixtures), and the
-pinned SGLang-Diffusion `Dockerfile`. TLS termination is no longer part of the
-control plane; it is delegated to the reverse proxy. New work lives in
-`control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.
+The legacy benchmark harness (`h3bench/`) and the root `env.sh`, `bin/`, `deploy.sh`, and root `docker/` have been removed.
+Their reusable pieces were carried into this system before removal: the HTTP router, SSE hub, SQLite store, structured logger, GPU-free test infrastructure (mock SGLang, fixtures), and the pinned SGLang-Diffusion `Dockerfile`.
+TLS termination is no longer part of the control plane; it is delegated to the reverse proxy.
+New work lives in `control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.
