@@ -89,6 +89,7 @@ export class SseHub {
 
 	private write(chunk: Uint8Array): void {
 		for (const controller of [...this.subscribers]) {
+			// A subscriber's controller throws only once its stream is closed or cancelled, so this boundary drops the dead subscriber rather than letting one closed stream abort delivery to the rest.
 			try {
 				controller.enqueue(chunk);
 			} catch {

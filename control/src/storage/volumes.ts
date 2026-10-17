@@ -8,6 +8,7 @@ import {
 	MassedNotFoundError,
 	MassedPermissionError,
 	MassedUnavailableError,
+	isMassedError,
 	type MassedHttpConfig,
 	unwrapEnvelope,
 } from "../massed/types.ts";
@@ -20,11 +21,6 @@ const DEFAULT_ACTIVE_TIMEOUT_MS = 120_000;
 const DEFAULT_DELETE_TIMEOUT_MS = 120_000;
 
 export type Sleep = (ms: number) => Promise<void>;
-
-const defaultSleep: Sleep = (ms) =>
-	new Promise((resolve) => {
-		setTimeout(resolve, ms);
-	});
 
 export class VolumeError extends MassedError {
 	readonly status: number | null;
@@ -57,8 +53,8 @@ export interface VolumeStoreOptions {
 	pollIntervalMs?: number;
 	activeTimeoutMs?: number;
 	deleteTimeoutMs?: number;
-	sleep?: Sleep;
-	now?: () => number;
+	sleep: Sleep;
+	now: () => number;
 	logger?: Logger;
 }
 
@@ -82,8 +78,8 @@ export class MassedVolumeStore implements VolumeStore {
 		this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.activeTimeoutMs = options.activeTimeoutMs ?? DEFAULT_ACTIVE_TIMEOUT_MS;
 		this.deleteTimeoutMs = options.deleteTimeoutMs ?? DEFAULT_DELETE_TIMEOUT_MS;
-		this.sleep = options.sleep ?? defaultSleep;
-		this.now = options.now ?? Date.now;
+		this.sleep = options.sleep;
+		this.now = options.now;
 		this.logger = options.logger;
 	}
 
@@ -214,7 +210,8 @@ export class MassedVolumeStore implements VolumeStore {
 		try {
 			const volumes = await this.list();
 			return volumes.find((volume) => volume.id === id)?.attachedTo ?? [];
-		} catch {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
 			return [];
 		}
 	}

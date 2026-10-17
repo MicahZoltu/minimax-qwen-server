@@ -1,4 +1,5 @@
 import { errorMessage } from "../logger.ts";
+import { isMassedError } from "../massed/types.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	MassedClient,
@@ -28,7 +29,7 @@ export interface PrerequisiteProbeDeps {
 	massed: MassedClient;
 	settings: Settings;
 	settingsProvider?: SettingsProvider;
-	clock?: () => number;
+	clock: () => number;
 }
 
 export async function runPrerequisiteProbe(
@@ -36,7 +37,7 @@ export async function runPrerequisiteProbe(
 ): Promise<PrerequisiteReport> {
 	const massed = deps.massed;
 	const settings = deps.settingsProvider !== undefined ? deps.settingsProvider.get() : deps.settings;
-	const clock = deps.clock ?? Date.now;
+	const clock = deps.clock;
 	const items: PrerequisiteItem[] = [];
 
 	items.push(
@@ -104,7 +105,8 @@ async function probe(
 	try {
 		const result = await run();
 		return { name, ok: result.ok, detail: result.detail };
-	} catch (err) {
-		return { name, ok: false, detail: errorMessage(err) };
+	} catch (error) {
+		if (!isMassedError(error)) throw error;
+		return { name, ok: false, detail: errorMessage(error) };
 	}
 }

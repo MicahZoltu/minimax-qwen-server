@@ -10,6 +10,7 @@ import {
 	AdapterError,
 	adapterError,
 	extensionForMime,
+	isRecord,
 	jsonRequest,
 	linkAbort,
 	request,
@@ -88,12 +89,13 @@ export class H3Adapter implements ModelAdapter {
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
 		if (!res.ok) throw adapterError(`h3 submit failed: ${res.status}`, res.status);
-		const body = (await res.json()) as { id?: unknown };
-		if (typeof body.id !== "string" || body.id.length === 0) {
+		const body: unknown = await res.json();
+		const remoteId = isRecord(body) ? body.id : undefined;
+		if (typeof remoteId !== "string" || remoteId.length === 0) {
 			throw new AdapterError("h3 submit response missing id");
 		}
-		session.remoteId = body.id;
-		return { jobId: job.id, model: "h3", remoteId: body.id };
+		session.remoteId = remoteId;
+		return { jobId: job.id, model: "h3", remoteId };
 	}
 
 	resume(job: Job, ctx: AdapterContext): AdapterHandle | null {
@@ -114,17 +116,17 @@ export class H3Adapter implements ModelAdapter {
 			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
 		if (!res.ok) throw adapterError(`h3 poll failed: ${res.status}`, res.status);
-		const body = (await res.json()) as {
-			status?: unknown;
-			progress?: { current?: unknown; total?: unknown };
-		};
-		const current = body.progress?.current;
-		const total = body.progress?.total;
+		const body: unknown = await res.json();
+		const record: Record<string, unknown> = isRecord(body) ? body : {};
+		const progress = isRecord(record.progress) ? record.progress : {};
+		const current = progress.current;
+		const total = progress.total;
+		const status = record.status;
 		return {
-			status: mapStatus(body.status),
+			status: mapStatus(status),
 			current: typeof current === "number" ? current : null,
 			total: typeof total === "number" ? total : null,
-			step: typeof body.status === "string" ? body.status : null,
+			step: typeof status === "string" ? status : null,
 		};
 	}
 

@@ -43,6 +43,10 @@ export class AdapterError extends Error {
 	}
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function isRetryableStatus(status: number): boolean {
 	return status === 408 || status === 429 || status >= 500;
 }
@@ -125,7 +129,12 @@ export async function request(
 	opts: FetchRequest,
 ): Promise<Response> {
 	const signal = combineSignals([opts.signal, AbortSignal.timeout(opts.timeoutMs)]);
-	return opts.fetch(url, { ...init, signal });
+	try {
+		return await opts.fetch(url, { ...init, signal });
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new AdapterError(`request failed: ${detail}`, { retryable: true, cause: error });
+	}
 }
 
 export function decodeBase64(input: string): Uint8Array {

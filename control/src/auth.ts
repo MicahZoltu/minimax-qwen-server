@@ -1,15 +1,25 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import { promisify } from "node:util";
 import type { Store, NewUser } from "./db.ts";
 import type { SettingsProvider } from "./settings.ts";
 import type { User } from "./types.ts";
 
-const scryptAsync = promisify(scrypt) as unknown as (
+function deriveKey(
 	password: string,
 	salt: Buffer,
 	keylen: number,
 	options: { N: number; r: number; p: number },
-) => Promise<Buffer>;
+): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		scrypt(password, salt, keylen, options, (error, derivedKey) => {
+			// Bun reports success with a nullish error rather than strictly null, so this mirrors util.promisify and treats any truthy error as failure.
+			if (error) {
+				reject(error);
+				return;
+			}
+			resolve(derivedKey);
+		});
+	});
+}
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -88,7 +98,7 @@ export function generatePassword(): string {
 
 export async function hashPassword(password: string): Promise<string> {
 	const salt = randomBytes(SALT_BYTES);
-	const derived = await scryptAsync(password, salt, SCRYPT_KEYLEN, {
+	const derived = await deriveKey(password, salt, SCRYPT_KEYLEN, {
 		N: SCRYPT_N,
 		r: SCRYPT_R,
 		p: SCRYPT_P,
@@ -97,18 +107,27 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-	const parts = stored.split("$");
-	if (parts.length !== 6 || parts[0] !== "scrypt") return false;
-	const n = Number(parts[1]);
-	const r = Number(parts[2]);
-	const p = Number(parts[3]);
-	const salt = Buffer.from(parts[4] as string, "hex");
-	const expected = Buffer.from(parts[5] as string, "hex");
+	const [scheme, nText, rText, pText, saltHex, expectedHex] = stored.split("$");
+	if (
+		scheme !== "scrypt" ||
+		nText === undefined ||
+		rText === undefined ||
+		pText === undefined ||
+		saltHex === undefined ||
+		expectedHex === undefined
+	) {
+		return false;
+	}
+	const n = Number(nText);
+	const r = Number(rText);
+	const p = Number(pText);
+	const salt = Buffer.from(saltHex, "hex");
+	const expected = Buffer.from(expectedHex, "hex");
 	if (!Number.isInteger(n) || !Number.isInteger(r) || !Number.isInteger(p)) return false;
 	if (salt.length === 0 || expected.length === 0) return false;
 	let derived: Buffer;
 	try {
-		derived = await scryptAsync(password, salt, expected.length, { N: n, r, p });
+		derived = await deriveKey(password, salt, expected.length, { N: n, r, p });
 	} catch {
 		return false;
 	}

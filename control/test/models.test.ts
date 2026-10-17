@@ -324,6 +324,117 @@ describe("comfy adapter (workflow)", () => {
 	});
 });
 
+describe("malformed adapter responses", () => {
+	test("h3 submit rejects when the id is missing", async () => {
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => Response.json({ notId: true })]]);
+		const adapter = new H3Adapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		await expect(adapter.submit(makeJob(), makeCtx(fetchImpl))).rejects.toThrow("missing id");
+	});
+
+	test("h3 poll treats a non-object body as running", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/videos$/, () => Response.json({ id: "vid-x" })],
+			[/\/v1\/videos\/vid-x$/, () => Response.json([1, 2, 3])],
+		]);
+		const adapter = new H3Adapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		const handle = await adapter.submit(makeJob(), makeCtx(fetchImpl));
+		expect((await adapter.poll(handle)).status).toBe("running");
+	});
+
+	test("qwen submit rejects when data[0].b64_json is missing", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/images\/generations$/, () => Response.json({ data: [{}] })],
+		]);
+		const adapter = new QwenAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		await expect(adapter.submit(makeJob({ model: "qwen" }), makeCtx(fetchImpl))).rejects.toThrow(
+			"b64_json",
+		);
+	});
+
+	test("comfy submit rejects when prompt_id is missing", async () => {
+		const fetchImpl = fakeFetch([[/\/prompt$/, () => Response.json({})]]);
+		const adapter = new ComfyAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		await expect(
+			adapter.submit(makeJob({ model: "comfy", params: { graph: {} } }), makeCtx(fetchImpl)),
+		).rejects.toThrow("prompt_id");
+	});
+
+	test("comfy collect ignores malformed output descriptors", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/prompt$/, () => Response.json({ prompt_id: "p3" })],
+			[
+				/\/history\/p3$/,
+				() => Response.json({ p3: { outputs: { "9": { images: [{ filename: 5 }] } } } }),
+			],
+		]);
+		const adapter = new ComfyAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		const handle = await adapter.submit(
+			makeJob({ model: "comfy", params: { graph: {} } }),
+			makeCtx(fetchImpl),
+		);
+		expect(await adapter.collect(handle)).toHaveLength(0);
+	});
+
+	test("comfy poll treats a non-object history entry as still running", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/prompt$/, () => Response.json({ prompt_id: "p4" })],
+			[/\/history\/p4$/, () => Response.json({ p4: "nope" })],
+		]);
+		const adapter = new ComfyAdapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		const handle = await adapter.submit(
+			makeJob({ model: "comfy", params: { graph: {} } }),
+			makeCtx(fetchImpl),
+		);
+		expect((await adapter.poll(handle)).status).toBe("running");
+	});
+
+	test("request failures surface as a retryable AdapterError", async () => {
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos$/,
+				() => {
+					throw new TypeError("network down");
+				},
+			],
+		]);
+		const adapter = new H3Adapter({
+			recorder: recorder().recorder,
+			baseUrl: "http://x",
+			fetch: fetchImpl,
+		});
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.retryable).toBe(true);
+	});
+});
+
 describe("adapter error classification", () => {
 	test("marks 5xx and 429 retryable and 4xx terminal", () => {
 		expect(adapterError("x", 503).retryable).toBe(true);

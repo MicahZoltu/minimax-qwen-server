@@ -5,6 +5,7 @@ import {
 	badRequest,
 	conflict,
 	forbidden,
+	isOneOf,
 	notFound,
 	requireUser,
 	toJobView,
@@ -63,13 +64,13 @@ export function registerJobs(router: Router<AppContext>): void {
 		const filter: JobFilter = {};
 		const status = url.searchParams.get("status");
 		if (status !== null) {
-			if (!STATUSES.includes(status as JobStatus)) return badRequest("unknown status");
-			filter.status = status as JobStatus;
+			if (!isOneOf(status, STATUSES)) return badRequest("unknown status");
+			filter.status = status;
 		}
 		const model = url.searchParams.get("model");
 		if (model !== null) {
-			if (!MODELS.includes(model as ModelId)) return badRequest("unknown model");
-			filter.model = model as ModelId;
+			if (!isOneOf(model, MODELS)) return badRequest("unknown model");
+			filter.model = model;
 		}
 		const owner = url.searchParams.get("owner");
 		if (owner !== null && owner.length > 0) {

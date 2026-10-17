@@ -69,6 +69,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		provisioner,
 		watchdog,
 		fetch: fetch.fetch,
+		now: () => Date.now(),
 		adminPassword: "pw",
 		...overrides,
 	};

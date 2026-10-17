@@ -40,6 +40,34 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function isOneOf<Value extends string>(value: unknown, allowed: readonly Value[]): value is Value {
+	return typeof value === "string" && allowed.some((allowedValue) => allowedValue === value);
+}
+
+export function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
+	if (typeof error !== "object") return false;
+	if (error === null) return false;
+	if (!("code" in error)) return false;
+	if (typeof error.code !== "string") return false;
+	return true;
+}
+
+export type JsonTextParseResult =
+	| { readonly kind: "parsed"; readonly value: unknown }
+	| { readonly kind: "not-json"; readonly description: string };
+
+// JSON.parse reports malformed input only by throwing, so this single boundary turns that failure into a typed result; any other exception is a programming error and propagates.
+export function parseJsonText(text: string): JsonTextParseResult {
+	try {
+		return { kind: "parsed", value: JSON.parse(text) };
+	} catch (error) {
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "not-json", description: error.message };
+		}
+		throw error;
+	}
+}
+
 export function ownerName(store: Store, userId: number): string {
 	return store.getUser(userId)?.username ?? `user-${userId}`;
 }

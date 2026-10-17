@@ -1,5 +1,6 @@
 import { Logger, errorMessage } from "../logger.ts";
 import { isRetryableError } from "../models/support.ts";
+import { ProvisionError } from "../provisioner/instance.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	AdapterContext,
@@ -57,10 +58,10 @@ export interface DispatcherDeps {
 	adapters: AdapterRegistry;
 	instance: InstanceState;
 	hub: EventSink;
-	presenter?: QueuePresenter;
-	logger?: Logger;
-	fetch?: typeof fetch;
-	clock?: () => number;
+	presenter: QueuePresenter;
+	logger: Logger;
+	fetch: typeof fetch;
+	clock: () => number;
 	settingsProvider?: SettingsProvider;
 	config?: Partial<DispatcherConfig>;
 }
@@ -116,10 +117,10 @@ export class QueueDispatcher implements Dispatcher {
 		this.adapters = deps.adapters;
 		this.instance = deps.instance;
 		this.hub = deps.hub;
-		this.presenter = deps.presenter ?? defaultPresenter(deps.store);
-		this.log = deps.logger ?? new Logger("error", () => {});
-		this.fetchImpl = deps.fetch ?? globalThis.fetch;
-		this.clock = deps.clock ?? (() => Date.now());
+		this.presenter = deps.presenter;
+		this.log = deps.logger;
+		this.fetchImpl = deps.fetch;
+		this.clock = deps.clock;
 		this.settingsProvider = deps.settingsProvider ?? null;
 		this.config = { ...DEFAULT_CONFIG, ...deps.config };
 	}
@@ -137,9 +138,18 @@ export class QueueDispatcher implements Dispatcher {
 		if (this.timer !== null) return;
 		if (this.config.resumeInterrupted) this.resumeInterruptedJobs();
 		this.timer = setInterval(() => {
-			void this.pump();
+			void this.runTick();
 		}, this.config.pollIntervalMs);
-		void this.pump();
+		void this.runTick();
+	}
+
+	// The dispatcher is a background loop, so a rejected tick must not become an unhandled rejection that stops the interval; expected failures are classified and retried inside pump.
+	private async runTick(): Promise<void> {
+		try {
+			await this.pump();
+		} catch (error) {
+			this.log.error("dispatcher tick failed", { error: errorMessage(error) });
+		}
 	}
 
 	stop(): void {
@@ -164,10 +174,14 @@ export class QueueDispatcher implements Dispatcher {
 	}
 
 	cancel(id: string): boolean {
-		if (this.active !== null && this.active.job.id === id) {
-			this.active.cancelled = true;
-			this.active.controller.abort();
-			void this.active.adapter.cancel(this.active.handle).catch(() => {});
+		const active = this.active;
+		if (active !== null && active.job.id === id) {
+			active.cancelled = true;
+			active.controller.abort();
+			// Adapter cancellation is best-effort because the abort signal is the authoritative cancellation channel; the job is already marked cancelled, so a failure here must not be swallowed silently but also must not crash the request.
+			void active.adapter.cancel(active.handle).catch((error: unknown) => {
+				this.log.debug("adapter cancel failed", { jobId: id, error: errorMessage(error) });
+			});
 			return true;
 		}
 		return this.store.cancel(id);
@@ -508,9 +522,10 @@ export class QueueDispatcher implements Dispatcher {
 			}
 			this.failures = 0;
 			this.retryAt = null;
-		} catch (err) {
-			this.log.warn("provision request failed", { error: errorMessage(err) });
-			if (isTerminalProvisionError(err)) {
+		} catch (error) {
+			if (!(error instanceof ProvisionError)) throw error;
+			this.log.warn("provision request failed", { error: errorMessage(error) });
+			if (!error.retryable) {
 				this.failures += 1;
 				this.waitReason = "provision";
 				this.retryAt = this.clock() + this.backoffDelay();
@@ -586,24 +601,4 @@ export class QueueDispatcher implements Dispatcher {
 	private emit(event: SseEvent): void {
 		this.hub.emit(event);
 	}
-}
-
-function isTerminalProvisionError(err: unknown): boolean {
-	if (err === null || typeof err !== "object") return false;
-	const candidate = err as { retryable?: unknown; status?: unknown };
-	if (candidate.retryable === false) return true;
-	const status = candidate.status;
-	return status === 402 || status === 403 || status === 422;
-}
-
-function defaultPresenter(store: QueueStore): QueuePresenter {
-	return {
-		queue: () =>
-			store.list().map((job) => ({
-				...job,
-				owner: store.username(job.ownerUserId),
-				tag: typeof job.params.tag === "string" ? job.params.tag : null,
-				outputs: [],
-			})),
-	};
 }

@@ -3,52 +3,55 @@ import type { AppContext } from "../context.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { shellQuote } from "../remote/ssh.ts";
 import { json, type Router } from "../router.ts";
-import type { ModelStatus, StatusSnapshot } from "../types.ts";
-import { computeSpendCents, deriveInstance } from "./shared.ts";
+import type { ExecResult, ModelStatus, SshTransport, StatusSnapshot } from "../types.ts";
+import { computeSpendCents, deriveInstance, isRecord, parseJsonText } from "./shared.ts";
 
 const STATUS_TIMEOUT_MS = 30_000;
 
 export function parseModelStatuses(text: string): ModelStatus[] {
-	const parsed = JSON.parse(text) as { models?: unknown };
-	if (!Array.isArray(parsed.models)) return [];
+	const parsed = parseJsonText(text);
+	if (parsed.kind !== "parsed") return [];
+	if (!isRecord(parsed.value)) return [];
+	const rawModels = parsed.value.models;
+	if (!Array.isArray(rawModels)) return [];
 	const models: ModelStatus[] = [];
-	for (const entry of parsed.models) {
-		if (typeof entry !== "object" || entry === null) continue;
-		const record = entry as Record<string, unknown>;
-		if (typeof record.name !== "string") continue;
+	for (const entry of rawModels) {
+		if (!isRecord(entry)) continue;
+		if (typeof entry.name !== "string") continue;
 		const health =
-			record.health === "ok" || record.health === "starting" || record.health === "down"
-				? record.health
+			entry.health === "ok" || entry.health === "starting" || entry.health === "down"
+				? entry.health
 				: "down";
 		models.push({
-			name: record.name,
-			container: typeof record.container === "string" ? record.container : record.name,
-			port: typeof record.port === "number" ? record.port : 0,
-			running: record.running === true,
+			name: entry.name,
+			container: typeof entry.container === "string" ? entry.container : entry.name,
+			port: typeof entry.port === "number" ? entry.port : 0,
+			running: entry.running === true,
 			health,
-			vramUsedMb: typeof record.vram_used_mb === "number" ? record.vram_used_mb : 0,
-			vramUsedGb: typeof record.vram_used_gb === "number" ? record.vram_used_gb : 0,
+			vramUsedMb: typeof entry.vram_used_mb === "number" ? entry.vram_used_mb : 0,
+			vramUsedGb: typeof entry.vram_used_gb === "number" ? entry.vram_used_gb : 0,
 		});
 	}
 	return models;
 }
 
+// The ssh transport reports connection and spawn failures only by rejecting and exposes no typed error, so this is the single boundary that turns a failed host probe into null; parsing stays outside it so a parser bug still fails fast.
+async function probeHostScript(ssh: SshTransport, command: string): Promise<ExecResult | null> {
+	try {
+		return await ssh.exec(command, { timeoutMs: STATUS_TIMEOUT_MS });
+	} catch (error) {
+		if (error instanceof Error) return null;
+		throw error;
+	}
+}
+
 async function readModels(ctx: AppContext): Promise<ModelStatus[]> {
 	const record = ctx.provisioner.current();
 	if (record === null || record.status !== "ready") return [];
-	try {
-		const script = hostScriptPath(
-			ctx.settings.host.payloadDir,
-			ctx.settings.host.statusScript,
-		);
-		const result = await ctx.ssh.exec(`${shellQuote(script)} --json`, {
-			timeoutMs: STATUS_TIMEOUT_MS,
-		});
-		if (result.code !== 0) return [];
-		return parseModelStatuses(result.stdout);
-	} catch {
-		return [];
-	}
+	const script = hostScriptPath(ctx.settings.host.payloadDir, ctx.settings.host.statusScript);
+	const result = await probeHostScript(ctx.ssh, `${shellQuote(script)} --json`);
+	if (result === null || result.code !== 0) return [];
+	return parseModelStatuses(result.stdout);
 }
 
 export function registerStatus(router: Router<AppContext>): void {

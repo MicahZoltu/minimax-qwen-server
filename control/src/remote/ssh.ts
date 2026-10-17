@@ -27,8 +27,8 @@ export interface SshSecurityOptions {
 export interface SshTransportOptions extends SshSecurityOptions {
 	probeIntervalMs?: number;
 	failureThreshold?: number;
-	runner?: CommandRunner;
-	sleep?: Sleep;
+	runner: CommandRunner;
+	sleep: Sleep;
 	securityProvider?: () => SshSecurityOptions;
 }
 
@@ -39,6 +39,17 @@ export const defaultSleep: Sleep = (ms) =>
 	new Promise((resolve) => {
 		setTimeout(resolve, ms);
 	});
+
+export class SshError extends Error {
+	constructor(message: string, options?: { cause?: unknown }) {
+		super(message, options);
+		this.name = new.target.name;
+	}
+}
+
+export function isSshError(error: unknown): error is SshError {
+	return error instanceof SshError;
+}
 
 export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
@@ -115,7 +126,7 @@ export class BunCommandRunner implements CommandRunner {
 			});
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err);
-			throw new Error(`failed to run ${spec.argv[0] ?? "command"}: ${detail}`);
+			throw new SshError(`failed to run ${spec.argv[0] ?? "command"}: ${detail}`, { cause: err });
 		}
 		const controller = new AbortController();
 		const stdout = collect(proc.stdout, controller.signal, spec.onStdout);
@@ -149,8 +160,8 @@ export class SshCliTransport implements SshTransport {
 
 	constructor(options: SshTransportOptions) {
 		this.options = options;
-		this.runner = options.runner ?? new BunCommandRunner();
-		this.sleep = options.sleep ?? defaultSleep;
+		this.runner = options.runner;
+		this.sleep = options.sleep;
 		this.failureThreshold = options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
 		this.securityProvider = options.securityProvider ?? null;
 	}
@@ -176,7 +187,7 @@ export class SshCliTransport implements SshTransport {
 
 	private requireTarget(): SshTarget {
 		if (this.target === null || this.closed) {
-			throw new Error("ssh transport is not connected");
+			throw new SshError("ssh transport is not connected");
 		}
 		return this.target;
 	}
@@ -267,7 +278,7 @@ export class SshCliTransport implements SshTransport {
 		await this.exec(`mkdir -p -- ${shellQuote(remoteDir)}`);
 		const result = await this.run(this.pushArgv(localDir, remoteDir), undefined, true);
 		if (result.code !== 0) {
-			throw new Error(
+			throw new SshError(
 				`scp push to ${remoteDir} failed (exit ${result.code}): ${result.stderr.trim()}`,
 			);
 		}
@@ -291,7 +302,7 @@ export class SshCliTransport implements SshTransport {
 	async copyFrom(remotePath: string, localPath: string): Promise<void> {
 		const result = await this.run(this.copyFromArgv(remotePath, localPath), undefined, true);
 		if (result.code !== 0) {
-			throw new Error(
+			throw new SshError(
 				`scp copy from ${remotePath} failed (exit ${result.code}): ${result.stderr.trim()}`,
 			);
 		}
@@ -304,7 +315,9 @@ export class SshCliTransport implements SshTransport {
 			try {
 				const result = await this.run(this.execArgv("true"), undefined, false);
 				if (result.code === 0) return true;
-			} catch {}
+			} catch (error) {
+				if (!isSshError(error)) throw error;
+			}
 			if (Date.now() >= deadline) return false;
 			await this.sleep(interval);
 		}

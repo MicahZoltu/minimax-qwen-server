@@ -334,6 +334,14 @@ describe("VolumeStore delete", () => {
 		);
 	});
 
+	test("maps 409 to VolumeAttachedError with an empty list when the follow-up listing fails", async () => {
+		mock.fail("DELETE", "/storage-volumes/:id", 409, { message: "attached", code: "conflict" });
+		mock.fail("GET", "/storage-volumes", 503, { message: "upstream", code: "upstream_error" });
+		const err = await capture(makeVolumeStore().delete("vol-1"));
+		expect(err).toBeInstanceOf(VolumeAttachedError);
+		expect((err as VolumeAttachedError).attachedTo).toEqual([]);
+	});
+
 	test("retries a transient 503 then succeeds", async () => {
 		let calls = 0;
 		mock.override("DELETE", "/storage-volumes/:id", () => {

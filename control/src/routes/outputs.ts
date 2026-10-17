@@ -5,6 +5,7 @@ import {
 	badRequest,
 	errorResponse,
 	forbidden,
+	isOneOf,
 	notFound,
 	requireUser,
 	toOutputView,
@@ -24,13 +25,13 @@ export function registerOutputs(router: Router<AppContext>): void {
 		const filter: OutputFilter = {};
 		const model = url.searchParams.get("model");
 		if (model !== null) {
-			if (!MODELS.includes(model as ModelId)) return badRequest("unknown model");
-			filter.model = model as ModelId;
+			if (!isOneOf(model, MODELS)) return badRequest("unknown model");
+			filter.model = model;
 		}
 		const status = url.searchParams.get("status");
 		if (status !== null) {
-			if (!STATES.includes(status as OutputState)) return badRequest("unknown status");
-			filter.state = status as OutputState;
+			if (!isOneOf(status, STATES)) return badRequest("unknown status");
+			filter.state = status;
 		}
 		const user = url.searchParams.get("user");
 		if (user !== null && user.length > 0) {

@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
+import { Logger } from "../src/logger.ts";
 import {
 	MassedBillingError,
 	MassedNotFoundError,
 	MassedPermissionError,
 	MassedRateLimitError,
+	MassedTimeoutError,
 	MassedTransportError,
 	MassedValidationError,
 } from "../src/massed/types.ts";
@@ -141,6 +143,7 @@ class FakeMassed implements MassedClient {
 	imagesResult: VmImage[] = [{ id: 7, name: "sglang-diffusion" }];
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
+	listInstancesError: Error | null = null;
 	launchResults: Array<{ uuid: string; warning?: string }> = [];
 	launchErrors: Error[] = [];
 	terminateErrors: Error[] = [];
@@ -157,6 +160,7 @@ class FakeMassed implements MassedClient {
 		return this.imagesResult;
 	}
 	async listInstances(): Promise<MassedInstance[]> {
+		if (this.listInstancesError !== null) throw this.listInstancesError;
 		return this.instance === null ? [] : [this.instance];
 	}
 	async getInstance(uuid: string): Promise<MassedInstance | null> {
@@ -338,7 +342,9 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 		ssh,
 		tunnels,
 		settings,
+		settingsProvider: null,
 		hub,
+		logger: new Logger("error", () => {}),
 		clock: clock.clock,
 		sleep: clock.sleep,
 		random: () => 1,
@@ -487,6 +493,19 @@ describe("parseHostState", () => {
 			}),
 		);
 		expect(state.volume?.state).toBe("populated");
+	});
+
+	test("throws on malformed JSON instead of silently reading an empty state", () => {
+		expect(() => parseHostState("<not json>")).toThrow(/not valid JSON/);
+	});
+
+	test("ignores wrongly typed host and model fields", () => {
+		const state = parseHostState(
+			JSON.stringify({ host: { phase: 7, ready: "yes" }, models: [null, { name: 5 }, "x"] }),
+		);
+		expect(state.phase).toBe("unknown");
+		expect(state.ready).toBe(false);
+		expect(state.models).toEqual([]);
 	});
 });
 
@@ -749,6 +768,31 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.launchCalls).toHaveLength(2);
 	});
 
+	test("returns null from adoption when the listing fails with a massed error", async () => {
+		massed.launchErrors.push(new MassedTimeoutError("launch timed out"));
+		massed.listInstancesError = new MassedTransportError("list failed");
+		massed.launchResults.push({ uuid: "uuid-1" });
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(massed.launchCalls).toHaveLength(2);
+	});
+
+	test("does not mask a non-massed adoption listing error", async () => {
+		massed.launchErrors.push(new MassedTimeoutError("launch timed out"));
+		massed.listInstancesError = new TypeError("adoption bug");
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("adoption bug");
+	});
+
 	test("restarts once then terminates and errors when the instance never boots", async () => {
 		massed.instance = massedInstance({ osBooted: false, active: true });
 		const provisioner = makeProvisioner();
@@ -799,6 +843,19 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.terminateCalls).toHaveLength(2);
 		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 		expect(provisioner.current()).toBeNull();
+	});
+
+	test("terminate tolerates a massed error while confirming termination", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.getInstanceResponses.push(new MassedTransportError("confirm failed"));
+
+		await provisioner.terminate("manual");
+
+		expect(massed.terminateCalls).toHaveLength(2);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 	});
 
 	test("terminate surfaces an error and stays tearing-down when the budget is exhausted", async () => {

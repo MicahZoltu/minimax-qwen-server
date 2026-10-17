@@ -1,4 +1,5 @@
 import type { AppContext } from "../context.ts";
+import { isMassedError } from "../massed/types.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { body, json, type Router } from "../router.ts";
 import type { InstanceView } from "../types.ts";
@@ -34,7 +35,8 @@ export function registerInstance(router: Router<AppContext>): void {
 				regionsWithCapacityAvailable = [...sku.regionsWithCapacityAvailable];
 				if (priceCentsPerHour === null) priceCentsPerHour = sku.priceCentsPerHour;
 			}
-		} catch {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
 			capacityAvailable = false;
 		}
 		return json({
@@ -61,7 +63,8 @@ export function registerInstance(router: Router<AppContext>): void {
 				const inventory = await ctx.massed.inventory();
 				const sku = inventory.find((entry) => entry.name === ctx.settings.massed.productName);
 				priceCentsPerHour = sku?.priceCentsPerHour ?? null;
-			} catch {
+			} catch (error) {
+				if (!isMassedError(error)) throw error;
 				priceCentsPerHour = null;
 			}
 		}

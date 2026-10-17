@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
+import { Logger } from "../src/logger.ts";
 import {
 	IdleWatchdog,
 	storeActivity,
@@ -278,7 +279,10 @@ function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 		hub,
 		provisioner,
 		settings,
-		ssh,
+		settingsProvider: null,
+		gate: new TeardownGate(),
+		ssh: ssh ?? null,
+		logger: new Logger("error", () => {}),
 		clock: clock.clock,
 		sleep: clock.sleep,
 	});
@@ -514,8 +518,10 @@ describe("IdleWatchdog teardown", () => {
 			hub,
 			provisioner,
 			settings,
+			settingsProvider: null,
 			ssh: new FakeTeardownSsh(),
 			gate,
+			logger: new Logger("error", () => {}),
 			clock: clock.clock,
 			sleep: clock.sleep,
 		});

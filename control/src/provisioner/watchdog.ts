@@ -1,7 +1,7 @@
 import { hostScriptPath } from "../config.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
-import { defaultSleep, shellQuote, type Sleep } from "../remote/ssh.ts";
+import { shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	ActivityKind,
@@ -38,12 +38,12 @@ export interface WatchdogDeps {
 	hub: WatchdogEventSink;
 	provisioner: WatchdogProvisioner;
 	settings: Settings;
-	settingsProvider?: SettingsProvider;
-	gate?: ExclusiveGate;
-	ssh?: SshTransport;
-	logger?: Logger;
-	clock?: () => number;
-	sleep?: Sleep;
+	settingsProvider: SettingsProvider | null;
+	gate: ExclusiveGate;
+	ssh: SshTransport | null;
+	logger: Logger;
+	clock: () => number;
+	sleep: Sleep;
 	maxTeardownAttempts?: number;
 }
 
@@ -118,12 +118,12 @@ export class IdleWatchdog implements Watchdog {
 		this.hub = deps.hub;
 		this.provisioner = deps.provisioner;
 		this.baseSettings = deps.settings;
-		this.settingsProvider = deps.settingsProvider ?? null;
-		this.gate = deps.gate ?? new TeardownGate();
-		this.ssh = deps.ssh ?? null;
-		this.log = deps.logger ?? new Logger("error", () => {});
-		this.clock = deps.clock ?? (() => Date.now());
-		this.sleep = deps.sleep ?? defaultSleep;
+		this.settingsProvider = deps.settingsProvider;
+		this.gate = deps.gate;
+		this.ssh = deps.ssh;
+		this.log = deps.logger;
+		this.clock = deps.clock;
+		this.sleep = deps.sleep;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
 	}
 

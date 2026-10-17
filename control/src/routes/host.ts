@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { AppContext } from "../context.ts";
 import { json, resolveStaticPath, type Router } from "../router.ts";
-import { errorResponse } from "./shared.ts";
+import { errorResponse, isErrnoException } from "./shared.ts";
 
 function collectFiles(root: string, dir: string = root, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -42,7 +42,9 @@ function bearerToken(req: Request): string {
 	const header = req.headers.get("authorization");
 	if (header === null) return "";
 	const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-	return match === null ? "" : (match[1] as string).trim();
+	if (match === null) return "";
+	const token = match[1];
+	return token === undefined ? "" : token.trim();
 }
 
 function authorized(ctx: AppContext, req: Request): boolean {
@@ -85,7 +87,8 @@ export function registerHost(router: Router<AppContext>): void {
 						"cache-control": "no-store",
 					},
 				});
-			} catch {
+			} catch (error) {
+				if (!isErrnoException(error)) throw error;
 				return errorResponse("host payload unavailable", 503);
 			}
 		},

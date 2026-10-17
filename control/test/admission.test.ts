@@ -7,6 +7,7 @@ import {
 	type HostStatusProvider,
 	type HostStatusReport,
 } from "../src/queue/admission.ts";
+import { SshError } from "../src/remote/ssh.ts";
 import type { ExecResult, Job } from "../src/types.ts";
 
 function makeJob(overrides: Partial<Job> = {}): Job {
@@ -91,10 +92,10 @@ describe("host admission", () => {
 		if (!result.ok) expect(result.reason).toBe("model-down");
 	});
 
-	test("refuses instance-down when the provider throws", async () => {
+	test("refuses instance-down when the provider throws an ssh error", async () => {
 		const admission = new HostAdmission({
 			guard: async () => {
-				throw new Error("ssh connection refused");
+				throw new SshError("ssh connection refused");
 			},
 			status: async () => readyReport(),
 		});
@@ -104,6 +105,16 @@ describe("host admission", () => {
 			expect(result.reason).toBe("instance-down");
 			expect(result.detail).toContain("refused");
 		}
+	});
+
+	test("propagates a non-ssh programming error", async () => {
+		const admission = new HostAdmission({
+			guard: async () => {
+				throw new TypeError("provider bug");
+			},
+			status: async () => readyReport(),
+		});
+		await expect(admission.admit(makeJob())).rejects.toThrow("provider bug");
 	});
 });
 
@@ -148,6 +159,19 @@ describe("ssh host status provider", () => {
 	test("parseHostStatus tolerates missing fields", () => {
 		const status = parseHostStatus("{}");
 		expect(status).toEqual({ ready: false, guardOk: false, admit: false, models: [] });
+	});
+
+	test("parseHostStatus rejects malformed JSON instead of reading an empty report", () => {
+		expect(() => parseHostStatus("<not json>")).toThrow(/not valid JSON/);
+	});
+
+	test("parseHostStatus ignores wrongly typed fields", () => {
+		const status = parseHostStatus(
+			JSON.stringify({ host: { ready: "yes", queue: 5 }, models: [null, { name: 7 }] }),
+		);
+		expect(status.ready).toBe(false);
+		expect(status.admit).toBe(false);
+		expect(status.models).toEqual([]);
 	});
 
 	test("reads the status script path from a provider", async () => {

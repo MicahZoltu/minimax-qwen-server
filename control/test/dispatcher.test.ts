@@ -3,12 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
+import { Logger } from "../src/logger.ts";
+import { ProvisionError } from "../src/provisioner/instance.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import {
 	QueueDispatcher,
 	type AdapterRegistry,
 	type EventSink,
 	type InstanceState,
+	type QueuePresenter,
 } from "../src/queue/dispatcher.ts";
 import { AdapterError, adapterError } from "../src/models/support.ts";
 import type { SettingsProvider } from "../src/settings.ts";
@@ -168,13 +171,17 @@ function makeDispatcher(
 		settingsProvider?: SettingsProvider;
 	} = {},
 ): QueueDispatcher {
+	const queueStore = options.store ?? store;
 	return new QueueDispatcher({
-		store: options.store ?? store,
+		store: queueStore,
 		admission,
 		adapters,
 		instance,
 		hub,
-		clock: options.clock,
+		presenter: presenterFor(queueStore),
+		logger: new Logger("error", () => {}),
+		fetch: globalThis.fetch,
+		clock: options.clock ?? (() => Date.now()),
 		settingsProvider: options.settingsProvider,
 		config: { pollIntervalMs: 1_000_000, backoffBaseMs: 0, ...options.config },
 	});
@@ -182,6 +189,18 @@ function makeDispatcher(
 
 function enqueue(model: ModelId, kind = "op"): string {
 	return store.enqueue({ ownerUserId: userId, model, kind, params: {} }).id;
+}
+
+function presenterFor(queueStore: QueueStore): QueuePresenter {
+	return {
+		queue: () =>
+			queueStore.list().map((job) => ({
+				...job,
+				owner: queueStore.username(job.ownerUserId),
+				tag: typeof job.params.tag === "string" ? job.params.tag : null,
+				outputs: [],
+			})),
+	};
 }
 
 async function until(predicate: () => boolean, max = 200): Promise<void> {
@@ -548,8 +567,7 @@ describe("dispatcher failure backoff and cleanup", () => {
 		);
 		enqueue("h3");
 		instance.value = "absent";
-		instance.ensureError = Object.assign(new Error("payment required"), {
-			status: 402,
+		instance.ensureError = new ProvisionError("transport", "payment required", {
 			retryable: false,
 		});
 
@@ -564,6 +582,16 @@ describe("dispatcher failure backoff and cleanup", () => {
 		instance.ensureError = null;
 		await dispatcher.pump();
 		expect(instance.provisionCalls).toBe(2);
+	});
+
+	test("rethrows a non-provision programming error from ensureInstance", async () => {
+		const adapter = new ScriptedAdapter("h3", tracker, new Map());
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		enqueue("h3");
+		instance.value = "absent";
+		instance.ensureError = new Error("unexpected bug");
+
+		await expect(dispatcher.pump()).rejects.toThrow("unexpected bug");
 	});
 
 	test("backs off when provisioning returns an error record", async () => {

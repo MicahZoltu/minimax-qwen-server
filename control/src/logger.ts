@@ -26,19 +26,23 @@ export function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function redactValue(value: unknown, depth: number): unknown {
 	if (depth > 6) return "[deep]";
 	if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
 	if (value instanceof Error) return errorMessage(value);
-	if (typeof value !== "object" || value === null) return value;
+	if (!isRecord(value)) return value;
 	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+	for (const [key, entry] of Object.entries(value)) {
 		out[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(entry, depth + 1);
 	}
 	return out;
 }
 
-function defaultSink(line: string): void {
+function writeLineToStdout(line: string): void {
 	process.stdout.write(line);
 }
 
@@ -46,7 +50,7 @@ export class Logger {
 	private readonly minLevel: LogLevel;
 	private readonly sink: LogSink;
 
-	constructor(minLevel: LogLevel = "info", sink: LogSink = defaultSink) {
+	constructor(minLevel: LogLevel, sink: LogSink) {
 		this.minLevel = minLevel;
 		this.sink = sink;
 	}
@@ -93,4 +97,8 @@ export class Logger {
 	}
 }
 
-export const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+export function createLogger(minLevel: LogLevel, sink: LogSink): Logger {
+	return new Logger(minLevel, sink);
+}
+
+export const logger = createLogger("info", writeLineToStdout);

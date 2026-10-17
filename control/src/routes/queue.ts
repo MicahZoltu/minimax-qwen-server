@@ -5,6 +5,7 @@ import {
 	badRequest,
 	conflict,
 	forbidden,
+	isOneOf,
 	isRecord,
 	notFound,
 	requireUser,
@@ -33,7 +34,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		const model = payload?.model;
 		const kind = payload?.kind;
 		const params = payload?.params;
-		if (typeof model !== "string" || !MODELS.includes(model as ModelId)) {
+		if (typeof model !== "string" || !isOneOf(model, MODELS)) {
 			return badRequest("model must be one of h3, qwen, comfy");
 		}
 		if (typeof kind !== "string" || kind.trim().length === 0) {
@@ -46,7 +47,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		const user = requireUser(info);
 		const input: NewJob = {
 			ownerUserId: user.id,
-			model: model as ModelId,
+			model,
 			kind,
 			params,
 		};
@@ -69,11 +70,8 @@ export function registerQueue(router: Router<AppContext>): void {
 		if (typeof position !== "number" || !Number.isInteger(position) || position < 0) {
 			return badRequest("position must be a non-negative integer");
 		}
-		try {
-			ctx.queue.reorder(job.id, position);
-		} catch {
-			return conflict("only queued jobs can be reordered");
-		}
+		if (job.status !== "queued") return conflict("only queued jobs can be reordered");
+		ctx.queue.reorder(job.id, position);
 		touch(info, "queue-reorder", ctx.watchdog);
 		emitQueue(ctx);
 		const updated = ctx.queue.get(job.id);
@@ -83,11 +81,8 @@ export function registerQueue(router: Router<AppContext>): void {
 	router.add("POST", "/api/queue/:id/bump", (_req, params, ctx, info) => {
 		const job = ctx.queue.get(params.id ?? "");
 		if (job === null) return notFound("job not found");
-		try {
-			ctx.queue.reorder(job.id, 0);
-		} catch {
-			return conflict("only queued jobs can be reordered");
-		}
+		if (job.status !== "queued") return conflict("only queued jobs can be reordered");
+		ctx.queue.reorder(job.id, 0);
 		touch(info, "queue-reorder", ctx.watchdog);
 		emitQueue(ctx);
 		const updated = ctx.queue.get(job.id);

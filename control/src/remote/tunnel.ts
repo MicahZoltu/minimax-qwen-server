@@ -1,9 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
 import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from "../types.ts";
-import { defaultSleep, sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
+import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
 
 export interface SpawnedProcess {
 	readonly pid: number | null;
@@ -47,9 +44,9 @@ export interface TunnelManagerOptions {
 	target: SshTarget;
 	security: SshSecurityOptions;
 	tunnels: SshTunnels;
-	spawner?: ProcessSpawner;
-	controlPath?: string;
-	sleep?: Sleep;
+	spawner: ProcessSpawner;
+	controlPath: string;
+	sleep: Sleep;
 	masterCheckAttempts?: number;
 	masterCheckIntervalMs?: number;
 }
@@ -69,7 +66,6 @@ export class TunnelManager {
 	private readonly spawner: ProcessSpawner;
 	private readonly sleep: Sleep;
 	private readonly controlPath: string;
-	private readonly ownsControlPath: boolean;
 	private readonly masterCheckAttempts: number;
 	private readonly masterCheckIntervalMs: number;
 	private master: SpawnedProcess | null = null;
@@ -80,12 +76,9 @@ export class TunnelManager {
 		this.target = options.target;
 		this.security = options.security;
 		this.tunnels = options.tunnels;
-		this.spawner = options.spawner ?? new BunProcessSpawner();
-		this.sleep = options.sleep ?? defaultSleep;
-		this.ownsControlPath = options.controlPath === undefined;
-		this.controlPath =
-			options.controlPath ??
-			join(tmpdir(), `control-ssh-${process.pid}-${randomUUID().slice(0, 8)}`);
+		this.spawner = options.spawner;
+		this.sleep = options.sleep;
+		this.controlPath = options.controlPath;
 		this.masterCheckAttempts = options.masterCheckAttempts ?? 20;
 		this.masterCheckIntervalMs = options.masterCheckIntervalMs ?? 100;
 	}
@@ -246,10 +239,8 @@ export class TunnelManager {
 			master.kill();
 			await master.exited;
 		}
-		if (this.ownsControlPath) {
-			try {
-				rmSync(this.controlPath, { force: true });
-			} catch {}
+		if (existsSync(this.controlPath)) {
+			rmSync(this.controlPath, { force: true });
 		}
 	}
 }

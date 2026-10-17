@@ -12,8 +12,10 @@ import {
 	MassedTimeoutError,
 	MassedTransportError,
 	MassedValidationError,
+	isMassedError,
+	isRecord,
 } from "../massed/types.ts";
-import { defaultSleep, shellQuote, type Sleep } from "../remote/ssh.ts";
+import { shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	ArtifactsSettings,
@@ -85,13 +87,13 @@ export interface ProvisionerDeps {
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	settings: Settings;
-	settingsProvider?: SettingsProvider;
-	hub?: InstanceEventSink;
-	logger?: Logger;
-	clock?: () => number;
-	sleep?: Sleep;
-	random?: () => number;
-	sessionId?: string;
+	settingsProvider: SettingsProvider | null;
+	hub: InstanceEventSink | null;
+	logger: Logger;
+	clock: () => number;
+	sleep: Sleep;
+	random: () => number;
+	sessionId: string;
 	instanceName?: string;
 	pollIntervalMs?: number;
 	maxLaunchAttempts?: number;
@@ -138,20 +140,39 @@ export function buildLaunchCommand(
 	return `${prefix} bash -lc ${shellQuote(inner)}`;
 }
 
+type JsonTextParseResult =
+	| { readonly kind: "parsed"; readonly value: unknown }
+	| { readonly kind: "not-json"; readonly description: string };
+
+// JSON.parse reports malformed input only by throwing, so this thin boundary turns that failure into a typed result; any other exception is a programming error and propagates.
+function parseJsonText(text: string): JsonTextParseResult {
+	try {
+		return { kind: "parsed", value: JSON.parse(text) };
+	} catch (error) {
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "not-json", description: error.message };
+		}
+		throw error;
+	}
+}
+
 export function parseHostState(text: string): HostState {
-	const parsed = JSON.parse(text) as { host?: Record<string, unknown>; models?: unknown };
-	const host = parsed.host ?? {};
+	const parsed = parseJsonText(text);
+	if (parsed.kind === "not-json") {
+		throw new ProvisionError("ssh", `status.sh output was not valid JSON: ${parsed.description}`);
+	}
+	const payload = isRecord(parsed.value) ? parsed.value : {};
+	const host = isRecord(payload.host) ? payload.host : {};
 	const models: HostModelState[] = [];
-	if (Array.isArray(parsed.models)) {
-		for (const entry of parsed.models) {
-			if (typeof entry !== "object" || entry === null) continue;
-			const record = entry as Record<string, unknown>;
-			if (typeof record.name !== "string") continue;
+	if (Array.isArray(payload.models)) {
+		for (const entry of payload.models) {
+			if (!isRecord(entry)) continue;
+			if (typeof entry.name !== "string") continue;
 			const health =
-				record.health === "ok" || record.health === "starting" || record.health === "down"
-					? record.health
+				entry.health === "ok" || entry.health === "starting" || entry.health === "down"
+					? entry.health
 					: "down";
-			models.push({ name: record.name, running: record.running === true, health });
+			models.push({ name: entry.name, running: entry.running === true, health });
 		}
 	}
 	return {
@@ -168,37 +189,35 @@ function isoOrNull(value: unknown): string | null {
 }
 
 function parseHostVolumeProgress(value: unknown): HostVolumeProgress | null {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-	const record = value as Record<string, unknown>;
-	if (typeof record.step !== "string" || record.step.length === 0) return null;
+	if (!isRecord(value)) return null;
+	if (typeof value.step !== "string" || value.step.length === 0) return null;
 	return {
-		step: record.step,
-		index: typeof record.index === "number" ? record.index : 0,
-		total: typeof record.total === "number" ? record.total : 0,
+		step: value.step,
+		index: typeof value.index === "number" ? value.index : 0,
+		total: typeof value.total === "number" ? value.total : 0,
 	};
 }
 
 function parseHostVolume(value: unknown): HostVolumeState | null {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-	const record = value as Record<string, unknown>;
-	const populated = record.populated === true;
+	if (!isRecord(value)) return null;
+	const populated = value.populated === true;
 	const state =
-		record.state === "empty" ||
-		record.state === "populating" ||
-		record.state === "populated" ||
-		record.state === "error"
-			? record.state
+		value.state === "empty" ||
+		value.state === "populating" ||
+		value.state === "populated" ||
+		value.state === "error"
+			? value.state
 			: populated
 				? "populated"
 				: "empty";
 	return {
-		name: typeof record.name === "string" ? record.name : "",
-		mounted: record.mounted === true,
+		name: typeof value.name === "string" ? value.name : "",
+		mounted: value.mounted === true,
 		populated,
 		state,
-		populatedAt: isoOrNull(record.populated_at),
-		syncedAt: isoOrNull(record.synced_at),
-		progress: parseHostVolumeProgress(record.progress),
+		populatedAt: isoOrNull(value.populated_at),
+		syncedAt: isoOrNull(value.synced_at),
+		progress: parseHostVolumeProgress(value.progress),
 	};
 }
 
@@ -335,13 +354,13 @@ export class InstanceProvisioner implements Provisioner {
 		this.ssh = deps.ssh;
 		this.tunnels = deps.tunnels;
 		this.baseSettings = deps.settings;
-		this.settingsProvider = deps.settingsProvider ?? null;
-		this.hub = deps.hub ?? null;
-		this.log = deps.logger ?? new Logger("error", () => {});
-		this.clock = deps.clock ?? (() => Date.now());
-		this.sleep = deps.sleep ?? defaultSleep;
-		this.random = deps.random ?? Math.random;
-		this.sessionId = deps.sessionId ?? newId();
+		this.settingsProvider = deps.settingsProvider;
+		this.hub = deps.hub;
+		this.log = deps.logger;
+		this.clock = deps.clock;
+		this.sleep = deps.sleep;
+		this.random = deps.random;
+		this.sessionId = deps.sessionId;
 		this.instanceNameOverride = deps.instanceName ?? null;
 		this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
@@ -666,7 +685,8 @@ export class InstanceProvisioner implements Provisioner {
 			const prefix = this.settings.massed.instanceNamePrefix;
 			const owned = instances.find((instance) => instance.name.startsWith(prefix));
 			return owned?.uuid ?? null;
-		} catch {
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
 			return null;
 		}
 	}
@@ -858,7 +878,8 @@ export class InstanceProvisioner implements Provisioner {
 			let instance: MassedInstance | null;
 			try {
 				instance = await this.massed.getInstance(uuid);
-			} catch {
+			} catch (error) {
+				if (!isMassedError(error)) throw error;
 				return false;
 			}
 			if (instance === null || !instance.active) return true;

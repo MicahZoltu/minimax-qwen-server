@@ -484,8 +484,9 @@ function loadTools() {
 			li.appendChild(open);
 			list.appendChild(li);
 		});
-	}).catch(function () {
+	}).catch(function (err) {
 		clear($("toolList"));
+		notice("Failed to load tools: " + err.message);
 	});
 }
 
@@ -506,7 +507,9 @@ function loadJobs() {
 			select.appendChild(option(job.id, job.model + " \u00b7 " + shortId(job.id) + " \u00b7 " + job.status));
 		});
 		if (current) select.value = current;
-	}).catch(function () {});
+	}).catch(function (err) {
+		notice("Failed to load jobs: " + err.message);
+	});
 }
 
 function loadStatus() {
@@ -613,7 +616,9 @@ function terminateInstance() {
 }
 
 function logout() {
-	api("/api/auth/logout", { method: "POST" }).catch(function () {}).then(showLogin);
+	api("/api/auth/logout", { method: "POST" }).catch(function (err) {
+		console.error("logout failed", err);
+	}).then(showLogin);
 }
 
 function onLogin(event) {
@@ -833,7 +838,8 @@ function checkSession() {
 			}
 			showLogin();
 		});
-	}).catch(function () {
+	}).catch(function (err) {
+		console.error("session check failed", err);
 		showLogin();
 	});
 }

@@ -47,6 +47,8 @@ import type {
 const CONTROL_DIR = join(import.meta.dir, "..");
 export const WEB_DIR = join(CONTROL_DIR, "src", "web");
 
+let launchTokenSequence = 0;
+
 export function makePaths(tmp: string): Paths {
 	return {
 		root: join(CONTROL_DIR, ".."),
@@ -519,7 +521,10 @@ export function makeContext(
 		adapters,
 		provisioner,
 		watchdog,
-		launchSecrets: createLaunchSecrets(),
+		launchSecrets: createLaunchSecrets({
+			clock: () => Date.now(),
+			randomToken: () => `launch-token-${(launchTokenSequence += 1)}`,
+		}),
 		prerequisites: new MutablePrerequisiteState(),
 		fetch: fetch.fetch,
 		now: () => Date.now(),

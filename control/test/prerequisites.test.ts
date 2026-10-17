@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MassedTransportError } from "../src/massed/types.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
 import type {
 	GpuSku,
@@ -22,6 +23,7 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 
 class ProbeMassed implements MassedClient {
 	tokenValid = true;
+	tokenError: Error | null = null;
 	inventoryResult: GpuSku[] = [sku()];
 	imagesResult: VmImage[] = [{ id: 7, name: "sglang-diffusion" }];
 	keysResult: SshKey[] = [{ id: "k1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
@@ -51,6 +53,7 @@ class ProbeMassed implements MassedClient {
 	}
 	async deleteSshKey(): Promise<void> {}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
+		if (this.tokenError !== null) throw this.tokenError;
 		return { valid: this.tokenValid, scope: "full-access" };
 	}
 }
@@ -60,6 +63,7 @@ describe("startup prerequisite probe", () => {
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
+			clock: () => 0,
 		});
 		expect(report.ok).toBe(true);
 		expect(report.items.map((item) => item.name)).toEqual(["token", "product", "image", "ssh-key"]);
@@ -71,9 +75,27 @@ describe("startup prerequisite probe", () => {
 		massed.inventoryResult = [sku({ name: "other" })];
 		massed.imagesResult = [];
 		massed.keysResult = [];
-		const report = await runPrerequisiteProbe({ massed, settings: makeSettings() });
+		const report = await runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 });
 		expect(report.ok).toBe(false);
 		const failing = report.items.filter((item) => !item.ok).map((item) => item.name);
 		expect(failing).toEqual(["token", "product", "image", "ssh-key"]);
+	});
+
+	test("classifies a massed failure as a failed prerequisite item", async () => {
+		const massed = new ProbeMassed();
+		massed.tokenError = new MassedTransportError("network down");
+		const report = await runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 });
+		expect(report.ok).toBe(false);
+		const token = report.items.find((item) => item.name === "token");
+		expect(token?.ok).toBe(false);
+		expect(token?.detail).toContain("network down");
+	});
+
+	test("propagates a non-massed programming error", async () => {
+		const massed = new ProbeMassed();
+		massed.tokenError = new TypeError("probe bug");
+		await expect(
+			runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 }),
+		).rejects.toThrow("probe bug");
 	});
 });

@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 export interface ResolvedSecrets {
 	sessionId: string;
 	secrets: Record<string, string>;
@@ -14,8 +12,8 @@ export interface LaunchSecretsOptions {
 	hfToken?: string | null;
 	hfTokenProvider?: () => string | null;
 	ttlMs?: number;
-	clock?: () => number;
-	randomToken?: () => string;
+	clock: () => number;
+	randomToken: () => string;
 }
 
 const DEFAULT_TTL_MS = 30 * 60_000;
@@ -33,12 +31,12 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	private readonly randomToken: () => string;
 	private readonly entries = new Map<string, Entry>();
 
-	constructor(options: LaunchSecretsOptions = {}) {
+	constructor(options: LaunchSecretsOptions) {
 		this.hfToken = options.hfToken ?? null;
 		this.hfTokenProvider = options.hfTokenProvider ?? null;
 		this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
-		this.clock = options.clock ?? Date.now;
-		this.randomToken = options.randomToken ?? (() => randomBytes(32).toString("hex"));
+		this.clock = options.clock;
+		this.randomToken = options.randomToken;
 	}
 
 	issue(sessionId: string): string {
@@ -70,6 +68,6 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	}
 }
 
-export function createLaunchSecrets(options: LaunchSecretsOptions = {}): LaunchSecrets {
+export function createLaunchSecrets(options: LaunchSecretsOptions): LaunchSecrets {
 	return new TokenLaunchSecrets(options);
 }

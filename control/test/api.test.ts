@@ -763,7 +763,11 @@ describe("launch secret endpoint", () => {
 
 	test("serves HF_TOKEN over a short-lived tokenized endpoint", async () => {
 		const local = makeContext(store, {
-			launchSecrets: createLaunchSecrets({ hfToken: "hf-secret" }),
+			launchSecrets: createLaunchSecrets({
+				hfToken: "hf-secret",
+				clock: () => Date.now(),
+				randomToken: () => "launch-token",
+			}),
 		});
 		registerRoutes(local.context.router);
 		const token = local.context.launchSecrets.issue("session-1");

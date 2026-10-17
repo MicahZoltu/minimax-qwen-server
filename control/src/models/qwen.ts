@@ -11,6 +11,7 @@ import {
 	adapterError,
 	decodeBase64,
 	extensionForMime,
+	isRecord,
 	jsonRequest,
 	linkAbort,
 	request,
@@ -93,8 +94,10 @@ export class QwenAdapter implements ModelAdapter {
 			timeoutMs: this.requestTimeoutMs,
 		});
 		if (!res.ok) throw adapterError(`qwen submit failed: ${res.status}`, res.status);
-		const body = (await res.json()) as { data?: Array<{ b64_json?: unknown }> };
-		const encoded = body.data?.[0]?.b64_json;
+		const body: unknown = await res.json();
+		const rawData = isRecord(body) ? body.data : undefined;
+		const first = Array.isArray(rawData) ? rawData[0] : undefined;
+		const encoded = isRecord(first) ? first.b64_json : undefined;
 		if (typeof encoded !== "string" || encoded.length === 0) {
 			throw new AdapterError("qwen response missing data[0].b64_json");
 		}

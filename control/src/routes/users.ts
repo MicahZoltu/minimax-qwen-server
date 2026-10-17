@@ -29,12 +29,8 @@ export function registerUsers(router: Router<AppContext>): void {
 			if (ctx.store.getUserByUsername(username.trim()) !== null) {
 				return conflict("username already exists");
 			}
-			try {
-				const user = await ctx.auth.createUser(username, password, isAdmin);
-				return json({ user }, 201);
-			} catch (err) {
-				return conflict(err instanceof Error ? err.message : "could not create user");
-			}
+			const user = await ctx.auth.createUser(username, password, isAdmin);
+			return json({ user }, 201);
 		},
 		{ admin: true },
 	);

@@ -1,8 +1,10 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Auth } from "./auth.ts";
 import { hostScriptPath, loadConfig, resolveRoot, type Paths } from "./config.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
-import { Store } from "./db.ts";
+import { Store, newId } from "./db.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
 import { Logger, parseLogLevel } from "./logger.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
@@ -27,10 +29,10 @@ import {
 	type QueuePresenter,
 } from "./queue/dispatcher.ts";
 import { DbQueueStore } from "./queue/store.ts";
-import { createProvisioner } from "./provisioner/instance.ts";
+import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
-import { SshCliTransport } from "./remote/ssh.ts";
-import { TunnelManager } from "./remote/tunnel.ts";
+import { BunCommandRunner, SshCliTransport, defaultSleep } from "./remote/ssh.ts";
+import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
 import { toJobView } from "./routes/shared.ts";
@@ -70,7 +72,7 @@ export interface AppDeps {
 	secrets?: SecretsStore;
 	paths: Paths;
 	webDir?: string;
-	logger?: Logger;
+	logger: Logger;
 	store?: Store;
 	auth?: Auth;
 	sse?: SseHub;
@@ -87,8 +89,8 @@ export interface AppDeps {
 	watchdog?: Watchdog;
 	launchSecrets?: ReturnType<typeof createLaunchSecrets>;
 	prerequisites?: MutablePrerequisiteState;
-	fetch?: typeof fetch;
-	now?: () => number;
+	fetch: typeof fetch;
+	now: () => number;
 	adminPassword?: string;
 	statusIntervalMs?: number;
 }
@@ -127,6 +129,9 @@ class TunnelController implements TunnelControllerLike {
 				keepaliveSec: ssh.keepaliveSec,
 			},
 			tunnels: ssh.tunnels,
+			spawner: new BunProcessSpawner(),
+			sleep: defaultSleep,
+			controlPath: join(tmpdir(), `control-ssh-${process.pid}-${randomUUID().slice(0, 8)}`),
 		});
 		this.key = key;
 		return this.manager;
@@ -160,6 +165,7 @@ class TunnelController implements TunnelControllerLike {
 			privateKeyPath: ssh.privateKeyPath,
 		};
 		for (const name of ["comfyui", "h3", "qwen"] as const) {
+			// Each tunnel is attempted independently: one forwarding failure must not prevent the others from coming up, and the failure is surfaced through the logger rather than swallowed.
 			try {
 				await this.openNamed(target, name);
 			} catch (err) {
@@ -238,7 +244,7 @@ function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): Ins
 
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, paths } = deps;
-	const logger = deps.logger ?? new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+	const logger = deps.logger;
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const store = deps.store ?? Store.open(paths.dbPath);
@@ -263,6 +269,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			knownHostsPath: settings.ssh.knownHostsPath,
 			connectTimeoutSec: settings.ssh.connectTimeoutSec,
 			keepaliveSec: settings.ssh.keepaliveSec,
+			runner: new BunCommandRunner(),
+			sleep: defaultSleep,
 			securityProvider: () => {
 				const current = settingsStore.get().ssh;
 				return {
@@ -278,6 +286,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			store,
 			persistentMount: settings.storage.persistentMount,
 			persistentMountProvider: () => settingsStore.get().storage.persistentMount,
+			sleep: defaultSleep,
+			now: deps.now,
 			logger,
 		});
 	const tunnels = deps.tunnels ?? new TunnelController(settings, logger, settingsStore);
@@ -285,7 +295,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const queue = deps.queue ?? new DbQueueStore(store);
 	const launchSecrets =
 		deps.launchSecrets ??
-		createLaunchSecrets({ hfTokenProvider: () => secrets.read("hfToken") });
+		createLaunchSecrets({
+			hfTokenProvider: () => secrets.read("hfToken"),
+			clock: deps.now,
+			randomToken: () => randomBytes(32).toString("hex"),
+		});
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
@@ -311,6 +325,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			settingsProvider: settingsStore,
 			hub: sse,
 			logger,
+			clock: deps.now,
+			sleep: defaultSleep,
+			random: Math.random,
+			sessionId: newId(),
 			launchSecrets,
 		});
 	const watchdog =
@@ -325,6 +343,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			gate,
 			ssh,
 			logger,
+			clock: deps.now,
+			sleep: defaultSleep,
 		});
 	ssh.on("close", () => {
 		logger.warn("ssh transport closed; instance may be lost");
@@ -340,6 +360,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			presenter: createPresenter(store),
 			logger,
 			fetch: deps.fetch,
+			clock: deps.now,
 			settingsProvider: settingsStore,
 			config: {
 				outputsDir: paths.outputs,
@@ -371,8 +392,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		watchdog,
 		launchSecrets,
 		prerequisites,
-		fetch: deps.fetch ?? fetch,
-		now: deps.now ?? Date.now,
+		fetch: deps.fetch,
+		now: deps.now,
 	});
 	registerRoutes(context.router);
 
@@ -384,6 +405,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			password: bootstrap.password,
 		});
 	}
+	// The startup probe is advisory: a failed or rejected probe is surfaced but must not stop the control plane from serving, so the boot continues and the failure is logged.
 	void context
 		.reprobe()
 		.then((report) => {
@@ -402,9 +424,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		try {
 			await provisioner.refresh();
 		} catch (err) {
-			logger.warn("instance refresh on boot failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			if (!(err instanceof ProvisionError)) throw err;
+			logger.warn("instance refresh on boot failed", { error: err.message });
 		}
 	}
 
@@ -413,6 +434,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
 	const tick = async (): Promise<void> => {
 		const record = provisioner.current();
+		// Tunnel reconciliation runs on a timer: a transient failure is surfaced and retried on the next tick rather than tearing down the loop.
 		try {
 			await tunnels.sync(record);
 		} catch (err) {
@@ -452,8 +474,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 }
 
 export async function main(): Promise<void> {
-	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL));
+	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL), (line) => process.stdout.write(line));
 	let config: ReturnType<typeof loadConfig>;
+	// Configuration is a precondition for every downstream dependency, so a load failure exits non-zero rather than booting a partially configured control plane.
 	try {
 		config = loadConfig(resolveRoot());
 	} catch (err) {
@@ -478,6 +501,8 @@ export async function main(): Promise<void> {
 		secrets,
 		paths: config.paths,
 		logger,
+		fetch,
+		now: Date.now,
 	});
 	app.start();
 	const server = Bun.serve({

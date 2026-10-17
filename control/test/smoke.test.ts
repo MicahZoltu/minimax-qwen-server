@@ -73,6 +73,7 @@ describe("startup smoke test", () => {
 			provisioner: new FakeProvisioner(),
 			watchdog: new FakeWatchdog(),
 			fetch: new FakeFetch().fetch,
+			now: () => Date.now(),
 		});
 
 		server = Bun.serve({

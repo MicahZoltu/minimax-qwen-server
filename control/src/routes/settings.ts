@@ -1,6 +1,8 @@
 import type { AppContext } from "../context.ts";
 import { body, json, type Router } from "../router.ts";
-import { isSecretName, SECRET_NAMES, type SecretName } from "../secrets.ts";
+import { isSecretName, SECRET_NAMES } from "../secrets.ts";
+import { validateRuntimeSettings } from "../settings.ts";
+import type { RuntimeSettings } from "../types.ts";
 import { badRequest } from "./shared.ts";
 
 function secretStatus(ctx: AppContext): Record<string, boolean> {
@@ -10,7 +12,22 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 }
 
 function reprobeInBackground(ctx: AppContext): void {
-	void ctx.reprobe().catch(() => {});
+	void ctx.reprobe().catch((error) => {
+		ctx.logger.error("prerequisite reprobe failed", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+	});
+}
+
+// The settings validator reports invalid input only by throwing a plain Error, so this boundary turns that failure into a message; validating before persisting keeps a storage write failure out of the validation path so it still propagates.
+function validateSettingsPatch(patch: unknown, defaults: RuntimeSettings): string | null {
+	try {
+		validateRuntimeSettings(patch, defaults);
+		return null;
+	} catch (error) {
+		if (error instanceof Error) return error.message;
+		throw error;
+	}
 }
 
 export function registerSettings(router: Router<AppContext>): void {
@@ -35,13 +52,11 @@ export function registerSettings(router: Router<AppContext>): void {
 			if (payload === null || typeof payload !== "object") {
 				return badRequest("settings body must be an object");
 			}
-			try {
-				const runtime = ctx.settingsStore.update(payload);
-				reprobeInBackground(ctx);
-				return json({ runtime });
-			} catch (err) {
-				return badRequest(err instanceof Error ? err.message : "invalid settings");
-			}
+			const invalid = validateSettingsPatch(payload, ctx.settingsStore.runtime());
+			if (invalid !== null) return badRequest(invalid);
+			const runtime = ctx.settingsStore.update(payload);
+			reprobeInBackground(ctx);
+			return json({ runtime });
 		},
 		{ admin: true },
 	);
@@ -62,7 +77,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			const payload = await body<Record<string, unknown>>(req);
 			const value = typeof payload?.value === "string" ? payload.value : "";
 			if (value.length === 0) return badRequest("value is required");
-			ctx.secrets.write(name as SecretName, value);
+			ctx.secrets.write(name, value);
 			reprobeInBackground(ctx);
 			return json({ ok: true });
 		},
@@ -75,7 +90,7 @@ export function registerSettings(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const name = params.name ?? "";
 			if (!isSecretName(name)) return badRequest("unknown secret name");
-			ctx.secrets.remove(name as SecretName);
+			ctx.secrets.remove(name);
 			reprobeInBackground(ctx);
 			return json({ ok: true });
 		},

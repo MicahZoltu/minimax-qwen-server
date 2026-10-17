@@ -108,6 +108,7 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 		ssh,
 		tunnels,
 		fetch: recordingFetch.fetch,
+		now: () => Date.now(),
 		adminPassword: "secret",
 		logger: new Logger("error", () => {}),
 	});
@@ -296,8 +297,10 @@ describe("e2e: idle teardown", () => {
 			hub: e2e.app.context.sse,
 			provisioner,
 			settings: e2e.settings,
+			settingsProvider: null,
 			ssh: e2e.ssh,
 			gate: new TeardownGate(),
+			logger: new Logger("error", () => {}),
 			clock: clock.clock,
 			sleep: clock.sleep,
 		});

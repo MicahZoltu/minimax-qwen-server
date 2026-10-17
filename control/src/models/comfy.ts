@@ -9,6 +9,7 @@ import type {
 import {
 	AdapterError,
 	adapterError,
+	isRecord,
 	jsonRequest,
 	linkAbort,
 	request,
@@ -21,14 +22,52 @@ const COMFY_PORT = 8188;
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
 
 interface ComfyDescriptor {
-	filename?: unknown;
-	subfolder?: unknown;
-	type?: unknown;
+	filename: string;
+	subfolder: string | null;
+	type: string | null;
 }
 
 interface ComfyHistoryEntry {
-	outputs?: Record<string, { images?: ComfyDescriptor[]; gifs?: ComfyDescriptor[]; videos?: ComfyDescriptor[] }>;
-	status?: { completed?: unknown; status_str?: unknown };
+	outputs: ComfyDescriptor[];
+	statusStr: string | null;
+}
+
+function parseHistoryEntry(value: unknown): ComfyHistoryEntry | null {
+	if (!isRecord(value)) return null;
+	return {
+		outputs: parseOutputDescriptors(value.outputs),
+		statusStr:
+			isRecord(value.status) && typeof value.status.status_str === "string"
+				? value.status.status_str
+				: null,
+	};
+}
+
+function parseOutputDescriptors(value: unknown): ComfyDescriptor[] {
+	if (!isRecord(value)) return [];
+	const descriptors: ComfyDescriptor[] = [];
+	for (const node of Object.values(value)) {
+		if (!isRecord(node)) continue;
+		descriptors.push(...parseDescriptors(node.images));
+		descriptors.push(...parseDescriptors(node.gifs));
+		descriptors.push(...parseDescriptors(node.videos));
+	}
+	return descriptors;
+}
+
+function parseDescriptors(value: unknown): ComfyDescriptor[] {
+	if (!Array.isArray(value)) return [];
+	const descriptors: ComfyDescriptor[] = [];
+	for (const entry of value) {
+		if (!isRecord(entry)) continue;
+		if (typeof entry.filename !== "string") continue;
+		descriptors.push({
+			filename: entry.filename,
+			subfolder: typeof entry.subfolder === "string" ? entry.subfolder : null,
+			type: typeof entry.type === "string" ? entry.type : null,
+		});
+	}
+	return descriptors;
 }
 
 interface ComfySession {
@@ -102,12 +141,13 @@ export class ComfyAdapter implements ModelAdapter {
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
 		if (!res.ok) throw adapterError(`comfy submit failed: ${res.status}`, res.status);
-		const body = (await res.json()) as { prompt_id?: unknown };
-		if (typeof body.prompt_id !== "string" || body.prompt_id.length === 0) {
+		const body: unknown = await res.json();
+		const promptId = isRecord(body) ? body.prompt_id : undefined;
+		if (typeof promptId !== "string" || promptId.length === 0) {
 			throw new AdapterError("comfy submit response missing prompt_id");
 		}
-		session.promptId = body.prompt_id;
-		return { jobId: job.id, model: "comfy", remoteId: body.prompt_id };
+		session.promptId = promptId;
+		return { jobId: job.id, model: "comfy", remoteId: promptId };
 	}
 
 	resume(job: Job, ctx: AdapterContext): AdapterHandle | null {
@@ -131,8 +171,7 @@ export class ComfyAdapter implements ModelAdapter {
 		if (entry === null) {
 			return { status: "running", current: null, total: null, step: "queued" };
 		}
-		const statusStr = entry.status?.status_str;
-		if (statusStr === "error") {
+		if (entry.statusStr === "error") {
 			return { status: "failed", current: null, total: null, step: "error" };
 		}
 		return { status: "completed", current: null, total: null, step: "done" };
@@ -144,39 +183,35 @@ export class ComfyAdapter implements ModelAdapter {
 		if (entry === null) throw new Error(`comfy history missing for ${handle.jobId}`);
 		const base = session.ctx.baseUrl(this.portValue());
 		const refs: OutputRef[] = [];
-		for (const node of Object.values(entry.outputs ?? {})) {
-			const descriptors = [...(node.images ?? []), ...(node.gifs ?? []), ...(node.videos ?? [])];
-			for (const descriptor of descriptors) {
-				if (typeof descriptor.filename !== "string") continue;
-				const params = new URLSearchParams({ filename: descriptor.filename });
-				if (typeof descriptor.subfolder === "string") params.set("subfolder", descriptor.subfolder);
-				if (typeof descriptor.type === "string") params.set("type", descriptor.type);
-				const res = await request(
-					`${base}/view?${params.toString()}`,
-					{ method: "GET" },
-					{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
-				);
-				if (!res.ok) throw adapterError(`comfy view failed: ${res.status}`, res.status);
-				const mime = (res.headers.get("content-type")?.split(";")[0] ?? "").trim();
-				const bytes = new Uint8Array(await res.arrayBuffer());
-				const resolvedMime = mime.length > 0 ? mime : "application/octet-stream";
-				const filename = `${session.job.id}-${sanitizeFilename(descriptor.filename)}`;
-				const localPath = await writeOutput(session.ctx.outputsDir, filename, bytes);
-				refs.push(
-					this.recorder.record({
-						jobId: session.job.id,
-						ownerUserId: session.job.ownerUserId,
-						model: "comfy",
-						filename,
-						mime: resolvedMime,
-						sizeBytes: bytes.byteLength,
-						state: "available",
-						localPath,
-						persistentPath: null,
-						createdAt: session.ctx.now(),
-					}),
-				);
-			}
+		for (const descriptor of entry.outputs) {
+			const params = new URLSearchParams({ filename: descriptor.filename });
+			if (descriptor.subfolder !== null) params.set("subfolder", descriptor.subfolder);
+			if (descriptor.type !== null) params.set("type", descriptor.type);
+			const res = await request(
+				`${base}/view?${params.toString()}`,
+				{ method: "GET" },
+				{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
+			);
+			if (!res.ok) throw adapterError(`comfy view failed: ${res.status}`, res.status);
+			const mime = (res.headers.get("content-type")?.split(";")[0] ?? "").trim();
+			const bytes = new Uint8Array(await res.arrayBuffer());
+			const resolvedMime = mime.length > 0 ? mime : "application/octet-stream";
+			const filename = `${session.job.id}-${sanitizeFilename(descriptor.filename)}`;
+			const localPath = await writeOutput(session.ctx.outputsDir, filename, bytes);
+			refs.push(
+				this.recorder.record({
+					jobId: session.job.id,
+					ownerUserId: session.job.ownerUserId,
+					model: "comfy",
+					filename,
+					mime: resolvedMime,
+					sizeBytes: bytes.byteLength,
+					state: "available",
+					localPath,
+					persistentPath: null,
+					createdAt: session.ctx.now(),
+				}),
+			);
 		}
 		this.sessions.delete(session.job.id);
 		return refs;
@@ -201,9 +236,8 @@ export class ComfyAdapter implements ModelAdapter {
 					{ fetch: session.ctx.fetch, signal: AbortSignal.timeout(this.requestTimeoutMs), timeoutMs: this.requestTimeoutMs },
 				);
 			}
-		} catch {
-			this.sessions.delete(handle.jobId);
-			return;
+		} catch (error) {
+			if (!(error instanceof AdapterError)) throw error;
 		}
 		this.sessions.delete(handle.jobId);
 	}
@@ -221,9 +255,9 @@ export class ComfyAdapter implements ModelAdapter {
 			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
 		if (!res.ok) throw adapterError(`comfy history failed: ${res.status}`, res.status);
-		const body = (await res.json()) as Record<string, ComfyHistoryEntry>;
-		const entry = body[session.promptId];
-		if (entry === undefined) return null;
+		const body: unknown = await res.json();
+		const entry = isRecord(body) ? parseHistoryEntry(body[session.promptId]) : null;
+		if (entry === null) return null;
 		session.history = entry;
 		return entry;
 	}

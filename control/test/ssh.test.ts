@@ -3,6 +3,7 @@ import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
 	BunCommandRunner,
 	SshCliTransport,
+	SshError,
 	type CommandRunner,
 	type CommandSpec,
 	type SshTransportOptions,
@@ -46,7 +47,7 @@ class StreamingRunner implements CommandRunner {
 function options(
 	overrides: Partial<SshTransportOptions> & { runner: CommandRunner },
 ): SshTransportOptions {
-	return { ...SECURITY, ...overrides };
+	return { ...SECURITY, sleep: async () => {}, ...overrides };
 }
 
 describe("SshCliTransport.exec", () => {
@@ -238,10 +239,10 @@ describe("SshCliTransport.waitForSsh", () => {
 		expect(calls).toBeGreaterThan(0);
 	});
 
-	test("treats a runner failure as not-yet-reachable", async () => {
+	test("treats a classified runner failure as not-yet-reachable", async () => {
 		const runner: CommandRunner = {
 			async run(): Promise<ExecResult> {
-				throw new Error("ssh binary missing");
+				throw new SshError("ssh binary missing");
 			},
 		};
 		const ssh = new SshCliTransport(
@@ -249,6 +250,19 @@ describe("SshCliTransport.waitForSsh", () => {
 		);
 		await ssh.connect(TARGET);
 		expect(await ssh.waitForSsh(20)).toBe(false);
+	});
+
+	test("propagates a programming error from the runner", async () => {
+		const runner: CommandRunner = {
+			async run(): Promise<ExecResult> {
+				throw new TypeError("runner bug");
+			},
+		};
+		const ssh = new SshCliTransport(
+			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
+		);
+		await ssh.connect(TARGET);
+		await expect(ssh.waitForSsh(20)).rejects.toThrow("runner bug");
 	});
 });
 
