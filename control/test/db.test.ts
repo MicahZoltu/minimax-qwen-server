@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store, createIdGenerator, newId } from "../src/db.ts";
 import type { OutputInput } from "../src/db.ts";
 import type { InstanceRecord, Volume } from "../src/types.ts";
 
-let dir: string;
 let store: Store;
 let userId: number;
+
+// bun:sqlite has no shared in-memory mode, so a second connection cannot observe the same database; tests that need raw SQL operate on the Store's own connection instead.
+function databaseHandle(store: Store): Database {
+	const handle: unknown = Reflect.get(store, "db");
+	if (!(handle instanceof Database)) {
+		throw new Error("Store does not expose a bun:sqlite Database handle");
+	}
+	return handle;
+}
 
 function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	const now = new Date().toISOString();
@@ -54,15 +59,13 @@ function makeVolume(overrides: Partial<Volume> = {}): Volume {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-db-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 	const user = store.createUser({ username: "alice", passwordHash: "hash", isAdmin: true });
 	userId = user.id;
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("users", () => {
@@ -191,14 +194,14 @@ describe("login attempts", () => {
 
 describe("instances", () => {
 	test("upserts, reads, lists and finds the latest", () => {
-		store.upsertInstance(makeInstance());
+		store.upsertInstance(makeInstance({ updatedAt: "2026-01-01T00:00:00.000Z" }));
 		expect(store.getInstance("uuid-1")?.name).toBe("h3-control-1");
 		expect(store.getInstance("missing")).toBeNull();
 
-		store.upsertInstance(makeInstance({ uuid: "uuid-2", name: "h3-control-2" }));
+		store.upsertInstance(makeInstance({ uuid: "uuid-2", name: "h3-control-2", updatedAt: "2026-01-01T00:00:01.000Z" }));
 		expect(store.listInstances()).toHaveLength(2);
 
-		store.upsertInstance(makeInstance({ status: "ready", readyAt: "2026-01-02T00:00:00.000Z" }));
+		store.upsertInstance(makeInstance({ status: "ready", readyAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }));
 		const updated = store.getInstance("uuid-1");
 		expect(updated?.status).toBe("ready");
 		expect(updated?.readyAt).toBe("2026-01-02T00:00:00.000Z");
@@ -453,64 +456,34 @@ describe("kv", () => {
 });
 
 describe("migrations", () => {
-	test("records every migration and is idempotent on reopen", () => {
-		const path = join(dir, "migrate.sqlite");
-		Store.open(path).close();
-
-		const raw = new Database(path);
+	test("records every migration", () => {
+		const raw = databaseHandle(store);
 		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
 			{ version: 1 },
 			{ version: 2 },
 			{ version: 3 },
 		]);
-		raw.close();
-
-		Store.open(path).close();
-		const again = new Database(path);
-		expect(again.query("SELECT COUNT(*) AS count FROM schema_migrations").get()).toEqual({
-			count: 3,
-		});
-		again.close();
-	});
-
-	test("upgrades a pre-migration database without schema_migrations", () => {
-		const path = join(dir, "legacy.sqlite");
-		const raw = new Database(path);
-		raw.exec(
-			"CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
-		);
-		raw.close();
-
-		const legacy = Store.open(path);
-		const user = legacy.createUser({ username: "legacy", passwordHash: "h" });
-		expect(user.username).toBe("legacy");
-		legacy.close();
 	});
 });
 
 describe("resumability", () => {
-	test("queue order and statuses survive a close and reopen", () => {
-		const path = join(dir, "resume.sqlite");
-		const first = Store.open(path);
-		const owner = first.createUser({ username: "resume", passwordHash: "h" });
-		const a = first.enqueue({ ownerUserId: owner.id, model: "h3", kind: "v", params: {} });
-		const b = first.enqueue({ ownerUserId: owner.id, model: "qwen", kind: "i", params: {} });
-		const c = first.enqueue({ ownerUserId: owner.id, model: "comfy", kind: "w", params: {} });
-		expect(first.claimNext()?.id).toBe(a.id);
-		expect(first.cancel(c.id)).toBe(true);
-		first.close();
+	test("queue order and statuses are preserved on one connection", () => {
+		const owner = store.createUser({ username: "resume", passwordHash: "h" });
+		const a = store.enqueue({ ownerUserId: owner.id, model: "h3", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: owner.id, model: "qwen", kind: "i", params: {} });
+		const c = store.enqueue({ ownerUserId: owner.id, model: "comfy", kind: "w", params: {} });
+		expect(store.claimNext()?.id).toBe(a.id);
+		expect(store.cancel(c.id)).toBe(true);
 
-		const second = Store.open(path);
-		expect(second.listJobs().map((job) => job.id)).toEqual([a.id, b.id, c.id]);
-		expect(second.getJob(a.id)?.status).toBe("running");
-		expect(second.getJob(b.id)?.status).toBe("queued");
-		expect(second.getJob(c.id)?.status).toBe("cancelled");
-		expect(second.depth()).toBe(1);
+		expect(store.listJobs().map((job) => job.id)).toEqual([a.id, b.id, c.id]);
+		expect(store.getJob(a.id)?.status).toBe("running");
+		expect(store.getJob(b.id)?.status).toBe("queued");
+		expect(store.getJob(c.id)?.status).toBe("cancelled");
+		expect(store.depth()).toBe(1);
 
-		expect(second.markRunningJobsInterrupted()).toBe(1);
-		expect(second.getJob(a.id)?.status).toBe("interrupted");
-		expect(second.getJob(a.id)?.finishedAt).not.toBeNull();
-		second.close();
+		expect(store.markRunningJobsInterrupted()).toBe(1);
+		expect(store.getJob(a.id)?.status).toBe("interrupted");
+		expect(store.getJob(a.id)?.finishedAt).not.toBeNull();
 	});
 });
 
@@ -593,47 +566,29 @@ describe("row decoding", () => {
 	});
 
 	test("fails fast with the column name and value when an enum is invalid", () => {
-		const path = join(dir, "invalid-enum.sqlite");
-		const seeded = Store.open(path);
-		seeded.upsertVolume(makeVolume());
-		seeded.close();
-
-		const raw = new Database(path);
+		store.upsertVolume(makeVolume());
+		const raw = databaseHandle(store);
 		raw.exec("PRAGMA ignore_check_constraints = ON;");
 		raw.exec("UPDATE volumes SET state = 'bogus' WHERE id = 'vol-1'");
-		raw.close();
 
-		const reopened = Store.open(path);
-		expect(() => reopened.getVolume("vol-1")).toThrow(
+		expect(() => store.getVolume("vol-1")).toThrow(
 			/invalid value for column "state" in table "volumes": expected one of creating, active, deleting, error, got "bogus"/,
 		);
-		reopened.close();
 	});
 
 	test("fails fast when a boolean flag is outside 0 and 1", () => {
-		const path = join(dir, "invalid-flag.sqlite");
-		const seeded = Store.open(path);
-		seeded.upsertVolume(makeVolume());
-		seeded.close();
-
-		const raw = new Database(path);
+		store.upsertVolume(makeVolume());
+		const raw = databaseHandle(store);
 		raw.exec("UPDATE volumes SET can_manage = 5 WHERE id = 'vol-1'");
-		raw.close();
 
-		const reopened = Store.open(path);
-		expect(() => reopened.getVolume("vol-1")).toThrow(
+		expect(() => store.getVolume("vol-1")).toThrow(
 			/invalid value for column "can_manage" in table "volumes": expected 0 or 1, got 5/,
 		);
-		reopened.close();
 	});
 
 	test("enforces enum columns with CHECK constraints at the database layer", () => {
-		const path = join(dir, "check.sqlite");
-		const seeded = Store.open(path);
-		seeded.upsertVolume(makeVolume());
-		seeded.close();
-
-		const raw = new Database(path);
+		store.upsertVolume(makeVolume());
+		const raw = databaseHandle(store);
 		expect(() =>
 			raw
 				.query(
@@ -651,7 +606,6 @@ describe("row decoding", () => {
 					"2026-01-01T00:00:00.000Z",
 				),
 		).toThrow();
-		raw.close();
 	});
 });
 

@@ -1,19 +1,23 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, mock, test } from "bun:test";
 import { join } from "node:path";
+
+const writtenFiles = new Map<string, Uint8Array>();
+mock.module("node:fs/promises", () => ({
+	mkdir: async (_path: string): Promise<void> => {},
+	writeFile: async (path: string, data: Uint8Array): Promise<void> => {
+		writtenFiles.set(path, data);
+	},
+}));
+
+import { ComfyAdapter } from "../src/models/comfy.ts";
 import { H3Adapter } from "../src/models/h3.ts";
 import { QwenAdapter } from "../src/models/qwen.ts";
-import { ComfyAdapter } from "../src/models/comfy.ts";
 import type { OutputRecordInput, OutputRecorder } from "../src/models/support.ts";
-import {
-	AdapterError,
-	adapterError,
-	isRetryableError,
-} from "../src/models/support.ts";
+import { AdapterError, adapterError, isRetryableError } from "../src/models/support.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
+import { defineFetch, requestUrl, requireRecord, requireString } from "./fakes.ts";
 
-let outputsDir: string;
+const OUTPUTS_DIR = "/control-test/outputs";
 
 interface Captured {
 	method: string;
@@ -24,19 +28,14 @@ interface Captured {
 type Route = [RegExp, (url: string, init: RequestInit | undefined) => Response];
 
 function fakeFetch(routes: Route[], captured: Captured[] = []): typeof fetch {
-	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-		const url =
-			typeof input === "string"
-				? input
-				: input instanceof URL
-					? input.toString()
-					: input.url;
+	return defineFetch(async (input, init) => {
+		const url = requestUrl(input);
 		captured.push({ method: init?.method ?? "GET", url, body: init?.body });
 		for (const [pattern, handler] of routes) {
 			if (pattern.test(url)) return handler(url, init);
 		}
 		return new Response("not found", { status: 404 });
-	}) as unknown as typeof fetch;
+	});
 }
 
 function recorder(): { recorder: OutputRecorder; recorded: OutputRecordInput[] } {
@@ -53,11 +52,17 @@ function recorder(): { recorder: OutputRecorder; recorded: OutputRecordInput[] }
 	};
 }
 
+function storedBytes(path: string): Uint8Array {
+	const bytes = writtenFiles.get(path);
+	if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
+	return bytes;
+}
+
 function makeCtx(fetchImpl: typeof fetch): AdapterContext {
 	return {
 		baseUrl: (port) => `http://127.0.0.1:${port}`,
 		mediaMount: "/media",
-		outputsDir,
+		outputsDir: OUTPUTS_DIR,
 		fetch: fetchImpl,
 		now: () => "2026-01-01T00:00:00.000Z",
 		signal: new AbortController().signal,
@@ -86,14 +91,6 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 		...overrides,
 	};
 }
-
-beforeEach(() => {
-	outputsDir = mkdtempSync(join(tmpdir(), "control-models-"));
-});
-
-afterEach(() => {
-	rmSync(outputsDir, { recursive: true, force: true });
-});
 
 describe("h3 adapter (asynchronous)", () => {
 	test("submit, poll, and collect map the wire protocol", async () => {
@@ -139,11 +136,12 @@ describe("h3 adapter (asynchronous)", () => {
 		expect(outputs[0]?.mime).toBe("video/mp4");
 		expect(outputs[0]?.ownerUserId).toBe(7);
 		expect(rec.recorded[0]?.filename).toBe("job-1.mp4");
-		expect(existsSync(join(outputsDir, "job-1.mp4"))).toBe(true);
-		expect(readFileSync(join(outputsDir, "job-1.mp4")).length).toBe(4);
+		expect(storedBytes(join(OUTPUTS_DIR, "job-1.mp4")).length).toBe(4);
 
-		const submitBody = JSON.parse(String(captured[1]?.body)) as Record<string, unknown>;
-		expect(submitBody.prompt).toBe("hello");
+		const submitCapture = captured[1];
+		if (submitCapture === undefined) throw new Error("no submit captured");
+		const submitBody = requireRecord(JSON.parse(String(submitCapture.body)), "submit body");
+		expect(requireString(submitBody.prompt, "prompt")).toBe("hello");
 		expect(submitBody.priority).toBeUndefined();
 		expect(submitBody.tag).toBeUndefined();
 	});
@@ -183,8 +181,9 @@ describe("h3 adapter (asynchronous)", () => {
 		const adapter = new H3Adapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
 		const job = makeJob({ remoteId: "vid-9" });
 		const handle = adapter.resume(job, makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a handle");
 		expect(handle).toEqual({ jobId: job.id, model: "h3", remoteId: "vid-9" });
-		expect((await adapter.poll(handle as NonNullable<typeof handle>)).status).toBe("completed");
+		expect((await adapter.poll(handle)).status).toBe("completed");
 	});
 
 	test("cannot resume without a remote handle", () => {
@@ -228,7 +227,7 @@ describe("qwen adapter (synchronous)", () => {
 		expect((await adapter.poll(handle)).status).toBe("completed");
 		const outputs = await adapter.collect(handle);
 		expect(outputs[0]?.mime).toBe("image/png");
-		expect(readFileSync(join(outputsDir, "job-1.png"), "utf8")).toBe("hello-image");
+		expect(new TextDecoder().decode(storedBytes(join(OUTPUTS_DIR, "job-1.png")))).toBe("hello-image");
 	});
 
 	test("cancel aborts and releases the session", async () => {
@@ -282,7 +281,7 @@ describe("comfy adapter (workflow)", () => {
 		const outputs = await adapter.collect(handle);
 		expect(outputs).toHaveLength(1);
 		expect(rec.recorded[0]?.filename).toBe("job-1-out.png");
-		expect(readFileSync(join(outputsDir, "job-1-out.png")).length).toBe(3);
+		expect(storedBytes(join(OUTPUTS_DIR, "job-1-out.png")).length).toBe(3);
 	});
 
 	test("poll reports running until the prompt appears in history", async () => {
@@ -319,8 +318,9 @@ describe("comfy adapter (workflow)", () => {
 		const adapter = new ComfyAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
 		const job = makeJob({ model: "comfy", remoteId: "p9" });
 		const handle = adapter.resume(job, makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a handle");
 		expect(handle).toEqual({ jobId: job.id, model: "comfy", remoteId: "p9" });
-		expect((await adapter.poll(handle as NonNullable<typeof handle>)).status).toBe("completed");
+		expect((await adapter.poll(handle)).status).toBe("completed");
 	});
 });
 

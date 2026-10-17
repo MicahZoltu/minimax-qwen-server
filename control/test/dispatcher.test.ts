@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
@@ -31,6 +28,7 @@ import type {
 	QueueStore,
 	SseEvent,
 } from "../src/types.ts";
+import { makeInstanceRecord, makeSettings } from "./fakes.ts";
 
 interface RunTracker {
 	active: number;
@@ -139,7 +137,7 @@ class FakeInstance implements InstanceState {
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.provisionCalls += 1;
 		if (this.ensureError !== null) throw this.ensureError;
-		return { status: this.ensureStatus } as unknown as InstanceRecord;
+		return makeInstanceRecord({ status: this.ensureStatus });
 	}
 }
 
@@ -153,7 +151,6 @@ class FakeHub implements EventSink {
 	}
 }
 
-let dir: string;
 let db: Store;
 let store: DbQueueStore;
 let userId: number;
@@ -219,8 +216,7 @@ async function drain(dispatcher: QueueDispatcher, max = 50): Promise<void> {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-dispatcher-"));
-	db = Store.open(join(dir, "test.sqlite"));
+	db = Store.open(":memory:");
 	userId = db.createUser({ username: "alice", passwordHash: "h" }).id;
 	store = new DbQueueStore(db);
 	tracker = { active: 0, maxActive: 0, events: [], preflights: [], releases: [] };
@@ -231,7 +227,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	db.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("dispatcher state machine", () => {
@@ -504,9 +499,9 @@ describe("dispatcher retry classification", () => {
 		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
 			submitError: adapterError("service unavailable", 503),
 		});
-		const settingsProvider = {
-			get: () => ({ queue: { maxAttempts: 2 } }),
-		} as unknown as SettingsProvider;
+		const settings = makeSettings();
+		settings.queue.maxAttempts = 2;
+		const settingsProvider: SettingsProvider = { get: () => settings };
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{

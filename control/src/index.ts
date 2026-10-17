@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { Auth } from "./auth.ts";
 import { hostScriptPath, loadConfig, resolveRoot, type Paths } from "./config.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
@@ -36,6 +37,7 @@ import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
 import { toJobView } from "./routes/shared.ts";
+import type { FileAccess } from "./router.ts";
 import { createVolumeStore } from "./storage/volumes.ts";
 import { SseHub } from "./sse.ts";
 import type {
@@ -72,6 +74,7 @@ export interface AppDeps {
 	secrets?: SecretsStore;
 	paths: Paths;
 	webDir?: string;
+	files?: FileAccess;
 	logger: Logger;
 	store?: Store;
 	auth?: Auth;
@@ -242,6 +245,23 @@ function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): Ins
 	};
 }
 
+function collectFiles(root: string, dir: string = root, out: string[] = []): string[] {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) collectFiles(root, full, out);
+		else if (entry.isFile()) out.push(full);
+	}
+	return out;
+}
+
+function createFileAccess(): FileAccess {
+	return {
+		exists: (path) => existsSync(path),
+		readFile: async (path) => readFileSync(path),
+		listFiles: (root) => (existsSync(root) ? collectFiles(root) : []),
+	};
+}
+
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, paths } = deps;
 	const logger = deps.logger;
@@ -369,12 +389,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 
 	const webDir = deps.webDir ?? join(paths.control, "src", "web");
+	const files = deps.files ?? createFileAccess();
 	const context = createContext({
 		settings,
 		settingsStore,
 		secrets,
 		paths,
 		webDir,
+		files,
 		logger,
 		store,
 		auth,

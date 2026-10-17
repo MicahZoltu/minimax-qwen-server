@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import type { MassedHttpDeps } from "../src/massed/http.ts";
 import {
@@ -13,11 +10,10 @@ import {
 	type VolumeStoreOptions,
 } from "../src/storage/volumes.ts";
 import { MockMassed } from "./mock-massed.ts";
+import { immediateSleep } from "./fakes.ts";
 
 let mock: MockMassed;
 let db: Store;
-let dir: string;
-let dbPath: string;
 let clock: number;
 
 const CONTROL_ORIGIN = "https://control.example";
@@ -25,18 +21,13 @@ const HF_ORIGIN = "https://hf.example";
 const BASE_URL = "https://massed.test";
 
 beforeEach(() => {
-	mock = new MockMassed();
-	dir = mkdtempSync(join(tmpdir(), "control-storage-"));
-	dbPath = join(dir, "control.sqlite");
-	db = Store.open(dbPath);
+	mock = new MockMassed({ sleep: immediateSleep });
+	db = Store.open(":memory:");
 	clock = 0;
 });
 
 afterEach(() => {
-	try {
-		db.close();
-	} catch {}
-	rmSync(dir, { recursive: true, force: true });
+	db.close();
 });
 
 function advance(ms: number): Promise<void> {
@@ -381,14 +372,16 @@ describe("VolumeStore delete", () => {
 });
 
 describe("VolumeStore persistence", () => {
-	test("volume state survives a store restart", async () => {
+	test("volume state is persisted and decodes from the store", async () => {
 		mock.override("POST", "/storage-volumes", () => ({
 			status: 201,
 			body: { storageVolume: volumeWire() },
 		}));
 		await makeVolumeStore().create("h3-artifacts");
-		db.close();
-		db = Store.open(dbPath);
-		expect(db.getVolumeByName("h3-artifacts")?.id).toBe("vol-1");
+		const stored = db.getVolumeByName("h3-artifacts");
+		expect(stored?.id).toBe("vol-1");
+		expect(stored?.status).toBe("active");
+		expect(stored?.mountPath).toBe("/persistent/h3-artifacts");
+		expect(stored?.canManage).toBe(true);
 	});
 });

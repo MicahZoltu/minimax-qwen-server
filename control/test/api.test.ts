@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { Store } from "../src/db.ts";
@@ -10,9 +8,20 @@ import { MemorySecretsStore } from "../src/secrets.ts";
 import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { handleComfyProxy } from "../src/routes/tools.ts";
-import { makeContext, grantSession, type Harness } from "./fakes.ts";
+import type { InstanceRecord } from "../src/types.ts";
+import {
+	grantSession,
+	immediateSleep,
+	jsonRecord,
+	makeContext,
+	requireArray,
+	requireBoolean,
+	requireNumber,
+	requireRecord,
+	requireString,
+	type Harness,
+} from "./fakes.ts";
 
-let dir: string;
 let store: Store;
 let harness: Harness;
 let context: AppContext;
@@ -20,6 +29,8 @@ let adminId: number;
 let memberId: number;
 const ADMIN_TOKEN = "admin-token";
 const MEMBER_TOKEN = "member-token";
+const SECRETS_DIR = "/control-test/secrets";
+const ARTIFACTS_DIR = "/control-test/artifacts";
 
 function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://localhost${path}`, init);
@@ -56,20 +67,37 @@ function jsonSend(token: string, method: string, path: string, body: unknown): R
 	});
 }
 
+async function createdJobId(response: Response): Promise<string> {
+	const body = await jsonRecord(response);
+	const job = requireRecord(body.job, "job");
+	return requireString(job.id, "job id");
+}
+
 async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
 	for (let i = 0; i < max; i += 1) {
 		if (predicate()) return;
-		await Bun.sleep(1);
+		await immediateSleep(1);
 	}
 	throw new Error("condition not met");
 }
 
+function seedFiles(): void {
+	const encoder = new TextEncoder();
+	harness.files.files.set(join(context.paths.host, "bootstrap.sh"), encoder.encode("#!/bin/sh\n"));
+	harness.files.files.set(join(context.paths.tools, "comfy", "README.md"), encoder.encode("comfy"));
+	harness.files.files.set(
+		join(context.paths.root, "examples", "h3-t2va.json"),
+		encoder.encode(JSON.stringify({ task: "t2va" })),
+	);
+	harness.files.files.set(join(context.paths.root, "README.md"), encoder.encode("control plane readme"));
+}
+
 beforeEach(async () => {
-	dir = mkdtempSync(join(tmpdir(), "control-api-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 	harness = makeContext(store);
 	context = harness.context;
 	registerRoutes(context.router);
+	seedFiles();
 	const admin = await context.auth.createUser("admin", "secret", true);
 	const member = await context.auth.createUser("member", "secret", false);
 	adminId = admin.id;
@@ -80,7 +108,6 @@ beforeEach(async () => {
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("auth gating and csrf", () => {
@@ -127,9 +154,9 @@ describe("auth routes", () => {
 			}),
 		);
 		expect(res.status).toBe(200);
-		const data = (await res.json()) as { user: { username: string; isAdmin: boolean } };
-		expect(data.user.username).toBe("admin");
-		expect(data.user.isAdmin).toBe(true);
+		const user = requireRecord((await jsonRecord(res)).user, "login user");
+		expect(requireString(user.username, "username")).toBe("admin");
+		expect(requireBoolean(user.isAdmin, "isAdmin")).toBe(true);
 		expect(res.headers.get("set-cookie")).toContain(`${COOKIE_NAME}=`);
 	});
 
@@ -192,10 +219,11 @@ describe("auth routes", () => {
 describe("user management", () => {
 	test("lists users without password hashes", async () => {
 		const res = await context.router.handle(authed(ADMIN_TOKEN, "/api/users"));
-		const data = (await res.json()) as { users: Array<Record<string, unknown>>; items: unknown[] };
-		expect(data.users.length).toBe(2);
-		expect(data.items.length).toBe(2);
-		for (const user of data.users) expect("passwordHash" in user).toBe(false);
+		const data = await jsonRecord(res);
+		const users = requireArray(data.users, "users");
+		expect(users.length).toBe(2);
+		expect(requireArray(data.items, "items").length).toBe(2);
+		for (const user of users) expect("passwordHash" in requireRecord(user, "user")).toBe(false);
 	});
 
 	test("creates, patches, re-passwords, and soft-deletes users", async () => {
@@ -203,7 +231,10 @@ describe("user management", () => {
 			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "pw", isAdmin: false }),
 		);
 		expect(created.status).toBe(201);
-		const carol = ((await created.json()) as { user: { id: number } }).user;
+		const carolId = requireNumber(
+			requireRecord((await jsonRecord(created)).user, "created user").id,
+			"carol id",
+		);
 
 		const duplicate = await context.router.handle(
 			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "pw" }),
@@ -211,7 +242,7 @@ describe("user management", () => {
 		expect(duplicate.status).toBe(409);
 
 		const patched = await context.router.handle(
-			authed(ADMIN_TOKEN, `/api/users/${carol.id}`, {
+			authed(ADMIN_TOKEN, `/api/users/${carolId}`, {
 				method: "PATCH",
 				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
 				body: JSON.stringify({ disabled: true, isAdmin: true }),
@@ -221,18 +252,18 @@ describe("user management", () => {
 		expect(await patched.json()).toMatchObject({ user: { disabled: true, isAdmin: true } });
 
 		const password = await context.router.handle(
-			jsonPost(ADMIN_TOKEN, `/api/users/${carol.id}/password`, { password: "newpw" }),
+			jsonPost(ADMIN_TOKEN, `/api/users/${carolId}/password`, { password: "newpw" }),
 		);
 		expect(password.status).toBe(200);
 
 		const removed = await context.router.handle(
-			authed(ADMIN_TOKEN, `/api/users/${carol.id}`, {
+			authed(ADMIN_TOKEN, `/api/users/${carolId}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
 		expect(removed.status).toBe(200);
-		expect(store.getUser(carol.id)?.disabled).toBe(true);
+		expect(store.getUser(carolId)?.disabled).toBe(true);
 
 		const missing = await context.router.handle(
 			authed(ADMIN_TOKEN, "/api/users/9999", {
@@ -316,16 +347,16 @@ describe("queue routes", () => {
 			}),
 		);
 		expect(created.status).toBe(201);
-		const job = ((await created.json()) as { job: { id: string; owner: string; tag: string } }).job;
-		expect(job.owner).toBe("member");
-		expect(job.tag).toBe("sunset");
+		const job = requireRecord((await jsonRecord(created)).job, "job");
+		const jobId = requireString(job.id, "job id");
+		expect(requireString(job.owner, "owner")).toBe("member");
+		expect(requireString(job.tag, "tag")).toBe("sunset");
 
 		const list = await context.router.handle(authed(MEMBER_TOKEN, "/api/queue"));
-		const jobs = ((await list.json()) as { jobs: unknown[] }).jobs;
-		expect(jobs).toHaveLength(1);
+		expect(requireArray((await jsonRecord(list)).jobs, "jobs")).toHaveLength(1);
 
 		const reorder = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/queue/${job.id}`, {
+			authed(MEMBER_TOKEN, `/api/queue/${jobId}`, {
 				method: "PATCH",
 				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
 				body: JSON.stringify({ position: 0 }),
@@ -334,7 +365,7 @@ describe("queue routes", () => {
 		expect(reorder.status).toBe(200);
 
 		const bump = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/queue/${job.id}/bump`, {
+			authed(MEMBER_TOKEN, `/api/queue/${jobId}/bump`, {
 				method: "POST",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
@@ -342,13 +373,13 @@ describe("queue routes", () => {
 		expect(bump.status).toBe(200);
 
 		const cancelled = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/queue/${job.id}`, {
+			authed(MEMBER_TOKEN, `/api/queue/${jobId}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
 		expect(cancelled.status).toBe(200);
-		expect(store.getJob(job.id)?.status).toBe("cancelled");
+		expect(store.getJob(jobId)?.status).toBe("cancelled");
 	});
 
 	test("rejects invalid submissions and enforces max depth", async () => {
@@ -374,7 +405,7 @@ describe("queue routes", () => {
 		const job = await context.router.handle(
 			mutate(ADMIN_TOKEN, "/api/queue", { model: "h3", kind: "x", params: {} }),
 		);
-		const id = ((await job.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(job);
 		const forbidden = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
 		);
@@ -391,16 +422,16 @@ describe("job routes", () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
 		);
-		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(created);
 
 		const list = await context.router.handle(authed(MEMBER_TOKEN, "/api/jobs?model=h3"));
-		expect(((await list.json()) as { jobs: unknown[] }).jobs).toHaveLength(1);
+		expect(requireArray((await jsonRecord(list)).jobs, "jobs")).toHaveLength(1);
 
 		const detail = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${id}`));
 		expect(await detail.json()).toMatchObject({ id, outputs: [] });
 
 		const log = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${id}/log`));
-		const lines = ((await log.json()) as { lines: unknown[] }).lines;
+		const lines = requireArray((await jsonRecord(log)).lines, "lines");
 		expect(lines.length).toBeGreaterThan(0);
 
 		const missing = await context.router.handle(authed(MEMBER_TOKEN, "/api/jobs/nope"));
@@ -411,7 +442,7 @@ describe("job routes", () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
 		);
-		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(created);
 
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
@@ -428,7 +459,7 @@ describe("job routes", () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
 		);
-		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: 1 });
 
 		const res = await context.router.handle(
@@ -446,7 +477,7 @@ describe("job routes", () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
 		);
-		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: context.settings.queue.maxAttempts - 1 });
 
 		const res = await context.router.handle(
@@ -463,7 +494,7 @@ describe("job routes", () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
 		);
-		const id = ((await created.json()) as { job: { id: string } }).job.id;
+		const id = await createdJobId(created);
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
 				method: "POST",
@@ -475,9 +506,15 @@ describe("job routes", () => {
 });
 
 describe("output routes", () => {
+	const OUTPUT_LOCAL_PATH = "/control-test/outputs/out.png";
+
 	function seedOutput(): number {
-		const filePath = join(dir, "out.png");
-		writeFileSync(filePath, "PNGDATA", "utf8");
+		harness.files.files.set(
+			OUTPUT_LOCAL_PATH,
+			new TextEncoder().encode(
+				JSON.stringify({ runtime: { massed: { volumeName: "h3-artifacts" } } }),
+			),
+		);
 		const output = store.createOutput({
 			jobId: null,
 			ownerUserId: memberId,
@@ -486,7 +523,7 @@ describe("output routes", () => {
 			mime: "image/png",
 			sizeBytes: 7,
 			state: "available",
-			localPath: filePath,
+			localPath: OUTPUT_LOCAL_PATH,
 			persistentPath: null,
 			createdAt: "2026-01-01T00:00:00.000Z",
 		});
@@ -496,15 +533,15 @@ describe("output routes", () => {
 	test("lists with filters and cross-user visibility", async () => {
 		const id = seedOutput();
 		const all = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
-		const outputs = ((await all.json()) as { outputs: Array<{ id: number; owner: string }> }).outputs;
+		const outputs = requireArray((await jsonRecord(all)).outputs, "outputs");
 		expect(outputs).toHaveLength(1);
-		expect(outputs[0]?.owner).toBe("member");
+		expect(requireString(requireRecord(outputs[0], "output").owner, "owner")).toBe("member");
 
 		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?user=member"));
-		expect(((await byUser.json()) as { outputs: unknown[] }).outputs).toHaveLength(1);
+		expect(requireArray((await jsonRecord(byUser)).outputs, "outputs")).toHaveLength(1);
 
 		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=h3"));
-		expect(((await byModel.json()) as { outputs: unknown[] }).outputs).toHaveLength(0);
+		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(0);
 
 		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${id}`));
 		expect(await detail.json()).toMatchObject({ id, owner: "member" });
@@ -568,7 +605,9 @@ describe("output routes", () => {
 		const content = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
 		expect(content.status).toBe(200);
 		expect(content.headers.get("content-type")).toBe("image/png");
-		expect(await content.text()).toBe("PNGDATA");
+		const parsed = requireRecord(JSON.parse(await content.text()), "output content");
+		const massed = requireRecord(requireRecord(parsed.runtime, "runtime").massed, "massed");
+		expect(requireString(massed.volumeName, "volumeName")).toBe("h3-artifacts");
 
 		const lost = store.createOutput({
 			jobId: null,
@@ -590,8 +629,10 @@ describe("output routes", () => {
 describe("tools and status", () => {
 	test("lists tools", async () => {
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/tools"));
-		const tools = ((await res.json()) as { tools: Array<{ id: string }> }).tools;
-		expect(tools.some((tool) => tool.id === "comfyui")).toBe(true);
+		const tools = requireArray((await jsonRecord(res)).tools, "tools");
+		expect(
+			tools.some((tool) => requireString(requireRecord(tool, "tool").id, "tool id") === "comfyui"),
+		).toBe(true);
 	});
 
 	test("returns a status snapshot", async () => {
@@ -615,17 +656,14 @@ describe("tools and status", () => {
 			items: [{ name: "token", ok: false, detail: "rejected" }],
 		});
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status"));
-		const snapshot = (await res.json()) as {
-			instance: { status: string };
-			models: unknown[];
-			queueDepth: number;
-			prerequisites: { ok: boolean; items: unknown[] } | null;
-		};
-		expect(snapshot.instance.status).toBe("ready");
-		expect(snapshot.models).toHaveLength(1);
-		expect(snapshot.queueDepth).toBe(0);
-		expect(snapshot.prerequisites?.ok).toBe(false);
-		expect(snapshot.prerequisites?.items).toHaveLength(1);
+		const snapshot = await jsonRecord(res);
+		const instance = requireRecord(snapshot.instance, "instance");
+		expect(requireString(instance.status, "status")).toBe("ready");
+		expect(requireArray(snapshot.models, "models")).toHaveLength(1);
+		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(0);
+		const prerequisites = requireRecord(snapshot.prerequisites, "prerequisites");
+		expect(requireBoolean(prerequisites.ok, "ok")).toBe(false);
+		expect(requireArray(prerequisites.items, "items")).toHaveLength(1);
 	});
 
 	test("surfaces the host volume state for first-run progress", async () => {
@@ -646,15 +684,14 @@ describe("tools and status", () => {
 			},
 		};
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status"));
-		const snapshot = (await res.json()) as {
-			volume: { state: string; progress: { step: string; index: number; total: number } | null } | null;
-		};
-		expect(snapshot.volume?.state).toBe("populating");
-		expect(snapshot.volume?.progress).toEqual({ step: "models", index: 1, total: 4 });
+		const snapshot = await jsonRecord(res);
+		const volume = requireRecord(snapshot.volume, "volume");
+		expect(requireString(volume.state, "state")).toBe("populating");
+		expect(volume.progress).toEqual({ step: "models", index: 1, total: 4 });
 	});
 });
 
-function makeReady() {
+function makeReady(): InstanceRecord {
 	return {
 		uuid: "uuid-1",
 		name: "h3-control-test",
@@ -663,7 +700,7 @@ function makeReady() {
 		imageId: 7,
 		ip: "203.0.113.10",
 		sshUser: "root",
-		status: "ready" as const,
+		status: "ready",
 		osBooted: true,
 		active: true,
 		degraded: false,
@@ -718,34 +755,28 @@ describe("host payload routes", () => {
 
 describe("artifact routes", () => {
 	test("requires a launch token", async () => {
-		context.settings.storage.artifactsDir = join(dir, "artifacts");
-		expect((await context.router.handle(request("/artifacts/models.tar"))).status).toBe(401);
+		context.settings.storage.artifactsDir = context.paths.root;
+		expect((await context.router.handle(request("/artifacts/README.md"))).status).toBe(401);
 	});
 
 	test("serves a configured artifact over HTTP", async () => {
-		const artifactsDir = join(dir, "artifacts");
-		mkdirSync(artifactsDir, { recursive: true });
-		writeFileSync(join(artifactsDir, "models.tar"), "MODELDATA", "utf8");
-		context.settings.storage.artifactsDir = artifactsDir;
-
-		const res = await context.router.handle(hostRequest("/artifacts/models.tar"));
+		context.settings.storage.artifactsDir = context.paths.root;
+		const res = await context.router.handle(hostRequest("/artifacts/README.md"));
 		expect(res.status).toBe(200);
-		expect(await res.text()).toBe("MODELDATA");
+		expect(res.headers.get("content-type")).toBe("application/octet-stream");
+		expect(await res.text()).toContain("control plane");
 	});
 
 	test("serves a kind-prefixed artifact path", async () => {
-		const artifactsDir = join(dir, "artifacts");
-		mkdirSync(join(artifactsDir, "images"), { recursive: true });
-		writeFileSync(join(artifactsDir, "images", "runtime.tar"), "IMAGEDATA", "utf8");
-		context.settings.storage.artifactsDir = artifactsDir;
-
-		const res = await context.router.handle(hostRequest("/artifacts/images/runtime.tar"));
+		context.settings.storage.artifactsDir = context.paths.root;
+		const res = await context.router.handle(hostRequest("/artifacts/examples/h3-t2va.json"));
 		expect(res.status).toBe(200);
-		expect(await res.text()).toBe("IMAGEDATA");
+		const example = requireRecord(JSON.parse(await res.text()), "example artifact");
+		expect(requireString(example.task, "task")).toBe("t2va");
 	});
 
 	test("rejects traversal outside the artifacts directory", async () => {
-		context.settings.storage.artifactsDir = join(dir, "artifacts");
+		context.settings.storage.artifactsDir = context.paths.root;
 		const res = await context.router.handle(hostRequest("/artifacts/%2e%2e%2fsettings.json"));
 		expect(res.status).toBe(404);
 	});
@@ -829,8 +860,8 @@ describe("settings and secrets routes", () => {
 			store,
 			{ host: "127.0.0.1", port: 8080, trustProxy: false },
 			secrets,
-			join(dir, "secrets"),
-			defaultRuntimeSettings(join(dir, "artifacts")),
+			SECRETS_DIR,
+			defaultRuntimeSettings(ARTIFACTS_DIR),
 		);
 		local = makeContext(store, { settingsStore, secrets });
 		registerRoutes(local.context.router);
@@ -841,12 +872,14 @@ describe("settings and secrets routes", () => {
 	test("returns deployment and runtime settings for admins", async () => {
 		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings"));
 		expect(res.status).toBe(200);
-		const data = (await res.json()) as {
-			deployment: { host: string; port: number; trustProxy: boolean };
-			runtime: { massed: { volumeName: string } };
-		};
-		expect(data.deployment).toEqual({ host: "127.0.0.1", port: 8080, trustProxy: false });
-		expect(data.runtime.massed.volumeName).toBe("h3-artifacts");
+		const data = await jsonRecord(res);
+		expect(requireRecord(data.deployment, "deployment")).toEqual({
+			host: "127.0.0.1",
+			port: 8080,
+			trustProxy: false,
+		});
+		const massed = requireRecord(requireRecord(data.runtime, "runtime").massed, "massed");
+		expect(requireString(massed.volumeName, "volumeName")).toBe("h3-artifacts");
 	});
 
 	test("updates runtime settings and rejects invalid patches", async () => {
@@ -931,16 +964,16 @@ describe("settings and secrets routes", () => {
 			}),
 		);
 		expect(res.status).toBe(200);
-		const data = (await res.json()) as {
-			prerequisites: {
-				ok: boolean;
-				checkedAt: string | null;
-				items: { name: string; ok: boolean; detail: string }[];
-			};
-		};
-		expect(data.prerequisites.checkedAt).not.toBeNull();
-		expect(data.prerequisites.items.length).toBeGreaterThan(0);
-		expect(local.context.prerequisites.current()).toEqual(data.prerequisites);
+		const prerequisites = requireRecord((await jsonRecord(res)).prerequisites, "prerequisites");
+		expect(prerequisites.checkedAt).not.toBeNull();
+		expect(requireArray(prerequisites.items, "items").length).toBeGreaterThan(0);
+		const stored = local.context.prerequisites.current();
+		if (stored === null) throw new Error("expected a stored prerequisite report");
+		expect(prerequisites).toEqual({
+			ok: stored.ok,
+			checkedAt: stored.checkedAt,
+			items: stored.items,
+		});
 	});
 
 	test("re-probes automatically after settings and secrets are written", async () => {

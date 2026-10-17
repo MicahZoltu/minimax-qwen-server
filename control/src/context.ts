@@ -5,7 +5,7 @@ import type { Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
-import { Router, type RouterContext } from "./router.ts";
+import { Router, type FileAccess, type RouterContext } from "./router.ts";
 import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
@@ -35,6 +35,7 @@ export interface AppContext extends RouterContext {
 	secrets: SecretsStore;
 	paths: Paths;
 	webDir: string;
+	files: FileAccess;
 	logger: Logger;
 	store: Store;
 	auth: Auth;
@@ -64,6 +65,7 @@ export interface AppContextDeps {
 	secrets?: SecretsStore;
 	paths: Paths;
 	webDir: string;
+	files: FileAccess;
 	logger: Logger;
 	store: Store;
 	auth: Auth;
@@ -115,6 +117,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 	};
 	router = new Router<AppContext>(context, {
 		webDir: deps.webDir,
+		files: deps.files,
 		trustProxy: deps.settings.web.trustProxy,
 		logError: (message, error) =>
 			deps.logger.error(message, {

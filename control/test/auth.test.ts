@@ -1,13 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Auth, hashToken, Semaphore } from "../src/auth.ts";
 import type { AuthConfig } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
 import type { SettingsProvider } from "../src/settings.ts";
+import { immediateSleep, makeSettings } from "./fakes.ts";
 
-let dir: string;
 let store: Store;
 
 function makeAuth(overrides: Partial<AuthConfig> = {}): Auth {
@@ -20,13 +17,11 @@ function makeAuth(overrides: Partial<AuthConfig> = {}): Auth {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-auth-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("createUser", () => {
@@ -152,12 +147,14 @@ describe("verifyLogin", () => {
 	test("reads session lifetime and lockout live from the settings provider", async () => {
 		let sessionHours = 1;
 		let maxLoginAttempts = 5;
-		const settingsProvider = {
-			get: () => ({
-				web: { sessionHours },
-				security: { maxLoginAttempts, lockoutMinutes: 15 },
-			}),
-		} as unknown as SettingsProvider;
+		const base = makeSettings();
+		const settingsProvider: SettingsProvider = {
+			get: () =>
+				makeSettings({
+					web: { ...base.web, sessionHours },
+					security: { maxLoginAttempts, lockoutMinutes: 15 },
+				}),
+		};
 		const auth = new Auth(store, { settingsProvider });
 		await auth.createUser("alice", "secret");
 
@@ -190,7 +187,7 @@ describe("admin bootstrap", () => {
 		const auth = makeAuth();
 		const created = await auth.bootstrapAdmin();
 		expect(created).not.toBeNull();
-		expect((created?.password.length ?? 0)).toBeGreaterThanOrEqual(16);
+		expect(created?.password.length ?? 0).toBeGreaterThanOrEqual(16);
 	});
 
 	test("changes the password and clears the must-change flag", async () => {
@@ -222,7 +219,7 @@ describe("Semaphore", () => {
 			await semaphore.acquire();
 			active += 1;
 			peak = Math.max(peak, active);
-			await new Promise((resolve) => setTimeout(resolve, 5));
+			await immediateSleep(0);
 			active -= 1;
 			semaphore.release();
 		};

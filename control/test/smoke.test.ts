@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { buildApp } from "../src/index.ts";
@@ -14,6 +12,7 @@ import {
 	FakeBilling,
 	FakeDispatcher,
 	FakeFetch,
+	FakeFileAccess,
 	FakeMassed,
 	FakeProvisioner,
 	FakeSsh,
@@ -24,17 +23,16 @@ import {
 	WEB_DIR,
 } from "./fakes.ts";
 
-let dir: string;
+const TEST_ROOT = "/control-smoke-test";
+
 let store: Store;
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-smoke-"));
-	store = Store.open(join(dir, "smoke.sqlite"));
+	store = Store.open(":memory:");
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -43,7 +41,13 @@ function request(path: string, init: RequestInit = {}): Request {
 
 describe("startup smoke test", () => {
 	test("boots on plain HTTP and serves the host payload with a launch token", async () => {
-		const paths = makePaths(dir);
+		const paths = makePaths(TEST_ROOT);
+		const files = new FakeFileAccess();
+		files.files.set(join(paths.host, "bootstrap.sh"), new TextEncoder().encode("#!/bin/sh\n"));
+		files.files.set(
+			join(WEB_DIR, "index.html"),
+			new TextEncoder().encode("<html><body>app</body></html>"),
+		);
 		const deployment = { host: "control.test", port: 8080, trustProxy: false };
 		const secrets = new MemorySecretsStore();
 		const settingsStore = new DbSettingsStore(
@@ -51,7 +55,7 @@ describe("startup smoke test", () => {
 			deployment,
 			secrets,
 			paths.secrets,
-			defaultRuntimeSettings(join(dir, "artifacts")),
+			defaultRuntimeSettings(join(TEST_ROOT, "artifacts")),
 		);
 		const app = await buildApp({
 			settings: settingsStore.get(),
@@ -59,6 +63,7 @@ describe("startup smoke test", () => {
 			secrets,
 			paths,
 			webDir: WEB_DIR,
+			files,
 			store,
 			logger: new Logger("error", () => {}),
 			adminPassword: "initial-pw",

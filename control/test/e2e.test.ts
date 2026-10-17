@@ -1,7 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+
+// The model adapters persist collected output bytes through node:fs/promises; this in-memory stand-in keeps the end-to-end run off the filesystem.
+mock.module("node:fs/promises", () => ({
+	mkdir: async (): Promise<void> => {},
+	writeFile: async (): Promise<void> => {},
+}));
+
 import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
@@ -11,12 +15,16 @@ import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { MassedVolumeStore } from "../src/storage/volumes.ts";
 import type { Settings } from "../src/types.ts";
 import {
+	FakeFileAccess,
 	FakeHostSsh,
 	FakeTunnel,
 	immediateSleep,
 	makePaths,
 	makeSettings,
 	RecordingFetch,
+	requireArray,
+	requireRecord,
+	requireString,
 	WEB_DIR,
 } from "./fakes.ts";
 import { defaultInstance, MockMassed } from "./mock-massed.ts";
@@ -37,7 +45,6 @@ class FakeClock {
 }
 
 interface E2E {
-	dir: string;
 	store: Store;
 	massed: MockMassed;
 	sglang: MockSglang;
@@ -77,10 +84,9 @@ function seedMassed(massed: MockMassed): void {
 }
 
 async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promise<E2E> {
-	const dir = mkdtempSync(join(tmpdir(), "control-e2e-"));
-	const store = Store.open(join(dir, "control.sqlite"));
-	const massed = new MockMassed();
-	const sglang = new MockSglang({ h3PollStatuses });
+	const store = Store.open(":memory:");
+	const massed = new MockMassed({ sleep: immediateSleep });
+	const sglang = new MockSglang({ h3PollStatuses, sleep: immediateSleep });
 	seedMassed(massed);
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
@@ -108,8 +114,9 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 	);
 	const app = await buildApp({
 		settings,
-		paths: makePaths(dir),
+		paths: makePaths("/control-e2e-test"),
 		webDir: WEB_DIR,
+		files: new FakeFileAccess(),
 		store,
 		ssh,
 		tunnels,
@@ -122,13 +129,12 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 	});
 	const admin = store.getUserByUsername("admin");
 	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
-	return { dir, store, massed, sglang, ssh, tunnels, fetch: recordingFetch, settings, app };
+	return { store, massed, sglang, ssh, tunnels, fetch: recordingFetch, settings, app };
 }
 
 async function teardown(e2e: E2E): Promise<void> {
 	await e2e.app.stop();
 	e2e.store.close();
-	rmSync(e2e.dir, { recursive: true, force: true });
 }
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -396,26 +402,27 @@ describe("e2e: HTTP surface", () => {
 			}),
 		);
 		expect(submit.status).toBe(201);
-		const jobId = ((await submit.json()) as { job: { id: string } }).job.id;
+		const submitBody = requireRecord(await submit.json(), "submit body");
+		const jobId = requireString(requireRecord(submitBody.job, "job").id, "job id");
 
 		await drain(e2e);
 
 		const queueRes = await context.router.handle(request("/api/queue", { headers: { cookie } }));
-		const jobs = (await queueRes.json()) as {
-			jobs: Array<{ id: string; status: string; owner: string; tag: string | null }>;
-		};
-		const job = jobs.jobs.find((entry) => entry.id === jobId);
+		const queueBody = requireRecord(await queueRes.json(), "queue body");
+		const jobs = requireArray(queueBody.jobs, "jobs").map((entry) => requireRecord(entry, "job"));
+		const job = jobs.find((entry) => requireString(entry.id, "job id") === jobId);
 		expect(job?.status).toBe("completed");
 		expect(job?.owner).toBe("admin");
 		expect(job?.tag).toBe("demo");
 
 		const outputsRes = await context.router.handle(request("/api/outputs", { headers: { cookie } }));
-		const outputs = (await outputsRes.json()) as {
-			outputs: Array<{ owner: string; model: string; mime: string }>;
-		};
-		expect(outputs.outputs).toHaveLength(1);
-		expect(outputs.outputs[0]?.owner).toBe("admin");
-		expect(outputs.outputs[0]?.model).toBe("qwen");
-		expect(outputs.outputs[0]?.mime).toBe("image/png");
+		const outputsBody = requireRecord(await outputsRes.json(), "outputs body");
+		const outputs = requireArray(outputsBody.outputs, "outputs").map((entry) =>
+			requireRecord(entry, "output"),
+		);
+		expect(outputs).toHaveLength(1);
+		expect(outputs[0]?.owner).toBe("admin");
+		expect(outputs[0]?.model).toBe("qwen");
+		expect(outputs[0]?.mime).toBe("image/png");
 	});
 });

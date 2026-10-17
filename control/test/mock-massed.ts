@@ -18,6 +18,10 @@ export interface MockResponse {
 	networkError?: string;
 }
 
+export interface MockMassedOptions {
+	sleep: (ms: number) => Promise<void>;
+}
+
 export interface MockRequestRecord {
 	method: string;
 	path: string;
@@ -97,8 +101,10 @@ export class MockMassed {
 
 	private readonly defaults: Route[] = [];
 	private readonly overrides: Route[] = [];
+	private readonly sleep: (ms: number) => Promise<void>;
 
-	constructor() {
+	constructor(options: MockMassedOptions) {
+		this.sleep = options.sleep;
 		this.installDefaults();
 	}
 
@@ -211,7 +217,7 @@ export class MockMassed {
 		match.route.calls += 1;
 		const response = await match.route.handler(record, call);
 		if (response.delayMs !== undefined && response.delayMs > 0) {
-			await delayWithSignal(response.delayMs, request.signal);
+			await delayWithSignal(response.delayMs, request.signal, this.sleep);
 		}
 		if (response.networkError !== undefined) throw new Error(response.networkError);
 		if (response.rawBody !== undefined) {
@@ -277,22 +283,31 @@ async function readBody(request: Request): Promise<unknown> {
 	}
 }
 
-// The timeout tests depend on the fake request remaining pending until the caller aborts it, so the delay must reject on abort rather than run its full duration.
-function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+// The timeout tests depend on the fake request remaining pending until the caller aborts it, so the delay must reject on abort rather than run its full duration; the injected sleep supplies the timing so tests never need a real timer.
+function delayWithSignal(
+	ms: number,
+	signal: AbortSignal,
+	sleep: (ms: number) => Promise<void>,
+): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal.aborted) {
 			reject(new DOMException("aborted", "AbortError"));
 			return;
 		}
 		const onAbort = (): void => {
-			clearTimeout(timer);
 			reject(new DOMException("aborted", "AbortError"));
 		};
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
 		signal.addEventListener("abort", onAbort, { once: true });
+		sleep(ms).then(
+			() => {
+				signal.removeEventListener("abort", onAbort);
+				resolve();
+			},
+			(error: unknown) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
 	});
 }
 

@@ -16,6 +16,7 @@ import {
 	type MassedHttpConfig,
 } from "../src/massed/types.ts";
 import type { MassedInstance } from "../src/types.ts";
+import { immediateSleep, neverSleep } from "./fakes.ts";
 import { MockMassed, defaultInstance } from "./mock-massed.ts";
 
 const BASE_URL = "https://massed.test";
@@ -23,7 +24,7 @@ const BASE_URL = "https://massed.test";
 let mock: MockMassed;
 
 beforeEach(() => {
-	mock = new MockMassed();
+	mock = new MockMassed({ sleep: immediateSleep });
 });
 
 function makeClient(deps: MassedHttpDeps = {}, config: Partial<MassedHttpConfig> = {}): MassedHttpClient {
@@ -520,12 +521,14 @@ describe("MassedClient transport failures", () => {
 	});
 
 	test("maps a timeout to MassedTimeoutError", async () => {
+		mock = new MockMassed({ sleep: neverSleep });
 		mock.always("GET", "/gpu-inventory", { delayMs: 250, body: mock.inventory });
 		const client = makeClient({ maxAttempts: 1, timeoutMs: 25, sleep: async () => {} });
 		await expect(client.inventory()).rejects.toBeInstanceOf(MassedTimeoutError);
 	});
 
 	test("does not retry launch on timeout", async () => {
+		mock = new MockMassed({ sleep: neverSleep });
 		mock.always("POST", "/instance/launch", {
 			delayMs: 250,
 			status: 202,

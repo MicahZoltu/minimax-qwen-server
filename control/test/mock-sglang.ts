@@ -3,7 +3,7 @@ import { defineFetch, toRequest } from "./fakes.ts";
 export interface MockSglangOptions {
 	latencyMs?: number;
 	h3PollStatuses?: string[];
-	sleep?: (ms: number) => Promise<void>;
+	sleep: (ms: number) => Promise<void>;
 }
 
 export interface MockSglangRequest {
@@ -31,9 +31,9 @@ export class MockSglang {
 	private readonly h3Jobs = new Map<string, H3Job>();
 	private counter = 0;
 
-	constructor(options: MockSglangOptions = {}) {
+	constructor(options: MockSglangOptions) {
 		this.latencyMs = options.latencyMs ?? 0;
-		this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+		this.sleep = options.sleep;
 		this.h3PollStatuses = options.h3PollStatuses ?? ["completed"];
 	}
 

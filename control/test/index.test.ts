@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Auth } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
@@ -29,7 +26,6 @@ import {
 	WEB_DIR,
 } from "./fakes.ts";
 
-let dir: string;
 let store: Store;
 
 interface Built {
@@ -51,7 +47,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const fetch = new FakeFetch();
 	const deps: AppDeps = {
 		settings: makeSettings(),
-		paths: makePaths(dir),
+		paths: makePaths("/control-test"),
 		webDir: WEB_DIR,
 		logger: new Logger("error", () => {}),
 		store,
@@ -77,13 +73,11 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-index-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("buildApp wiring", () => {

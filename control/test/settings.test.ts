@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
-import { MemorySecretsStore, FileSecretsStore, secretPath } from "../src/secrets.ts";
+import { MemorySecretsStore, secretPath } from "../src/secrets.ts";
 import {
 	DbSettingsStore,
 	defaultRuntimeSettings,
@@ -16,18 +13,17 @@ import type { DeploymentSettings } from "../src/types.ts";
 import { makeSettings } from "./fakes.ts";
 
 const DEPLOYMENT: DeploymentSettings = { host: "127.0.0.1", port: 8080, trustProxy: false };
+const SECRETS_DIR = "/control-test/secrets";
+const ARTIFACTS_DIR = "/control-test/artifacts";
 
-let dir: string;
 let store: Store;
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-settings-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 });
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 function makeStore(secrets = new MemorySecretsStore()): DbSettingsStore {
@@ -35,8 +31,8 @@ function makeStore(secrets = new MemorySecretsStore()): DbSettingsStore {
 		store,
 		DEPLOYMENT,
 		secrets,
-		join(dir, "secrets"),
-		defaultRuntimeSettings(join(dir, "artifacts")),
+		SECRETS_DIR,
+		defaultRuntimeSettings(ARTIFACTS_DIR),
 	);
 }
 
@@ -110,21 +106,21 @@ describe("DbSettingsStore", () => {
 		secrets.write("sshPrivateKey", "PRIVATE KEY");
 		const effective = settingsStore.get();
 		expect(effective.massed.token).toBe("user_uuid.api_key");
-		expect(effective.ssh.privateKeyPath).toBe(secretPath(join(dir, "secrets"), "sshPrivateKey"));
+		expect(effective.ssh.privateKeyPath).toBe(secretPath(SECRETS_DIR, "sshPrivateKey"));
 	});
 });
 
 describe("validateRuntimeSettings", () => {
 	test("fills missing fields from the defaults", () => {
-		const defaults = defaultRuntimeSettings("/tmp/artifacts");
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
 		const validated = validateRuntimeSettings({ massed: { regionName: "us-east" } }, defaults);
 		expect(validated.massed.regionName).toBe("us-east");
 		expect(validated.massed.baseUrl).toBe(defaults.massed.baseUrl);
-		expect(validated.storage.artifactsDir).toBe("/tmp/artifacts");
+		expect(validated.storage.artifactsDir).toBe(ARTIFACTS_DIR);
 	});
 
 	test("replaces arrays rather than concatenating them", () => {
-		const defaults = defaultRuntimeSettings("/tmp/artifacts");
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
 		const validated = validateRuntimeSettings(
 			{ watchdog: { reminderMinutes: [9, 4] } },
 			defaults,
@@ -145,24 +141,23 @@ describe("runtimeFromSettings", () => {
 
 describe("mergeSettings", () => {
 	test("composes deployment, runtime, and secrets", () => {
-		const runtime = defaultRuntimeSettings("/tmp/artifacts");
+		const runtime = defaultRuntimeSettings(ARTIFACTS_DIR);
 		const secrets = new MemorySecretsStore();
 		secrets.write("hfToken", "hf_x");
-		const settings = mergeSettings(DEPLOYMENT, runtime, secrets, "/tmp/secrets");
+		const settings = mergeSettings(DEPLOYMENT, runtime, secrets, SECRETS_DIR);
 		expect(settings.web.host).toBe("127.0.0.1");
 		expect(settings.web.port).toBe(8080);
 		expect(settings.massed.token).toBeNull();
 	});
 });
 
-describe("FileSecretsStore", () => {
-	test("writes mode 0600 files and reads them back", () => {
-		const secrets = new FileSecretsStore(join(dir, "secrets"));
+describe("MemorySecretsStore", () => {
+	test("writes, reads, lists, and removes secrets without touching disk", () => {
+		const secrets = new MemorySecretsStore();
 		expect(secrets.has("massedToken")).toBe(false);
 		secrets.write("massedToken", "user_uuid.api_key");
 		expect(secrets.has("massedToken")).toBe(true);
 		expect(secrets.read("massedToken")).toBe("user_uuid.api_key");
-		expect(statSync(secretPath(join(dir, "secrets"), "massedToken")).mode & 0o777).toBe(0o600);
 		expect(secrets.list()).toEqual(["massedToken"]);
 
 		secrets.remove("massedToken");

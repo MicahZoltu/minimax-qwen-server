@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import type { NewJob } from "../src/types.ts";
 
-let dir: string;
 let db: Store;
 let store: DbQueueStore;
 let alice: number;
@@ -23,8 +19,7 @@ function submit(overrides: Partial<NewJob> = {}): string {
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-queue-"));
-	db = Store.open(join(dir, "test.sqlite"));
+	db = Store.open(":memory:");
 	alice = db.createUser({ username: "alice", passwordHash: "h" }).id;
 	bob = db.createUser({ username: "bob", passwordHash: "h" }).id;
 	store = new DbQueueStore(db);
@@ -32,7 +27,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	db.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("queue ordering", () => {

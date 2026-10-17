@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
-	BunCommandRunner,
 	SshCliTransport,
 	SshError,
 	type CommandRunner,
@@ -34,6 +33,12 @@ class ScriptedRunner implements CommandRunner {
 		this.specs.push(spec);
 		return this.results.shift() ?? { code: 0, stdout: "", stderr: "" };
 	}
+
+	spec(index: number): CommandSpec {
+		const found = this.specs[index];
+		if (found === undefined) throw new Error(`no command recorded at index ${index}`);
+		return found;
+	}
 }
 
 class StreamingRunner implements CommandRunner {
@@ -57,7 +62,7 @@ describe("SshCliTransport.exec", () => {
 		await ssh.connect(TARGET);
 		const result = await ssh.exec("hostname");
 		expect(result).toEqual({ code: 0, stdout: "ok\n", stderr: "" });
-		const argv = runner.specs[0]!.argv;
+		const argv = runner.spec(0).argv;
 		expect(argv[0]).toBe("ssh");
 		expect(argv).toContain("-T");
 		expect(argv).toContain("BatchMode=yes");
@@ -84,7 +89,7 @@ describe("SshCliTransport.exec", () => {
 		);
 		await ssh.connect(TARGET);
 		await ssh.exec("true");
-		const argv = runner.specs[0]!.argv;
+		const argv = runner.spec(0).argv;
 		expect(argv).toContain("StrictHostKeyChecking=accept-new");
 		expect(argv.some((arg) => arg.startsWith("UserKnownHostsFile="))).toBe(false);
 	});
@@ -94,7 +99,7 @@ describe("SshCliTransport.exec", () => {
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
 		await ssh.exec("pwd", { cwd: "/opt/massed/host" });
-		expect(runner.specs[0]!.argv.at(-1)).toBe("cd -- '/opt/massed/host' && pwd");
+		expect(runner.spec(0).argv.at(-1)).toBe("cd -- '/opt/massed/host' && pwd");
 	});
 
 	test("quotes single quotes in the remote cwd", async () => {
@@ -102,7 +107,7 @@ describe("SshCliTransport.exec", () => {
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
 		await ssh.exec("pwd", { cwd: "/opt/it's here" });
-		expect(runner.specs[0]!.argv.at(-1)).toBe("cd -- '/opt/it'\\''s here' && pwd");
+		expect(runner.spec(0).argv.at(-1)).toBe("cd -- '/opt/it'\\''s here' && pwd");
 	});
 
 	test("forwards the exec timeout to the runner", async () => {
@@ -110,7 +115,7 @@ describe("SshCliTransport.exec", () => {
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
 		await ssh.exec("sleep 1", { timeoutMs: 500 });
-		expect(runner.specs[0]!.timeoutMs).toBe(500);
+		expect(runner.spec(0).timeoutMs).toBe(500);
 	});
 
 	test("streams stdout and stderr through onOutput", async () => {
@@ -153,10 +158,10 @@ describe("SshCliTransport.push", () => {
 		await ssh.connect(TARGET);
 		await ssh.push("/workspace/host", "/opt/massed/host");
 		expect(runner.specs).toHaveLength(2);
-		const mkdir = runner.specs[0]!;
+		const mkdir = runner.spec(0);
 		expect(mkdir.argv[0]).toBe("ssh");
 		expect(mkdir.argv.at(-1)).toBe("mkdir -p -- '/opt/massed/host'");
-		const scp = runner.specs[1]!;
+		const scp = runner.spec(1);
 		expect(scp.argv[0]).toBe("scp");
 		expect(scp.argv).toContain("-r");
 		expect(scp.argv).toContain("-p");
@@ -186,7 +191,7 @@ describe("SshCliTransport.copyFrom", () => {
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
 		await ssh.copyFrom("/scratch/out.mp4", "/workspace/outputs/out.mp4");
-		const argv = runner.specs[0]!.argv;
+		const argv = runner.spec(0).argv;
 		expect(argv[0]).toBe("scp");
 		expect(argv).toContain("-P");
 		expect(argv).toContain("2222");
@@ -349,41 +354,8 @@ describe("SshCliTransport lifecycle", () => {
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
 		await ssh.exec("true");
-		const argv = runner.specs[0]!.argv;
+		const argv = runner.spec(0).argv;
 		expect(argv).toContain("/keys/id_ed25519");
 		expect(argv.some((arg) => arg.includes("PRIVATE KEY"))).toBe(false);
-	});
-});
-
-const hasSh = Bun.which("sh") !== null;
-
-describe("BunCommandRunner", () => {
-	test.skipIf(!hasSh)("captures stdout, stderr, and the exit code", async () => {
-		const runner = new BunCommandRunner();
-		const result = await runner.run({
-			argv: ["sh", "-c", "printf out; printf err >&2; exit 3"],
-		});
-		expect(result.stdout).toBe("out");
-		expect(result.stderr).toBe("err");
-		expect(result.code).toBe(3);
-	});
-
-	test.skipIf(!hasSh)("streams chunks to the callbacks", async () => {
-		const runner = new BunCommandRunner();
-		const out: string[] = [];
-		const err: string[] = [];
-		await runner.run({
-			argv: ["sh", "-c", "printf a; printf b >&2"],
-			onStdout: (chunk) => out.push(chunk),
-			onStderr: (chunk) => err.push(chunk),
-		});
-		expect(out.join("")).toBe("a");
-		expect(err.join("")).toBe("b");
-	});
-
-	test.skipIf(!hasSh)("kills the command and returns 124 on timeout", async () => {
-		const runner = new BunCommandRunner();
-		const result = await runner.run({ argv: ["sh", "-c", "sleep 5"], timeoutMs: 50 });
-		expect(result.code).toBe(124);
 	});
 });

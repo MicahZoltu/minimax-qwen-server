@@ -77,10 +77,9 @@ export function registerOutputs(router: Router<AppContext>): void {
 		if (output.state !== "available" || output.localPath === null) {
 			return errorResponse("output is not available", 410);
 		}
-		const file = Bun.file(output.localPath);
-		if (!(await file.exists())) return notFound("output file missing");
+		if (!ctx.files.exists(output.localPath)) return notFound("output file missing");
 		touch(info, "output-view", ctx.watchdog);
-		return new Response(req.method === "HEAD" ? null : file, {
+		return new Response(req.method === "HEAD" ? null : await ctx.files.readFile(output.localPath), {
 			headers: {
 				"content-type": output.mime,
 				"content-disposition": `attachment; filename="${safeFilename(output.filename)}"`,

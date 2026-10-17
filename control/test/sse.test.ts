@@ -58,7 +58,7 @@ function frames(text: string): Frame[] {
 			else if (line.startsWith("data: ")) data = line.slice(6);
 		}
 		if (event.length === 0) continue;
-		out.push({ id, event, data: JSON.parse(data) as unknown });
+		out.push({ id, event, data: JSON.parse(data) });
 	}
 	return out;
 }

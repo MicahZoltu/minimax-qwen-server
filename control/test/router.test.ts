@@ -1,6 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { AuthUser } from "../src/auth.ts";
 import {
@@ -15,7 +13,8 @@ import {
 	Router,
 	sessionCookie,
 } from "../src/router.ts";
-import type { AuthGate, RouterContext } from "../src/router.ts";
+import type { AuthGate, FileAccess, RouterContext } from "../src/router.ts";
+import { FakeFileAccess, WEB_DIR } from "./fakes.ts";
 
 const ADMIN: AuthUser = {
 	id: 1,
@@ -47,8 +46,12 @@ function context(user: AuthUser | null): RouterContext {
 	return { auth: fakeAuth(user) };
 }
 
-function buildRouter(user: AuthUser | null, trustProxy = false): Router<RouterContext> {
-	return new Router(context(user), { webDir, trustProxy, logError: () => {} });
+function buildRouter(
+	user: AuthUser | null,
+	trustProxy = false,
+	files: FileAccess = new FakeFileAccess(),
+): Router<RouterContext> {
+	return new Router(context(user), { webDir: WEB_DIR, files, trustProxy, logError: () => {} });
 }
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -60,18 +63,6 @@ function authed(path: string, init: RequestInit = {}): Request {
 	headers.set("cookie", `${COOKIE_NAME}=token`);
 	return request(path, { ...init, headers });
 }
-
-let webDir: string;
-
-beforeEach(() => {
-	webDir = mkdtempSync(join(tmpdir(), "control-router-"));
-	writeFileSync(join(webDir, "index.html"), "<!doctype html><title>app</title>", "utf8");
-	writeFileSync(join(webDir, "app.js"), "console.log('app')", "utf8");
-});
-
-afterEach(() => {
-	rmSync(webDir, { recursive: true, force: true });
-});
 
 describe("authentication gate", () => {
 	test("rejects unauthenticated requests to protected routes", async () => {
@@ -224,7 +215,13 @@ describe("routing", () => {
 
 describe("static serving", () => {
 	test("serves static files and falls back to index.html", async () => {
-		const router = buildRouter(null);
+		const files = new FakeFileAccess();
+		files.files.set(
+			join(WEB_DIR, "index.html"),
+			new TextEncoder().encode("<html><body>app</body></html>"),
+		);
+		files.files.set(join(WEB_DIR, "app.js"), new TextEncoder().encode("console.log('app')"));
+		const router = buildRouter(null, false, files);
 		const index = await router.handle(request("/"));
 		expect(index.status).toBe(200);
 		expect(index.headers.get("content-type")).toContain("text/html");
@@ -238,11 +235,11 @@ describe("static serving", () => {
 	});
 
 	test("rejects static traversal outside the web root", () => {
-		expect(resolveStaticPath(webDir, "/../secret.txt")).toBeNull();
-		expect(resolveStaticPath(webDir, "/../../etc/passwd")).toBeNull();
-		const encoded = resolveStaticPath(webDir, "/..%2f..%2fetc%2fpasswd");
+		expect(resolveStaticPath(WEB_DIR, "/../secret.txt")).toBeNull();
+		expect(resolveStaticPath(WEB_DIR, "/../../etc/passwd")).toBeNull();
+		const encoded = resolveStaticPath(WEB_DIR, "/..%2f..%2fetc%2fpasswd");
 		expect(encoded).not.toBeNull();
-		expect(encoded?.startsWith(webDir)).toBe(true);
+		expect(encoded?.startsWith(WEB_DIR)).toBe(true);
 	});
 });
 
@@ -272,7 +269,8 @@ describe("client ip", () => {
 		expect(await res.json()).toEqual({ ip: "198.51.100.7" });
 
 		const envRouter = new Router(context(MEMBER), {
-			webDir,
+			webDir: WEB_DIR,
+			files: new FakeFileAccess(),
 			trustProxy: false,
 			trustProxyEnv: "yes",
 			logError: () => {},

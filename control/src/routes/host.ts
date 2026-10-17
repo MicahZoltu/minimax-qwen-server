@@ -1,40 +1,32 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { AppContext } from "../context.ts";
-import { json, resolveStaticPath, type Router } from "../router.ts";
+import { json, resolveStaticPath, type FileAccess, type Router } from "../router.ts";
 import { errorResponse, isErrnoException } from "./shared.ts";
 
-function collectFiles(root: string, dir: string = root, out: string[] = []): string[] {
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		const full = join(dir, entry.name);
-		if (entry.isDirectory()) collectFiles(root, full, out);
-		else if (entry.isFile()) out.push(full);
-	}
-	return out;
-}
-
-function addTree(
+async function addTree(
 	entries: Record<string, Blob>,
 	root: string,
 	prefix: string,
-): void {
-	if (!existsSync(root)) return;
-	for (const file of collectFiles(root)) {
+	files: FileAccess,
+): Promise<void> {
+	if (!files.exists(root)) return;
+	for (const file of files.listFiles(root)) {
 		entries[`${prefix}/${relative(root, file).split(sep).join("/")}`] = new Blob([
-			readFileSync(file),
+			await files.readFile(file),
 		]);
 	}
 }
 
-export function buildHostPayload(
+export async function buildHostPayload(
 	hostDir: string,
 	comfyDir: string,
-	examplesDir?: string,
+	examplesDir: string | undefined,
+	files: FileAccess,
 ): Promise<Uint8Array> {
 	const entries: Record<string, Blob> = {};
-	addTree(entries, hostDir, "host");
-	addTree(entries, comfyDir, "tools/comfy");
-	if (examplesDir !== undefined) addTree(entries, examplesDir, "examples");
+	await addTree(entries, hostDir, "host", files);
+	await addTree(entries, comfyDir, "tools/comfy", files);
+	if (examplesDir !== undefined) await addTree(entries, examplesDir, "examples", files);
 	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
 }
 
@@ -55,9 +47,8 @@ async function serveArtifact(ctx: AppContext, rel: string): Promise<Response> {
 	if (rel.length === 0) return errorResponse("artifact not found", 404);
 	const target = resolveStaticPath(ctx.settings.storage.artifactsDir, `/${rel}`);
 	if (target === null) return errorResponse("artifact not found", 404);
-	const file = Bun.file(target);
-	if (!(await file.exists())) return errorResponse("artifact not found", 404);
-	return new Response(file, {
+	if (!ctx.files.exists(target)) return errorResponse("artifact not found", 404);
+	return new Response(await ctx.files.readFile(target), {
 		headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
 	});
 }
@@ -69,6 +60,7 @@ export function registerHost(router: Router<AppContext>): void {
 			ctx.paths.host,
 			join(ctx.paths.tools, "comfy"),
 			join(ctx.paths.root, "examples"),
+			ctx.files,
 		);
 		return cached;
 	};
@@ -98,10 +90,9 @@ export function registerHost(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/host/bootstrap.sh",
-		(req, _params, ctx) => {
+		async (req, _params, ctx) => {
 			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
-			const file = Bun.file(join(ctx.paths.host, "bootstrap.sh"));
-			return new Response(file, {
+			return new Response(await ctx.files.readFile(join(ctx.paths.host, "bootstrap.sh")), {
 				headers: { "content-type": "text/x-shellscript; charset=utf-8" },
 			});
 		},

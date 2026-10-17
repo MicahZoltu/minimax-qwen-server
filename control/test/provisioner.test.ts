@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import {
@@ -55,9 +52,11 @@ class FakeHub implements InstanceEventSink {
 		this.events.push(event);
 	}
 	statuses(): string[] {
-		return this.events
-			.filter((event) => event.type === "instance.status")
-			.map((event) => (event as { status: string }).status);
+		const out: string[] = [];
+		for (const event of this.events) {
+			if (event.type === "instance.status") out.push(event.status);
+		}
+		return out;
 	}
 }
 
@@ -323,7 +322,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 	return { ...base, ...overrides };
 }
 
-let dir: string;
 let db: Store;
 let clock: FakeClock;
 let massed: FakeMassed;
@@ -354,8 +352,7 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 }
 
 beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "control-provisioner-"));
-	db = Store.open(join(dir, "test.sqlite"));
+	db = Store.open(":memory:");
 	clock = new FakeClock();
 	massed = new FakeMassed();
 	volumes = new FakeVolumes();
@@ -366,7 +363,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	db.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("buildLaunchCommand", () => {
@@ -522,7 +518,8 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.ip).toBe("203.0.113.10");
 		expect(hub.statuses()).toEqual(["launching", "booting", "ready"]);
 
-		const spec = massed.launchCalls[0] as LaunchSpec;
+		const spec = massed.launchCalls[0];
+		if (spec === undefined) throw new Error("no launch was recorded");
 		expect(spec.imageId).toBe(7);
 		expect(spec.productName).toBe("gpu_1x_h200_nvl");
 		expect(spec.regionName).toBe("any");
@@ -548,7 +545,7 @@ describe("InstanceProvisioner launch sequence", () => {
 			massed: { ...makeSettings().massed, imageId: 9, imageName: null },
 		});
 		await provisioner.ensureInstance();
-		expect((massed.launchCalls[0] as LaunchSpec).imageId).toBe(9);
+		expect(massed.launchCalls[0]?.imageId).toBe(9);
 	});
 
 	test("fails when the product is not offered", async () => {
@@ -593,7 +590,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		const record = await provisioner.ensureInstance({ regionName: "us-west" });
 
 		expect(record.region).toBe("us-west");
-		expect((massed.launchCalls[0] as LaunchSpec).regionName).toBe("us-west");
+		expect(massed.launchCalls[0]?.regionName).toBe("us-west");
 	});
 
 	test("passes the just-terminated instance to attachForLaunch on relaunch", async () => {

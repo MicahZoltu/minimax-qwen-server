@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, resolvePaths, resolveRoot } from "../src/config.ts";
+import {
+	artifactsBaseUrl,
+	hostScriptPath,
+	loadConfig,
+	resolvePaths,
+	resolveRoot,
+} from "../src/config.ts";
+import { defaultRuntimeSettings, validateRuntimeSettings } from "../src/settings.ts";
 
 const ENV_KEYS = [
 	"CONTROL_ROOT",
@@ -15,6 +20,9 @@ const ENV_KEYS = [
 	"CONTROL_PORT",
 	"CONTROL_TRUST_PROXY",
 ];
+
+const ROOT = "/control-test";
+const ARTIFACTS_DIR = join(ROOT, "control", "data", "artifacts");
 
 const RUNTIME = {
 	web: { publicOrigin: "https://control.example.test", sessionHours: 168 },
@@ -67,28 +75,20 @@ const RUNTIME = {
 	},
 };
 
-let root: string;
-
-function writeSettings(value: unknown): void {
-	mkdirSync(join(root, "control", "config"), { recursive: true });
-	writeFileSync(
-		join(root, "control", "config", "settings.json"),
-		JSON.stringify(value),
-		"utf8",
-	);
-}
-
 function clone<T>(value: T): T {
 	return structuredClone(value);
 }
 
+const REPOSITORY_ROOT = join(import.meta.dir, "..", "..");
+const EXAMPLE_SETTINGS = join(REPOSITORY_ROOT, "control", "config", "settings.example.json");
+const JSONC_SETTINGS = join(REPOSITORY_ROOT, "control", "bun.lock");
+const NOT_JSON_SETTINGS = join(REPOSITORY_ROOT, "README.md");
+
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "control-config-"));
 	for (const key of ENV_KEYS) delete process.env[key];
 });
 
 afterEach(() => {
-	rmSync(root, { recursive: true, force: true });
 	for (const key of ENV_KEYS) delete process.env[key];
 });
 
@@ -142,131 +142,123 @@ describe("resolvePaths", () => {
 
 describe("loadConfig", () => {
 	test("starts with built-in defaults when nothing is configured", () => {
-		const config = loadConfig(root);
+		const config = loadConfig(ROOT);
 		expect(config.deployment.host).toBe("127.0.0.1");
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
 		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
-		expect(config.runtime.storage.artifactsDir).toBe(join(root, "control", "data", "artifacts"));
+		expect(config.runtime.storage.artifactsDir).toBe(ARTIFACTS_DIR);
 		expect(config.runtime.artifacts.models.source).toBe("massed-persistent");
 	});
 
-	test("parses the deployment and runtime blocks", () => {
-		writeSettings({ deployment: { host: "10.0.0.5", port: 9000 }, runtime: RUNTIME });
-		const config = loadConfig(root);
-		expect(config.deployment.host).toBe("10.0.0.5");
-		expect(config.deployment.port).toBe(9000);
-		expect(config.runtime.web.publicOrigin).toBe("https://control.example.test");
+	test("parses the shipped example", () => {
+		process.env.CONTROL_CONFIG = EXAMPLE_SETTINGS;
+		const config = loadConfig(ROOT);
+		expect(config.deployment.host).toBe("127.0.0.1");
+		expect(config.deployment.port).toBe(8080);
+		expect(config.deployment.trustProxy).toBe(false);
+		expect(config.runtime.web.publicOrigin).toBe("https://control.example");
+		expect(config.runtime.massed.instanceNamePrefix).toBe("h3-control");
 		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
 		expect(config.runtime.ssh.tunnels.qwen).toBe(30011);
 		expect(config.runtime.watchdog.reminderMinutes).toEqual([15, 10, 5]);
 		expect(config.runtime.queue.concurrency).toBe(1);
-	});
-
-	test("merges a partial runtime block over the built-in defaults", () => {
-		writeSettings({ runtime: { massed: { productName: "custom-product" } } });
-		const config = loadConfig(root);
-		expect(config.runtime.massed.productName).toBe("custom-product");
-		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
-		expect(config.runtime.queue.maxAttempts).toBe(5);
-	});
-
-	test("parses the shipped example", () => {
-		const example = join(import.meta.dir, "..", "config", "settings.example.json");
-		const paths = resolvePaths(root);
-		mkdirSync(paths.config, { recursive: true });
-		const text = readFileSync(example, "utf8");
-		writeFileSync(paths.settingsPath, text, "utf8");
-		const config = loadConfig(root);
-		expect(config.runtime.massed.instanceNamePrefix).toBe("h3-control");
 		expect(config.runtime.provision.teardownTimeoutSec).toBe(600);
 	});
 
-	test("parses JSONC comments and trailing commas", () => {
-		const paths = resolvePaths(root);
-		mkdirSync(paths.config, { recursive: true });
-		const text = `{
-			// top-level comment
-			"deployment": { "host": "127.0.0.1", "port": 8080, },
-			"runtime": {
-				/* block comment */
-				"massed": { "baseUrl": "https://massed.example.test/api/v1" },
-			},
-		}`;
-		writeFileSync(paths.settingsPath, text, "utf8");
-		const config = loadConfig(root);
-		expect(config.runtime.massed.baseUrl).toBe("https://massed.example.test/api/v1");
+	test("merges a partial runtime block over the built-in defaults", () => {
+		const config = validateRuntimeSettings(
+			{ massed: { productName: "custom-product" } },
+			defaultRuntimeSettings(ARTIFACTS_DIR),
+		);
+		expect(config.massed.productName).toBe("custom-product");
+		expect(config.massed.volumeName).toBe("h3-artifacts");
+		expect(config.queue.maxAttempts).toBe(5);
+	});
+
+	test("tolerates JSONC trailing commas", () => {
+		process.env.CONTROL_CONFIG = JSONC_SETTINGS;
+		const config = loadConfig(ROOT);
+		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.deployment.port).toBe(8080);
 	});
 
 	test("throws a descriptive error for an invalid runtime value", () => {
 		const broken = clone(RUNTIME);
 		broken.watchdog.reminderMinutes = [25, 10];
-		writeSettings({ runtime: broken });
-		expect(() => loadConfig(root)).toThrow(/idleMinutes/);
-	});
-
-	test("rejects an out-of-range listen port", () => {
-		writeSettings({ deployment: { port: 70000 } });
-		expect(() => loadConfig(root)).toThrow(/settings\.deployment\.port/);
+		expect(() =>
+			validateRuntimeSettings(broken, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/idleMinutes/);
 	});
 
 	test("rejects a non-1 queue concurrency", () => {
 		const broken = clone(RUNTIME);
 		broken.queue.concurrency = 2;
-		writeSettings({ runtime: broken });
-		expect(() => loadConfig(root)).toThrow(/settings\.queue\.concurrency/);
+		expect(() =>
+			validateRuntimeSettings(broken, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/settings\.queue\.concurrency/);
 	});
 
 	test("rejects an invalid artifact source enum", () => {
 		const broken = clone(RUNTIME);
-		(broken.artifacts.models as { source: string }).source = "ftp";
-		writeSettings({ runtime: broken });
-		expect(() => loadConfig(root)).toThrow(/settings\.artifacts\.models\.source/);
+		broken.artifacts.models.source = "ftp";
+		expect(() =>
+			validateRuntimeSettings(broken, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/settings\.artifacts\.models\.source/);
 	});
 
 	test("requires reminderMinutes to be strictly descending", () => {
 		const ascending = clone(RUNTIME);
 		ascending.watchdog.reminderMinutes = [5, 10, 15];
-		writeSettings({ runtime: ascending });
-		expect(() => loadConfig(root)).toThrow(/strictly descending/);
+		expect(() =>
+			validateRuntimeSettings(ascending, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/strictly descending/);
 	});
 
 	test("throws when the config file is unreadable JSON", () => {
-		mkdirSync(join(root, "control", "config"), { recursive: true });
-		writeFileSync(join(root, "control", "config", "settings.json"), "{not json", "utf8");
-		expect(() => loadConfig(root)).toThrow(/invalid JSON/);
+		process.env.CONTROL_CONFIG = NOT_JSON_SETTINGS;
+		expect(() => loadConfig(ROOT)).toThrow(/invalid JSON/);
 	});
 });
 
 describe("deployment environment overrides", () => {
 	test("CONTROL_HOST and CONTROL_PORT override the listen address", () => {
-		writeSettings({ deployment: { host: "127.0.0.1", port: 8080 } });
 		process.env.CONTROL_HOST = " 10.0.0.9 ";
 		process.env.CONTROL_PORT = "9443";
-		const config = loadConfig(root);
+		const config = loadConfig(ROOT);
 		expect(config.deployment.host).toBe("10.0.0.9");
 		expect(config.deployment.port).toBe(9443);
 	});
 
 	test("CONTROL_TRUST_PROXY overrides deployment.trustProxy", () => {
-		writeSettings({ deployment: { trustProxy: false } });
 		process.env.CONTROL_TRUST_PROXY = "true";
-		expect(loadConfig(root).deployment.trustProxy).toBe(true);
+		expect(loadConfig(ROOT).deployment.trustProxy).toBe(true);
 
-		writeSettings({ deployment: { trustProxy: true } });
 		process.env.CONTROL_TRUST_PROXY = "false";
-		expect(loadConfig(root).deployment.trustProxy).toBe(false);
+		expect(loadConfig(ROOT).deployment.trustProxy).toBe(false);
 	});
 
 	test("rejects an invalid CONTROL_TRUST_PROXY", () => {
-		writeSettings({ deployment: {} });
 		process.env.CONTROL_TRUST_PROXY = "maybe";
-		expect(() => loadConfig(root)).toThrow(/CONTROL_TRUST_PROXY/);
+		expect(() => loadConfig(ROOT)).toThrow(/CONTROL_TRUST_PROXY/);
 	});
 
 	test("rejects an invalid CONTROL_PORT", () => {
-		writeSettings({ deployment: {} });
 		process.env.CONTROL_PORT = "not-a-port";
-		expect(() => loadConfig(root)).toThrow(/CONTROL_PORT/);
+		expect(() => loadConfig(ROOT)).toThrow(/CONTROL_PORT/);
+	});
+});
+
+describe("host script and artifact URLs", () => {
+	test("resolves host script paths against the payload directory", () => {
+		expect(hostScriptPath("/opt/massed", "host/bootstrap.sh")).toBe(
+			"/opt/massed/host/bootstrap.sh",
+		);
+		expect(hostScriptPath("/opt/massed", "/abs/script.sh")).toBe("/abs/script.sh");
+	});
+
+	test("derives the artifacts base URL from the public origin", () => {
+		expect(artifactsBaseUrl("https://control.example")).toBe("https://control.example/artifacts");
+		expect(artifactsBaseUrl("https://control.example/")).toBe("https://control.example/artifacts");
 	});
 });

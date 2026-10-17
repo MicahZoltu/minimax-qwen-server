@@ -18,6 +18,12 @@ export interface RouterContext {
 	auth: AuthGate;
 }
 
+export interface FileAccess {
+	exists(path: string): boolean;
+	readFile(path: string): Promise<Uint8Array>;
+	listFiles(root: string): string[];
+}
+
 export interface RequestInfo {
 	clientIp: string;
 	user: AuthUser | null;
@@ -32,6 +38,7 @@ export type Handler<C extends RouterContext = RouterContext> = (
 
 export interface RouterOptions {
 	webDir: string;
+	files: FileAccess;
 	trustProxy?: boolean;
 	trustProxyEnv?: string;
 	logError?: (message: string, error: unknown) => void;
@@ -199,12 +206,14 @@ export class Router<C extends RouterContext = RouterContext> {
 	private readonly ctx: C;
 	private readonly routes: Route<C>[] = [];
 	private readonly webDir: string;
+	private readonly files: FileAccess;
 	private readonly trustProxy: boolean;
 	private readonly logError: (message: string, error: unknown) => void;
 
 	constructor(ctx: C, options: RouterOptions) {
 		this.ctx = ctx;
 		this.webDir = resolve(options.webDir);
+		this.files = options.files;
 		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false, options.trustProxyEnv);
 		this.logError =
 			options.logError ??
@@ -290,17 +299,18 @@ export class Router<C extends RouterContext = RouterContext> {
 		}
 		const target = resolveStaticPath(this.webDir, pathname);
 		if (target === null) return json({ error: "not found" }, 404);
-		const file = Bun.file(target);
-		if (await file.exists()) {
-			return new Response(file, {
+		if (this.files.exists(target)) {
+			return new Response(await this.files.readFile(target), {
 				headers: {
 					"content-type": CONTENT_TYPES[extname(target)] ?? "application/octet-stream",
 				},
 			});
 		}
-		const index = Bun.file(join(this.webDir, "index.html"));
-		if (await index.exists()) {
-			return new Response(index, { headers: { "content-type": "text/html; charset=utf-8" } });
+		const index = join(this.webDir, "index.html");
+		if (this.files.exists(index)) {
+			return new Response(await this.files.readFile(index), {
+				headers: { "content-type": "text/html; charset=utf-8" },
+			});
 		}
 		return json({ error: "not found" }, 404);
 	}

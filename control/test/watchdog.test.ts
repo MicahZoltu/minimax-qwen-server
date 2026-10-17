@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import {
@@ -43,9 +40,11 @@ class FakeHub implements WatchdogEventSink {
 		this.events.push(event);
 	}
 	reminders(): Array<{ minutesRemaining: number; deadline: string }> {
-		return this.events
-			.filter((event) => event.type === "watchdog.reminder")
-			.map((event) => event as { type: "watchdog.reminder"; minutesRemaining: number; deadline: string });
+		const out: Array<{ minutesRemaining: number; deadline: string }> = [];
+		for (const event of this.events) {
+			if (event.type === "watchdog.reminder") out.push(event);
+		}
+		return out;
 	}
 }
 
@@ -471,7 +470,11 @@ describe("IdleWatchdog teardown", () => {
 
 		const events = hub.events.filter((event) => event.type === "instance.teardown");
 		expect(events).toHaveLength(1);
-		expect((events[0] as { synced: boolean }).synced).toBe(true);
+		const event = events[0];
+		if (event === undefined || event.type !== "instance.teardown") {
+			throw new Error("no teardown event");
+		}
+		expect(event.synced).toBe(true);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
@@ -495,7 +498,11 @@ describe("IdleWatchdog teardown", () => {
 
 		const events = hub.events.filter((event) => event.type === "instance.teardown");
 		expect(events).toHaveLength(1);
-		expect((events[0] as { synced: boolean }).synced).toBe(false);
+		const event = events[0];
+		if (event === undefined || event.type !== "instance.teardown") {
+			throw new Error("no teardown event");
+		}
+		expect(event.synced).toBe(false);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
@@ -605,20 +612,16 @@ describe("IdleWatchdog idle_since tracking", () => {
 
 describe("storeActivity", () => {
 	test("reads the latest global and per-user activity", () => {
-		const dir = mkdtempSync(join(tmpdir(), "control-watchdog-"));
-		const db = Store.open(join(dir, "test.sqlite"));
-		try {
-			const user = db.createUser({ username: "alice", passwordHash: "h" });
-			db.appendActivity(user.id, "login");
-			const source = storeActivity(db);
-			const global = source.lastActivityAt();
-			expect(global).not.toBeNull();
-			expect(source.lastActivityPerUser().get(user.id)).toBe(global as number);
-			source.record?.(user.id, "ui");
-			expect(source.lastActivityAt()).not.toBeNull();
-		} finally {
-			db.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const db = Store.open(":memory:");
+		const user = db.createUser({ username: "alice", passwordHash: "h" });
+		db.appendActivity(user.id, "login");
+		const source = storeActivity(db);
+		const global = source.lastActivityAt();
+		expect(global).not.toBeNull();
+		if (global === null) throw new Error("expected recorded activity");
+		expect(source.lastActivityPerUser().get(user.id)).toBe(global);
+		source.record?.(user.id, "ui");
+		expect(source.lastActivityAt()).not.toBeNull();
+		db.close();
 	});
 });

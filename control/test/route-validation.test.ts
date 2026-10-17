@@ -1,16 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { MassedTransportError } from "../src/massed/types.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { parseModelStatuses } from "../src/routes/status.ts";
-import { grantSession, makeContext, type Harness } from "./fakes.ts";
+import { grantSession, makeContext, requireRecord, requireString, type Harness } from "./fakes.ts";
 
-let dir: string;
 let store: Store;
 let harness: Harness;
 let context: AppContext;
@@ -34,13 +30,12 @@ async function submitJob(): Promise<string> {
 	const created = await context.router.handle(
 		jsonMutate("/api/queue", "POST", { model: "h3", kind: "t2va", params: {} }),
 	);
-	const body = (await created.json()) as { job: { id: string } };
-	return body.job.id;
+	const job = requireRecord(requireRecord(await created.json(), "response body").job, "job");
+	return requireString(job.id, "job id");
 }
 
 beforeEach(async () => {
-	dir = mkdtempSync(join(tmpdir(), "control-route-validation-"));
-	store = Store.open(join(dir, "test.sqlite"));
+	store = Store.open(":memory:");
 	harness = makeContext(store);
 	context = harness.context;
 	registerRoutes(context.router);
@@ -50,7 +45,6 @@ beforeEach(async () => {
 
 afterEach(() => {
 	store.close();
-	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("parseModelStatuses", () => {

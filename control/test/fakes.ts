@@ -10,6 +10,7 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { HostStatusProvider } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
+import type { FileAccess } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
 import type {
@@ -475,6 +476,36 @@ export function defineFetch(
 export const immediateSleep = (_ms: number): Promise<void> =>
 	new Promise((resolve) => setImmediate(resolve));
 
+// A never-settling delay lets a caller observe an abort before the delay elapses without a real timer.
+export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() => {});
+
+export class FakeFileAccess implements FileAccess {
+	readonly files = new Map<string, Uint8Array>();
+
+	exists(path: string): boolean {
+		if (this.files.has(path)) return true;
+		const prefix = `${path}/`;
+		for (const key of this.files.keys()) {
+			if (key.startsWith(prefix)) return true;
+		}
+		return false;
+	}
+
+	async readFile(path: string): Promise<Uint8Array> {
+		const bytes = this.files.get(path);
+		if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
+		return bytes;
+	}
+
+	listFiles(root: string): string[] {
+		const out: string[] = [];
+		for (const path of this.files.keys()) {
+			if (path === root || path.startsWith(`${root}/`)) out.push(path);
+		}
+		return out;
+	}
+}
+
 export class FakeFetch {
 	calls: Array<{ url: string; init: RequestInit | undefined }> = [];
 	response: Response = new Response("proxied", { status: 200 });
@@ -509,6 +540,7 @@ export interface Harness {
 	provisioner: FakeProvisioner;
 	watchdog: FakeWatchdog;
 	fetch: FakeFetch;
+	files: FakeFileAccess;
 	sse: SseHub;
 }
 
@@ -529,11 +561,13 @@ export function makeContext(
 	const provisioner = new FakeProvisioner();
 	const watchdog = new FakeWatchdog(provisioner);
 	const fetch = new FakeFetch();
+	const files = new FakeFileAccess();
 	const sse = new SseHubImpl();
 	const context = createContext({
 		settings: makeSettings(),
 		paths: makePaths("/tmp/control-test"),
 		webDir: WEB_DIR,
+		files,
 		logger: new Logger("error", () => {}),
 		store,
 		auth: new Auth(store, { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 }),
@@ -572,6 +606,7 @@ export function makeContext(
 		provisioner,
 		watchdog,
 		fetch,
+		files,
 		sse,
 	};
 }
@@ -583,4 +618,37 @@ export function grantSession(store: Store, userId: number, token: string): void 
 export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "h3"): Job {
 	const input: NewJob = { ownerUserId, model, kind: "t2va", params: {} };
 	return store.enqueue(input);
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function requireRecord(value: unknown, where: string): Record<string, unknown> {
+	if (!isRecord(value)) throw new Error(`${where} must be an object`);
+	return value;
+}
+
+export function requireArray(value: unknown, where: string): unknown[] {
+	if (!Array.isArray(value)) throw new Error(`${where} must be an array`);
+	return value;
+}
+
+export function requireString(value: unknown, where: string): string {
+	if (typeof value !== "string") throw new Error(`${where} must be a string`);
+	return value;
+}
+
+export function requireNumber(value: unknown, where: string): number {
+	if (typeof value !== "number") throw new Error(`${where} must be a number`);
+	return value;
+}
+
+export function requireBoolean(value: unknown, where: string): boolean {
+	if (typeof value !== "boolean") throw new Error(`${where} must be a boolean`);
+	return value;
+}
+
+export async function jsonRecord(response: Response): Promise<Record<string, unknown>> {
+	return requireRecord(await response.json(), "response body");
 }

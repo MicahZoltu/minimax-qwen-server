@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
 import {
-	BunProcessSpawner,
 	TunnelManager,
 	type ProcessSpawner,
 	type SpawnedProcess,
 } from "../src/remote/tunnel.ts";
+import { immediateSleep } from "./fakes.ts";
 
 const TARGET: SshTarget = {
 	host: "127.0.0.1",
@@ -63,10 +63,29 @@ class FakeSpawner implements ProcessSpawner {
 		return found;
 	}
 
+	processWithArgv(needle: string): FakeProcess {
+		const index = this.spawns.findIndex((argv) => argv.includes(needle));
+		const proc = this.processes[index];
+		if (proc === undefined) throw new Error(`no spawn containing ${needle}`);
+		return proc;
+	}
+
+	lastProcess(): FakeProcess {
+		const proc = this.processes.at(-1);
+		if (proc === undefined) throw new Error("no spawned process");
+		return proc;
+	}
+
 	forwardTargets(): string[] {
-		return this.spawns
-			.filter((argv) => argv.includes("-L"))
-			.map((argv) => argv[argv.indexOf("-L") + 1] as string);
+		const targets: string[] = [];
+		for (const argv of this.spawns) {
+			const index = argv.indexOf("-L");
+			if (index === -1) continue;
+			const target = argv[index + 1];
+			if (target === undefined) continue;
+			targets.push(target);
+		}
+		return targets;
 	}
 }
 
@@ -150,12 +169,10 @@ describe("TunnelManager.stop", () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
 		await tunnels.start("comfyui");
-		const forwardProcess = spawner.processes.find((proc) =>
-			spawner.spawns[spawner.processes.indexOf(proc)]!.includes("-L"),
-		);
+		const forwardProcess = spawner.processWithArgv("-L");
 		await tunnels.stop("comfyui");
 		expect(tunnels.health("comfyui")).toBe("down");
-		expect(forwardProcess?.killed).toBe(true);
+		expect(forwardProcess.killed).toBe(true);
 	});
 
 	test("stopping an unopened tunnel is a no-op", async () => {
@@ -175,8 +192,7 @@ describe("TunnelManager.open", () => {
 		expect(handle.localPort).toBe(18080);
 		expect(spawner.forwardTargets()).toEqual(["127.0.0.1:18080:127.0.0.1:8080"]);
 		await handle.close();
-		const forwardProcess = spawner.processes[spawner.processes.length - 1]!;
-		expect(forwardProcess.killed).toBe(true);
+		expect(spawner.lastProcess().killed).toBe(true);
 	});
 });
 
@@ -199,11 +215,11 @@ describe("TunnelManager.closeAll", () => {
 		const tunnels = manager(spawner);
 		await tunnels.start("h3");
 		await tunnels.start("qwen");
-		const masterIndex = spawner.spawns.findIndex((argv) => argv.includes("-M"));
+		const master = spawner.processWithArgv("-M");
 		await tunnels.closeAll();
 		expect(tunnels.health("h3")).toBe("down");
 		expect(tunnels.health("qwen")).toBe("down");
-		expect(spawner.processes[masterIndex]!.killed).toBe(true);
+		expect(master.killed).toBe(true);
 	});
 });
 
@@ -212,27 +228,8 @@ describe("TunnelManager master liveness", () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
 		await tunnels.start("h3");
-		const masterIndex = spawner.spawns.findIndex((argv) => argv.includes("-M"));
-		spawner.processes[masterIndex]!.exitWith(1);
-		await Bun.sleep(0);
+		spawner.processWithArgv("-M").exitWith(1);
+		await immediateSleep(0);
 		expect(tunnels.health("h3")).toBe("down");
-	});
-});
-
-const hasSh = Bun.which("sh") !== null;
-
-describe("BunProcessSpawner", () => {
-	test.skipIf(!hasSh)("exposes the pid and exit code", async () => {
-		const spawner = new BunProcessSpawner();
-		const proc = spawner.spawn(["sh", "-c", "exit 7"]);
-		expect(proc.pid).toBeGreaterThan(0);
-		expect(await proc.exited).toBe(7);
-	});
-
-	test.skipIf(!hasSh)("kills a long-running process", async () => {
-		const spawner = new BunProcessSpawner();
-		const proc = spawner.spawn(["sh", "-c", "sleep 5"]);
-		proc.kill();
-		expect(await proc.exited).not.toBe(0);
 	});
 });

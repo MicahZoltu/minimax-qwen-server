@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Logger, errorMessage, parseLogLevel } from "../src/logger.ts";
+import { isRecord, requireRecord, requireString } from "./fakes.ts";
 
 function capture(): { logger: Logger; lines: () => string[] } {
 	const captured: string[] = [];
@@ -8,7 +9,9 @@ function capture(): { logger: Logger; lines: () => string[] } {
 }
 
 function parseLine(line: string): Record<string, unknown> {
-	return JSON.parse(line) as Record<string, unknown>;
+	const parsed: unknown = JSON.parse(line);
+	if (!isRecord(parsed)) throw new Error("log line is not a JSON object");
+	return parsed;
 }
 
 describe("Logger", () => {
@@ -16,7 +19,7 @@ describe("Logger", () => {
 		const { logger, lines } = capture();
 		logger.info("hello", { jobId: "job-1" });
 		expect(lines()).toHaveLength(1);
-		const record = parseLine(lines()[0] as string);
+		const record = parseLine(requireString(lines()[0], "log line"));
 		expect(record.level).toBe("info");
 		expect(record.message).toBe("hello");
 		expect(record.jobId).toBe("job-1");
@@ -43,10 +46,10 @@ describe("Logger", () => {
 			MASSED_API_TOKEN: "abc.def",
 			nested: { authorization: "Bearer x", value: 1 },
 		});
-		const record = parseLine(lines()[0] as string);
+		const record = parseLine(requireString(lines()[0], "log line"));
 		expect(record.password).toBe("[redacted]");
 		expect(record.MASSED_API_TOKEN).toBe("[redacted]");
-		const nested = record.nested as Record<string, unknown>;
+		const nested = requireRecord(record.nested, "nested");
 		expect(nested.authorization).toBe("[redacted]");
 		expect(nested.value).toBe(1);
 		expect(record.username).toBe("alice");
@@ -55,7 +58,7 @@ describe("Logger", () => {
 	test("serializes Error values as messages", () => {
 		const { logger, lines } = capture();
 		logger.error("failed", { err: new Error("boom") });
-		const record = parseLine(lines()[0] as string);
+		const record = parseLine(requireString(lines()[0], "log line"));
 		expect(record.err).toBe("boom");
 	});
 
@@ -67,7 +70,7 @@ describe("Logger", () => {
 			password: "generated-secret",
 		});
 		expect(captured).toHaveLength(1);
-		const record = parseLine(captured[0] as string);
+		const record = parseLine(requireString(captured[0], "credential log line"));
 		expect(record.password).toBe("generated-secret");
 		expect(record.username).toBe("admin");
 	});
