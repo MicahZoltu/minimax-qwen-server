@@ -47,7 +47,7 @@ Inferences are labelled inline and collected in section 11.
 | Launch `402` = billing not configured; `429` = rate limit | documented |
 | Storage endpoints `GET/POST /storage-volumes`, `DELETE /storage-volumes/{id}` (409 while attached); no get-one, no resize, no REST attach/detach | documented |
 | `403` signals missing scope / permission / beta; `404`, `409`, `422`, `503` semantics | inferred |
-| Exact `productName` string for H200 NVL 1x | inferred (section 11) |
+| Exact `productName` string for H200 NVL 1x = `gpu_1x_h200_nvl` | confirmed (section 11) |
 | Whether `GET /instance` lists all account instances or only one | inferred |
 | Whether password auth stays enabled when SSH keys are supplied | inferred |
 | Balance endpoint availability | unknown (requested from Massed) |
@@ -250,8 +250,8 @@ A launch `warning` (volume failed to attach) follows the same policy.
 
 ### 4.2 Resolve product and image
 
-- Refresh `inventory()`; select the entry whose `instance_type.name` equals `massed.productName` (placeholder literal `MASSED_PRODUCT_NAME`; unconfirmed — section 11). Confirm `capacity_available` before launching; if false, remain in `launching` and surface a wait state (section 5).
-- Resolve `imageId` by matching `massed.imageName` against `images()` (`vm_image_name`). If `massed.imageName` is null, the operator must pin one; the control plane does not guess an image.
+- Refresh `inventory()`; select the entry whose `instance_type.name` equals `massed.productName` (confirmed `gpu_1x_h200_nvl` for the H200 NVL 1x SKU — section 11). Confirm `capacity_available` before launching; if false, remain in `launching` and surface a wait state (section 5).
+- Resolve `imageId` by matching `massed.imageName` against `images()` (`vm_image_name`). If `massed.imageName` is null, the operator must pin one; the control plane does not guess an image. The operator's account image is `Ubuntu Server 24.04` (`vm_image_id` 184), documented in `settings.example.json`, but there is no built-in image default.
 - Record `price_cents_per_hour` from the inventory entry for cost accounting.
 
 ### 4.3 Choose SSH key and build `command`
@@ -268,7 +268,7 @@ A launch `warning` (volume failed to attach) follows the same policy.
 ```jsonc
 {
 	"imageId": 0,
-	"productName": "MASSED_PRODUCT_NAME",
+	"productName": "gpu_1x_h200_nvl",
 	"regionName": "any",
 	"instanceName": "h3-control-<short-id>",
 	"command": "VOLUME_NAME='h3-artifacts' WORK_DIR='/scratch' MODELS_SOURCE='massed-persistent' IMAGE_SOURCE='massed-persistent' CASES_SOURCE='massed-persistent' ARTIFACT_BASE_URL='https://CONTROL_HOST/artifacts' MASSED_CP_URL='https://CONTROL_HOST' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL -H \"Authorization: Bearer $HOST_LAUNCH_TOKEN\" \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p '\"'\"'/opt/massed'\"'\"'; tar -xzf /tmp/host-payload.tar.gz -C '\"'\"'/opt/massed'\"'\"'; exec bash '\"'\"'/opt/massed/host/bootstrap.sh'\"'\"''",
@@ -469,7 +469,7 @@ These keys are runtime-editable through the admin settings API (`architecture.md
 
 These must be confirmed against the live account before launch is trusted, and the answers folded back into this document:
 
-1. **Exact `productName` for H200 NVL 1x.** The inventory `instance_type.name` string is not confirmed; the default is the placeholder literal `MASSED_PRODUCT_NAME`. Until confirmed, launch fails fast on a name mismatch rather than guessing.
+1. **Exact `productName` for H200 NVL 1x — CONFIRMED.** The inventory `instance_type.name` string is `gpu_1x_h200_nvl` (price 362 cents/hr), and the built-in default and `settings.example.json` now carry that value. The operator's launch image is `Ubuntu Server 24.04` (`vm_image_id` 184); `settings.example.json` documents it, but the control plane keeps `imageName`/`imageId` without a default because it must not guess an image.
 2. **Boot time.** Documented as ~90 s–4 min. The default `bootTimeoutSec` (240) assumes the slow end; measure and tighten it, and record boot time as data.
 3. **Balance API.** Requested from Massed; absent today. Until it ships, `balance()` returns `unavailable` and the UI shows accrued spend only.
 4. **Volume region constraints.** Whether a volume can attach in every region offered by the product is unknown; this interacts with `regionName: "any"`.

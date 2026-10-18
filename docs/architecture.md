@@ -960,7 +960,7 @@ Configuration is split into two layers.
     "massed": {
       "baseUrl": "https://vm.massedcompute.com/api/v1",
       "regionName": "any",
-      "productName": "MASSED_PRODUCT_NAME",
+      "productName": "gpu_1x_h200_nvl",
       "imageId": null,
       "imageName": null,
       "volumeName": "h3-artifacts",
@@ -1043,7 +1043,7 @@ The only settings that require a restart are those captured by a timer or interv
 Deployment settings (`deployment.host`/`port`/`trustProxy`) and the process env vars in §5 are fixed at process start and are not editable at all.
 No other runtime setting requires a restart; a started timer is the sole exception.
 
-**Derived values.** `massed.token` and `ssh.privateKeyPath` have no runtime-document key: they are derived at read time from the secrets store (§5). `massed.imageId` and `massed.imageName` remain mutually exclusive at launch (not at validation): the provisioner resolves exactly one and never guesses. `massed.productName` defaults to the placeholder literal `MASSED_PRODUCT_NAME` (unconfirmed — §13). `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives on the same durable volume as SQLite: `/data/artifacts` under the Docker layout, `/var/lib/control/artifacts` under the systemd example (§5).
+**Derived values.** `massed.token` and `ssh.privateKeyPath` have no runtime-document key: they are derived at read time from the secrets store (§5). `massed.imageId` and `massed.imageName` remain mutually exclusive at launch (not at validation): the provisioner resolves exactly one and never guesses. `massed.productName` defaults to the confirmed H200 NVL 1x SKU name `gpu_1x_h200_nvl` (§13). `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives on the same durable volume as SQLite: `/data/artifacts` under the Docker layout, `/var/lib/control/artifacts` under the systemd example (§5).
 The single canonical names are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels` keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy` container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty, strictly descending list of positive integers, each strictly less than `watchdog.idleMinutes`; a violation is a validation error.
 
 **Host/env knobs.**
@@ -1085,7 +1085,6 @@ State lives in SQLite plus the Massed volume, so killing and restarting the cont
 - Real throughput of a ~150 GB copy from `/persistent` to local NVMe, and thus boot-to-ready time.
 - Whether the requested balance API materializes; until then the UI degrades to price plus accrued session spend (instance-hours × price), and `BillingClient.balance()` may return `available: false`.
 - Whether volume placement is region-constrained.
-- The exact `productName` for the H200 NVL 1x SKU (placeholder literal `MASSED_PRODUCT_NAME`).
 - The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY` should be enabled, which depends on the deployed proxy topology.
 - Whether operators want secret rotation to invalidate live sessions or in-flight launches; today a rotated token/key is picked up on the next use-time read without restarting the service.
 

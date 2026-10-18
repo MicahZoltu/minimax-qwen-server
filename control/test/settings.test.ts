@@ -42,10 +42,18 @@ describe("DbSettingsStore", () => {
 	test("seeds built-in defaults and persists them to the kv table", () => {
 		const settingsStore = makeStore();
 		expect(settingsStore.runtime().massed.volumeName).toBe("h3-artifacts");
+		expect(settingsStore.runtime().massed.productName).toBe("gpu_1x_h200_nvl");
 		expect(store.getKv(SETTINGS_KV_KEY)).not.toBeNull();
 
 		const reloaded = makeStore();
 		expect(reloaded.runtime().massed.volumeName).toBe("h3-artifacts");
+	});
+
+	test("keeps warning when a persisted product name is still the placeholder", () => {
+		store.setKv(SETTINGS_KV_KEY, JSON.stringify({ massed: { productName: "MASSED_PRODUCT_NAME" } }));
+		const settingsStore = makeStore();
+		const warnings = unconfiguredSettingsWarnings(settingsStore.get());
+		expect(warnings.some((warning) => /settings\.massed\.productName/.test(warning))).toBe(true);
 	});
 
 	test("updates runtime settings and validates the merged document", () => {

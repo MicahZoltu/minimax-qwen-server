@@ -47,7 +47,7 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 		massed: {
 			baseUrl: "https://vm.massedcompute.com/api/v1",
 			regionName: "any",
-			productName: PLACEHOLDER_PRODUCT_NAME,
+			productName: "gpu_1x_h200_nvl",
 			imageId: null,
 			imageName: null,
 			volumeName: "h3-artifacts",

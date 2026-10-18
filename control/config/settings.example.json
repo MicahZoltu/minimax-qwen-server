@@ -12,9 +12,9 @@
 		"massed": {
 			"baseUrl": "https://vm.massedcompute.com/api/v1",
 			"regionName": "any",
-			"productName": "MASSED_PRODUCT_NAME",
+			"productName": "gpu_1x_h200_nvl",
 			"imageId": null,
-			"imageName": null,
+			"imageName": "Ubuntu Server 24.04",
 			"volumeName": "h3-artifacts",
 			"instanceNamePrefix": "h3-control",
 			"sshKeyName": null,
