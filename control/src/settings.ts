@@ -21,6 +21,10 @@ import type {
 
 export const SETTINGS_KV_KEY = "runtime.settings";
 
+const PLACEHOLDER_PRODUCT_NAME = "MASSED_PRODUCT_NAME";
+
+const PUBLIC_ORIGIN_MESSAGE = "must be an absolute http or https origin";
+
 const ARTIFACT_SOURCES: readonly ArtifactSourceName[] = [
 	"massed-persistent",
 	"control-server",
@@ -43,7 +47,7 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 		massed: {
 			baseUrl: "https://vm.massedcompute.com/api/v1",
 			regionName: "any",
-			productName: "MASSED_PRODUCT_NAME",
+			productName: PLACEHOLDER_PRODUCT_NAME,
 			imageId: null,
 			imageName: null,
 			volumeName: "h3-artifacts",
@@ -89,6 +93,38 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 			statusScript: "host/status.sh",
 		},
 	};
+}
+
+// The URL constructor is the runtime's only URL parser and reports malformed input only by throwing a TypeError, so this single boundary translates that failure into a typed, checkable result; any other exception is a programming error and propagates.
+function tryParseUrl(value: string): URL | null {
+	try {
+		return new URL(value);
+	} catch (error) {
+		if (error instanceof TypeError) return null;
+		throw error;
+	}
+}
+
+function isHttpsUrl(value: string): boolean {
+	const parsed = tryParseUrl(value);
+	return parsed !== null && parsed.protocol === "https:";
+}
+
+export function unconfiguredSettingsWarnings(settings: Settings): string[] {
+	const warnings: string[] = [];
+	if (settings.massed.productName === PLACEHOLDER_PRODUCT_NAME) {
+		warnings.push("settings.massed.productName is still the placeholder value; set the Massed product name in the admin UI");
+	}
+	if (settings.massed.imageId === null && settings.massed.imageName === null) {
+		warnings.push("settings.massed.imageId and settings.massed.imageName are unset; choose the launch image in the admin UI");
+	}
+	if (settings.massed.sshKeyName === null) {
+		warnings.push("settings.massed.sshKeyName is unset; select the Massed SSH key in the admin UI");
+	}
+	if (!isHttpsUrl(settings.web.publicOrigin)) {
+		warnings.push("settings.web.publicOrigin is not an https URL; set the public origin in the admin UI");
+	}
+	return warnings;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -148,6 +184,20 @@ function requirePort(value: unknown, where: string): number {
 		throw new Error(`${where} must be an integer between 1 and 65535`);
 	}
 	return port;
+}
+
+// Downstream code concatenates "<publicOrigin>/host/..." and "<publicOrigin>/artifacts/...", so the value must be the exact origin; parsed.origin drops a trailing slash and any path, query, or fragment, so comparing against it rejects all of those.
+function isExactHttpOrigin(origin: string): boolean {
+	const parsed = tryParseUrl(origin);
+	if (parsed === null) return false;
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+	return parsed.origin === origin;
+}
+
+function requirePublicOrigin(value: unknown, where: string): string {
+	const origin = requireString(value, where);
+	if (!isExactHttpOrigin(origin)) throw new Error(`${where} ${PUBLIC_ORIGIN_MESSAGE}`);
+	return origin;
 }
 
 function optionalString(value: unknown, where: string): string | null {
@@ -225,7 +275,7 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 	const idleMinutes = requirePositiveInt(watchdog.idleMinutes, "settings.watchdog.idleMinutes");
 
 	const webSettings: WebRuntimeSettings = {
-		publicOrigin: requireString(web.publicOrigin, "settings.web.publicOrigin"),
+		publicOrigin: requirePublicOrigin(web.publicOrigin, "settings.web.publicOrigin"),
 		sessionHours: requirePositiveInt(web.sessionHours, "settings.web.sessionHours"),
 	};
 	const massedSettings: MassedRuntimeSettings = {

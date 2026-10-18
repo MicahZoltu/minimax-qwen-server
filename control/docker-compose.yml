@@ -1,16 +1,8 @@
 services:
   control:
-    image: control-plane:latest
-    build:
-      context: ..
-      dockerfile: control/Dockerfile
-    restart: unless-stopped
-    ports:
-      - target: 8080
-        published: "8080"
-        host_ip: 127.0.0.1
-        protocol: tcp
-        mode: host
+    # Built and pushed to GitHub Container Registry by .github/workflows/build-control-image.yml; the Swarm host pulls it and never builds.
+    # CONTROL_IMAGE must be set to the GHCR reference; the fail-fast expansion turns an unset variable into a clear deploy error instead of a confusing pull of a placeholder repository.
+    image: "${CONTROL_IMAGE:?set CONTROL_IMAGE to the GHCR reference (e.g. ghcr.io/<owner>/<repo>:sha-<short-sha>)}"
     volumes:
       - control-data:/data
       - control-secrets:/secrets
@@ -21,15 +13,19 @@ services:
       CONTROL_OUTPUTS_DIR: /data/outputs
       CONTROL_LOGS_DIR: /data/logs
       CONTROL_HOST: 0.0.0.0
-      CONTROL_PORT: "8080"
+      CONTROL_PORT: "80"
       CONTROL_LOG_LEVEL: info
       CONTROL_TRUST_PROXY: "true"
+    # No published port: the reverse proxy joins this attachable overlay network and reaches the service at control:80.
+    networks:
+      - control
     healthcheck:
       test:
         - CMD
         - bun
         - -e
-        - "try { const r = await fetch('http://127.0.0.1:8080/healthz'); process.exit(r.ok ? 0 : 1); } catch { process.exit(1); }"
+        # $$ escapes Compose interpolation so the container receives a literal ${...} and reads its own CONTROL_PORT; a bare ${...} would be interpolated by Compose at deploy time.
+        - "try { const r = await fetch(`http://127.0.0.1:$${process.env.CONTROL_PORT ?? '80'}/healthz`); process.exit(r.ok ? 0 : 1); } catch { process.exit(1); }"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -40,8 +36,16 @@ services:
         condition: any
         delay: 5s
         max_attempts: 0
-        window: 60s
+
+networks:
+  # attachable lets a reverse-proxy container in another stack join this network and resolve the service as control.
+  control:
+    driver: overlay
+    attachable: true
 
 volumes:
+  # name pins each volume to exactly control-data/control-secrets; without it Swarm scopes the key with the stack name (control_control-data), so a pre-created control-data would go unused.
   control-data:
+    name: control-data
   control-secrets:
+    name: control-secrets

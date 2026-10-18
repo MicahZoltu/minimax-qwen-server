@@ -12,6 +12,7 @@ import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secre
 import {
 	DbSettingsStore,
 	staticSettingsStore,
+	unconfiguredSettingsWarnings,
 	type RuntimeSettingsStore,
 	type SettingsProvider,
 } from "./settings.ts";
@@ -530,15 +531,30 @@ export async function main(): Promise<void> {
 	}
 	const secrets = new FileSecretsStore(config.paths.secrets);
 	const store = Store.open(config.paths.dbPath);
-	const settingsStore = new DbSettingsStore(
-		store,
-		config.deployment,
-		secrets,
-		config.paths.secrets,
-		config.runtime,
-	);
+	let settingsStore: DbSettingsStore;
+	let settings: Settings;
+	// The settings store re-validates the persisted runtime document when it opens, so a stored document that fails validation after a deploy exits non-zero with the same structured log as a configuration failure rather than a raw stack trace.
+	try {
+		settingsStore = new DbSettingsStore(
+			store,
+			config.deployment,
+			secrets,
+			config.paths.secrets,
+			config.runtime,
+		);
+		settings = settingsStore.get();
+	} catch (error) {
+		if (!isPlainError(error)) throw error;
+		logger.error("runtime settings are invalid", { error: error.message });
+		process.exitCode = 1;
+		return;
+	}
+	// A fresh install boots healthy with placeholder runtime settings and configures them through the admin UI, so these are advisory warnings rather than a startup failure.
+	for (const warning of unconfiguredSettingsWarnings(settings)) {
+		logger.warn("runtime settings are not fully configured", { warning });
+	}
 	const app = await buildApp({
-		settings: settingsStore.get(),
+		settings,
 		settingsStore,
 		secrets,
 		paths: config.paths,

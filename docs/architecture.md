@@ -241,7 +241,7 @@ On restart the service reconnects to any live instance and resumes the queue (§
 ## 6. Security model
 
 - **Accounts.** Multi-user, admin-managed. Passwords are hashed with scrypt (per-password salt, parameters stored alongside the hash). No self-service signup. Admin-only routes are marked in §7.
-- **Sessions.** Opaque random tokens; only a SHA-256 hash is stored in SQLite. The cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, with an expiry. Logout and expiry delete the session row.
+- **Sessions.** Opaque random tokens; only a SHA-256 hash is stored in SQLite. The cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` when `web.publicOrigin` is https, with an expiry. Logout and expiry delete the session row.
 - **CSRF.** Every mutating request (`POST`, `PATCH`, `DELETE`) on an authenticated route must carry the CSRF header (`x-control-csrf: 1`). `SameSite=Strict` is the primary defence; the header is defence in depth.
 - **Login lockout.** Repeated failures for a client key increment a counter and lock the key for a configurable window.
 - **Forced password change.** The first-boot `admin` is created with `mustChangePassword`; while it is set, every authenticated route except `POST /api/auth/change-password`, `POST /api/auth/logout`, and `GET /api/auth/session` is rejected with `403 { error: "password change required" }`. The web UI forces the change screen. Enforcement is server-side.

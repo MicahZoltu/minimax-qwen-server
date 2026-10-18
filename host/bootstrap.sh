@@ -118,6 +118,7 @@ if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$CASES_DI
 	exit "$EXIT_PREFLIGHT"
 fi
 
+# Base-distro helper packages (ca-certificates, curl, gnupg, jq, python3-venv, rsync) are installed unpinned: Ubuntu removes superseded versions from the archive, so an exact pin would break the next time a security update lands (docs/reproducibility.md "Host bootstrap pins").
 ensure_pkg() {
 	local pkg="$1" cmd="${2:-$1}"
 	if command -v "$cmd" >/dev/null 2>&1; then
@@ -128,20 +129,47 @@ ensure_pkg() {
 	sudo apt-get install -y "$pkg" || return 1
 }
 
+# Sourcing /etc/os-release is the only way to learn the release; it is read once here and reused for both the apt codename and the Docker package version suffix.
+os_release_values() {
+	local values version_id codename
+	values="$(. /etc/os-release 2>/dev/null && printf '%s %s' "${VERSION_ID:-}" "${VERSION_CODENAME:-}")" || return 1
+	version_id="${values%% *}"
+	codename="${values#* }"
+	if [ -z "$version_id" ] || [ -z "$codename" ] || [ "$codename" = "$values" ]; then
+		return 1
+	fi
+	printf '%s %s' "$version_id" "$codename"
+}
+
+# Docker publishes each package per Ubuntu release, so the pinned version is combined with the release suffix of the machine bootstrap runs on.
+ubuntu_apt_suffix() {
+	local version_id="$1" codename="$2"
+	printf '~ubuntu.%s~%s' "$version_id" "$codename"
+}
+
 install_docker() {
 	command -v sudo >/dev/null 2>&1 || return 1
 	sudo apt-get update || return 1
+	# ca-certificates/curl/gnupg are base-distro helper packages, deliberately unpinned (docs/reproducibility.md "Host bootstrap pins").
 	sudo apt-get install -y ca-certificates curl gnupg || return 1
 	sudo install -m 0755 -d /etc/apt/keyrings || return 1
 	if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
 		curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg || return 1
 	fi
-	local arch codename
+	local arch codename suffix values version_id
 	arch="$(dpkg --print-architecture)" || return 1
-	codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")" || return 1
+	values="$(os_release_values)" || return 1
+	version_id="${values%% *}"
+	codename="${values#* }"
 	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$arch" "$codename" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null || return 1
 	sudo apt-get update || return 1
-	sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || return 1
+	suffix="$(ubuntu_apt_suffix "$version_id" "$codename")"
+	sudo apt-get install -y \
+		"docker-ce=${DOCKER_CE_VERSION}${suffix}" \
+		"docker-ce-cli=${DOCKER_CE_CLI_VERSION}${suffix}" \
+		"containerd.io=${CONTAINERD_VERSION}${suffix}" \
+		"docker-buildx-plugin=${DOCKER_BUILDX_VERSION}${suffix}" \
+		"docker-compose-plugin=${DOCKER_COMPOSE_VERSION}${suffix}" || return 1
 	if ! id -nG "$(id -un)" | grep -qw docker; then
 		sudo usermod -aG docker "$(id -un)" || true
 	fi
@@ -207,7 +235,7 @@ install_nvidia_toolkit() {
 	curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || return 1
 	curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null || return 1
 	sudo apt-get update || return 1
-	sudo apt-get install -y nvidia-container-toolkit || return 1
+	sudo apt-get install -y "nvidia-container-toolkit=${NVIDIA_CONTAINER_TOOLKIT_VERSION}" || return 1
 	return 0
 }
 
@@ -265,23 +293,31 @@ extract_archives() {
 	shopt -u nullglob
 }
 
+# Ubuntu 24.04 marks the system interpreter externally managed (PEP 668), so `pip install --user` is refused; the CLI is installed into an isolated virtualenv instead, and a failed install is left to fail loudly.
 ensure_hf_cli() {
-	command -v hf >/dev/null 2>&1 && return 0
-	command -v python3 >/dev/null 2>&1 || return 1
-	if ! python3 -m pip install --user --upgrade "huggingface_hub[cli]" 2>/dev/null; then
-		ensure_pkg python3-pip pip3 || return 1
-		python3 -m pip install --user --upgrade "huggingface_hub[cli]" || return 1
+	if [ -x "$HF_VENV_DIR/bin/hf" ]; then
+		return 0
 	fi
+	if command -v hf >/dev/null 2>&1; then
+		return 0
+	fi
+	command -v python3 >/dev/null 2>&1 || return 1
+	# python3-venv is a base-distro helper package, deliberately unpinned (docs/reproducibility.md "Host bootstrap pins"); its absence is detected by importing ensurepip, since there is no python3-venv executable to test for.
+	if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+		ensure_pkg python3-venv || return 1
+	fi
+	python3 -m venv "$HF_VENV_DIR" || return 1
+	"$HF_VENV_DIR/bin/pip" install "huggingface_hub==${HUGGINGFACE_HUB_VERSION}" || return 1
 	return 0
 }
 
 hf_cli() {
-	if command -v hf >/dev/null 2>&1; then
+	if [ -x "$HF_VENV_DIR/bin/hf" ]; then
+		"$HF_VENV_DIR/bin/hf" "$@"
+	elif command -v hf >/dev/null 2>&1; then
 		hf "$@"
-	elif [ -x "$HOME/.local/bin/hf" ]; then
-		"$HOME/.local/bin/hf" "$@"
 	else
-		python3 -m huggingface_hub "$@"
+		return 1
 	fi
 }
 

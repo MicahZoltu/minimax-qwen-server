@@ -6,12 +6,12 @@ These principles apply to every change, in every milestone. They are the high-le
 
 ### Security, privacy, and data integrity are primary features
 
-They are the entire reason this project exists, and they outrank convenience, scope reduction, and implementation effort; when a decision would trade one of them away, the trade is not made and the harder path is taken.
+They outrank convenience, scope reduction, and implementation effort; when a decision would trade one of them away, the trade is not made and the harder path is taken.
 Anything that silently drops, hides, flattens, empties, or destroys user data is a bug — never an accepted residual, a non-feature, or a good idea.
 
 - **When this build cannot decode, write, or otherwise support something, it presents what it can with a clear message saying why it is unreadable or unwritable, and it preserves the underlying bytes.** Silent dropping, hiding, flattening, or emptying of user data is a defect.
 - **Unreadable or unsupported data stays visible through the established indicator pattern.** `UNSUPPORTED_DATA_INDICATOR`, the undecryptable-member indicator rows, and the sync fail-closed path (which refuses a contract-violating response rather than reading it as an empty vault) are the reference implementations of this rule.
-- **A non-feature (`docs/non-features.md`) is a capability this build deliberately does not provide, never a documented data loss.** Any behavior that loses, hides, or destroys user data belongs in `docs/known-defects.md` with an honest description of what the user loses, not in `docs/non-features.md` or `docs/good-ideas.md`.
+- **A non-feature (`docs/non-features.md`) is a capability this build deliberately does not provide, never a documented data loss.** Any behavior that loses, hides, or destroys user data **MUST** be fixed, not documented in `docs/non-features.md` or `docs/good-ideas.md`.
 
 ### Very limited dependencies
 

@@ -342,6 +342,7 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `H3_PORT` / `QWEN_PORT` / `COMFY_PORT` | `30010` / `30011` / `8188` | no |
 | `H3_CONTAINER` / `QWEN_CONTAINER` / `COMFY_CONTAINER` | `h3` / `qwen-image` / `comfy` | no |
 | `MODEL_DIR` | `$WORK_DIR/models` | no |
+| `HF_VENV_DIR` | `$SCRATCH_DIR/hf-venv` | no |
 | `H3_W`, `H3_H`, `H3_FRAMES`, `H3_STEPS` | production shapes | no |
 | `QWEN_W`, `QWEN_H`, `QWEN_STEPS` | production shapes | no |
 | `H3_OPT_ARGS` / `QWEN_OPT_ARGS` | `--batching-max-size 1` / empty | no |
@@ -351,13 +352,18 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `WARMUP_TIMEOUT_SEC` | `1800` | no |
 | `STOP_TIMEOUT_SEC` | `60` | no |
 | `FETCH_RETRIES` / `FETCH_RETRY_SLEEP_SEC` | `3` / `15` | no |
+| `DOCKER_CE_VERSION` / `DOCKER_CE_CLI_VERSION` | `5:29.9.1-1` | no |
+| `CONTAINERD_VERSION` | `2.4.2-2` | no |
+| `DOCKER_BUILDX_VERSION` / `DOCKER_COMPOSE_VERSION` | `0.38.0-1` / `5.6.0-1` | no |
+| `NVIDIA_CONTAINER_TOOLKIT_VERSION` | `1.20.1-1` | no |
+| `HUGGINGFACE_HUB_VERSION` | `2.2.0` | no |
 | `MASSED_CP_URL` | — | yes (launch command string) |
 | `HOST_LAUNCH_TOKEN` | — | yes (launch command string; short-lived capability token; also the `Authorization` bearer for `/host/*` and `/artifacts/*`) |
 | `HF_TOKEN` | unset | runtime secret, fetched from `GET /host/secrets` with `HOST_LAUNCH_TOKEN`; only for `hf-download` |
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
 
-**Pinning and unconfirmed flags.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`); that flag's availability on the pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects it.
+**Pinning and unconfirmed flags.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). The bootstrap's Docker pins are upstream versions to which `bootstrap.sh` appends the Ubuntu release suffix it detects (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`); the NVIDIA toolkit and `huggingface_hub` pins are used verbatim, and the base-distro helper packages are the documented unpinned exception (`reproducibility.md` "Host bootstrap pins"). `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`); that flag's availability on the pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects it.
 
 ## 10. Relationship to the legacy root scripts and `h3bench`
 

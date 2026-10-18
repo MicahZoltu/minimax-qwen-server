@@ -18,6 +18,7 @@ export OUTPUT_DIR="${OUTPUT_DIR:-$WORK_DIR/outputs}"
 export LOG_DIR="${LOG_DIR:-$WORK_DIR/logs}"
 export SCRATCH_DIR="${SCRATCH_DIR:-$WORK_DIR/scratch}"
 export HF_HOME_DIR="${HF_HOME_DIR:-$WORK_DIR/hf}"
+export HF_VENV_DIR="${HF_VENV_DIR:-$SCRATCH_DIR/hf-venv}"
 export TORCH_CACHE_DIR="${TORCH_CACHE_DIR:-$WORK_DIR/cache/torch}"
 export COMFY_WORK_DIR="${COMFY_WORK_DIR:-$WORK_DIR/comfy}"
 export COMFY_CONFIG_DIR="${COMFY_CONFIG_DIR:-$HOST_PARENT/tools/comfy}"
@@ -77,6 +78,16 @@ export WARMUP_TIMEOUT_SEC="${WARMUP_TIMEOUT_SEC:-1800}"
 export STOP_TIMEOUT_SEC="${STOP_TIMEOUT_SEC:-60}"
 export FETCH_RETRIES="${FETCH_RETRIES:-3}"
 export FETCH_RETRY_SLEEP_SEC="${FETCH_RETRY_SLEEP_SEC:-15}"
+
+# Host bootstrap package pins (docs/reproducibility.md "Host bootstrap pins").
+# The Docker pins are upstream version strings; bootstrap appends the detected Ubuntu release suffix "~ubuntu.<VERSION_ID>~<VERSION_CODENAME>".
+export DOCKER_CE_VERSION="${DOCKER_CE_VERSION:-5:29.9.1-1}"
+export DOCKER_CE_CLI_VERSION="${DOCKER_CE_CLI_VERSION:-5:29.9.1-1}"
+export CONTAINERD_VERSION="${CONTAINERD_VERSION:-2.4.2-2}"
+export DOCKER_BUILDX_VERSION="${DOCKER_BUILDX_VERSION:-0.38.0-1}"
+export DOCKER_COMPOSE_VERSION="${DOCKER_COMPOSE_VERSION:-5.6.0-1}"
+export NVIDIA_CONTAINER_TOOLKIT_VERSION="${NVIDIA_CONTAINER_TOOLKIT_VERSION:-1.20.1-1}"
+export HUGGINGFACE_HUB_VERSION="${HUGGINGFACE_HUB_VERSION:-2.2.0}"
 
 volume_manifest_valid() {
 	local manifest="$PERSISTENT_MOUNT/manifest.json"

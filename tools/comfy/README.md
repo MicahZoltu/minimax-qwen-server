@@ -1,12 +1,10 @@
 # ComfyUI deployment config
 
-ComfyUI runs as the `comfy` container on the transient GPU instance, co-resident
-with the SGLang servers on the single H200. The control plane never exposes it
-publicly; it is reached through the reverse tunnel on `127.0.0.1:8188`.
+ComfyUI runs as the `comfy` container on the transient GPU instance, co-resident with the SGLang servers on the single H200.
+The control plane never exposes it publicly; it is reached through the reverse tunnel on `127.0.0.1:8188`.
 
-This directory is the deployment config. `host/up.sh comfy` is the runtime
-launcher; `compose.yaml` is the equivalent documented compose form. Both derive
-their values from `host/env.sh` (the single source of truth).
+This directory is the deployment config.
+`host/up.sh comfy` is the runtime launcher, and its values come from `host/env.sh` (the single source of truth).
 
 ## Container
 
@@ -26,8 +24,7 @@ their values from `host/env.sh` (the single source of truth).
 | `$COMFY_WORK_DIR` | `/opt/ComfyUI/user` | read-write |
 | `$COMFY_CONFIG_DIR` (this directory) | `/comfy-config` | read-only |
 
-Model weights are bind-mounted read-only from local NVMe; the persistent volume
-is never mounted into a container (`docs/storage.md` §6).
+Model weights are bind-mounted read-only from local NVMe; the persistent volume is never mounted into a container (`docs/storage.md` §6).
 
 ## Startup command
 
@@ -37,30 +34,24 @@ docker run -d --name comfy \
 	--ipc=host --shm-size=16g \
 	-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 	-p 127.0.0.1:8188:8188 \
-	-v "$WORK_DIR/models":/models:ro \
-	-v "$WORK_DIR/outputs":/outputs \
-	-v "$WORK_DIR/comfy":/opt/ComfyUI/user \
-	-v "$TOOLS/comfy":/comfy-config:ro \
+	-v "$MODEL_DIR":/models:ro \
+	-v "$OUTPUT_DIR":/outputs \
+	-v "$COMFY_WORK_DIR":/opt/ComfyUI/user \
+	-v "$COMFY_CONFIG_DIR":/comfy-config:ro \
 	massed/comfyui:h3-qi21 \
 	python3 main.py --listen 0.0.0.0 --port 8188 --output-directory /outputs
 ```
 
-`host/up.sh comfy` issues exactly this command (with the paths expanded from
-`env.sh`). `compose.yaml` is the same configuration expressed for
-`docker compose up`.
+`host/up.sh comfy` issues this command with values expanded from `host/env.sh`: it removes any stale `comfy` container first, binds the port through `$COMFY_PORT`, runs `$COMFY_IMAGE`, and mounts `$COMFY_CONFIG_DIR` at `/comfy-config` only when that directory exists.
 
 ## Health
 
-ComfyUI has no `/health` route; `host/status.sh` probes `GET /system_stats` and
-treats a 200 as `ok`. There is no `--restart` policy: a container must not
-silently restart after teardown begins (`docs/bootstrap.md` §5).
+ComfyUI has no `/health` route; `host/status.sh` probes `GET /system_stats` and treats a 200 as `ok`.
+There is no `--restart` policy: a container must not silently restart after teardown begins (`docs/bootstrap.md` §5).
 
 ## Control-plane proxy
 
-The control plane proxies ComfyUI under `/comfy/*` over **HTTP only**
-(`control/src/routes/tools.ts`, `docs/architecture.md` §7). The ComfyUI
-WebSocket path (`/ws`) is **not** proxied today: the proxy is a plain HTTP
-request forwarder and does not perform the WebSocket upgrade. Clients therefore
-read progress from the HTTP history/queue endpoints rather than a live
-websocket. Adding upgrade proxying later is a control-plane change; the
-container and tunnel configuration do not change.
+The control plane proxies ComfyUI under `/comfy/*` over **HTTP only** (`control/src/routes/tools.ts`, `docs/architecture.md` §7).
+The ComfyUI WebSocket path (`/ws`) is **not** proxied today: the proxy is a plain HTTP request forwarder and does not perform the WebSocket upgrade.
+Clients therefore read progress from the HTTP history/queue endpoints rather than a live websocket.
+Adding upgrade proxying later is a control-plane change; the container and tunnel configuration do not change.

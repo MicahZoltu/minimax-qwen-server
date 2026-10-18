@@ -32,10 +32,11 @@ RUN --mount=type=cache,target=/home/bun/.bun/install/cache <<-EOF
 	BUN_INSTALL=/home/bun/.bun bun install --frozen-lockfile
 EOF
 
-# The control plane builds the host payload tarball from /app/host and /app/tools/comfy at runtime, so both must ship in the image.
+# The control plane builds the host payload tarball from /app/host, /app/tools/comfy, and /app/examples at runtime, so all three must ship in the image.
 COPY control/ /app/control/
 COPY host/ /app/host/
 COPY tools/ /app/tools/
+COPY examples/ /app/examples/
 
 # Build-time validation gate: run the same checks CI runs, then drop node_modules because `bun run start` executes src/index.ts directly.
 RUN <<-EOF
@@ -55,7 +56,7 @@ ENV CONTROL_SECRETS_DIR=/secrets
 ENV CONTROL_OUTPUTS_DIR=/data/outputs
 ENV CONTROL_LOGS_DIR=/data/logs
 ENV CONTROL_HOST=0.0.0.0
-ENV CONTROL_PORT=8080
+ENV CONTROL_PORT=80
 ENV CONTROL_LOG_LEVEL=info
 
 VOLUME /data
@@ -63,6 +64,6 @@ VOLUME /secrets
 
 USER bun
 
-EXPOSE 8080
+EXPOSE 80
 
 ENTRYPOINT [ "bun", "run", "start" ]

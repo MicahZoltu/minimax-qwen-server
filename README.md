@@ -39,15 +39,17 @@ Start with `docs/architecture.md`.
 
 ## Running the control plane (Docker)
 
-The control service ships as a Docker image (`control/Dockerfile`) with a Compose/Swarm stack (`control/docker-compose.yml`).
-It runs as a non-root user, listens on plain HTTP `8080` behind a TLS-terminating reverse proxy, and keeps SQLite (`/data`) and secrets (`/secrets`) on named volumes.
+The control service ships as a Docker image (`control/Dockerfile`) that CI builds and pushes to GitHub Container Registry (`.github/workflows/build-control-image.yml`).
+The Swarm host pulls that image and deploys the stack (`control/docker-compose.yml`); the host needs no build tooling.
+The container runs as a non-root user, listens on plain HTTP port `80` behind a TLS-terminating reverse proxy on the stack's internal overlay network, and keeps SQLite (`/data`) and secrets (`/secrets`) on named volumes.
 
 ```bash
-docker build -f control/Dockerfile -t control-plane:latest .
-docker compose -f control/docker-compose.yml up -d --build
+docker login ghcr.io
+export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:latest
+docker stack deploy -c control/docker-compose.yml control
 ```
 
-See `docs/deployment.md` for the build, Compose and `docker stack deploy` paths, the reverse-proxy sample, first-run admin, and runtime config.
+See `docs/deployment.md` for the CI image tags, GHCR authentication, the reverse-proxy sample, first-run admin, and runtime config.
 
 ## Docs
 

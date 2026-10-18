@@ -7,14 +7,16 @@ import {
 	mergeSettings,
 	runtimeFromSettings,
 	SETTINGS_KV_KEY,
+	unconfiguredSettingsWarnings,
 	validateRuntimeSettings,
 } from "../src/settings.ts";
-import type { DeploymentSettings } from "../src/types.ts";
+import type { DeploymentSettings, Settings } from "../src/types.ts";
 import { makeSettings } from "./fakes.ts";
 
 const DEPLOYMENT: DeploymentSettings = { host: "127.0.0.1", port: 8080, trustProxy: false };
 const SECRETS_DIR = "/control-test/secrets";
 const ARTIFACTS_DIR = "/control-test/artifacts";
+const PUBLIC_ORIGIN_ERROR = /settings\.web\.publicOrigin must be an absolute http or https origin/;
 
 let store: Store;
 
@@ -79,12 +81,8 @@ describe("DbSettingsStore", () => {
 
 	test("rejects an invalid patch and leaves the stored document unchanged", () => {
 		const settingsStore = makeStore();
-		expect(() => settingsStore.update({ queue: { concurrency: 2 } })).toThrow(
-			/settings\.queue\.concurrency/,
-		);
-		expect(() => settingsStore.update({ watchdog: { idleMinutes: 0 } })).toThrow(
-			/settings\.watchdog\.idleMinutes/,
-		);
+		expect(() => settingsStore.update({ queue: { concurrency: 2 } })).toThrow(/settings\.queue\.concurrency/);
+		expect(() => settingsStore.update({ watchdog: { idleMinutes: 0 } })).toThrow(/settings\.watchdog\.idleMinutes/);
 		expect(settingsStore.runtime().queue.concurrency).toBe(1);
 	});
 
@@ -126,6 +124,112 @@ describe("validateRuntimeSettings", () => {
 			defaults,
 		);
 		expect(validated.watchdog.reminderMinutes).toEqual([9, 4]);
+	});
+
+	test("accepts absolute http and https public origins", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		for (const origin of [
+			"http://localhost:8080",
+			"https://control.example",
+			"https://control.example:8443",
+		]) {
+			const validated = validateRuntimeSettings({ web: { publicOrigin: origin } }, defaults);
+			expect(validated.web.publicOrigin).toBe(origin);
+		}
+		expect(validateRuntimeSettings({}, defaults).web.publicOrigin).toBe("http://localhost:8080");
+	});
+
+	test("rejects a public origin that is not an absolute URL", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const bareHost = { web: { publicOrigin: "control.example" } };
+		const relativePath = { web: { publicOrigin: "/relative" } };
+		expect(() => validateRuntimeSettings(bareHost, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+		expect(() => validateRuntimeSettings(relativePath, defaults)).toThrow(/settings\.web\.publicOrigin/);
+	});
+
+	test("rejects a public origin with a non-http scheme", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const patch = { web: { publicOrigin: "ftp://control.example" } };
+		expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+	});
+
+	test("rejects a public origin with a path", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const patch = { web: { publicOrigin: "https://control.example/foo" } };
+		expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+	});
+
+	test("rejects a public origin with a query", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const patch = { web: { publicOrigin: "https://control.example?x=1" } };
+		expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+	});
+
+	test("rejects a public origin with a fragment", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const patch = { web: { publicOrigin: "https://control.example#x" } };
+		expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+	});
+
+	test("rejects a trailing-slash origin because it is not the exact origin", () => {
+		const defaults = defaultRuntimeSettings(ARTIFACTS_DIR);
+		const patch = { web: { publicOrigin: "https://control.example/" } };
+		expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
+	});
+});
+
+describe("unconfiguredSettingsWarnings", () => {
+	test("returns no warnings when every runtime setting is configured", () => {
+		expect(unconfiguredSettingsWarnings(makeSettings())).toEqual([]);
+	});
+
+	test("warns when the product name is still the placeholder", () => {
+		const settings: Settings = makeSettings();
+		settings.massed.productName = "MASSED_PRODUCT_NAME";
+		const warnings = unconfiguredSettingsWarnings(settings);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toMatch(/settings\.massed\.productName/);
+	});
+
+	test("warns when neither an image id nor an image name is set", () => {
+		const settings: Settings = makeSettings();
+		settings.massed.imageId = null;
+		settings.massed.imageName = null;
+		const warnings = unconfiguredSettingsWarnings(settings);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toMatch(/settings\.massed\.imageId and settings\.massed\.imageName/);
+	});
+
+	test("does not warn when only an image id is set", () => {
+		const settings: Settings = makeSettings();
+		settings.massed.imageId = 42;
+		settings.massed.imageName = null;
+		expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
+	});
+
+	test("warns when the SSH key name is unset", () => {
+		const settings: Settings = makeSettings();
+		settings.massed.sshKeyName = null;
+		const warnings = unconfiguredSettingsWarnings(settings);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toMatch(/settings\.massed\.sshKeyName/);
+	});
+
+	test("warns when the public origin is not https", () => {
+		const settings: Settings = makeSettings();
+		settings.web.publicOrigin = "http://localhost:8080";
+		const warnings = unconfiguredSettingsWarnings(settings);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toMatch(/settings\.web\.publicOrigin/);
+	});
+
+	test("warns once per unconfigured item", () => {
+		const settings: Settings = makeSettings();
+		settings.massed.productName = "MASSED_PRODUCT_NAME";
+		settings.massed.imageName = null;
+		settings.massed.sshKeyName = null;
+		settings.web.publicOrigin = "http://localhost:8080";
+		expect(unconfiguredSettingsWarnings(settings)).toHaveLength(4);
 	});
 });
 
