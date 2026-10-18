@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 
 # The base image is pinned by digest, not by tag, so every build starts from the exact same root filesystem.
-ARG BASE_IMAGE=nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04@sha256:070f8f2672df1b05b84c0409a5fd1d54ddfd646e5b9d8dee7878131271b563fc
+ARG BASE_IMAGE=nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04@sha256:534ea2e94fd17f053b4422d094f50a43a7e75a03240c4b89cbe9ad42085ec1c3
 FROM ${BASE_IMAGE}
 
 # ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
-ARG COMFYUI_REF=v0.3.60
-ARG COMFYUI_COMMIT=b8730510db30c8858e1e5d8e126ef19eac395560
+ARG COMFYUI_REF=v0.41.0
+ARG COMFYUI_COMMIT=98cc0bf84b7cb1383654c5b402e7612d875d6d22
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
 		exit 1
 	fi
 	git checkout --detach "${COMFYUI_COMMIT}"
-	pip install --require-hashes --extra-index-url https://download.pytorch.org/whl/cu128 -r /opt/comfy-requirements.lock
+	pip install --require-hashes -r /opt/comfy-requirements.lock
 EOF
 
 # These paths are bind-mounted by the host at runtime, so declaring them documents the container's writable surface.

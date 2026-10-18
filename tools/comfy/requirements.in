@@ -1,4 +1,4 @@
 -r /opt/ComfyUI/requirements.txt
-torch
-torchvision
-torchaudio
+# torch and torchvision are pinned by direct wheel URL; their bare lines are removed from ComfyUI's requirements.txt before compiling because a bare torch requirement alongside a torch URL makes uv treat the URL's directory as a source and shadow PyPI with stale packages.
+torch @ https://download.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl
+torchvision @ https://download.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl

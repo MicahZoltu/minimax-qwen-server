@@ -64,11 +64,22 @@ docker run --rm --entrypoint bash <base-image> -c '
 
 ## Regenerating the ComfyUI dependency lock
 
+The lock is generated for ComfyUI `v0.41.0` with `uv` `0.13.1`.
 Run this inside the ComfyUI base image (so the resolved wheels match the target platform), then commit the result as `tools/comfy/requirements.lock`:
 
 ```bash
-uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary=:all: --no-annotate --no-header --no-emit-index-url --no-emit-find-links --extra-index-url https://download.pytorch.org/whl/cu128 --output-file requirements.lock requirements.in
+# Drop the bare torch/torchvision lines; requirements.in pins them by direct wheel URL instead.
+curl -fsSL https://raw.githubusercontent.com/Comfy-Org/ComfyUI/v0.41.0/requirements.txt | grep -vxE 'torch|torchvision' > /opt/ComfyUI/requirements.txt
+uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary=:all: --no-annotate --no-header --no-emit-index-url --no-emit-find-links --output-file requirements.lock requirements.in
 ```
+
+`torch` and `torchvision` are pinned in `requirements.in` by direct wheel URL from the PyTorch CUDA 13.0 index, so no PyTorch index is added as a package source.
+A bare `torch`/`torchvision` requirement alongside a torch URL makes uv treat the URL's directory as a source and resolve common pure-Python packages from the PyTorch index's stale copies (for example `requests 2.28.1` and `urllib3 1.26.13` instead of their current releases), so those lines are filtered out above and PyPI stays authoritative for every other package.
+`torchaudio` is deliberately absent: ComfyUI `v0.41.0` no longer lists or imports it, and it would otherwise pair a `2.11.0` wheel with the `2.14.1` torch build.
+
+The CUDA base image matches the torch CUDA major and takes the latest in that line, so the `cu130` torch build runs on the base image's CUDA 13.x (`13.4.3`).
+
+Changing these pins does not by itself invalidate an image tarball already saved on the persistent volume, because the POPULATE phase loads a tarball that exists instead of rebuilding it; remove or rename the cached `comfyui-*.tar` (or bump `COMFY_IMAGE_TARBALL`) when the pins change.
 
 ## How an operator verifies
 

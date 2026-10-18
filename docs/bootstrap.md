@@ -334,9 +334,9 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `BASE_IMAGE` | `lmsysorg/sglang:v0.5.22-runtime` (digest-pinned) | no |
 | `COMFY_IMAGE` | `massed/comfyui:h3-qi21` | no |
 | `COMFY_IMAGE_TARBALL` | `comfyui-h3-qi21.tar` | no |
-| `COMFY_BASE_IMAGE` | `nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04` (digest-pinned) | no |
-| `COMFYUI_REF` | `v0.3.60` (pinned tag) | no |
-| `COMFYUI_COMMIT` | `b8730510db30c8858e1e5d8e126ef19eac395560` (pinned commit) | no |
+| `COMFY_BASE_IMAGE` | `nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04` (digest-pinned) | no |
+| `COMFYUI_REF` | `v0.41.0` (pinned tag) | no |
+| `COMFYUI_COMMIT` | `98cc0bf84b7cb1383654c5b402e7612d875d6d22` (pinned commit) | no |
 | `H3_GPU` | `0` | no |
 | `H3_NGPUS` | `1` | no |
 | `H3_PORT` / `QWEN_PORT` / `COMFY_PORT` | `30010` / `30011` / `8188` | no |
