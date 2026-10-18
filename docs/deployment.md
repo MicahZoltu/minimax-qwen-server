@@ -220,40 +220,6 @@ Register the **public** key (`~/.ssh/massed_control.pub`) through the Massed Com
 Paste the contents of the **private** key file (`~/.ssh/massed_control`) into the control plane UI (`PUT /api/settings/secrets/sshPrivateKey`); it is stored at `<CONTROL_SECRETS_DIR>/ssh_key` (mode `0600`) and never leaves the always-on host.
 The control plane uses key authentication only: it never uses password auth and never falls back to another account key (docs/provisioning.md §3).
 
-## Discover the Massed product name
-
-The Massed API token has the form `<user_uuid>.<api_key>` and is sent as a bearer token:
-
-```bash
-export MASSED_TOKEN='<user_uuid>.<api_key>'
-```
-
-List the candidate products, their price in cents per hour, and their capacity:
-
-```bash
-curl -fsSL -H "Authorization: Bearer $MASSED_TOKEN" \
-	https://vm.massedcompute.com/api/v1/gpu-inventory \
-	| jq -r '.gpu_inventory | to_entries[] | "\(.key)\t\(.value.instance_type.price_cents_per_hour)\t\(.value.capacity_available)"'
-```
-
-The response envelope is:
-
-```text
-{ "gpu_inventory": { "<instance_type.name>": { "instance_type": { "name", "price_cents_per_hour", "specs": {...} }, "capacity_available", "regions_with_capacity_available" }, ... } }
-```
-
-The first column is the candidate product name, the second is the price, and the third is capacity.
-Set the chosen name as `massed.productName` (Settings -> runtime, or `PUT /api/settings`).
-The exact H200 NVL 1x name is a known unknown (docs/provisioning.md §11) and must be confirmed from this output rather than guessed.
-
-Find the image name for `massed.imageName` (or the numeric id for `massed.imageId`):
-
-```bash
-curl -fsSL -H "Authorization: Bearer $MASSED_TOKEN" \
-	https://vm.massedcompute.com/api/v1/images \
-	| jq -r '.images[] | "\(.vm_image_id)\t\(.vm_image_name)"'
-```
-
 ## Runtime config and secrets
 
 Everything except the listen address is configured through the admin UI, backed by SQLite and the `/secrets` volume:
