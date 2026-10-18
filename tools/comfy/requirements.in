@@ -1,0 +1,4 @@
+-r /opt/ComfyUI/requirements.txt
+torch
+torchvision
+torchaudio

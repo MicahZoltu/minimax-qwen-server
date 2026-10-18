@@ -4,7 +4,7 @@
 ARG BASE_IMAGE=nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04@sha256:070f8f2672df1b05b84c0409a5fd1d54ddfd646e5b9d8dee7878131271b563fc
 FROM ${BASE_IMAGE}
 
-# ComfyUI is pinned to the release tag, and the resolved commit is checked against a known hash so a moved or retagged upstream tag fails the build.
+# ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
 ARG COMFYUI_REF=v0.3.60
 ARG COMFYUI_COMMIT=b8730510db30c8858e1e5d8e126ef19eac395560
 
@@ -29,19 +29,27 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	rm -rf /var/lib/apt/lists/*
 EOF
 
-# The tag ref is fetched and the resolved commit asserted against the known hash, so a moved or retagged upstream tag fails the build instead of silently changing the source.
-# PyPI and the PyTorch wheel index have no immutable snapshot, so these pip installs are not integrity-pinned; a hash-locked requirements file from a trusted build would close that residual.
+# A dedicated virtual environment isolates ComfyUI's dependencies from the system Python and avoids Ubuntu 24.04's PEP 668 externally-managed restriction, so no --break-system-packages flag is needed.
+RUN python3 -m venv /opt/comfy-venv
+ENV PATH="/opt/comfy-venv/bin:${PATH}"
+
+# requirements.lock pins every Python dependency to an exact version with a SHA-256 hash, so a compromised package index cannot substitute a different artifact.
+COPY requirements.lock /opt/comfy-requirements.lock
+
+# Fetch the pinned ComfyUI commit by tag, assert the commit hash, then install the hash-locked dependency set.
 RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
 	set -eux
 	git init /opt/ComfyUI
 	cd /opt/ComfyUI
 	git remote add origin https://github.com/Comfy-Org/ComfyUI.git
 	git fetch --depth 1 origin "refs/tags/${COMFYUI_REF}"
-	test "$(git rev-parse FETCH_HEAD^{commit})" = "${COMFYUI_COMMIT}"
+	commit="$(git rev-parse FETCH_HEAD^{commit})"
+	if [ "$commit" != "${COMFYUI_COMMIT}" ]; then
+		echo "ComfyUI tag ${COMFYUI_REF} resolved to ${commit}, expected ${COMFYUI_COMMIT}" >&2
+		exit 1
+	fi
 	git checkout --detach "${COMFYUI_COMMIT}"
-	python3 -m pip install --upgrade pip
-	python3 -m pip install -r /opt/ComfyUI/requirements.txt
-	python3 -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+	pip install --require-hashes --extra-index-url https://download.pytorch.org/whl/cu128 -r /opt/comfy-requirements.lock
 EOF
 
 # These paths are bind-mounted by the host at runtime, so declaring them documents the container's writable surface.
