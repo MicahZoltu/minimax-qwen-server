@@ -115,7 +115,7 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/queue/store.ts` | Persistent queue CRUD, positions, reordering, status transitions. |
 | `src/queue/dispatcher.ts` | Global-concurrency-1 pump: admit, dispatch to adapter, await completion, release. |
 | `src/queue/admission.ts` | Pre-dispatch gate: instance ready, model healthy, VRAM guard. |
-| `src/models/h3.ts` | H3 adapter: async submit/poll/fetch, cancel between denoise steps. |
+| `src/models/h3.ts` | H3 adapter: async submit/poll/fetch; cancel discards the local fetch (no server-side abort). |
 | `src/models/qwen.ts` | Qwen-Image adapter: synchronous request, drop-connection cancel. |
 | `src/models/comfy.ts` | ComfyUI adapter: a ComfyUI job is a queue entry; drives the ComfyUI API. |
 | `src/storage/volumes.ts` | `VolumeStore`: Massed storage-volume endpoints and the `volumes` table. |
@@ -207,6 +207,12 @@ The control plane speaks plain HTTP and never terminates TLS itself.
 It binds a private interface (default `127.0.0.1:8080`) and sits behind a TLS-terminating reverse proxy. `web.publicOrigin` is the external HTTPS URL; the user-facing links and the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) are built from it, and the host fetches over HTTPS with normal certificate validation.
 TLS, certificates, and trust are the proxy's job; there is no cert generation, no `CONTROL_TLS_*`, and no TLS bypass.
 
+**Proxy trust.**
+`deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) is `true` in the documented deployment, where the service sits behind the TLS-terminating reverse proxy that sets `X-Forwarded-For`.
+It is `false` when the service is reached directly with no trusted proxy in front, because a client can otherwise spoof its own address in that header.
+The built-in default and `settings.example.json` are `false`; the Docker stack sets `CONTROL_TRUST_PROXY=true`.
+The flag is fixed at process start and is not editable from the UI (§10).
+
 **Config file.** `control/config/settings.json` (JSONC) is optional.
 It holds only deployment settings (`deployment.host`, `deployment.port`, `deployment.trustProxy`) and a `runtime` block that seeds the DB-backed runtime settings on first boot (§10).
 When the file is absent the app starts with built-in defaults and the prerequisite probe reports what is still missing.
@@ -246,6 +252,7 @@ On restart the service reconnects to any live instance and resumes the queue (§
 - **Login lockout.** Repeated failures for a client key increment a counter and lock the key for a configurable window.
 - **Forced password change.** The first-boot `admin` is created with `mustChangePassword`; while it is set, every authenticated route except `POST /api/auth/change-password`, `POST /api/auth/logout`, and `GET /api/auth/session` is rejected with `403 { error: "password change required" }`. The web UI forces the change screen. Enforcement is server-side.
 - **Secret custody.** The control plane is the sole holder of the Massed API token, the SSH private key, and the Hugging Face token. They are supplied by an admin through the UI, stored as mode-`0600` files under `CONTROL_SECRETS_DIR`, read at use-time, and never leave the always-on host. They are never returned by any API, written to `settings.json`, written to the database, or logged.
+- **Secret rotation.** The Massed API token, the SSH private key, and the Hugging Face token are read at use-time from the secrets files, so replacing one takes effect on the next use — the next Massed API call, the next SSH connect, the next artifact fetch — with no restart. Rotating a secret does not revoke authenticated user sessions, which are independent session cookies, and does not affect an already-running instance beyond the next use of the rotated credential.
 - **No public GPU exposure.** The instance has no user-facing inbound port. All user traffic to ComfyUI/SGLang is proxied through the control-plane origin over reverse tunnels that the control plane initiates.
 - **Redaction.** Logger and error paths scrub tokens, passwords, and keys. Responses never echo request credentials.
 - **Trust boundary.** All users are trusted peers. Cross-user visibility of outputs and queue reordering is intentional, not a vulnerability.

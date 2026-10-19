@@ -135,6 +135,10 @@ Storage-volume API surface (from Massed API docs; do not extend it):
 - `DELETE /storage-volumes/{id}` — delete. `409` while attached; `200`/`202` are both possible and multi-pass polling may be required.
 - **No get-one, no resize, no attach/detach on REST.** Attach happens only at launch via `volumeIds[]` in `POST /instance/launch` (≤ 8 ids).
 
+Storage is scoped to an instance group, not a region: the storage schema has no region field, `instanceGroup`/`instanceGroupName` identify the group, and `POST /storage-volumes` takes only `name` and an optional `instanceGroup`. The interaction between `volumeIds` and the launch `regionName` is not documented.
+
+Documented limits: `volumeIds` is capped at 8 ids per launch (`maxItems: 8`), and an instance can mount up to 8 storage volumes. The API rate-limits requests (`429`) but publishes no numeric rate. No account-wide storage limit is documented.
+
 Behaviour and error mapping:
 
 Every storage failure is thrown as a subclass of `VolumeError` (itself a `MassedError`), so a caller can catch `VolumeError` to handle all of them: `StoragePermissionError` (missing full-access / "Manage persistent storage" / beta), `VolumeConflictError` (a create-name conflict), and `VolumeAttachedError` (delete or attach while attached, carrying `attachedTo`).

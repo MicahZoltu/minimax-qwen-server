@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import type { NewJob } from "../src/types.ts";
+import type { Job, NewJob } from "../src/types.ts";
 
 let db: Store;
 let store: DbQueueStore;
@@ -128,5 +128,102 @@ describe("per-user tagging and filters", () => {
 		store.setStatus(a, "running");
 		expect(store.list({ status: "queued" }).map((job) => job.id)).toEqual([b]);
 		expect(store.list({ status: "running" }).map((job) => job.id)).toEqual([a]);
+	});
+});
+
+// Mulberry32 is a tiny deterministic PRNG: a fixed seed makes a failing rapid-move sequence reproducible on rerun.
+function seededRandom(seed: number): () => number {
+	let state = seed >>> 0;
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let value = state;
+		value = Math.imul(value ^ (value >>> 15), value | 1);
+		value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+		return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+// The move targets deliberately span the head, the tail, an interior slot, and a past-the-end value so clamping is exercised too.
+function chooseTargetPosition(random: () => number, queuedCount: number): number {
+	const bucket = Math.floor(random() * 4);
+	if (bucket === 0) return 0;
+	if (bucket === 1) return queuedCount - 1;
+	if (bucket === 2) return Math.floor(random() * queuedCount);
+	return queuedCount + 50;
+}
+
+// A dense sequence has no duplicate positions and no gaps: the query already returns position-ascending rows, so uniqueness plus a contiguous span proves density.
+function assertDensePositions(queued: Job[]): void {
+	const positions = queued.map((job) => job.position);
+	expect(new Set(positions).size).toBe(positions.length);
+	if (positions.length === 0) return;
+	expect(Math.max(...positions) - Math.min(...positions) + 1).toBe(positions.length);
+}
+
+// Mirrors the store's reorder rule so the model moves exactly when the store does: drop the id, insert it at the target clamped to the remaining length, and report the index it landed at so the caller can check it directly.
+function reorderModel(model: string[], id: string, position: number): number {
+	const rest = model.filter((entry) => entry !== id);
+	const target = Math.min(position, rest.length);
+	rest.splice(target, 0, id);
+	model.splice(0, model.length, ...rest);
+	return target;
+}
+
+describe("queue ordering under rapid moves", () => {
+	test("reorder keeps the queued order in step with a modelled remove-and-insert", () => {
+		const random = seededRandom(0x5eed);
+		const jobCount = 64;
+		const moveCount = 256;
+
+		const model: string[] = [];
+		for (let index = 0; index < jobCount; index += 1) {
+			const ownerUserId = index % 2 === 0 ? alice : bob;
+			model.push(submit({ ownerUserId, kind: `job-${index}` }));
+		}
+		expect(store.depth()).toBe(jobCount);
+		expect(store.list({ status: "queued" }).map((job) => job.id)).toEqual(model);
+
+		// This loop never awaits, so no other writer can slip between a rewrite and its invariant check; that serialization is exactly what the store's synchronous contract promises.
+		for (let iteration = 0; iteration < moveCount; iteration += 1) {
+			const id = model[Math.floor(random() * model.length)];
+			if (id === undefined) throw new Error("unreachable: model is non-empty");
+			const position = chooseTargetPosition(random, store.depth());
+			const expectedIndex = reorderModel(model, id, position);
+			store.reorder(id, position);
+
+			const queued = store.list({ status: "queued" });
+			expect(queued.map((job) => job.id)).toEqual(model);
+			expect(queued[expectedIndex]?.id).toBe(id);
+			assertDensePositions(queued);
+			expect(queued.length).toBe(jobCount);
+		}
+
+		const running = store.claimNext();
+		if (running === null) throw new Error("expected a queued job to claim");
+		const runningPosition = running.position;
+
+		// The claimed job leaves the queue, so the model must drop it before the next moves; a no-op reorder then desynchronises the two and fails the equality below.
+		model.splice(model.indexOf(running.id), 1);
+		expect(store.list({ status: "queued" }).map((job) => job.id)).toEqual(model);
+
+		for (let iteration = 0; iteration < moveCount; iteration += 1) {
+			const id = model[Math.floor(random() * model.length)];
+			if (id === undefined) throw new Error("unreachable: model is non-empty");
+			const position = chooseTargetPosition(random, store.depth());
+			const expectedIndex = reorderModel(model, id, position);
+			store.reorder(id, position);
+
+			const claimed = store.get(running.id);
+			expect(claimed?.status).toBe("running");
+			expect(claimed?.position).toBe(runningPosition);
+
+			const queued = store.list({ status: "queued" });
+			expect(queued.map((job) => job.id)).toEqual(model);
+			expect(queued[expectedIndex]?.id).toBe(id);
+			assertDensePositions(queued);
+			expect(queued.length).toBe(jobCount - 1);
+		}
+
+		expect(store.list().length).toBe(jobCount);
 	});
 });

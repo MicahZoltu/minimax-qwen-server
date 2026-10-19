@@ -48,7 +48,7 @@ function createMassedClient(config: MassedConfig, logger: Logger): MassedClient
 
 Field names below are the **wire** names exactly as returned by the live API, including the envelope keys (`gpu_inventory`, `images`, `runningInstances`, `runningInstance`, `sshKeys`, `sshKey`, `storageVolumes`, `storageVolume`), the snake_case response fields, and the camelCase launch request.
 The client maps these to the internal camelCase types (`GpuSku`, `VmImage`, `MassedInstance`, `LaunchSpec`, `SshKey`, `Volume`) defined in `architecture.md` §9; nothing else sees the wire shape.
-Every endpoint tolerates both the enveloped and a bare shape where cheap.
+`GET /instance` is documented as retrieving the list of all running instances, returned under `runningInstances`, and `GET /instance/{uuid}` returns one under `runningInstance`; the client also tolerates a bare shape where cheap.
 
 ```ts
 type GpuInventoryWire = { gpu_inventory: Record<string, {
@@ -164,21 +164,25 @@ All failures are instances of the `MassedError` hierarchy (`control/src/massed/t
 Transport failures are `MassedTransportError` (retryable), with `MassedTimeoutError` a subclass.
 HTTP failures are `MassedApiError`, carrying `status`, `code`, `message`, and the raw body (redacted), and are further subclassed by status so callers can branch without inspecting `status`:
 
-- `MassedAuthError` (401), `MassedBillingError` (402), `MassedPermissionError` (403), `MassedNotFoundError` (404), `MassedConflictError` (409), `MassedValidationError` (422), `MassedRateLimitError` (429), and `MassedUnavailableError` (5xx).
+- `MassedAuthError` (401), `MassedBillingError` (402), `MassedPermissionError` (403), `MassedNotFoundError` (404), `MassedConflictError` (409), `MassedValidationError` (422), `MassedRateLimitError` (429), and `MassedUnavailableError` (`5xx`; the spec documents only `503`).
 
 `MassedApiError.retryable` is `true` only for `429` and `5xx`; transport errors are always retryable. `getInstance` maps `MassedNotFoundError` to `null` (instance gone); the provisioner treats a bare `MassedNotFoundError` from a boot poll the same way while continuing to poll through transport/timeout errors.
 Behaviour is driven by status:
 
-| Status | Meaning | Action |
-|--------|---------|--------|
-| `402` | Billing not configured on the account | Terminal. Do not retry. Surface an operator action (configure billing in the Massed console). |
-| `403` | Missing scope, missing "Manage persistent storage" permission, or beta not enabled (inferred) | Terminal for that call. Surface which prerequisite is missing (section 3). |
-| `404` | Instance/image/volume id unknown | Terminal for that call; for `getInstance` it maps to `null` (instance gone). |
-| `409` | Conflict: volume attached (delete), or a launch conflict (inferred) | Terminal, except launch reconciles by adopting/terminating (section 8). |
-| `422` | Validation failure: bad `imageId`, `productName`, `regionName`, or body shape (inferred) | Terminal. Log the offending field; do not retry. |
-| `429` | Rate limited | Retry with exponential backoff + jitter (below). |
-| `5xx` incl. `503` | Massed upstream unavailable | Retry with exponential backoff + jitter. |
+| Status | Documented meaning | Action |
+|--------|--------------------|--------|
+| `401` | Not in the OpenAPI spec; the MCP troubleshooting prose describes it as an API token that was incomplete or trimmed when copied. | Terminal. Surface the token problem (section 3). |
+| `402` | Not in the OpenAPI spec; the MCP troubleshooting prose documents it on launch as billing not configured. | Terminal. Do not retry. Surface an operator action (configure billing in the Massed console). |
+| `403` | `forbidden`: the account lacks Persistent Storage, the API key is read-only, it lacks the **Manage persistent storage** permission, or it cannot manage the storage's instance group. Documented on the storage endpoints and the launch `volumeIds` path. | Terminal for that call. Surface which prerequisite is missing (section 3). |
+| `404` | `not_found`: an id the account cannot see. Documented on the storage endpoints and the launch `volumeIds` path; not documented on the instance or image endpoints. | Terminal for that call; for `getInstance` it maps to `null` (instance gone). |
+| `409` | `conflict`: a storage is not `active`, or a storage is still attached. Documented on the storage endpoints and the launch `volumeIds` path. | Terminal, except launch reconciles defensively by adopting/terminating (section 8). |
+| `422` | `validation_error`: a malformed body or field. Documented on the storage endpoints and the launch `volumeIds` path. | Terminal. Log the offending field; do not retry. |
+| `429` | Rate limited. | Retry with exponential backoff + jitter (below). |
+| `503` | `upstream_error`: Persistent Storage unavailable. Documented on the storage endpoints and the launch `volumeIds` path. | Retry with exponential backoff + jitter. |
 | network / timeout | Transport failure | Retry with exponential backoff + jitter. |
+
+The spec documents no generic `5xx`; `503` is the only documented server error, and only on the storage endpoints and the launch `volumeIds` path.
+Terminate and restart document only `202`; no error codes are documented for them.
 
 ### 2.5 Retry and backoff policy
 
@@ -186,7 +190,7 @@ Retries apply only to `429`, `5xx`, and transport/timeout errors.
 Everything else fails fast.
 
 - Exponential backoff: `delay = min(60s, 1s * 2^attempt)` plus full jitter in `[0, delay]`, capped at a fixed attempt count.
-- `Retry-After` on a `429` overrides the computed delay when present (inferred; the header is standard but not documented for this API).
+- `Retry-After` on a `429` overrides the computed delay when present (not documented for this API; the header is standard).
 - Idempotency: `GET` calls are always safe to retry. `terminate` and `restart` are retried because they act on a fixed uuid set and are safe to repeat. `launch` is **never** retried on timeout blindly — a timed-out launch may have created an instance, so the provisioner first reconciles with `GET /instance` (section 8) before deciding to retry.
 - Every retry and terminal failure is emitted to the structured logger with the method, path, status, attempt, and delay; never with the token or password.
 
@@ -286,7 +290,7 @@ The launch button is disabled unless `capacity_available` is true, an image and 
 
 ## 6. Billing and cost
 
-There is **no balance endpoint**; the operator has requested one.
+There is **no balance endpoint**; the only account endpoint is `GET /account/billing`, whose schema is recharge settings only (`billingMethod`, `rechargeThresholdCents`/`rechargeThreshold`, `rechargeAmountCents`/`rechargeAmount`). A balance exists only on the website, not the API.
 All balance reads go through `BillingClient.balance()`, which returns `{ status: "unavailable", reason }`.
 The UI degrades rather than fails.
 
@@ -406,7 +410,7 @@ error        -> terminated     instance confirmed gone
 
 - **Launch `402` (billing not configured).** Terminal, no retry. Transition `error`; the UI links the operator to the Massed billing console. Not a code defect.
 - **Launch `403` (scope/permission/beta).** Terminal. Report the missing prerequisite (read-only token, no storage permission, beta disabled) and leave the instance `absent`.
-- **Launch `409` (conflict, inferred).** Reconcile with `GET /instance`: if an instance this control plane owns already exists, adopt it (persist uuid, transition `booting`); if it is foreign, transition `error` and require operator action. The control plane never terminates an instance it does not own.
+- **Launch `409`.** The documented launch `409` is a `conflict` from the `volumeIds` path: a storage is not `active` (section 2.4). The control plane additionally reconciles with `GET /instance` defensively: if an instance this control plane owns already exists, it adopts it (persists the uuid, transitions `booting`); if the instance is foreign, it transitions `error` and requires operator action. The control plane never terminates an instance it does not own.
 - **Launch `422` (validation).** Terminal. Log the offending field (`imageId`/`productName`/`regionName`) and transition `error`.
 - **Launch `202` with a volume warning.** Volume did not attach. Follow the volume-warning policy single-sourced in `bootstrap.md` §3b: if **any** configured `ArtifactSource` is `massed-persistent`, the host stops with exit `20`, the control plane marks the instance `error` and alerts the operator, and the idle watchdog tears the instance down; there is no auto-relaunch loop. Only when all configured sources are non-persistent does the launch proceed as `booting` with `instances.degraded = 1`, and then outputs are best-effort and must be copied back before terminate.
 - **Instance never boots.** Poll ceiling (`provision.bootTimeoutSec`) reached without `os_booted && active`. Attempt one `POST /instance/restart`; if the second ceiling is also reached, terminate and transition `error`.

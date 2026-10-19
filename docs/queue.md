@@ -239,12 +239,12 @@ MiniMax H3 is asynchronous: submit, poll, then fetch content.
 | Poll | `GET /v1/videos/{id}` -> `.status` |
 | Fetch | `GET /v1/videos/{id}/content` -> media bytes |
 | Busy | `.status` not `completed`/`failed` |
-| Cancel | admit/abort between denoise steps |
+| Cancel | no server-side abort; abort the local fetch |
 
 - `submit` maps `params` to the H3 wire payload, posts it, and returns a handle with `remoteId = id`.
 - `poll` reads `.status`, maps `completed`/`failed` to the corresponding `JobStatus`, and reports a coarse `step`. H3 does not expose a reliable step count, so `current`/`total` may be `null` and the UI shows an indeterminate spinner.
 - `collect` downloads `/v1/videos/{id}/content` into `outputsDir`, records the output row, and returns the `OutputRef`.
-- `cancel` requests an abort between denoise steps. If the build cannot abort, the adapter reports the job `cancelled` and discards the eventual output; it must not stop the container.
+- `cancel` aborts the adapter's local fetch, reports the job `cancelled`, and discards the eventual output, because H3 exposes no server-side abort: the generation runs to completion on the server, and the adapter must not stop the container.
 - Timeout: the dispatcher applies `queue.defaultTimeoutSec`; a heartbeat gap larger than the configured window fails the job.
 
 ### Qwen-Image adapter (synchronous)
@@ -272,15 +272,16 @@ ComfyUI is proxied by the control plane (`ANY /comfy/*`, `architecture.md` §7);
 | Step | Wire call |
 |------|-----------|
 | Submit | `POST /prompt` -> `{ prompt_id }` |
-| Progress | websocket progress messages, or poll `GET /history/{prompt_id}` |
+| Progress | poll `GET /history/{prompt_id}` |
 | Fetch | `GET /view` with the history output descriptors |
 | Cancel | `POST /interrupt`, then `POST /queue` delete |
 
-- `submit` posts the workflow, returns a handle with `remoteId = prompt_id`, and subscribes to progress.
-- `poll` maps progress/executing messages to `{ current, total, step }`; if the socket is unavailable it polls `GET /history/{prompt_id}` and reports an indeterminate progress.
+- `submit` posts the workflow and returns a handle with `remoteId = prompt_id`.
+- `poll` polls `GET /history/{prompt_id}` and reports an indeterminate progress; the control plane does not proxy the ComfyUI WebSocket (`architecture.md` §7), so HTTP polling is the source of record.
 - `collect` reads the history outputs and downloads each artifact via `GET /view` into `outputsDir`, returning one `OutputRef` per artifact.
 - `cancel` posts `POST /interrupt` and removes the item from `POST /queue`.
 - A ComfyUI workflow references input files under `ctx.mediaMount`; `params` carries the graph plus input bindings.
+- The adapter sends only `{ prompt, client_id }` and never a client-supplied `prompt_id`, so the `v0.25.0` tightening that a `prompt_id` be a canonical lowercase UUID does not affect it; the `POST /prompt` request schema and the `/history` output schema are otherwise unchanged across the pinned ComfyUI range (`v0.3.60` -> `v0.41.0`).
 
 ## 7. Per-user tagging and cross-user visibility
 

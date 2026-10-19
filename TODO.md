@@ -19,18 +19,13 @@ This file is not part of the system contract; the authoritative documents descri
 ## Volume behavior
 
 - Volume mount latency and the frequency of `EIO` on the mount under production-sized copies.
-- Whether a volume is region-constrained, which interacts with `regionName: "any"`.
-- Per-account volume count and total-GB limits.
+- Per-account volume count and total-GB limits, which the API documentation does not state.
 - Whether a launch `warning` identifies which volume failed to attach.
 - Whether user output downloads count against the 3x download allowance.
 
-## Admission, cancellation, and progress
+## Cancellation
 
-- Whether the pinned SGLang build can abort H3 between denoise steps, or whether cancel is best-effort with discarded output.
 - Whether aborting the Qwen-Image HTTP request stops server-side compute or only discards the result.
-- Whether ComfyUI's websocket is reliable enough to be the primary progress source, or whether `GET /history/{prompt_id}` polling must be the source of record.
-- Whether reorder position rewrites hold up under rapid concurrent moves; the fallback is a whole-lane renumber in one transaction.
-- Whether ComfyUI workflow schemas are stable across versions.
 
 ## Restart and re-attach
 
@@ -39,20 +34,5 @@ This file is not part of the system contract; the authoritative documents descri
 
 ## Massed API
 
-- Whether a balance endpoint exists and its response shape; `BillingClient.balance()` returns `unavailable` meanwhile.
-- The semantics of `403`, `404`, `409`, `422`, and `503` on the launch and storage paths, which are inferred from standard REST behavior.
-- Whether `GET /instance` lists all account instances or only one, which determines how launch reconciliation works.
 - Whether the default password remains valid when SSH keys are injected; the control plane uses key auth and redacts the password either way.
 - The user and working directory the single launch `command` string runs under on first boot.
-
-## Host bootstrap
-
-- Whether the pinned SGLang build accepts `H3_OPT_ARGS=--batching-max-size 1`; clear `H3_OPT_ARGS` if the server rejects it.
-
-## Reverse proxy
-
-- The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY` should be enabled, which depends on the deployed proxy topology.
-
-## Secrets
-
-- Whether secret rotation should invalidate live sessions or in-flight launches; a rotated token or key is picked up on the next use-time read without restarting the service.
