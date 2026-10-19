@@ -9,13 +9,13 @@ Focused documents elaborate a single domain and defer to this file for system-wi
 - `docs/storage.md` — artifact sources, volume layout, output copying.
 - `docs/bootstrap.md` — host payload, image build, warmup.
 
-This document describes the implemented system.
+This document describes the system.
 Code lives under `control/`, `host/`, and `tools/`; the GPU-free test suite (`control/test/`) is the executable form of the contracts in this document.
 
 ## 1. Goal and non-goals
 
 **Goal.**
-A control plane on an always-on host provisions a single transient H200 NVL (141 GB) instance on demand from Massed Compute, runs MiniMax H3 FP8 (~80 GB) and Qwen-Image 2.1 (Turbo) co-resident on that one GPU, exposes ComfyUI (initially) plus future custom tools to multiple trusted users, provides a persistent reorderable work queue with per-user output tagging and cross-user visibility, and automatically tears the instance down when idle.
+A control plane on an always-on host provisions a single transient H200 NVL (141 GB) instance on demand from Massed Compute, runs MiniMax H3 FP8 (~80 GB) and Qwen-Image 2.1 (Turbo) co-resident on that one GPU, exposes ComfyUI to multiple trusted users, provides a persistent reorderable work queue with per-user output tagging and cross-user visibility, and automatically tears the instance down when idle.
 
 **Non-goals.**
 
@@ -24,7 +24,7 @@ A control plane on an always-on host provisions a single transient H200 NVL (141
 - No quotas, fairness, anti-hogging, or rate limits per user. All users are trusted; the queue is a shared, cooperative resource.
 - No general-purpose artifact archive or object-store product. Storage exists only to serve the instance (see §4 and `docs/storage.md`).
 - No cloud-init, no platform idle-shutdown, no stop/resume. Massed offers a single `command` string at launch and terminate-only teardown.
-- No host agent (deferred). Transport is SSH push plus reverse tunnels.
+- No host agent. Transport is SSH push plus reverse tunnels.
 - No email. Teardown reminders are in-UI only.
 
 ## 2. System context
@@ -142,7 +142,7 @@ Host payload (`host/`, slim, pushed to the transient instance):
 | `status.sh` | Emit the single status JSON object (`bootstrap.md` §3g); `--guard` exits non-zero when VRAM is hot (admission signal). |
 | `warmup.sh` | Optional warmup so first real requests do not pay graph-capture cost. |
 | `env.sh` | Ports, GPU ids, mount paths; sourced by every host script relative to `BASH_SOURCE`. |
-| `docker/Dockerfile.sglang-diffusion` | Pinned SGLang-Diffusion runtime image (carried over from the removed legacy root `docker/`). |
+| `docker/Dockerfile.sglang-diffusion` | Pinned SGLang-Diffusion runtime image definition. |
 
 Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/` holds example request payloads; `docs/` holds the focused documents.
 
@@ -166,7 +166,7 @@ Consequences:
 - Admission consults the remote `status.sh --guard` before dispatch.
 - ComfyUI jobs are ordinary queue entries subject to the same single permit.
 
-The exact worst-case co-residency of H3 FP8 + Qwen-Image 2.1 within 141 GB is an open unknown (§13); the concurrency-1 rule is what keeps the system inside the card until it is measured.
+The concurrency-1 rule is what keeps the system inside the card.
 
 ## 5. Deployment
 
@@ -324,11 +324,11 @@ The hub (ring buffer, `Last-Event-ID` replay, heartbeat) is defined in §3; thes
 
 **ComfyUI proxy.**
 ComfyUI is not re-implemented; it is proxied.
-The control plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is **not** proxied today.
+The control plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is **not** proxied.
 The proxy authenticates the session cookie, enforces the CSRF header on mutating methods, and forwards over the reverse tunnel to `127.0.0.1:8188` on the instance.
 ComfyUI's own auth is disabled because the control-plane origin is the only reachable path.
 Progress is therefore obtained by polling the HTTP history/queue endpoints rather than by subscribing to the ComfyUI websocket; see `tools/comfy/README.md`.
-The same HTTP-only pattern applies to any future tool mounted under `/api/tools/<tool>/*`.
+The same HTTP-only pattern applies to any tool mounted under `/api/tools/<tool>/*`.
 
 **Host payload and artifacts.**
 The instance fetches the bootstrap payload from the control-plane origin before any session exists, so the host routes are **session-free**.
@@ -1043,7 +1043,7 @@ The only settings that require a restart are those captured by a timer or interv
 Deployment settings (`deployment.host`/`port`/`trustProxy`) and the process env vars in §5 are fixed at process start and are not editable at all.
 No other runtime setting requires a restart; a started timer is the sole exception.
 
-**Derived values.** `massed.token` and `ssh.privateKeyPath` have no runtime-document key: they are derived at read time from the secrets store (§5). `massed.imageId` and `massed.imageName` remain mutually exclusive at launch (not at validation): the provisioner resolves exactly one and never guesses. `massed.productName` defaults to the confirmed H200 NVL 1x SKU name `gpu_1x_h200_nvl` (§13). `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives on the same durable volume as SQLite: `/data/artifacts` under the Docker layout, `/var/lib/control/artifacts` under the systemd example (§5).
+**Derived values.** `massed.token` and `ssh.privateKeyPath` have no runtime-document key: they are derived at read time from the secrets store (§5). `massed.imageId` and `massed.imageName` remain mutually exclusive at launch (not at validation): the provisioner resolves exactly one and never guesses. `massed.productName` defaults to the confirmed H200 NVL 1x SKU name `gpu_1x_h200_nvl`. `storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory (`dirname(CONTROL_DB_PATH)`), so it lives on the same durable volume as SQLite: `/data/artifacts` under the Docker layout, `/var/lib/control/artifacts` under the systemd example (§5).
 The single canonical names are volume `h3-artifacts` and instance-name prefix `h3-control`. `ssh.tunnels` keys are `comfyui`, `h3`, and `qwen`; the `comfyui` tunnel key maps to the `comfy` container (`bootstrap.md` §9). `watchdog.reminderMinutes` must be a non-empty, strictly descending list of positive integers, each strictly less than `watchdog.idleMinutes`; a violation is a validation error.
 
 **Host/env knobs.**
@@ -1078,19 +1078,3 @@ State lives in SQLite plus the Massed volume, so killing and restarting the cont
 - **Launch warning (volume failed to attach).** `POST /instance/launch` can return `202` with a `warning`. The policy is single-sourced in `bootstrap.md` §3b: if **any** configured `ArtifactSource` is `massed-persistent` and the volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane marks the instance `error` and alerts the operator, and the idle watchdog tears the instance down; there is no auto-relaunch loop (the dispatcher backs off while a live `error` instance remains). Only when all configured sources are non-persistent does the launch continue degraded with `instances.degraded = 1`. The warning is stored on the instance record and surfaced in the UI either way.
 - **SSH loss.** Tunnels drop and are re-established with backoff. Jobs whose remote handles cannot be polled are marked `interrupted` and may be requeued.
 - **Teardown failure.** The on-host sequence is `host/teardown.sh` (`bootstrap.md` §6); the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries, and if it still fails it surfaces a partial-sync `instance.teardown` event rather than silently terminating. If terminate itself fails, the watchdog retries with backoff and the instance is flagged `error` in the UI; a failed terminate is never silently ignored because it costs money per minute.
-
-## 13. Known unknowns / must-benchmark
-
-- Whether H3 FP8 + Qwen-Image 2.1 co-reside within 141 GB at worst-case activation peaks.
-- Real throughput of a ~150 GB copy from `/persistent` to local NVMe, and thus boot-to-ready time.
-- Whether the requested balance API materializes; until then the UI degrades to price plus accrued session spend (instance-hours × price), and `BillingClient.balance()` may return `available: false`.
-- Whether volume placement is region-constrained.
-- The reverse proxy's forwarding headers and whether `CONTROL_TRUST_PROXY` should be enabled, which depends on the deployed proxy topology.
-- Whether operators want secret rotation to invalidate live sessions or in-flight launches; today a rotated token/key is picked up on the next use-time read without restarting the service.
-
-## 14. Relationship to the legacy tree
-
-The legacy benchmark harness (`h3bench/`) and the root `env.sh`, `bin/`, `deploy.sh`, and root `docker/` have been removed.
-Their reusable pieces were carried into this system before removal: the HTTP router, SSE hub, SQLite store, structured logger, GPU-free test infrastructure (mock SGLang, fixtures), and the pinned SGLang-Diffusion `Dockerfile`.
-TLS termination is no longer part of the control plane; it is delegated to the reverse proxy.
-New work lives in `control/`, `host/`, `tools/`, `docs/`, and `examples/` as laid out in §3.

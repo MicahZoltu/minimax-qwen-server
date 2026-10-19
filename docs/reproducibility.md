@@ -29,10 +29,10 @@ Every pin lives in `host/env.sh`, the single source of truth for host knobs, and
 
 Docker publishes each package per Ubuntu release, so `bootstrap.sh` appends the release suffix it detects in `/etc/os-release` (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`) to the pinned upstream version; the Docker apt repository is added for the same detected codename.
 The NVIDIA container toolkit package is not release-suffixed, so its pin is used as-is.
-`huggingface_hub` is installed into a dedicated virtualenv at `$HF_VENV_DIR` (default `$SCRATCH_DIR/hf-venv`), created with `python3 -m venv` and then `"$HF_VENV_DIR/bin/pip" install "huggingface_hub==<version>"`, because Ubuntu 24.04 marks its system interpreter externally managed (PEP 668) and refuses a system or `--user` install; `bootstrap.sh` points the `hf` invocation at the virtualenv binary. The virtualenv's `pip` does not write outside the venv, so no `--break-system-packages` override is needed. This host install is version-pinned but not hash-pinned, unlike the image's requirements lock, because the host's Python version is not known ahead of time and a lock cannot be resolved in advance. The `hf` console script ships in the base wheel, so no extra is requested (the `cli` extra of earlier releases no longer exists).
+`huggingface_hub` is installed into a dedicated virtualenv at `$HF_VENV_DIR` (default `$SCRATCH_DIR/hf-venv`), created with `python3 -m venv` and then `"$HF_VENV_DIR/bin/pip" install "huggingface_hub==<version>"`, because Ubuntu 24.04 marks its system interpreter externally managed (PEP 668) and refuses a system or `--user` install; `bootstrap.sh` points the `hf` invocation at the virtualenv binary. The virtualenv's `pip` does not write outside the venv, so no `--break-system-packages` override is needed. This host install is version-pinned but not hash-pinned, unlike the image's requirements lock, because the host's Python version is not known ahead of time and a lock cannot be resolved in advance. The `hf` console script ships in the base wheel, so no extra is requested (there is no `cli` extra to request).
 
 Base-distro helper packages (`ca-certificates`, `curl`, `gnupg`, `jq`, `python3-venv`, `rsync`) are installed unpinned from the distribution archive.
-Ubuntu removes superseded versions from that archive, so an exact pin would break the next time a security update lands; the host bootstrap therefore installs the archive's current version, and this is the documented exception rather than a silent float.
+Ubuntu removes replaced versions from that archive, so an exact pin would break the next time a security update lands; the host bootstrap therefore installs the archive's current version, and this is the documented exception rather than a silent float.
 The strong hash-based guarantee applies to the reproducible image builds, which fetch from an immutable snapshot; the bootstrap's job is to install known versions of the few tools the host needs before those images run.
 
 If a pinned version is unavailable, the install fails with apt's or pip's "no candidate" error and the bootstrap exits non-zero; it never falls back to an unpinned install.
@@ -75,7 +75,7 @@ uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-
 
 `torch` and `torchvision` are pinned in `requirements.in` by direct wheel URL from the PyTorch CUDA 13.0 index, so no PyTorch index is added as a package source.
 A bare `torch`/`torchvision` requirement alongside a torch URL makes uv treat the URL's directory as a source and resolve common pure-Python packages from the PyTorch index's stale copies (for example `requests 2.28.1` and `urllib3 1.26.13` instead of their current releases), so those lines are filtered out above and PyPI stays authoritative for every other package.
-`torchaudio` is deliberately absent: ComfyUI `v0.41.0` no longer lists or imports it, and it would otherwise pair a `2.11.0` wheel with the `2.14.1` torch build.
+`torchaudio` is deliberately absent: ComfyUI `v0.41.0` does not list or import it, and it would otherwise pair a `2.11.0` wheel with the `2.14.1` torch build.
 
 The CUDA base image matches the torch CUDA major and takes the latest in that line, so the `cu130` torch build runs on the base image's CUDA 13.x (`13.4.3`).
 

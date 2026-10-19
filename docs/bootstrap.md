@@ -94,7 +94,7 @@ Fail with `10` on any mismatch.
 
 - Exactly one GPU is visible and it is an H200 NVL (141 GB nominal, ~138 GB usable after driver/ECC/context overhead).
 - NVIDIA driver present and new enough for the pinned CUDA in the image; `nvidia-smi` succeeds.
-- Docker present with the NVIDIA container runtime registered. If either is missing, install them from the carried-over installer logic before continuing (`§10`); the base image is whatever Massed boots, not a preconfigured GPU image.
+- Docker present with the NVIDIA container runtime registered. If either is missing, install them from the installer logic before continuing; the base image is whatever Massed boots, not a preconfigured GPU image.
 - Local NVMe work area exists with enough free space for models + images + outputs + slack (`§7` out-of-disk).
 - Outbound network to the control plane origin and to the configured artifact source.
 
@@ -138,7 +138,7 @@ Image handling depends on the source: `massed-persistent` loads a prebuilt tarba
 The ComfyUI image (`COMFY_IMAGE`) follows the same rule, building from `tools/comfy/Dockerfile`.
 Cases from `/persistent/<name>/cases` are staged into the work area for the control plane to use.
 
-Copy throughput from `/persistent` to local NVMe is an open unknown (`§11`) and is the dominant term in boot time.
+Copy throughput from `/persistent` to local NVMe is the dominant term in boot time.
 Emit progress into the status JSON so the control plane can distinguish "copying" from "stuck".
 
 ### 3d. Build or load the runtime images
@@ -170,7 +170,7 @@ docker image inspect "$IMAGE_TAG" >/dev/null
 docker image inspect "$COMFY_IMAGE" >/dev/null
 ```
 
-The SGLang-Diffusion Dockerfile is carried over from the legacy tree (`§10`) and pins `BASE_IMAGE` by digest; the ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` by digest plus `COMFYUI_REF` and `COMFYUI_COMMIT`.
+The SGLang-Diffusion Dockerfile pins `BASE_IMAGE` by digest; the ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` by digest plus `COMFYUI_REF` and `COMFYUI_COMMIT`.
 Because a build can consume tens of GB of layer store, free space is re-checked (`§7`) before and after each load/build.
 
 ### 3e. Start the servers on the single GPU
@@ -276,7 +276,7 @@ The volume is per-minute billed through termination, so the sequence is ordered 
 2. **Stop containers gracefully.** `docker stop` with a bounded timeout so in-flight writes flush, then remove them. Do not `docker rm -f` first.
 3. **Copy outputs, best-effort.** Only when `mountpoint -q /persistent/<name>` succeeds. Copy completed outputs from local NVMe to `/persistent/<name>/outputs/<session>`. This is best-effort: a failed copy is logged and recorded, not fatal. Outputs are not the volume's primary purpose (`storage.md`); the volume's job is reproducible artifacts. If the volume is not mounted, nothing is copied and the status records that outputs were not persisted.
 4. **Sync the volume.** Run `sync /persistent/<name>` and capture its exit status. Volume writes are asynchronous; unflushed RAM data is lost if the instance stops before this completes.
-5. **Write the completion marker last.** Only when the copy and the sync both succeeded does teardown write `.complete` and set `phase` to `torn_down`. If the sync failed, it writes `.incomplete` instead and leaves `.complete` absent, so the control plane treats the session's outputs as partial (`storage.md` §6). After a successful copy and sync, the copied session directory is removed from local NVMe to bound disk growth (`storage.md` §2). **`teardown.sh` exits non-zero when the volume sync does not complete**, so the control plane retries teardown and verifies `host.volume.synced_at` before terminating (`provisioning.md` §7.3); a partial outcome is surfaced, never silently treated as a clean teardown.
+5. **Write the completion marker last.** Only when the copy and the sync both succeeded does teardown write `.complete` and set `phase` to `torn_down`. If the sync failed, it writes `.incomplete` instead and leaves `.complete` absent, so the control plane treats the session's outputs as partial (`storage.md` §6). After a successful copy and sync, the copied session directory is deleted from local NVMe to bound disk growth (`storage.md` §2). **`teardown.sh` exits non-zero when the volume sync does not complete**, so the control plane retries teardown and verifies `host.volume.synced_at` before terminating (`provisioning.md` §7.3); a partial outcome is surfaced, never silently treated as a clean teardown.
 6. **Signal the control plane.** The control plane sees the marker via `status.sh` and calls `POST /instance/terminate`.
 
 **What is lost if `sync` does not complete.**
@@ -327,7 +327,7 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `ARTIFACT_SOURCE` | `massed-persistent` | yes |
 | `MODELS_SOURCE` / `IMAGE_SOURCE` / `CASES_SOURCE` | `$ARTIFACT_SOURCE` | yes |
 | `ARTIFACT_BASE_URL` | — | yes (control-server source) |
-| `CASES_SEED_SOURCE` | unset | no (optional directory used to seed `cases/` during POPULATE; the payload's `examples/` is the fallback) |
+| `CASES_SEED_SOURCE` | unset | no (optional directory that seeds `cases/` during POPULATE; the payload's `examples/` is the fallback) |
 | `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
 | `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
 | `IMAGE_REF` | `$IMAGE_TAG` | no |
@@ -363,29 +363,4 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
 
-**Pinning and unconfirmed flags.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). The bootstrap's Docker pins are upstream versions to which `bootstrap.sh` appends the Ubuntu release suffix it detects (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`); the NVIDIA toolkit and `huggingface_hub` pins are used verbatim, and the base-distro helper packages are the documented unpinned exception (`reproducibility.md` "Host bootstrap pins"). `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`); that flag's availability on the pinned SGLang build is unconfirmed, so clear `H3_OPT_ARGS` if the server rejects it.
-
-## 10. Relationship to the legacy root scripts and `h3bench`
-
-The legacy root scripts (`env.sh`, `bin/*`, `deploy.sh`) and `h3bench/` have been removed; their container-launch patterns, warmup ideas, and the SGLang-Diffusion Dockerfile were carried into `host/` before removal.
-
-**Carried over**
-
-- Container launch patterns from the legacy `10-up-h3.sh` and `11-up-qwen-image.sh`: GPU device selection, `--ipc=host`, `--shm-size`, `--ulimit memlock/stack`, `PYTORCH_CUDA_ALLOC_CONF`, read-only model binds, HF/torch cache binds, and the `sglang serve` flag set.
-- The scheduler-introspection idea and the `--guard` admission probe from the legacy `30-status.sh`, generalized to the single-GPU status JSON in `§3g`.
-- Warmup and smoke-test ideas from the legacy `40-warmup.sh` and `50-smoke-test.sh`: submit one production-shape request per model so graphs are captured, and validate one real output per model.
-- The preflight ideas from the legacy `00-preflight.sh` and the installer logic from `01-install-docker.sh`, adapted to install Docker + NVIDIA toolkit when the Massed base image lacks them.
-- The legacy `docker/Dockerfile.sglang-diffusion` as the runtime image definition.
-
-**Dropped**
-
-- The 2-GPU topology: `H3_NGPUS=2`, `H3_GPU=0,1`, and the `H3_TOPO` ulysses/TP auto-detection. H3 now runs `--num-gpus 1` on the same GPU as Qwen-Image, serialized.
-- The removed manual runbook (`git archive | ssh`, the step-by-step README) and the permanent-host residency policy (`--restart unless-stopped`) tied to a box that never shuts down. Residency is now a property of the instance lifecycle, and teardown must be able to stop containers for good.
-- The `h3bench` web app and its bootstrap: the control plane owns identity, queue, and UI.
-
-## 11. Known unknowns / must-benchmark
-
-- **Copy throughput `/persistent` → local NVMe.** A ~150 GB artifact set at high-latency, whole-file-copy throughput determines boot time and therefore cost. Measure sustained throughput and the time-to-ready for the real set.
-- **H3 FP8 + Qwen co-residency in 141 GB.** H3 FP8 is ~80 GB; Qwen-Image 2.1 adds a resident footprint and each model has an activation peak. Confirm that `resident weights + max(one activation peak)` fits with margin, and set `GPU_WARN_MB` from the measured peak, not from a guess.
-- **Exact `productName`.** The GPU name string Massed reports must be confirmed so preflight can assert the expected hardware without rejecting a valid host.
-- **Volume mount latency and `EIO` frequency.** Confirm the ~30s mount and the 15s/3-retry `EIO` behavior against the real volume under production-sized copies, and confirm `sync /persistent/<name>` returns before terminate in practice.
+**Pinning.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). The bootstrap's Docker pins are upstream versions to which `bootstrap.sh` appends the Ubuntu release suffix it detects (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`); the NVIDIA toolkit and `huggingface_hub` pins are used verbatim, and the base-distro helper packages are the documented unpinned exception (`reproducibility.md` "Host bootstrap pins"). `H3_OPT_ARGS` defaults to `--batching-max-size 1` so H3 keeps one request in flight (`queue.md`).

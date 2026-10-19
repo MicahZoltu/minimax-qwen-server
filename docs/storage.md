@@ -186,7 +186,7 @@ The four strategies:
 - The control plane serves read-only files from `storage.artifactsDir` at `GET /artifacts/*` (path traversal rejected). `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts` and is carried in the launch `command` (`architecture.md` §7, `provisioning.md` §4.3). The route is session-free but launch-token-gated, so the host scripts download with `curl -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`models.tar`, `sglang-diffusion-h3-qi21.tar`, `cases.tar`) and a kind-prefixed path (`models/<archive>`) resolve to files under the artifacts directory.
 - **Model:** HTTP download to `$WORK_DIR/models`, then extract.
 - **Image:** HTTP download of the saved tarball then `docker load`, or `docker pull` from a registry the control-server exposes.
-- **Why:** the control plane already owns artifact distribution; this removes volume reads (and their download charges, section 7) at the cost of control plane egress. The image may move here if benchmarking shows it is cheaper.
+- **Why:** the control plane already owns artifact distribution; this removes volume reads (and their download charges, section 7) at the cost of control plane egress.
 
 These four names are the contract; the implementation is the host's (`bootstrap.md` §3c), and there is no control-plane artifact-fetch class.
 The `hf-download` strategy takes its token from the same short-lived secret channel as the host (`GET /host/secrets`).
@@ -306,7 +306,7 @@ Session sizing should therefore prefer fewer boots.
 
 If `models.h3`, `models.qwen`, and `image.*` are served by `control-server`, `registry`, or `hf-download` instead of `massed-persistent`, the ~150 GB boot copy-in never reads the volume, so it never consumes the download allowance.
 The volume then only receives output uploads (free) and is read only for recovery.
-This trades volume read charges for control-plane egress or cold download time — the reason boot cost per source must be benchmarked (section 10).
+This trades volume read charges for control-plane egress or cold download time.
 **(inference: control-server egress may itself carry cost; not specified in the brief.)**
 
 ## 8. Durability and risk
@@ -323,17 +323,3 @@ This trades volume read charges for control-plane egress or cold download time �
 The config schema is single-sourced in `architecture.md` §10; this document does not restate it.
 Artifact sources are `artifacts.<kind>.source` (`models`, `image`, `cases`), each defaulting to `massed-persistent`; the selection is passed to the host as a launch-command env var and the control plane never fetches artifacts.
 Env-var placeholders only, and no real credentials, tokens, or hostnames appear in configuration.
-
-## 10. Known unknowns / must-benchmark
-
-These are open and must be measured before the storage defaults are frozen.
-
-| Unknown | Why it matters | How to resolve |
-|---|---|---|
-| Copy throughput `/persistent` -> local NVMe for ~150 GB | determines boot time and whether `massed-persistent` is viable as default | timed copy of the real artifact set |
-| Region constraints between volume and instance | a volume may not attach outside its region, changing provisioning | launch tests across regions |
-| Per-account volume count / total GB limits | caps how many artifacts and how much output the account can store | account-level probe |
-| Filesystem type of the mount | affects `rsync` flags, `sync` semantics, marker atomicity | `stat`/`findmnt` on a live mount |
-| Whether a launch `warning` identifies which volume failed | needed to fall back to the right artifact source | inspect launch responses |
-| Whether user output downloads count against the 3× allowance | changes whether serving outputs from the volume is free | billing reconciliation |
-| `sync` latency for large output sets | bounds `storage.syncTimeoutSec` and teardown time | timed teardown |

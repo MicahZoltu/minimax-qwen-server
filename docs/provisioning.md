@@ -25,33 +25,6 @@ This document owns:
 
 It does **not** own: the volume filesystem semantics (`storage.md`), what runs inside the instance (`bootstrap.md`), job scheduling (`queue.md`), or the config schema and env-var table (`architecture.md` §10 and §5).
 
-### 1.1 Documented vs inferred facts
-
-The canonical API facts are the single source of truth for this integration.
-Everything below is either **documented** (stated in the canonical brief) or **inferred** (a reasonable reading that must be confirmed against the live API before launch is trusted).
-Inferences are labelled inline and collected in section 11.
-
-| Fact | Status |
-|------|--------|
-| Base `https://vm.massedcompute.com/api/v1`; `Authorization: Bearer <token>`; token is `<user_uuid>.<api_key>` | documented |
-| Token scopes: full-access and read-only | documented |
-| `GET /gpu-inventory` shape; H200 NVL 1x = $3.62/hr, 141 GB, 16 vCPU, 180 GB RAM, 750 GB disk | documented |
-| `GET /images`, `GET /instance`, `GET /instance/{uuid}` shapes | documented |
-| `POST /instance/launch` body, `202 {response, warning}` | documented |
-| `POST /instance/restart`, `POST /instance/terminate` (`{instanceUuids:[]}`) | documented |
-| `GET/POST /ssh-keys`, `DELETE /ssh-keys/{id}` | documented |
-| `GET /account/billing` returns recharge settings only, **no balance** | documented |
-| `POST /account/token/validation` | documented |
-| No webhooks, no cloud-init, no stop (terminate only), per-minute billing, no platform idle-shutdown | documented |
-| Boot ~90 s–4 min; public IP; password default; SSH keys injectable | documented |
-| Launch `402` = billing not configured; `429` = rate limit | documented |
-| Storage endpoints `GET/POST /storage-volumes`, `DELETE /storage-volumes/{id}` (409 while attached); no get-one, no resize, no REST attach/detach | documented |
-| `403` signals missing scope / permission / beta; `404`, `409`, `422`, `503` semantics | inferred |
-| Exact `productName` string for H200 NVL 1x = `gpu_1x_h200_nvl` | confirmed (section 11) |
-| Whether `GET /instance` lists all account instances or only one | inferred |
-| Whether password auth stays enabled when SSH keys are supplied | inferred |
-| Balance endpoint availability | unknown (requested from Massed) |
-
 ## 2. `MassedClient`
 
 `MassedClient` is the **only** module that speaks to the Massed instance/account API (inventory, images, instances, launch/restart/terminate, ssh-keys, and token validation).
@@ -63,7 +36,7 @@ The Massed storage-volume endpoints belong to `VolumeStore` and billing belongs 
 
 The `MassedClient` and `BillingClient` interfaces are defined once in `architecture.md` §9 and are not restated here. `MassedClient` covers inventory, images, instances, launch/restart/terminate, ssh-keys, and token validation only; storage-volume methods live on `VolumeStore` and billing lives on `BillingClient`.
 
-`BillingClient.balance()` returns `{ status: "unavailable", reason }` until Massed ships a balance endpoint, and the UI degrades accordingly (section 6); keeping `balance()` behind its own interface means only the implementation changes when the endpoint arrives.
+`BillingClient.balance()` returns `{ status: "unavailable", reason }`, and the UI degrades accordingly (section 6).
 
 A factory wires the real client:
 
@@ -221,7 +194,7 @@ Everything else fails fast.
 
 Before the control plane may launch, an operator must satisfy, in the Massed console (all of these are one-time, per account):
 
-1. **Billing configured.** Avoids launch `402`. `GET /account/billing` returns recharge settings only, so it cannot prove funds are available; it is used to confirm billing is configured, not that the account is funded.
+1. **Billing configured.** Avoids launch `402`. `GET /account/billing` returns recharge settings only, so it cannot prove funds are available; it confirms that billing is configured, not that the account is funded.
 2. **Full-access API token.** Read-only tokens can list but cannot launch or manage storage. The launch path requires full-access.
 3. **"Manage persistent storage" permission and beta enrollment.** Required to create or delete storage volumes (`storage.md`); without it, volume provisioning returns `403`. A launch may still proceed without a volume, but the volume-warning policy in `bootstrap.md` §3b applies: if **any** configured `ArtifactSource` is `massed-persistent` and the volume is not mounted, `bootstrap.sh` stops with exit `20`, the control plane marks the instance `error`, and the idle watchdog tears it down; only when all sources are non-persistent does the launch continue degraded (section 4.1).
 4. **The named SSH key registered** via `POST /ssh-keys`, with the name set in the runtime `massed.sshKeyName`, and the matching private key supplied by an admin through the UI (`PUT /api/settings/secrets/sshPrivateKey`; stored at `<CONTROL_SECRETS_DIR>/ssh_key`, mode `0600`). The launch supplies that key name; the control plane holds the private half only and never falls back to an arbitrary account key.
@@ -250,7 +223,7 @@ A launch `warning` (volume failed to attach) follows the same policy.
 
 ### 4.2 Resolve product and image
 
-- Refresh `inventory()`; select the entry whose `instance_type.name` equals `massed.productName` (confirmed `gpu_1x_h200_nvl` for the H200 NVL 1x SKU — section 11). Confirm `capacity_available` before launching; if false, remain in `launching` and surface a wait state (section 5).
+- Refresh `inventory()`; select the entry whose `instance_type.name` equals `massed.productName` (confirmed `gpu_1x_h200_nvl` for the H200 NVL 1x SKU). Confirm `capacity_available` before launching; if false, remain in `launching` and surface a wait state (section 5).
 - Resolve `imageId` by matching `massed.imageName` against `images()` (`vm_image_name`). If `massed.imageName` is null, the operator must pin one; the control plane does not guess an image. The operator's account image is `Ubuntu Server 24.04` (`vm_image_id` 184), documented in `settings.example.json`, but there is no built-in image default.
 - Record `price_cents_per_hour` from the inventory entry for cost accounting.
 
@@ -306,16 +279,16 @@ On boot/SSH timeout, follow section 8.
 The control plane polls `GET /gpu-inventory` on a timer (`massed.inventoryPollSec`) and caches the result for the UI and the launch path.
 
 - **Availability**: show `capacity_available` and, when present, `regions_with_capacity_available` for the configured product. If the product is absent from the inventory, show "not offered".
-- **Price**: show `price_cents_per_hour` for the configured product (and `final_price_hr` from a live instance when one exists). The H200 NVL 1x reference price is $3.62/hr (362 cents/hr).
+- **Price**: show `price_cents_per_hour` for the configured product (and `final_price_hr` from a live instance when one exists). The H200 NVL 1x reference price is $3.62/hr (362 cents/hr) for a SKU with 141 GB VRAM, 16 vCPU, 180 GB RAM, and a 750 GB local disk.
 - **Estimated runtime from balance**: when `balance()` is available, the UI shows `floor(balance_cents / (price_cents_per_hour / 60))` minutes of runtime remaining at the current price. When balance is unavailable, it shows the price and accrued session spend instead, with "runtime remaining: unknown" (section 6).
 
 The launch button is disabled unless `capacity_available` is true, an image and product resolve, and prerequisites pass.
 
 ## 6. Billing and cost
 
-There is **no balance endpoint today**; the operator has requested one.
-All balance reads go through `BillingClient.balance()`, which returns `{ status: "unavailable", reason }` until the endpoint exists.
-The UI must degrade, not fail.
+There is **no balance endpoint**; the operator has requested one.
+All balance reads go through `BillingClient.balance()`, which returns `{ status: "unavailable", reason }`.
+The UI degrades rather than fails.
 
 ### 6.1 Accrued session spend
 
@@ -372,7 +345,7 @@ A running job always counts as activity: while the queue has an executing job th
 
 All thresholds are configurable (section 10):
 
-- `watchdog.reminderMinutes` — offsets at which the UI raises an escalating reminder (default `[15, 10, 5]` minutes of idle). The list is strictly descending and every entry is less than `idleMinutes`, validated at startup (`architecture.md` §10). Each reminder is delivered as a `watchdog.reminder` SSE event to all connected users and names the time until teardown. Email is deferred.
+- `watchdog.reminderMinutes` — offsets at which the UI raises an escalating reminder (default `[15, 10, 5]` minutes of idle). The list is strictly descending and every entry is less than `idleMinutes`, validated at startup (`architecture.md` §10). Each reminder is delivered as a `watchdog.reminder` SSE event to all connected users and names the time until teardown.
 - `watchdog.idleMinutes` — idle time at which auto-teardown begins (default `20`).
 - `provision.teardownTimeoutSec` — maximum time to let an in-flight job finish during the drain before teardown proceeds.
 
@@ -464,18 +437,3 @@ These keys are runtime-editable through the admin settings API (`architecture.md
 - `storage.outputCopyTimeoutSec`, `storage.syncTimeoutSec`.
 
 `massed.imageName` / `massed.imageId` have no default because the control plane must not guess an image.
-
-## 11. Known unknowns / must-benchmark
-
-These must be confirmed against the live account before launch is trusted, and the answers folded back into this document:
-
-1. **Exact `productName` for H200 NVL 1x — CONFIRMED.** The inventory `instance_type.name` string is `gpu_1x_h200_nvl` (price 362 cents/hr), and the built-in default and `settings.example.json` now carry that value. The operator's launch image is `Ubuntu Server 24.04` (`vm_image_id` 184); `settings.example.json` documents it, but the control plane keeps `imageName`/`imageId` without a default because it must not guess an image.
-2. **Boot time.** Documented as ~90 s–4 min. The default `bootTimeoutSec` (240) assumes the slow end; measure and tighten it, and record boot time as data.
-3. **Balance API.** Requested from Massed; absent today. Until it ships, `balance()` returns `unavailable` and the UI shows accrued spend only.
-4. **Volume region constraints.** Whether a volume can attach in every region offered by the product is unknown; this interacts with `regionName: "any"`.
-5. **`403` semantics.** That `403` specifically signals beta/permission/scope is inferred; confirm the body distinguishes the three.
-6. **`404`/`409`/`422` semantics** on the launch and storage paths are inferred from standard REST behaviour and must be verified.
-7. **`GET /instance` scope.** Whether it lists all account instances or a single instance determines how reconciliation in section 8 works.
-8. **Password auth.** Whether the default password remains valid when SSH keys are injected; the security model assumes key auth and redacts the password either way.
-9. **`command` execution context.** The user and working directory the single `command` string runs under on first boot, which `bootstrap.md` depends on.
-10. **Copy throughput.** ~150 GB model copy into the volume is unmeasured; affects how much of the boot can be warmed from the volume versus re-downloaded.

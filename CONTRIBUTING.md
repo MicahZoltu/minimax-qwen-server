@@ -11,10 +11,6 @@ The generic engineering rules (type safety, error handling, testing policy, arch
 - `docs/` — authoritative architecture contracts.
 - `examples/` — request payloads.
 
-The new system is implemented under `control/` and `host/`.
-The legacy benchmark harness (`h3bench/`), the root `env.sh`, `bin/`, `deploy.sh`, the root `docker/`, and `docs/scheduler-contract.md` have been removed.
-Their container-launch patterns, warmup ideas, and the SGLang-Diffusion Dockerfile were carried into `host/`; `docs/queue.md` supersedes `docs/scheduler-contract.md`.
-
 ## Contracts
 
 `docs/` holds the authoritative architecture contracts: `architecture.md`, `provisioning.md`, `queue.md`, `storage.md`, `bootstrap.md`.

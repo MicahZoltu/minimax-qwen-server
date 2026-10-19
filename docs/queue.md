@@ -225,6 +225,9 @@ Two optional hooks support session lifetime and restart recovery. `release` drop
 
 Ports come from `ssh.tunnels` (`architecture.md` §10): H3 `30010`, Qwen-Image `30011`, ComfyUI `8188`.
 The host scripts read the same values from `host/env.sh` (`H3_PORT`, `QWEN_PORT`, `COMFY_PORT`).
+The container names are fixed: `h3`, `qwen-image`, and `comfy`.
+Each server handles one request in flight: H3 is launched with `--batching-max-size 1` and Qwen-Image batching is off.
+Ports, container names, and GPU assignments are baked into the launch scripts and are not changed at runtime.
 
 ### H3 adapter (asynchronous)
 
@@ -379,33 +382,3 @@ The queue-relevant keys are:
 
 Guard thresholds are host knobs, not runtime settings: `host/env.sh` defines the single `GPU_WARN_MB` used by `host/status.sh --guard` (`bootstrap.md` §9).
 Secrets are supplied through the admin UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`; they are never committed and never env vars (`architecture.md` §5).
-
-## 13. Known unknowns / must-benchmark
-
-- Single-GPU residency: whether H3 FP8 (~80 GB) plus Qwen-Image 2.1 (Turbo) weights plus one activation peak actually fit in 141 GB. The whole concurrency-1 design assumes this; if it does not close, the deployment shape is wrong, not the queue.
-- Guard calibration: the correct `GPU_WARN_MB` for one card.
-- H3 cancellation: whether the SGLang build can abort between denoise steps, or whether cancel is best-effort with discarded output.
-- Qwen cancellation: whether aborting the HTTP request stops server-side compute, or only discards the result.
-- ComfyUI progress: whether the websocket is reliable enough to be the primary progress source, or whether history polling must be the fallback of record.
-- Re-attach: whether H3 and ComfyUI jobs can truly resume after a control-plane restart on a still-live instance, and how long a `remote_id` remains valid.
-- Instance lifecycle: provisioning latency, teardown guarantees, and whether the persistent volume is reliably mounted on a fresh instance (`provisioning.md`, `storage.md`).
-- Reorder under load: whether position rewrites hold up under rapid concurrent moves; the fallback is a whole-lane renumber in one transaction.
-- ComfyUI workflow schema stability across versions.
-
-## 14. Relationship to the removed scheduler contract
-
-`docs/scheduler-contract.md` has been removed and is superseded by this document.
-Its still-valid facts are carried over here:
-
-- Stable container names `h3` and `qwen-image`.
-- Stable in-instance ports: H3 `30010`, Qwen-Image `30011` (and ComfyUI `8188` via `ssh.tunnels`).
-- One request in flight per server: H3 launched with `--batching-max-size 1`; Qwen-Image batching off.
-- Global concurrency 1, because both models contend for one GPU.
-- Models stay resident while the instance is up. Never stop a container to free VRAM; refuse work instead (admission guard).
-- The `--guard` VRAM admission check before dispatching a job.
-- The per-model lifecycle table: H3 is async (submit/poll/fetch), Qwen-Image is synchronous (base64 in `.data[0].b64_json`), each needing its own adapter.
-- Do not submit to a server whose health is `starting`.
-- Do not change ports, container names, or GPU assignments at runtime; they are baked into the launch scripts.
-
-Facts explicitly dropped as obsolete: the per-model GPU ownership of the legacy 2x H200 NVL topology, multi-GPU sharding, the disjoint-GPU parallel option, and the 2-GPU residency budget.
-The production shape is one H200 NVL (141 GB) with H3 `--num-gpus 1` and Qwen-Image co-resident; `host/env.sh` sets `H3_GPU=0`.

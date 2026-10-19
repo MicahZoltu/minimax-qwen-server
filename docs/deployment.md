@@ -1,17 +1,23 @@
 # Deploying the control plane (Docker)
 
-The control plane is a Bun service that speaks plain HTTP and runs behind a TLS-terminating reverse proxy.
+The control plane is a Bun service that speaks plain HTTP and runs behind a TLS-terminating reverse proxy; it must never be exposed directly to the public internet.
 Everything runs in containers: the image carries the control service plus the `host/` payload, the `tools/comfy/` config it ships to the transient GPU instance, and the `examples/` request payloads.
 The image is built by GitHub Actions and pulled from GitHub Container Registry; the Swarm host never builds it.
 SQLite and the UI-supplied secrets live on mounted volumes.
 There is no TLS and no secret baked into the image.
 
-## Prerequisites
+## Required external setup
 
-- A Docker Swarm host (single node is fine) with the Compose v2 plugin and network access to pull from `ghcr.io`. The host needs no build tooling.
-- A published control-plane image in GHCR, built by `.github/workflows/build-control-image.yml`.
-- A TLS-terminating reverse proxy (nginx, Caddy, ...) with a certificate for the external hostname. The control service never terminates TLS itself.
-- No secrets are needed at build or start time. The Massed API token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files on the `/secrets` volume.
+These are operator responsibilities that live outside the system; the control plane is not usable until each is in place.
+The control plane speaks plain HTTP only and must never be put directly on the public internet; all public traffic must reach it through the TLS-terminating reverse proxy below.
+
+- **A Docker Swarm host** (single node is fine) with Docker Engine and the Compose/Swarm support, and network access to pull from `ghcr.io`. The host needs no build tooling.
+- **A TLS-terminating reverse proxy** (nginx, Caddy, ...) with a certificate for the public hostname, reachable from the internet. It terminates TLS and forwards to the control service over the internal stack network; the control service never terminates TLS itself and is never published publicly.
+- **DNS for the public hostname** pointing at the proxy.
+- **A Massed Compute account** prepared as described in `docs/provisioning.md` §3: billing configured, a full-access API token, the "Manage persistent storage" permission and beta enrollment, and the named SSH key registered with its private key supplied to the control plane.
+- **GHCR access on the host** so it can pull the published control-plane image, built by `.github/workflows/build-control-image.yml`.
+
+No secrets are needed at build or start time. The Massed API token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files on the `/secrets` volume.
 
 ## Build the image (CI)
 
