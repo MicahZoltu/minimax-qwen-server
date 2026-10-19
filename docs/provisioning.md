@@ -278,6 +278,9 @@ The poll ceiling comes from `provision.bootTimeoutSec` and `provision.sshTimeout
 On success, transition `booting -> ready`.
 On boot/SSH timeout, follow section 8.
 
+Measured on a `cpu_mini_amd_epyc` instance: the OS booted 72 s after launch and the Massed API reported the instance ready 108 s after launch, and `terminate` was confirmed gone 8 s after the request.
+These are instance-provisioning times, before the host payload bootstrap.
+
 ## 5. Availability and pricing UX
 
 The control plane polls `GET /gpu-inventory` on a timer (`massed.inventoryPollSec`) and caches the result for the UI and the launch path.
@@ -422,6 +425,7 @@ error        -> terminated     instance confirmed gone
 
 - The Massed API token (format `<user_uuid>.<api_key>`) and the SSH private key live **only on the control plane**. They are supplied by an admin through the UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`; they are read at use-time, never persisted to the database, never logged, and never returned by any control-plane API.
 - `MassedInstance.password` is returned by `GET /instance/{uuid}`. It is **redacted** before logging, before SSE emission, and before any API response; the field is dropped from internal types that leave the client layer. SSH key auth is preferred over password auth for all control-plane connections.
+- Massed leaves SSH password authentication enabled when SSH keys are injected: the instance password returned by `GET /instance/{uuid}` remains valid for SSH login (verified against a live instance). The control plane uses key authentication and redacts the password, but it does not disable password auth on the host.
 - The instance is never publicly exposed: the control plane keeps the only SSH and reverse-tunnel connections (`control/src/remote/`), and all user traffic is proxied. The instance's public IP is used only by the control plane.
 - Error bodies from Massed are redacted of any credential-shaped fields before they reach logs or the UI. A `MassedError` never carries the token or the password.
 - `validateToken()` is the only place a token is presented for inspection; it reports validity and, when the response carries one, scope (`full-access`/`read-only`), never the token. The live endpoint returns only `{message}`, so `scope` is normally `"unknown"` and a read-only token cannot be detected from it.

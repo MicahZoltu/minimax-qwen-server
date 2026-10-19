@@ -30,8 +30,4 @@ This file is not part of the system contract; the authoritative documents descri
 ## Restart and re-attach
 
 - Whether H3 and ComfyUI jobs can truly resume after a control-plane restart on a still-live instance, and how long a `remote_id` remains valid.
-- Provisioning latency, teardown guarantees, and whether the persistent volume is reliably mounted on a fresh instance.
-
-## Massed API
-
-- Whether the default password remains valid when SSH keys are injected; the control plane uses key auth and redacts the password either way.
+- Whether the persistent volume is reliably mounted on a fresh instance.
