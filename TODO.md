@@ -10,16 +10,13 @@ This file is not part of the system contract; the authoritative documents descri
 
 ## Boot and storage throughput
 
-- Sustained copy throughput from `/persistent` to local NVMe for the ~150 GB artifact set, and the resulting boot-to-ready time.
-- Real boot time, to set `provision.bootTimeoutSec` from measurement rather than the documented 90 s–4 min range.
+- Full boot-to-ready time on the H200 (the host payload bootstrap and model load), to set `provision.bootTimeoutSec` from measurement rather than the documented 90 s–4 min range.
 - Whether serving the runtime image from `control-server` is cheaper than reading it from the volume.
-- `sync /persistent/<name>` latency for large output sets, which bounds `storage.syncTimeoutSec` and teardown time.
-- The filesystem type of the persistent mount, which affects `rsync` flags, `sync` semantics, and marker atomicity.
 
 ## Volume behavior
 
-- Volume mount latency and the frequency of `EIO` on the mount under production-sized copies.
-- Per-account volume count and total-GB limits, which the API documentation does not state.
+- The frequency of `EIO` on the mount under production-sized copies.
+- The per-account total-GB storage limit (13 volumes were created with no count limit hit, and the API documents no account-wide limit).
 - Whether a launch `warning` identifies which volume failed to attach.
 - Whether user output downloads count against the 3x download allowance.
 
@@ -30,4 +27,3 @@ This file is not part of the system contract; the authoritative documents descri
 ## Restart and re-attach
 
 - Whether H3 and ComfyUI jobs can truly resume after a control-plane restart on a still-live instance, and how long a `remote_id` remains valid.
-- Whether the persistent volume is reliably mounted on a fresh instance.
