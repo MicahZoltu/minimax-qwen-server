@@ -309,7 +309,8 @@ If the instance is terminated mid-teardown, the next lifecycle simply finds no m
 - The launch `command` runs as root (`§2`), so `bootstrap.sh` and the scripts it invokes run as root; privileged operations use `sudo`, which is a no-op when already root.
 - **No secrets in scripts or in the launch command string.** Model and HF tokens are supplied at runtime: `bootstrap.sh` exchanges the short-lived `HOST_LAUNCH_TOKEN` at `GET $MASSED_CP_URL/host/secrets` and holds the result only in the process environment for the step that needs it. Tokens are never echoed into logs or the status JSON.
 - SSH key auth only, using the key from `sshKeys[]`. The control plane never uses password auth.
-- Massed leaves SSH password authentication enabled and returns the password through the API, so after preflight `bootstrap.sh` disables password logins: `harden_ssh` writes `PasswordAuthentication no` and `KbdInteractiveAuthentication no` to `/etc/ssh/sshd_config.d/99-key-only.conf` and reloads `sshd`.
+- Massed leaves SSH password authentication enabled and returns the password through the API, so after preflight `bootstrap.sh` disables password logins: `harden_ssh` writes `PasswordAuthentication no` and `KbdInteractiveAuthentication no` to `/etc/ssh/sshd_config.d/00-key-only.conf` and reloads `sshd`.
+- The drop-in is named `00-` to sort before Massed's `50-cloud-init.conf`, because `sshd_config` keeps the first value it sees for a keyword.
 - `harden_ssh` acts only when an authorized key is installed, so a missing key cannot lock the control plane out, and it is best-effort: if it cannot apply, it logs to stderr and the launch continues.
 - The instance exposes nothing publicly. All user traffic reaches it through the control-plane origin; host services bind to loopback or to the reverse tunnel.
 - The status JSON contains no credentials, hostnames, or tokens; only paths, ports, container names, and counts.

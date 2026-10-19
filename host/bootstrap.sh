@@ -248,6 +248,7 @@ configure_nvidia_runtime() {
 
 harden_ssh() {
 	# Massed leaves SSH password authentication enabled and returns the password through the API, so disable password logins once an authorized key is installed; skip when no key is present so a missing key cannot lock the control plane out.
+	# The drop-in is named to sort before Massed's 50-cloud-init.conf because sshd_config keeps the first value it sees for a keyword.
 	local dir key_found=false
 	for dir in /root/.ssh /home/*/.ssh; do
 		if [ -s "$dir/authorized_keys" ]; then
@@ -258,7 +259,7 @@ harden_ssh() {
 	if [ "$key_found" != true ]; then
 		return 0
 	fi
-	local conf=/etc/ssh/sshd_config.d/99-key-only.conf
+	local conf=/etc/ssh/sshd_config.d/00-key-only.conf
 	sudo mkdir -p /etc/ssh/sshd_config.d || return 1
 	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee "$conf" >/dev/null || return 1
 	if ! sudo sshd -t 2>/dev/null; then
