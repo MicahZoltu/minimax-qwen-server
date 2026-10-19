@@ -11,19 +11,19 @@ ARG COMFYUI_COMMIT=98cc0bf84b7cb1383654c5b402e7612d875d6d22
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 
-# The base is Ubuntu 24.04 (noble), so apt is pinned to the Ubuntu snapshot 20260521T000000Z.
+# The base is Ubuntu 24.04 (noble), so apt is pinned to the Ubuntu snapshot 20261017T000000Z.
 # The snapshot's InRelease metadata is verified against the known SHA-256 digests below, giving strong hash-based pinning to every apt-get installed dependency.
 RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 	set -eux
 	for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
 		[ -f "$f" ] || continue
-		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20260521T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20260521T000000Z|g' "$f"
+		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g' "$f"
 	done
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
-		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble_InRelease
-		d4e72fabcf4342b65f535437409d0d177b31a30c7496a37420f795f8a2898168  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-updates_InRelease
-		9f5433c9c961bed9f4d088aec4da79caa2158b4d5651f237abbd8e8a89ce3bbe  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20260521T000000Z_dists_noble-security_InRelease
+		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
+		9d4f4371a10ab9d6210c4cc1c2be3bce6f650aaabce43c654bf1b810adb0b915  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
+		48244416c2ef14cc7aff0da4cd845bfcdcc89173c817ae1fced363831098663b  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-security_InRelease
 	SUMS
 	apt-get install -y --no-install-recommends python3 python3-pip python3-venv git ffmpeg curl ca-certificates
 	rm -rf /var/lib/apt/lists/*

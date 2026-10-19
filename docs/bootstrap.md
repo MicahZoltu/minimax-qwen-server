@@ -57,6 +57,7 @@ The payload tarball contains `host/`, `tools/comfy/`, and `examples/`, so after 
 Contract points:
 
 - The command must be a single line; the control plane never sends a heredoc or embedded newline. The control plane invokes every host script by its absolute remote path (`/opt/massed/host/<script>`) over SSH, so no working directory is assumed.
+- Massed runs the launch `command` as `root` from `/root` with `/bin/sh`, so the command wraps its sequence in `bash -lc` rather than relying on the caller's shell or working directory.
 - Only non-secret values appear inline: `MASSED_CP_URL`, `HOST_SESSION_ID`, `VOLUME_NAME`, `WORK_DIR`, the artifact-source selectors (`§9`), and `ARTIFACT_BASE_URL`. The short-lived `HOST_LAUNCH_TOKEN` is a capability token, not the secret itself.
 - The payload fetch carries `Authorization: Bearer $HOST_LAUNCH_TOKEN`: the control plane's `/host/*` and `/artifacts/*` routes are session-free but launch-token-gated, so the instance can fetch before any session exists without those routes being openly readable.
 - **Secrets never appear inline.** `bootstrap.sh` exchanges `HOST_LAUNCH_TOKEN` at `GET $MASSED_CP_URL/host/secrets` for the runtime secrets (`HF_TOKEN`) and holds them only in the process environment; they are never logged or written to the status JSON.

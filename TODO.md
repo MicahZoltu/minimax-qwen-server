@@ -35,4 +35,3 @@ This file is not part of the system contract; the authoritative documents descri
 ## Massed API
 
 - Whether the default password remains valid when SSH keys are injected; the control plane uses key auth and redacts the password either way.
-- The user and working directory the single launch `command` string runs under on first boot.
