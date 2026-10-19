@@ -246,6 +246,29 @@ configure_nvidia_runtime() {
 	return 0
 }
 
+harden_ssh() {
+	# Massed leaves SSH password authentication enabled and returns the password through the API, so disable password logins once an authorized key is installed; skip when no key is present so a missing key cannot lock the control plane out.
+	local dir key_found=false
+	for dir in /root/.ssh /home/*/.ssh; do
+		if [ -s "$dir/authorized_keys" ]; then
+			key_found=true
+			break
+		fi
+	done
+	if [ "$key_found" != true ]; then
+		return 0
+	fi
+	local conf=/etc/ssh/sshd_config.d/99-key-only.conf
+	sudo mkdir -p /etc/ssh/sshd_config.d || return 1
+	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee "$conf" >/dev/null || return 1
+	if ! sudo sshd -t 2>/dev/null; then
+		sudo rm -f "$conf"
+		return 1
+	fi
+	sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd 2>/dev/null || true
+	return 0
+}
+
 reachable() {
 	local url="$1" code
 	if [ -z "$url" ]; then
@@ -651,6 +674,9 @@ fi
 if [ "$MODELS_SOURCE" = hf-download ] || [ "$CASES_SOURCE" = hf-download ]; then
 	reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
 fi
+
+step harden-ssh
+harden_ssh || printf 'bootstrap: SSH password-auth hardening did not apply\n' >&2
 
 step verify-volume
 

@@ -99,6 +99,8 @@ Fail with `10` on any mismatch.
 - Local NVMe work area exists with enough free space for models + images + outputs + slack (`§7` out-of-disk).
 - Outbound network to the control plane origin and to the configured artifact source.
 
+After these checks, `bootstrap.sh` disables SSH password authentication so only the injected key can log in (`§8`).
+
 ### 3b. Verify and populate the persistent volume
 
 The launch response is not trustworthy on this point: a launch `warning` means a volume **failed to attach**, and the instance still bills.
@@ -304,9 +306,11 @@ If the instance is terminated mid-teardown, the next lifecycle simply finds no m
 
 ## 8. Security
 
-- Scripts run as a non-root service user. Privileged operations (docker, installing the toolkit, mounting checks) use a narrow `sudo` scope; the service user is a member of the `docker` group rather than running the whole payload as root.
+- The launch `command` runs as root (`§2`), so `bootstrap.sh` and the scripts it invokes run as root; privileged operations use `sudo`, which is a no-op when already root.
 - **No secrets in scripts or in the launch command string.** Model and HF tokens are supplied at runtime: `bootstrap.sh` exchanges the short-lived `HOST_LAUNCH_TOKEN` at `GET $MASSED_CP_URL/host/secrets` and holds the result only in the process environment for the step that needs it. Tokens are never echoed into logs or the status JSON.
-- SSH key auth only, using the key from `sshKeys[]`. Password auth is not used by the control plane.
+- SSH key auth only, using the key from `sshKeys[]`. The control plane never uses password auth.
+- Massed leaves SSH password authentication enabled and returns the password through the API, so after preflight `bootstrap.sh` disables password logins: `harden_ssh` writes `PasswordAuthentication no` and `KbdInteractiveAuthentication no` to `/etc/ssh/sshd_config.d/99-key-only.conf` and reloads `sshd`.
+- `harden_ssh` acts only when an authorized key is installed, so a missing key cannot lock the control plane out, and it is best-effort: if it cannot apply, it logs to stderr and the launch continues.
 - The instance exposes nothing publicly. All user traffic reaches it through the control-plane origin; host services bind to loopback or to the reverse tunnel.
 - The status JSON contains no credentials, hostnames, or tokens; only paths, ports, container names, and counts.
 
