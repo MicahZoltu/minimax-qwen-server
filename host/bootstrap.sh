@@ -363,7 +363,7 @@ load_launch_secrets() {
 fetch_models_hf() {
 	ensure_hf_cli || return 1
 	[ -n "${HF_TOKEN:-}" ] || return 1
-	HF_TOKEN="$HF_TOKEN" hf_cli download "$H3_MODEL_ID" --include "model_index.json" "Ref2VA/*" --local-dir "$MODEL_DIR/MiniMax-H3" || return 1
+	HF_TOKEN="$HF_TOKEN" hf_cli download "$H3_MODEL_ID" --include "model_index.json" --include "Ref2VA/*" --local-dir "$MODEL_DIR/MiniMax-H3" || return 1
 	HF_TOKEN="$HF_TOKEN" hf_cli download "$QWEN_MODEL_ID" --local-dir "$MODEL_DIR/Qwen-Image-2.1" || return 1
 	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
 		HF_TOKEN="$HF_TOKEN" hf_cli download Qwen/Qwen3-VL-32B-Instruct-FP8 --local-dir "$MODEL_DIR/Qwen3-VL-32B-FP8" || return 1

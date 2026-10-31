@@ -168,6 +168,9 @@ Consequences:
 
 The concurrency-1 rule is what keeps the system inside the card.
 
+Measured on a live H200 NVL: with both models resident the GPU used 96,905 MiB of 143,771 MiB (H3 FP8 ref2va 72,155 MiB, Qwen-Image 2.1 24,750 MiB), leaving about 46,866 MiB of headroom.
+A Qwen-Image generation at 2752x1536 and 40 steps peaked at 108,257 MiB; the H3 activation peak is unmeasured.
+
 ## 5. Deployment
 
 The control plane runs on an always-on host under systemd, executing Bun directly.

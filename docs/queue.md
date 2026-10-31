@@ -246,6 +246,7 @@ MiniMax H3 is asynchronous: submit, poll, then fetch content.
 - `collect` downloads `/v1/videos/{id}/content` into `outputsDir`, records the output row, and returns the `OutputRef`.
 - `cancel` aborts the adapter's local fetch, reports the job `cancelled`, and discards the eventual output, because H3 exposes no server-side abort: the generation runs to completion on the server, and the adapter must not stop the container.
 - Timeout: the dispatcher applies `queue.defaultTimeoutSec`; a heartbeat gap larger than the configured window fails the job.
+- The pinned SGLang build serves only the `ref2va` partition (a `t2va` request is rejected), and starting the server with `H3_VARIANT=t2va` crashes it (`EOFError`); the deployment uses `ref2va`.
 
 ### Qwen-Image adapter (synchronous)
 
@@ -261,7 +262,7 @@ Qwen-Image 2.1 is synchronous: one request returns the image inline.
 - `submit` posts the request and blocks until the response, under `ctx.signal`. The handle's `remoteId` is `null`; the adapter uses the job id as its handle.
 - `poll` returns a terminal `JobStatus` derived from the completed `submit`; there is no server-side job to poll.
 - `collect` decodes `.data[0].b64_json` to a file in `outputsDir`, records the output row, and returns the `OutputRef`.
-- `cancel` aborts the in-flight request with `ctx.signal`. The server may continue computing; the adapter discards the result and reports `cancelled`. It must not stop the container.
+- `cancel` aborts the in-flight request with `ctx.signal`. The server continues computing to completion regardless of the client disconnect (verified against a live server: GPU usage stays elevated and peaks after the abort, then drops); the adapter discards the result and reports `cancelled`. It must not stop the container.
 - Because the request is synchronous, a Qwen job cannot be resumed; an interrupted Qwen job is re-queued as a fresh attempt (section 9).
 
 ### Comfy adapter (workflow jobs)

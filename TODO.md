@@ -5,8 +5,7 @@ This file is not part of the system contract; the authoritative documents descri
 
 ## Hardware and co-residency
 
-- Whether H3 FP8 (~80 GB) plus Qwen-Image 2.1 (Turbo) weights plus one model's activation peak fit within the H200 NVL's 141 GB; the global-concurrency-1 design assumes they do.
-- The correct `GPU_WARN_MB` admission threshold for the single card, derived from the measured activation peak rather than a guess.
+- The correct `GPU_WARN_MB` admission threshold for the single card; the Qwen-Image activation peak was measured at 108,257 MiB, but the H3 activation peak is unmeasured.
 
 ## Boot and storage throughput
 
@@ -19,10 +18,6 @@ This file is not part of the system contract; the authoritative documents descri
 - The per-account total-GB storage limit (13 volumes were created with no count limit hit, and the API documents no account-wide limit).
 - Whether a launch `warning` identifies which volume failed to attach.
 - Whether user output downloads count against the 3x download allowance.
-
-## Cancellation
-
-- Whether aborting the Qwen-Image HTTP request stops server-side compute or only discards the result.
 
 ## Restart and re-attach
 
