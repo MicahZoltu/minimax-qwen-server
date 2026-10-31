@@ -16,3 +16,4 @@ node_modules/
 password.hash
 hf.env
 /availability-log.csv
+/availability-heatmap.html
