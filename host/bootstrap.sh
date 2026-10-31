@@ -510,7 +510,7 @@ populate_models() {
 	ensure_hf_cli || return 1
 	load_launch_secrets
 	[ -n "${HF_TOKEN:-}" ] || return 1
-	populate_hf_model "$H3_MODEL_ID" "$PERSISTENT_MOUNT/models/MiniMax-H3" --include "model_index.json" "Ref2VA/*" || return 1
+	populate_hf_model "$H3_MODEL_ID" "$PERSISTENT_MOUNT/models/MiniMax-H3" --include "model_index.json" --include "Ref2VA/*" || return 1
 	populate_hf_model "$QWEN_MODEL_ID" "$PERSISTENT_MOUNT/models/Qwen-Image-2.1" || return 1
 	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
 		populate_hf_model Qwen/Qwen3-VL-32B-Instruct-FP8 "$PERSISTENT_MOUNT/models/Qwen3-VL-32B-FP8" || return 1

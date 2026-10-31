@@ -5,7 +5,7 @@ This file is not part of the system contract; the authoritative documents descri
 
 ## Boot and storage throughput
 
-- Full boot-to-ready time on the H200 (the host payload bootstrap and model load), to set `provision.bootTimeoutSec` from measurement rather than the documented 90 s–4 min range.
+- Full boot-to-ready time on the H200 with a populated volume (the first-run POPULATE measured about 63 min for 199 GB of models plus image tarballs; the subsequent volume-to-NVMe fetch of about 219 GB was not completed).
 - Whether serving the runtime image from `control-server` is cheaper than reading it from the volume.
 
 ## Volume behavior
