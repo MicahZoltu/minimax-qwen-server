@@ -90,6 +90,7 @@ Measured on a live instance: the mount is a FUSE filesystem, `fuse.geesefs` (Gee
 The mount unit starts 37 s after the OS boots.
 Whole-file write throughput is 98 MB/s; a cold `rsync --whole-file` copy from the volume to local NVMe took 2.085 s for 1 GiB; and `sync` took 0.96 s for 1 GiB.
 A sustained 16 GiB write (4-way parallel) ran at 119 MB/s and a sustained 16 GiB read back through `rsync --whole-file` ran at 262 MB/s, with no `EIO` observed.
+A larger sustained run (100 GiB, 8-way parallel) wrote at 54 MB/s and read back at 96 MB/s, so throughput falls under sustained load; no `EIO` was observed across the 100 GiB.
 
 Rationale:
 

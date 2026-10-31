@@ -14,7 +14,6 @@ This file is not part of the system contract; the authoritative documents descri
 
 ## Volume behavior
 
-- The frequency of `EIO` on the mount under production-sized copies.
 - The per-account total-GB storage limit (13 volumes were created with no count limit hit, and the API documents no account-wide limit).
 - Whether a launch `warning` identifies which volume failed to attach.
 - Whether user output downloads count against the 3x download allowance.
