@@ -13,13 +13,23 @@ json_field() {
 	fi
 }
 
-H3_DURATION="$(awk -v f="$H3_FRAMES" 'BEGIN { printf "%.1f", f / 24 }')"
+H3_DURATION="$(awk -v f="$H3_FRAMES" 'BEGIN { d = f / 24; if (d < 4) d = 4; if (d > 15) d = 15; printf "%.1f", d }')"
 H3_SECONDS="$(awk -v d="$H3_DURATION" 'BEGIN { printf "%d", d + 0.5 }')"
 
 warm_h3() {
-	local body resp id status waited=0
-	body="$(printf '{"model":"%s","prompt":"warmup","seconds":%s,"task":"t2va","conditions":[],"target":{"short_edge":%s,"aspect_ratio":"16:9","duration_seconds":%s},"num_inference_steps":%s,"flow_shift":12.0,"audio_flow_shift":3.0,"seed":1,"quality":"lossless"}' \
-		"$H3_MODEL_ID" "$H3_SECONDS" "$H3_H" "$H3_DURATION" "$H3_STEPS")"
+	local body resp id status waited=0 task conditions="[]" ref
+	task="${H3_VARIANT:-ref2va}"
+	if [ "$task" = ref2va ]; then
+		# The ref2va partition serves only the ref2va task and requires a reference condition, so generate a small reference image once.
+		ref="$OUTPUT_DIR/warmup.png"
+		if [ ! -s "$ref" ]; then
+			mkdir -p "$OUTPUT_DIR"
+			docker run --rm -v "$OUTPUT_DIR":/outputs "$IMAGE_TAG" ffmpeg -y -loglevel error -f lavfi -i testsrc=size=768x432:duration=1 -frames:v 1 /outputs/warmup.png || return 1
+		fi
+		conditions="[{\"type\":\"image\",\"uri\":\"file:///outputs/warmup.png\",\"role\":\"reference\"}]"
+	fi
+	body="$(printf '{"model":"%s","prompt":"warmup","seconds":%s,"task":"%s","conditions":%s,"target":{"short_edge":%s,"aspect_ratio":"16:9","duration_seconds":%s},"num_inference_steps":%s,"flow_shift":12.0,"audio_flow_shift":3.0,"seed":1,"quality":"lossless"}' \
+		"$H3_MODEL_ID" "$H3_SECONDS" "$task" "$conditions" "$H3_H" "$H3_DURATION" "$H3_STEPS")"
 	resp="$(curl -sf -m 60 -X POST "http://127.0.0.1:${H3_PORT}/v1/videos" -H 'Content-Type: application/json' -d "$body" || true)"
 	if [ -z "$resp" ]; then
 		printf 'ERROR: H3 warmup submit failed\n' >&2

@@ -5,7 +5,7 @@
   "seconds": 5,
   "task": "ref2va",
   "conditions": [
-    { "type": "video", "uri": "file:///media/ref01.mp4", "start_time_seconds": 0 }
+    { "type": "video", "uri": "file:///media/ref01.mp4", "role": "reference", "start_time_seconds": 0 }
   ],
   "target": {
     "short_edge": 768,

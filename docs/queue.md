@@ -247,6 +247,7 @@ MiniMax H3 is asynchronous: submit, poll, then fetch content.
 - `cancel` aborts the adapter's local fetch, reports the job `cancelled`, and discards the eventual output, because H3 exposes no server-side abort: the generation runs to completion on the server, and the adapter must not stop the container.
 - Timeout: the dispatcher applies `queue.defaultTimeoutSec`; a heartbeat gap larger than the configured window fails the job.
 - The pinned SGLang build serves only the `ref2va` partition (a `t2va` request is rejected), and starting the server with `H3_VARIANT=t2va` crashes it (`EOFError`); the deployment uses `ref2va`.
+- The server's job store is in memory, so a `remote_id` is addressable only while the H3 server process lives: `GET /v1/videos/{id}` returned `200` while running and `404` after a container restart. A control-plane restart on a still-live instance can re-attach; an H3 container restart loses the handle.
 
 ### Qwen-Image adapter (synchronous)
 
