@@ -60,4 +60,4 @@ cd control && bun test && bun run typecheck
 bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 ```
 
-Open work and ideas live in `TODO.md` and `good-ideas.md`.
+Open work and ideas live in `TODO.md` and `docs/good-ideas.md`.
