@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # The base image is pinned by digest, not by tag, so every build starts from the exact same root filesystem.
-ARG BASE_IMAGE=nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04@sha256:534ea2e94fd17f053b4422d094f50a43a7e75a03240c4b89cbe9ad42085ec1c3
+# The torch wheels bundle their own CUDA/cuDNN libraries, so the smaller `-base` CUDA image is sufficient.
+ARG BASE_IMAGE=nvidia/cuda:13.4.3-base-ubuntu24.04@sha256:07adb6792c59025f2c45bfb1a3f1d1148bf6d48bf2326d604a6b2e24c4f04d6f
 FROM ${BASE_IMAGE}
 
 # ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
@@ -34,6 +35,7 @@ RUN python3 -m venv /opt/comfy-venv
 ENV PATH="/opt/comfy-venv/bin:${PATH}"
 
 # requirements.lock pins every Python dependency to an exact version with a SHA-256 hash, so a compromised package index cannot substitute a different artifact.
+# The lock excludes `comfyui-workflow-templates*` because those packages are UI-only sample content; ComfyUI logs an error and serves without templates.
 COPY requirements.lock /opt/comfy-requirements.lock
 
 # Fetch the pinned ComfyUI commit by tag, assert the commit hash, then install the hash-locked dependency set.

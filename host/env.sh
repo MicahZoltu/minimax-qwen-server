@@ -17,6 +17,12 @@ export CASES_DIR="${CASES_DIR:-$WORK_DIR/cases}"
 export OUTPUT_DIR="${OUTPUT_DIR:-$WORK_DIR/outputs}"
 export LOG_DIR="${LOG_DIR:-$WORK_DIR/logs}"
 export SCRATCH_DIR="${SCRATCH_DIR:-$WORK_DIR/scratch}"
+export SGLANG_SOURCE_TAG="${SGLANG_SOURCE_TAG:-v0.5.22}"
+export SGLANG_SOURCE_URL="${SGLANG_SOURCE_URL:-https://github.com/sgl-project/sglang/archive/refs/tags/${SGLANG_SOURCE_TAG}.tar.gz}"
+export SGLANG_SOURCE_SHA256="${SGLANG_SOURCE_SHA256:-9b946c6433c6b1467cd7e5b83951c1e12c84a0bb2cd05646b71e4f4a39772bc6}"
+export SGLANG_CUDA_BASE_IMAGE="${SGLANG_CUDA_BASE_IMAGE:-nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04@sha256:0230b7f243483cb15969fa3cc724a9459599604427052fc2a0d4291c7c0647dd}"
+export FLASHINFER_JIT_CACHE_ARCH="${FLASHINFER_JIT_CACHE_ARCH:-sm90a}"
+export SGLANG_BUILD_DIR="${SGLANG_BUILD_DIR:-$SCRATCH_DIR/sglang-build}"
 export HF_HOME_DIR="${HF_HOME_DIR:-$WORK_DIR/hf}"
 export HF_VENV_DIR="${HF_VENV_DIR:-$SCRATCH_DIR/hf-venv}"
 export TORCH_CACHE_DIR="${TORCH_CACHE_DIR:-$WORK_DIR/cache/torch}"
@@ -55,10 +61,9 @@ export QWEN_OPT_ARGS="${QWEN_OPT_ARGS:-}"
 export IMAGE_TAG="${IMAGE_TAG:-massed/sglang-diffusion:h3-qi21}"
 export IMAGE_TARBALL="${IMAGE_TARBALL:-sglang-diffusion-h3-qi21.tar}"
 export IMAGE_REF="${IMAGE_REF:-$IMAGE_TAG}"
-export BASE_IMAGE="${BASE_IMAGE:-lmsysorg/sglang:v0.5.22-runtime@sha256:c3d99f078c329a5b2d0c0c02c4237cf8b0dcd1dc6f875a943ae163c1720854cb}"
 export COMFY_IMAGE="${COMFY_IMAGE:-massed/comfyui:h3-qi21}"
 export COMFY_IMAGE_TARBALL="${COMFY_IMAGE_TARBALL:-comfyui-h3-qi21.tar}"
-export COMFY_BASE_IMAGE="${COMFY_BASE_IMAGE:-nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04@sha256:534ea2e94fd17f053b4422d094f50a43a7e75a03240c4b89cbe9ad42085ec1c3}"
+export COMFY_BASE_IMAGE="${COMFY_BASE_IMAGE:-nvidia/cuda:13.4.3-base-ubuntu24.04@sha256:07adb6792c59025f2c45bfb1a3f1d1148bf6d48bf2326d604a6b2e24c4f04d6f}"
 export COMFYUI_REF="${COMFYUI_REF:-v0.41.0}"
 export COMFYUI_COMMIT="${COMFYUI_COMMIT:-98cc0bf84b7cb1383654c5b402e7612d875d6d22}"
 
@@ -131,4 +136,57 @@ read_manifest_populated_at() {
 	local manifest="$PERSISTENT_MOUNT/manifest.json"
 	[ -f "$manifest" ] || return 0
 	sed -n 's/.*"populated_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1
+}
+
+prepare_sglang_source() {
+	local src="$SGLANG_BUILD_DIR/src"
+	local tarball="$SGLANG_BUILD_DIR/sglang-${SGLANG_SOURCE_TAG}.tar.gz"
+	local marker="$SGLANG_BUILD_DIR/.src-complete"
+
+	if [ -f "$marker" ] && [ -f "$src/python/pyproject.toml" ]; then
+		return 0
+	fi
+
+	mkdir -p "$SGLANG_BUILD_DIR" || return 1
+	if [ ! -f "$tarball" ]; then
+		if ! curl -fsSL --retry 3 -o "$tarball.tmp" "$SGLANG_SOURCE_URL"; then
+			rm -f "$tarball.tmp"
+			return 1
+		fi
+		if ! printf '%s  %s\n' "$SGLANG_SOURCE_SHA256" "$tarball.tmp" | sha256sum -c -; then
+			rm -f "$tarball.tmp"
+			return 1
+		fi
+		if ! mv -f "$tarball.tmp" "$tarball"; then
+			rm -f "$tarball.tmp"
+			return 1
+		fi
+	else
+		if ! printf '%s  %s\n' "$SGLANG_SOURCE_SHA256" "$tarball" | sha256sum -c -; then
+			rm -f "$tarball"
+			return 1
+		fi
+	fi
+
+	rm -f "$marker"
+	rm -rf "$SGLANG_BUILD_DIR"/src.tmp.*
+	rm -rf "$src" "$src.tmp.$$"
+	if ! mkdir -p "$src.tmp.$$"; then
+		rm -rf "$src.tmp.$$"
+		return 1
+	fi
+	if ! tar -xzf "$tarball" -C "$src.tmp.$$" --strip-components=1; then
+		rm -rf "$src.tmp.$$"
+		return 1
+	fi
+	if [ ! -f "$src.tmp.$$/python/pyproject.toml" ]; then
+		rm -rf "$src.tmp.$$"
+		return 1
+	fi
+	if ! mv "$src.tmp.$$" "$src"; then
+		rm -rf "$src.tmp.$$"
+		return 1
+	fi
+	touch "$marker" || return 1
+	return 0
 }

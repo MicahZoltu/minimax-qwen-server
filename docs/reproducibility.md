@@ -9,7 +9,21 @@ apt is pinned to an immutable distribution snapshot: Debian for `control/`, Ubun
 The snapshot's `InRelease` metadata is verified against committed SHA-256 digests, which gives strong hash-based pinning to every `apt-get` installed dependency.
 Every source checkout is pinned by commit SHA, and where a release tag is used the resolved commit is asserted against a known hash, so a moved or retagged upstream source cannot change the build.
 Every Python dependency is pinned to an exact version with a SHA-256 hash in a committed requirements lock (`tools/comfy/requirements.lock`), installed with `pip install --require-hashes`.
-The SGLang image installs nothing from pip, because its base already contains the `all` extra (including `diffusion`).
+The SGLang runtime image is built from a pinned source tarball rather than a prebuilt base image.
+
+## SGLang runtime image
+
+The SGLang runtime image is a pinned source build.
+The source tarball is fetched from `SGLANG_SOURCE_URL` and verified against `SGLANG_SOURCE_SHA256` before extraction.
+The build uses that verified tarball with `BRANCH_TYPE=local` and `SETUPTOOLS_SCM_PRETEND_VERSION`, not a clone of the moving `v0.5.22` tag.
+The `base` and `runtime` stages both use the digest-pinned `SGLANG_CUDA_BASE_IMAGE` (`nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04`), and the uv helper image is digest-pinned as well.
+Both stages pin apt to the Ubuntu snapshot `20261017T000000Z` and verify the snapshot `InRelease` files against committed SHA-256 digests, so every `apt-get` dependency comes from immutable, hash-checked metadata.
+`flashinfer-cubin` is deliberately not installed, because the runtime does not consume it.
+The FlashInfer JIT cache installs the `flashinfer-jit-cache` umbrella shim plus only the `flashinfer-jit-cache-<arch>` provider for the architecture named by `FLASHINFER_JIT_CACHE_ARCH`, so the image carries no JIT cache for a GPU it will never run on.
+The image is diffusion-only: the upstream dev-tools install (`pytest`, `black`, `pandas`, the cloud `runai` extras, and the rest) is omitted because it is not needed to serve and it conflicts with the pinned dependency set, and the `sgl-model-gateway` binary and `py-spy` are omitted because the diffusion server does not use them.
+
+The vendored SGLang Dockerfile still resolves a few inputs at build time, and those are known residual floats to pin in a follow-up rather than examples of the digest, tarball, and architecture pins above.
+`MSCCLPP_VERSION` is cloned by tag, `ai-dynamo` is installed as a prerelease from NVIDIA's package index, and `.[all]` is resolved from PyPI into the in-build `constraints.txt`, so each of those can change between builds of the same source tarball.
 
 ## Host bootstrap pins
 
@@ -65,17 +79,21 @@ docker run --rm --entrypoint bash <base-image> -c '
 ## Regenerating the ComfyUI dependency lock
 
 The lock is generated for ComfyUI `v0.41.0` with `uv` `0.13.1`.
-Run this inside the ComfyUI base image (so the resolved wheels match the target platform), then commit the result as `tools/comfy/requirements.lock`:
+Run this inside the built ComfyUI image (built from `tools/comfy/Dockerfile`, which provides python3, pip, curl, and git) or another Python 3.12 image with the same platform (so the resolved wheels match the target platform), then commit the result as `tools/comfy/requirements.lock`:
 
 ```bash
+# uv is not part of the built ComfyUI image, so install the pinned version first.
+pip install "uv==0.13.1"
 # Drop the bare torch/torchvision lines; requirements.in pins them by direct wheel URL instead.
-curl -fsSL https://raw.githubusercontent.com/Comfy-Org/ComfyUI/v0.41.0/requirements.txt | grep -vxE 'torch|torchvision' > /opt/ComfyUI/requirements.txt
+# Also drop the UI-only workflow-template packages, which supply sample media and are not needed to serve.
+curl -fsSL https://raw.githubusercontent.com/Comfy-Org/ComfyUI/v0.41.0/requirements.txt | grep -vxE 'torch|torchvision' | grep -v '^comfyui-workflow-templates' > /opt/ComfyUI/requirements.txt
 uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary=:all: --no-annotate --no-header --no-emit-index-url --no-emit-find-links --output-file requirements.lock requirements.in
 ```
 
 `torch` and `torchvision` are pinned in `requirements.in` by direct wheel URL from the PyTorch CUDA 13.0 index, so no PyTorch index is added as a package source.
 A bare `torch`/`torchvision` requirement alongside a torch URL makes uv treat the URL's directory as a source and resolve common pure-Python packages from the PyTorch index's stale copies (for example `requests 2.28.1` and `urllib3 1.26.13` instead of their current releases), so those lines are filtered out above and PyPI stays authoritative for every other package.
 `torchaudio` is deliberately absent: ComfyUI `v0.41.0` does not list or import it, and it would otherwise pair a `2.11.0` wheel with the `2.14.1` torch build.
+The generated lock excludes `comfyui-workflow-templates*`, which is UI-only sample media; ComfyUI logs an error and serves without templates when those packages are absent.
 
 The CUDA base image matches the torch CUDA major and takes the latest in that line, so the `cu130` torch build runs on the base image's CUDA 13.x (`13.4.3`).
 

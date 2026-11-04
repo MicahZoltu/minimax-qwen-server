@@ -67,6 +67,15 @@ The image:
 - declares `VOLUME /data` and `VOLUME /secrets`, and creates both (plus `/data/outputs` and `/data/logs`) owned by `bun`;
 - exposes `80` and starts with `bun run start` (the image sets `CONTROL_PORT=80`).
 
+## Building the runtime images
+
+`tools/build-runtime-images.sh` builds the SGLang-Diffusion and ComfyUI runtime images from the pinned sources and Dockerfiles.
+The SGLang image is roughly 11GB compressed and the ComfyUI image is roughly 4GB, so build them on a host with at least ~100GB of free disk.
+The standard 14GB GitHub-hosted runner cannot build them; use a self-hosted or larger runner and set `BUILD_CACHE_REF` to a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) to reuse the build cache; the script appends `/sglang:cache` and `/comfy:cache`.
+`BUILD_CACHE_REF` requires a buildx builder that supports registry cache export (e.g. `docker buildx create --driver docker-container --use`), because the default `docker` driver refuses `--cache-to type=registry`.
+The script defaults `SGLANG_BUILD_DIR` to `${TMPDIR:-/tmp}/sglang-build`, so a non-root builder does not try the host's `/scratch` work area.
+Set `PUSH=1` to push the built images, then pin the pushed images by digest wherever they are deployed.
+
 ## Deploy on the Swarm host
 
 Authenticate to GitHub Container Registry on the host with a GitHub username and a personal access token (classic) that has `read:packages`:

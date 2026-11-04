@@ -119,7 +119,7 @@ Runs only when the volume is mounted and not populated.
 Each step is skipped when its artifact already exists, so re-running after an interruption resumes without redoing completed work.
 
 1. **Models.** Download the MiniMax H3 FP8 set and Qwen-Image 2.1 (plus the `Qwen3-VL-32B-Instruct-FP8` text encoder when `H3_TEXT_ENCODER_FP8=1`) with the HF CLI into `$SCRATCH_DIR/populate/<model>` on local NVMe, then whole-file `rsync` each into `/persistent/<name>/models/<model>` and verify the destination is non-empty. The token comes from `GET /host/secrets` (the `hf-download` path, §2); it is never logged. A model whose destination directory already has entries is skipped.
-2. **Images.** Build the SGLang-Diffusion runtime (`$IMAGE_TAG`) from `host/docker/Dockerfile.sglang-diffusion` and the ComfyUI runtime (`$COMFY_IMAGE`) from `$COMFY_CONFIG_DIR/Dockerfile`, then `docker save` each to `/persistent/<name>/images/<tarball>` through a temporary file and rename, so a crash cannot leave a partial tarball in place. A tarball that already exists is skipped. If a prebuilt tarball is already present in `$IMAGE_DIR`, it is loaded instead of rebuilt.
+2. **Images.** Prepare the SGLang source from the pinned `SGLANG_SOURCE_URL` tarball (verified against `SGLANG_SOURCE_SHA256`) into `$SGLANG_BUILD_DIR/src`, then build the SGLang-Diffusion runtime (`$IMAGE_TAG`) from `host/docker/Dockerfile.sglang-diffusion` and the ComfyUI runtime (`$COMFY_IMAGE`) from `$COMFY_CONFIG_DIR/Dockerfile`, then `docker save` each to `/persistent/<name>/images/<tarball>` through a temporary file and rename, so a crash cannot leave a partial tarball in place. A tarball that already exists is skipped. If a prebuilt tarball is already present in `$IMAGE_DIR`, it is loaded instead of rebuilt.
 3. **Cases.** Create `/persistent/<name>/cases` and seed it from `$CASES_SEED_SOURCE` when that is set and exists, else from the payload's `examples/` directory (`$HOST_PARENT/examples`); if neither exists, leave an empty directory.
 4. **Manifest.** Write `/persistent/<name>/manifest.json` **last**, after everything else succeeded, recording `version`, `populated_at`, the model list, the image tarball list, and `cases`. Because the manifest is written last, a crash mid-populate leaves no manifest and the next run re-enters POPULATE.
 
@@ -137,7 +137,7 @@ This document owns the host-side mechanics; `storage.md` owns the source definit
 - `registry`: pull the runtime image from a registry instead of loading a tarball.
 - `hf-download`: fetch weights from Hugging Face; requires a runtime token (`§8`). This is the only source that needs egress to HF.
 
-Image handling depends on the source: `massed-persistent` loads a prebuilt tarball with `docker load`; `registry` pulls; otherwise the image is built from `docker/Dockerfile.sglang-diffusion` in step 3d.
+Image handling depends on the source: `massed-persistent` loads a prebuilt tarball with `docker load`; `registry` pulls; otherwise the image is built from `host/docker/Dockerfile.sglang-diffusion` against the pinned source tarball in step 3d.
 The ComfyUI image (`COMFY_IMAGE`) follows the same rule, building from `tools/comfy/Dockerfile`.
 Cases from `/persistent/<name>/cases` are staged into the work area for the control plane to use.
 
@@ -157,8 +157,13 @@ if [ -f "$WORK_DIR/images/$IMAGE_TARBALL" ]; then
 elif [ "$IMAGE_SOURCE" = registry ]; then
 	docker pull "$IMAGE_REF"
 else
-	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" \
-		-f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker"
+	prepare_sglang_source || exit 1
+	docker build --target runtime --build-arg CUDA_BASE_IMAGE="$SGLANG_CUDA_BASE_IMAGE" \
+		--build-arg CUDA_VERSION=13.0.3 --build-arg BRANCH_TYPE=local \
+		--build-arg SETUPTOOLS_SCM_PRETEND_VERSION="${SGLANG_SOURCE_TAG#v}" \
+		--build-arg FLASHINFER_JIT_CACHE_ARCH="$FLASHINFER_JIT_CACHE_ARCH" \
+		--build-arg INSTALL_FLASHINFER_JIT_CACHE=1 --build-arg SGL_VERSION="${SGLANG_SOURCE_TAG#v}" \
+		-f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$SGLANG_BUILD_DIR/src"
 fi
 
 if [ -f "$WORK_DIR/images/$COMFY_IMAGE_TARBALL" ]; then
@@ -173,7 +178,7 @@ docker image inspect "$IMAGE_TAG" >/dev/null
 docker image inspect "$COMFY_IMAGE" >/dev/null
 ```
 
-The SGLang-Diffusion Dockerfile pins `BASE_IMAGE` by digest; the ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` by digest plus `COMFYUI_REF` and `COMFYUI_COMMIT`.
+The SGLang-Diffusion Dockerfile is vendored from SGLang v0.5.22 and pins `CUDA_BASE_IMAGE` by digest; its source tarball is pinned by URL and `SGLANG_SOURCE_SHA256`, and the FlashInfer JIT cache is built for the target architecture named by `FLASHINFER_JIT_CACHE_ARCH`. The ComfyUI Dockerfile lives in `tools/comfy/` (`$COMFY_CONFIG_DIR`) and pins `COMFY_BASE_IMAGE` by digest plus `COMFYUI_REF` and `COMFYUI_COMMIT`.
 Because a build can consume tens of GB of layer store, free space is re-checked (`§7`) before and after each load/build.
 
 ### 3e. Start the servers on the single GPU
@@ -337,10 +342,15 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 | `IMAGE_TAG` | `massed/sglang-diffusion:h3-qi21` | no |
 | `IMAGE_TARBALL` | `sglang-diffusion-h3-qi21.tar` | no |
 | `IMAGE_REF` | `$IMAGE_TAG` | no |
-| `BASE_IMAGE` | `lmsysorg/sglang:v0.5.22-runtime` (digest-pinned) | no |
+| `SGLANG_SOURCE_TAG` | `v0.5.22` | no |
+| `SGLANG_SOURCE_URL` | `https://github.com/sgl-project/sglang/archive/refs/tags/<tag>.tar.gz` | no |
+| `SGLANG_SOURCE_SHA256` | `9b946c6433c6b1467cd7e5b83951c1e12c84a0bb2cd05646b71e4f4a39772bc6` (pinned tarball digest) | no |
+| `SGLANG_CUDA_BASE_IMAGE` | `nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04` (digest-pinned) | no |
+| `FLASHINFER_JIT_CACHE_ARCH` | `sm90a` | no |
+| `SGLANG_BUILD_DIR` | `$SCRATCH_DIR/sglang-build` | no |
 | `COMFY_IMAGE` | `massed/comfyui:h3-qi21` | no |
 | `COMFY_IMAGE_TARBALL` | `comfyui-h3-qi21.tar` | no |
-| `COMFY_BASE_IMAGE` | `nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04` (digest-pinned) | no |
+| `COMFY_BASE_IMAGE` | `nvidia/cuda:13.4.3-base-ubuntu24.04` (digest-pinned) | no |
 | `COMFYUI_REF` | `v0.41.0` (pinned tag) | no |
 | `COMFYUI_COMMIT` | `98cc0bf84b7cb1383654c5b402e7612d875d6d22` (pinned commit) | no |
 | `H3_GPU` | `0` | no |
@@ -369,4 +379,4 @@ This is the canonical host env-var table; the control-plane env-var table is `ar
 
 `H3_NGPUS=1` and the absence of any topology variable are deliberate: the single-GPU contract (`§3e`) has no Ulysses/TP choice to make.
 
-**Pinning.** `BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). The bootstrap's Docker pins are upstream versions to which `bootstrap.sh` appends the Ubuntu release suffix it detects (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`); the NVIDIA toolkit and `huggingface_hub` pins are used verbatim, and the base-distro helper packages are the documented unpinned exception (`reproducibility.md` "Host bootstrap pins"). `H3_OPT_ARGS` defaults to `--batching-max-size 1`, a valid SGLang diffusion-server argument (defined in the diffusion server args with a default of `1`), so the default `H3_OPT_ARGS` is accepted and H3 keeps one request in flight (`queue.md`).
+**Pinning.** `SGLANG_CUDA_BASE_IMAGE` and `COMFY_BASE_IMAGE` are pinned by digest, the SGLang source tarball is verified against `SGLANG_SOURCE_SHA256` and built locally (`BRANCH_TYPE=local` plus `SETUPTOOLS_SCM_PRETEND_VERSION`) rather than cloning the moving tag, `FLASHINFER_JIT_CACHE_ARCH` selects the target-architecture JIT cache, and `COMFYUI_REF` is a tag whose resolved commit is asserted against `COMFYUI_COMMIT`, so no build input floats (see `reproducibility.md`). The bootstrap's Docker pins are upstream versions to which `bootstrap.sh` appends the Ubuntu release suffix it detects (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`); the NVIDIA toolkit and `huggingface_hub` pins are used verbatim, and the base-distro helper packages are the documented unpinned exception (`reproducibility.md` "Host bootstrap pins"). `H3_OPT_ARGS` defaults to `--batching-max-size 1`, a valid SGLang diffusion-server argument (defined in the diffusion server args with a default of `1`), so the default `H3_OPT_ARGS` is accepted and H3 keeps one request in flight (`queue.md`).

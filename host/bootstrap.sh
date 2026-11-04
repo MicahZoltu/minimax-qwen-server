@@ -531,6 +531,11 @@ save_image() {
 	return 0
 }
 
+build_sglang_image() {
+	prepare_sglang_source || return 1
+	docker build --target runtime --build-arg CUDA_BASE_IMAGE="$SGLANG_CUDA_BASE_IMAGE" --build-arg CUDA_VERSION=13.0.3 --build-arg BRANCH_TYPE=local --build-arg SETUPTOOLS_SCM_PRETEND_VERSION="${SGLANG_SOURCE_TAG#v}" --build-arg FLASHINFER_JIT_CACHE_ARCH="$FLASHINFER_JIT_CACHE_ARCH" --build-arg INSTALL_FLASHINFER_JIT_CACHE=1 --build-arg SGL_VERSION="${SGLANG_SOURCE_TAG#v}" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$SGLANG_BUILD_DIR/src"
+}
+
 populate_sglang_image() {
 	local dest="$PERSISTENT_MOUNT/images/$IMAGE_TARBALL"
 	[ -f "$dest" ] && return 0
@@ -542,7 +547,7 @@ populate_sglang_image() {
 			docker tag "$IMAGE_REF" "$IMAGE_TAG" || return 1
 		fi
 	else
-		docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || return 1
+		build_sglang_image || return 1
 	fi
 	docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || return 1
 	save_image "$IMAGE_TAG" "$dest" || return 1
@@ -756,7 +761,7 @@ elif [ "$IMAGE_SOURCE" = registry ]; then
 		docker tag "$IMAGE_REF" "$IMAGE_TAG" || fail "$EXIT_IMAGE" load-image "docker tag failed"
 	fi
 else
-	docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$HOST_ROOT/docker" || fail "$EXIT_IMAGE" load-image "docker build failed"
+	build_sglang_image || fail "$EXIT_IMAGE" load-image "docker build failed"
 fi
 docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $IMAGE_TAG not present after load/build"
 
