@@ -562,7 +562,9 @@ export async function main(): Promise<void> {
 	let config: ReturnType<typeof loadConfig>;
 	// Configuration is a precondition for every downstream dependency, so a load failure exits non-zero rather than booting a partially configured control plane.
 	try {
-		config = loadConfig(resolveRoot());
+		config = loadConfig(resolveRoot(), {
+			warn: (message, fields) => logger.warn(message, fields),
+		});
 	} catch (error) {
 		if (!isPlainError(error)) throw error;
 		logger.error("configuration failed", { error: error.message });

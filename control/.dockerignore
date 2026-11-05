@@ -1,14 +1,24 @@
+# This file applies only when control/ is the build context; the repository-root .dockerignore is authoritative for the CI build.
 **/.git
 **/node_modules
-**/data
-**/secrets
-**/logs
-**/models
-**/outputs
-**/artifacts
+
+# Runtime data directories live at the context root.
+# They are anchored rather than wildcarded because source directories are also named models and outputs (src/models and src/outputs).
+/data
+/models
+/outputs
+/logs
+/secrets
+/artifacts
+/config/settings.json
+
+# Local databases, archives, and credential or certificate files never belong in the image.
 **/*.db
 **/*.sqlite
 **/*.sqlite-shm
 **/*.sqlite-wal
-**/config/settings.json
 **/*.tar.gz
+**/*.crt
+**/*.key
+**/password.hash
+**/hf.env

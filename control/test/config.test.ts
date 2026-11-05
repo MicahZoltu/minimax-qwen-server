@@ -87,6 +87,21 @@ const LEGACY_CONTROL_SERVER_SEED = join(
 );
 const LEGACY_REGISTRY_SEED = join(import.meta.dir, "fixtures", "seed-legacy-registry.json");
 
+const NO_WARN = {
+	warn: (_message: string, _fields?: Record<string, unknown>): void => {},
+};
+
+interface CapturedWarning {
+	message: string;
+	fields?: Record<string, unknown>;
+}
+
+function collectingWarn(warnings: CapturedWarning[]) {
+	return (message: string, fields?: Record<string, unknown>): void => {
+		warnings.push({ message, fields });
+	};
+}
+
 beforeEach(() => {
 	for (const key of ENV_KEYS) delete process.env[key];
 });
@@ -145,7 +160,7 @@ describe("resolvePaths", () => {
 
 describe("loadConfig", () => {
 	test("starts with built-in defaults when nothing is configured", () => {
-		const config = loadConfig(ROOT);
+		const config = loadConfig(ROOT, NO_WARN);
 		expect(config.deployment.host).toBe("127.0.0.1");
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
@@ -157,7 +172,7 @@ describe("loadConfig", () => {
 
 	test("parses the shipped example", () => {
 		process.env.CONTROL_CONFIG = EXAMPLE_SETTINGS;
-		const config = loadConfig(ROOT);
+		const config = loadConfig(ROOT, NO_WARN);
 		expect(config.deployment.host).toBe("127.0.0.1");
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
@@ -173,11 +188,49 @@ describe("loadConfig", () => {
 	test("normalizes a legacy runtime seed before validating it", () => {
 		for (const fixture of [LEGACY_CONTROL_SERVER_SEED, LEGACY_REGISTRY_SEED]) {
 			process.env.CONTROL_CONFIG = fixture;
-			const config = loadConfig(ROOT);
+			const config = loadConfig(ROOT, NO_WARN);
 			expect(config.runtime.artifacts.models.source).toBe("hf-download");
 			expect(config.runtime.artifacts.image.source).toBe("control-server");
 			expect(Object.keys(config.runtime.artifacts).sort()).toEqual(["image", "models"]);
 		}
+	});
+
+	test("reports the seed normalization changes with their old and new values", () => {
+		const cases = [
+			{
+				fixture: LEGACY_CONTROL_SERVER_SEED,
+				changes: [
+					{ key: "settings.artifacts.cases", from: { source: "massed-persistent" }, to: null },
+					{ key: "settings.artifacts.models.source", from: "control-server", to: "hf-download" },
+					{ key: "settings.artifacts.image.source", from: "hf-download", to: "control-server" },
+				],
+			},
+			{
+				fixture: LEGACY_REGISTRY_SEED,
+				changes: [
+					{ key: "settings.artifacts.cases", from: { source: "control-server" }, to: null },
+					{ key: "settings.artifacts.models.source", from: "registry", to: "hf-download" },
+					{ key: "settings.artifacts.image.source", from: "hf-download", to: "control-server" },
+				],
+			},
+		];
+		for (const testCase of cases) {
+			process.env.CONTROL_CONFIG = testCase.fixture;
+			const warnings: CapturedWarning[] = [];
+			loadConfig(ROOT, { warn: collectingWarn(warnings) });
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]?.message).toBe(
+				"runtime settings were normalized to supported artifact sources",
+			);
+			expect(warnings[0]?.fields).toEqual({ source: "seed", changes: testCase.changes });
+		}
+	});
+
+	test("does not report normalization when every seeded source is supported", () => {
+		process.env.CONTROL_CONFIG = EXAMPLE_SETTINGS;
+		const warnings: CapturedWarning[] = [];
+		loadConfig(ROOT, { warn: collectingWarn(warnings) });
+		expect(warnings).toEqual([]);
 	});
 
 	test("merges a partial runtime block over the built-in defaults", () => {
@@ -192,7 +245,7 @@ describe("loadConfig", () => {
 
 	test("tolerates JSONC trailing commas", () => {
 		process.env.CONTROL_CONFIG = JSONC_SETTINGS;
-		const config = loadConfig(ROOT);
+		const config = loadConfig(ROOT, NO_WARN);
 		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
 		expect(config.deployment.port).toBe(8080);
 	});
@@ -274,7 +327,7 @@ describe("loadConfig", () => {
 
 	test("throws when the config file is unreadable JSON", () => {
 		process.env.CONTROL_CONFIG = NOT_JSON_SETTINGS;
-		expect(() => loadConfig(ROOT)).toThrow(/invalid JSON/);
+		expect(() => loadConfig(ROOT, NO_WARN)).toThrow(/invalid JSON/);
 	});
 });
 
@@ -282,27 +335,27 @@ describe("deployment environment overrides", () => {
 	test("CONTROL_HOST and CONTROL_PORT override the listen address", () => {
 		process.env.CONTROL_HOST = " 10.0.0.9 ";
 		process.env.CONTROL_PORT = "9443";
-		const config = loadConfig(ROOT);
+		const config = loadConfig(ROOT, NO_WARN);
 		expect(config.deployment.host).toBe("10.0.0.9");
 		expect(config.deployment.port).toBe(9443);
 	});
 
 	test("CONTROL_TRUST_PROXY overrides deployment.trustProxy", () => {
 		process.env.CONTROL_TRUST_PROXY = "true";
-		expect(loadConfig(ROOT).deployment.trustProxy).toBe(true);
+		expect(loadConfig(ROOT, NO_WARN).deployment.trustProxy).toBe(true);
 
 		process.env.CONTROL_TRUST_PROXY = "false";
-		expect(loadConfig(ROOT).deployment.trustProxy).toBe(false);
+		expect(loadConfig(ROOT, NO_WARN).deployment.trustProxy).toBe(false);
 	});
 
 	test("rejects an invalid CONTROL_TRUST_PROXY", () => {
 		process.env.CONTROL_TRUST_PROXY = "maybe";
-		expect(() => loadConfig(ROOT)).toThrow(/CONTROL_TRUST_PROXY/);
+		expect(() => loadConfig(ROOT, NO_WARN)).toThrow(/CONTROL_TRUST_PROXY/);
 	});
 
 	test("rejects an invalid CONTROL_PORT", () => {
 		process.env.CONTROL_PORT = "not-a-port";
-		expect(() => loadConfig(ROOT)).toThrow(/CONTROL_PORT/);
+		expect(() => loadConfig(ROOT, NO_WARN)).toThrow(/CONTROL_PORT/);
 	});
 });
 

@@ -201,6 +201,7 @@ describe("legacy artifact settings normalization", () => {
 			expect(settingsStore.runtime().artifacts.image.source).toBe(testCase.expectedImage);
 
 			expect(warnings).toHaveLength(1);
+			expect(warnings[0]?.fields?.source).toBe("persisted");
 			const serialized = JSON.stringify(warnings);
 			for (const expected of testCase.expectedChanges) {
 				expect(serialized).toContain(JSON.stringify(expected));
@@ -209,6 +210,27 @@ describe("legacy artifact settings normalization", () => {
 			expect(store.getKv(SETTINGS_KV_KEY)).toBe(original);
 		});
 	}
+
+	test("labels a normalized first-boot seed separately from a persisted document", () => {
+		const seed = defaultRuntimeSettings(ARTIFACTS_DIR);
+		seed.artifacts.models.source = "control-server";
+		const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+
+		const settingsStore = new DbSettingsStore(
+			store,
+			DEPLOYMENT,
+			new MemorySecretsStore(),
+			SECRETS_DIR,
+			seed,
+			(message, fields) => {
+				warnings.push({ message, fields });
+			},
+		);
+
+		expect(settingsStore.runtime().artifacts.models.source).toBe("hf-download");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.fields?.source).toBe("seed");
+	});
 
 	test("leaves a valid stored document unchanged and does not rewrite it", () => {
 		const valid = JSON.stringify({
@@ -259,6 +281,7 @@ describe("legacy artifact settings normalization", () => {
 		expect(settingsStore.runtime().artifacts.models.source).toBe("hf-download");
 		expect(settingsStore.runtime().artifacts.image.source).toBe("control-server");
 		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.fields?.source).toBe("persisted");
 		const serialized = JSON.stringify(warnings);
 		expect(serialized).toContain(
 			JSON.stringify({

@@ -1,7 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseJsonText } from "./json.ts";
-import { normalizeRuntimeSettingsDocument } from "./runtime-normalization.ts";
+import {
+	normalizeRuntimeSettingsDocument,
+	reportRuntimeSettingsNormalization,
+	type RuntimeSettingsNormalizationWarn,
+} from "./runtime-normalization.ts";
 import { defaultRuntimeSettings, validateRuntimeSettings } from "./settings.ts";
 import type { DeploymentSettings, RuntimeSettings } from "./types.ts";
 
@@ -24,6 +28,10 @@ export interface LoadedConfig {
 	paths: Paths;
 	deployment: DeploymentSettings;
 	runtime: RuntimeSettings;
+}
+
+export interface LoadConfigDependencies {
+	warn: RuntimeSettingsNormalizationWarn;
 }
 
 export function resolveRoot(): string {
@@ -221,7 +229,7 @@ function requireBoolean(value: unknown, where: string): boolean {
 	return value;
 }
 
-export function loadConfig(root: string): LoadedConfig {
+export function loadConfig(root: string, dependencies: LoadConfigDependencies): LoadedConfig {
 	const paths = resolvePaths(root);
 	const defaults = defaultRuntimeSettings(join(dirname(paths.dbPath), "artifacts"));
 	let raw: Record<string, unknown> = {};
@@ -231,5 +239,6 @@ export function loadConfig(root: string): LoadedConfig {
 	const deployment = parseDeployment(raw.deployment);
 	const normalizedSeed = normalizeRuntimeSettingsDocument(raw.runtime ?? {});
 	const runtime = validateRuntimeSettings(normalizedSeed.value, defaults);
+	reportRuntimeSettingsNormalization("seed", normalizedSeed.changes, dependencies.warn);
 	return { paths, deployment, runtime };
 }

@@ -4,7 +4,8 @@ import {
 	IMAGE_ARTIFACT_SOURCES,
 	MODEL_ARTIFACT_SOURCES,
 	normalizeRuntimeSettingsDocument,
-	type RuntimeSettingsNormalizationChange,
+	reportRuntimeSettingsNormalization,
+	type RuntimeSettingsNormalizationWarn,
 } from "./runtime-normalization.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
@@ -466,14 +467,14 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 		private readonly secrets: SecretsStore,
 		private readonly secretsDir: string,
 		seed: RuntimeSettings,
-		private readonly warn: (message: string, fields?: Record<string, unknown>) => void,
+		private readonly warn: RuntimeSettingsNormalizationWarn,
 	) {
 		const existing = store.getKv(SETTINGS_KV_KEY);
 		const normalizedSeed = normalizeRuntimeSettingsDocument(seed);
 		if (existing === null) {
 			this.cache = validateRuntimeSettings(normalizedSeed.value, seed);
 			store.setKv(SETTINGS_KV_KEY, JSON.stringify(this.cache));
-			this.reportNormalization(normalizedSeed.changes);
+			reportRuntimeSettingsNormalization("seed", normalizedSeed.changes, this.warn);
 			return;
 		}
 		const parsed = parseJsonText(existing);
@@ -483,12 +484,7 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 		const normalized = normalizeRuntimeSettingsDocument(parsed.value);
 		this.cache = validateRuntimeSettings(normalized.value, seed);
 		// The stored document is the operator's original configuration, so normalization is applied in memory only; rewriting it here would silently destroy legacy values such as artifacts.cases that are no longer in the runtime schema.
-		this.reportNormalization(normalized.changes);
-	}
-
-	private reportNormalization(changes: RuntimeSettingsNormalizationChange[]): void {
-		if (changes.length === 0) return;
-		this.warn("runtime settings were normalized to supported artifact sources", { changes });
+		reportRuntimeSettingsNormalization("persisted", normalized.changes, this.warn);
 	}
 
 	runtime(): RuntimeSettings {

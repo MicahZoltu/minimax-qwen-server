@@ -1,14 +1,29 @@
 **/.git
 **/node_modules
-**/data
-**/secrets
-**/logs
-**/models
-**/outputs
-**/artifacts
+
+# Runtime data directories live at the context root and under control/.
+# They are anchored to those locations because source directories are also named models and outputs (control/src/models and control/src/outputs), and an unanchored match would drop them from the build context.
+/data
+/models
+/outputs
+/logs
+/secrets
+/artifacts
+/control/data
+/control/models
+/control/outputs
+/control/logs
+/control/secrets
+/control/artifacts
+/control/config/settings.json
+
+# Local databases, archives, and credential or certificate files never belong in the image.
 **/*.db
 **/*.sqlite
 **/*.sqlite-shm
 **/*.sqlite-wal
-**/config/settings.json
 **/*.tar.gz
+**/*.crt
+**/*.key
+**/password.hash
+**/hf.env

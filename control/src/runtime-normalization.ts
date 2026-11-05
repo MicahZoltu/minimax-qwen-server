@@ -24,6 +24,22 @@ export interface RuntimeSettingsNormalization {
 	changes: RuntimeSettingsNormalizationChange[];
 }
 
+export type RuntimeSettingsNormalizationSource = "seed" | "persisted";
+
+export type RuntimeSettingsNormalizationWarn = (
+	message: string,
+	fields?: Record<string, unknown>,
+) => void;
+
+export function reportRuntimeSettingsNormalization(
+	source: RuntimeSettingsNormalizationSource,
+	changes: readonly RuntimeSettingsNormalizationChange[],
+	warn: RuntimeSettingsNormalizationWarn,
+): void {
+	if (changes.length === 0) return;
+	warn("runtime settings were normalized to supported artifact sources", { source, changes });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

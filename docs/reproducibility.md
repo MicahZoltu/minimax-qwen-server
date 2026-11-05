@@ -28,11 +28,15 @@ The vendored SGLang Dockerfile still resolves a few inputs at build time, and th
 ## ComfyUI runtime image
 
 The ComfyUI runtime image is built from `tools/comfy/Dockerfile.debian` on the digest-pinned Debian 13 (`trixie`) base `python:3.12-slim-trixie`.
-apt is pinned to the Debian snapshot `20261027T000000Z` over HTTPS: the plain-HTTP path to the Fastly-backed snapshot origin is unreachable from the build network, and the Cloudflare mirror rate-limits apt's package flood, so the origin over HTTPS is the reliable route.
-The `trixie`, `trixie-updates`, and `trixie-security` `InRelease` files are verified against committed SHA-256 digests, so every `apt-get` dependency comes from immutable, hash-checked metadata.
+apt is pinned to the Debian snapshot `20261027T000000Z` through the Cloudflare mirror (`snapshot-cloudflare.debian.org`) rather than `snapshot.debian.org`.
+The Fastly frontend for `snapshot.debian.org` kept serving stale cached 404s for package pool objects that exist in the snapshot, so it cannot rebuild reliably, while the Cloudflare mirror caches the same snapshot data independently.
+The origin switch does not change the snapshot metadata: the `trixie`, `trixie-updates`, and `trixie-security` `InRelease` files are verified against the same committed SHA-256 digests, so every `apt-get` dependency comes from immutable, hash-checked metadata.
+Because the Cloudflare mirror can rate-limit apt's package flood, the Dockerfile configures apt retries (`Acquire::Retries=5`).
 The image installs `tools/comfy/requirements.v044.lock` with `pip install --require-hashes` before checking out ComfyUI `v0.44.0`, and the resolved tag commit is asserted against `2c75dc1b379a59e0880619d029607af5169a62ef`.
 The base is Debian's Python 3.12 slim image rather than a CUDA base, so the CUDA runtime is whatever the hash-locked torch wheels bundle; there is no separate CUDA base image to keep in step with the torch build.
 The image is 7.14 GB on disk after removing pip bytecode and the unused NVTX profiler shim, versus 7.86 GB for the retired Ubuntu slim image, and it built and generated on an A6000.
+
+The control image has a separate Debian snapshot pin: `20261005T000000Z` from `snapshot.debian.org`, with its own committed digests in `control/Dockerfile`; it is independent of the ComfyUI snapshot above.
 
 ## Host bootstrap pins
 
@@ -86,12 +90,23 @@ docker run --rm --entrypoint bash <base-image> -c '
   sha256sum /var/lib/apt/lists/snapshot.ubuntu.com_*_InRelease'
 ```
 
-For the Debian ComfyUI base, point the deb822 sources at the snapshot origin over HTTPS, matching the `Dockerfile.debian` sed pair:
+For the Debian ComfyUI base, point the deb822 sources at the Cloudflare snapshot mirror over HTTPS, matching the `tools/comfy/Dockerfile.debian` sed pair:
 
 ```bash
 docker run --rm --entrypoint bash <base-image> -c '
   sed -i "s|^URIs:|# URIs:|" /etc/apt/sources.list.d/debian.sources
-  sed -i "s|^# http://snapshot|URIs: https://snapshot|" /etc/apt/sources.list.d/debian.sources
+  sed -i "s|^# http://snapshot|URIs: https://snapshot-cloudflare|" /etc/apt/sources.list.d/debian.sources
+  apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5
+  sha256sum /var/lib/apt/lists/snapshot-cloudflare.debian.org_*_InRelease'
+```
+
+For the control-plane Debian base, use its separate `snapshot.debian.org` pin (`20261005T000000Z`) and the sed sequence in `control/Dockerfile`:
+
+```bash
+docker run --rm --entrypoint bash <base-image> -c '
+  sed -i "s|^URIs: |# URIs: |" /etc/apt/sources.list.d/debian.sources
+  sed -i "s|^# URIs: http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources
+  sed -i "s|^# http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources
   apt-get update -o Acquire::Check-Valid-Until=false
   sha256sum /var/lib/apt/lists/snapshot.debian.org_*_InRelease'
 ```
