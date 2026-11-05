@@ -56,6 +56,7 @@ describe("startup smoke test", () => {
 			secrets,
 			paths.secrets,
 			defaultRuntimeSettings(join(TEST_ROOT, "artifacts")),
+			() => {},
 		);
 		const app = await buildApp({
 			settings: settingsStore.get(),

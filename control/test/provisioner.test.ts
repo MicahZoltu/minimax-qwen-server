@@ -256,11 +256,13 @@ function readyStatus(): string {
 	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
 }
 
-function artifacts(source: ArtifactsSettings["models"]["source"]): ArtifactsSettings {
+function artifacts(
+	modelsSource: ArtifactsSettings["models"]["source"],
+	imageSource: ArtifactsSettings["image"]["source"] = modelsSource,
+): ArtifactsSettings {
 	return {
-		models: { source },
-		image: { source },
-		cases: { source },
+		models: { source: modelsSource },
+		image: { source: imageSource },
 	};
 }
 
@@ -297,8 +299,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
 			artifactsDir: "/tmp/control-test/artifacts",
-			outputCopyTimeoutSec: 900,
-			syncTimeoutSec: 900,
 		},
 		artifacts: artifacts("massed-persistent"),
 		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
@@ -376,7 +376,6 @@ describe("buildLaunchCommand", () => {
 				WORK_DIR: "/scratch",
 				MODELS_SOURCE: "massed-persistent",
 				IMAGE_SOURCE: "control-server",
-				CASES_SOURCE: "control-server",
 				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
 			},
 			launchToken: "launch-token",
@@ -387,6 +386,7 @@ describe("buildLaunchCommand", () => {
 		expect(command).toContain("WORK_DIR='/scratch'");
 		expect(command).toContain("IMAGE_SOURCE='control-server'");
 		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
+		expect(command).not.toContain("CASES_SOURCE");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
 		expect(command).toContain("curl -fsSL");
 		expect(command).toContain("Authorization: Bearer $HOST_LAUNCH_TOKEN");
@@ -703,7 +703,7 @@ describe("InstanceProvisioner volume warning policy", () => {
 		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({ artifacts: artifacts("control-server") });
+		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download", "control-server") });
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(record.degraded).toBe(true);
@@ -714,7 +714,7 @@ describe("InstanceProvisioner volume warning policy", () => {
 		volumes.error = new MassedTransportError("403 forbidden");
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download") });
+		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download", "control-server") });
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(record.volumeIds).toEqual([]);
@@ -862,6 +862,50 @@ describe("InstanceProvisioner failure modes", () => {
 
 		await expect(provisioner.terminate("manual")).rejects.toThrow(/terminate failed/);
 		expect(db.getInstance("uuid-1")?.status).toBe("tearing-down");
+	});
+
+	test("refresh retries terminate for a record left tearing-down", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new MassedTransportError("still failing"));
+		await expect(provisioner.terminate("manual")).rejects.toThrow(/terminate failed/);
+		expect(db.getInstance("uuid-1")?.status).toBe("tearing-down");
+		const callsBeforeRetry = massed.terminateCalls.length;
+
+		await provisioner.refresh();
+
+		expect(massed.terminateCalls).toHaveLength(callsBeforeRetry + 1);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+	});
+
+	test("terminate treats MassedNotFoundError as confirmed gone", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.terminateErrors.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
+
+		await provisioner.terminate("manual");
+
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(provisioner.current()).toBeNull();
+	});
+
+	test("refresh marks a tearing-down record terminated when Massed reports not found", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const first = makeProvisioner();
+		const ready = await first.ensureInstance();
+		db.upsertInstance({ ...ready, status: "tearing-down" });
+		massed.getInstanceResponses.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
+
+		const restarted = makeProvisioner();
+		const record = await restarted.refresh();
+
+		expect(record.status).toBe("terminated");
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 	});
 
 	test("propagates a non-massed error from launch instead of converting it", async () => {

@@ -13,7 +13,6 @@ export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 
 export MODEL_DIR="${MODEL_DIR:-$WORK_DIR/models}"
 export IMAGE_DIR="${IMAGE_DIR:-$WORK_DIR/images}"
-export CASES_DIR="${CASES_DIR:-$WORK_DIR/cases}"
 export OUTPUT_DIR="${OUTPUT_DIR:-$WORK_DIR/outputs}"
 export LOG_DIR="${LOG_DIR:-$WORK_DIR/logs}"
 export SCRATCH_DIR="${SCRATCH_DIR:-$WORK_DIR/scratch}"
@@ -49,7 +48,7 @@ export QWEN_PREFIX_KV_DTYPE="${QWEN_PREFIX_KV_DTYPE:-bf16}"
 
 export H3_W="${H3_W:-1344}"
 export H3_H="${H3_H:-768}"
-export H3_FRAMES="${H3_FRAMES:-362}"
+export H3_FRAMES="${H3_FRAMES:-360}"
 export H3_STEPS="${H3_STEPS:-50}"
 export QWEN_W="${QWEN_W:-2752}"
 export QWEN_H="${QWEN_H:-1536}"
@@ -61,20 +60,17 @@ export QWEN_OPT_ARGS="${QWEN_OPT_ARGS:-}"
 export IMAGE_TAG="${IMAGE_TAG:-massed/sglang-diffusion:h3-qi21}"
 export IMAGE_TARBALL="${IMAGE_TARBALL:-sglang-diffusion-h3-qi21.tar}"
 export IMAGE_REF="${IMAGE_REF:-$IMAGE_TAG}"
-export COMFY_IMAGE="${COMFY_IMAGE:-massed/comfyui:h3-qi21}"
-export COMFY_IMAGE_TARBALL="${COMFY_IMAGE_TARBALL:-comfyui-h3-qi21.tar}"
-export COMFY_BASE_IMAGE="${COMFY_BASE_IMAGE:-nvidia/cuda:13.4.3-base-ubuntu24.04@sha256:07adb6792c59025f2c45bfb1a3f1d1148bf6d48bf2326d604a6b2e24c4f04d6f}"
-export COMFYUI_REF="${COMFYUI_REF:-v0.41.0}"
-export COMFYUI_COMMIT="${COMFYUI_COMMIT:-98cc0bf84b7cb1383654c5b402e7612d875d6d22}"
+# The image and tarball names carry the ComfyUI version so a cached tarball from the retired Ubuntu image cannot be loaded under the Debian image's name.
+export COMFY_IMAGE="${COMFY_IMAGE:-massed/comfyui:h3-qi21-v044}"
+export COMFY_IMAGE_TARBALL="${COMFY_IMAGE_TARBALL:-comfyui-h3-qi21-v044.tar}"
+export COMFYUI_REF="${COMFYUI_REF:-v0.44.0}"
+export COMFYUI_COMMIT="${COMFYUI_COMMIT:-2c75dc1b379a59e0880619d029607af5169a62ef}"
 
-export ARTIFACT_SOURCE="${ARTIFACT_SOURCE:-massed-persistent}"
-export MODELS_SOURCE="${MODELS_SOURCE:-$ARTIFACT_SOURCE}"
-export IMAGE_SOURCE="${IMAGE_SOURCE:-$ARTIFACT_SOURCE}"
-export CASES_SOURCE="${CASES_SOURCE:-$ARTIFACT_SOURCE}"
+export MODELS_SOURCE="${MODELS_SOURCE:-hf-download}"
+export IMAGE_SOURCE="${IMAGE_SOURCE:-control-server}"
 export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
 export MASSED_CP_URL="${MASSED_CP_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
-export CASES_SEED_SOURCE="${CASES_SEED_SOURCE:-}"
 
 export GPU_WARN_MB="${GPU_WARN_MB:-120000}"
 export MIN_FREE_GB="${MIN_FREE_GB:-200}"
@@ -105,30 +101,41 @@ volume_manifest_valid() {
 }
 
 volume_model_dirs_present() {
-	[ -d "$PERSISTENT_MOUNT/models/MiniMax-H3" ] || return 1
-	[ -d "$PERSISTENT_MOUNT/models/Qwen-Image-2.1" ] || return 1
+	[ "$MODELS_SOURCE" = massed-persistent ] || return 0
+	local models_dir="$PERSISTENT_MOUNT/models"
+	[ -d "$models_dir/MiniMax-H3" ] || return 1
+	[ -f "$models_dir/MiniMax-H3/.populate-complete" ] || return 1
+	[ -d "$models_dir/Qwen-Image-2.1" ] || return 1
+	[ -f "$models_dir/Qwen-Image-2.1/.populate-complete" ] || return 1
 	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
-		[ -d "$PERSISTENT_MOUNT/models/Qwen3-VL-32B-FP8" ] || return 1
+		[ -d "$models_dir/Qwen3-VL-32B-FP8" ] || return 1
+		[ -f "$models_dir/Qwen3-VL-32B-FP8/.populate-complete" ] || return 1
 	fi
 	return 0
 }
 
 volume_image_tarballs_present() {
-	[ -f "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" ] || return 1
-	[ -f "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" ] || return 1
+	[ "$IMAGE_SOURCE" = massed-persistent ] || return 0
+	local images_dir="$PERSISTENT_MOUNT/images"
+	[ -f "$images_dir/$IMAGE_TARBALL" ] || return 1
+	[ -f "$images_dir/$IMAGE_TARBALL.populate-complete" ] || return 1
+	[ -f "$images_dir/$COMFY_IMAGE_TARBALL" ] || return 1
+	[ -f "$images_dir/$COMFY_IMAGE_TARBALL.populate-complete" ] || return 1
 	return 0
 }
 
 volume_is_populated() {
+	local required=false
+	if [ "$MODELS_SOURCE" = massed-persistent ]; then
+		required=true
+		volume_model_dirs_present || return 1
+	fi
+	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
+		required=true
+		volume_image_tarballs_present || return 1
+	fi
+	[ "$required" = true ] || return 1
 	volume_manifest_valid || return 1
-	volume_model_dirs_present || return 1
-	volume_image_tarballs_present || return 1
-	return 0
-}
-
-dir_has_entries() {
-	[ -d "$1" ] || return 1
-	[ -n "$(ls -A "$1" 2>/dev/null)" ] || return 1
 	return 0
 }
 

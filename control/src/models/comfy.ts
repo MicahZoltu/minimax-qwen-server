@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -9,12 +10,14 @@ import type {
 import {
 	AdapterError,
 	adapterError,
+	collectOutput,
 	isRecord,
 	jsonRequest,
 	linkAbort,
+	readAdapterJson,
 	request,
+	requireOkResponse,
 	sanitizeFilename,
-	writeOutput,
 	type OutputRecorder,
 } from "./support.ts";
 
@@ -32,6 +35,14 @@ interface ComfyHistoryEntry {
 	statusStr: string | null;
 }
 
+function isDescriptorEntry(entry: unknown): entry is Record<string, unknown> & { filename: string } {
+	return (
+		isRecord(entry) &&
+		typeof entry.filename === "string" &&
+		entry.filename.length > 0
+	);
+}
+
 function parseHistoryEntry(value: unknown): ComfyHistoryEntry | null {
 	if (!isRecord(value)) return null;
 	return {
@@ -44,30 +55,73 @@ function parseHistoryEntry(value: unknown): ComfyHistoryEntry | null {
 }
 
 function parseOutputDescriptors(value: unknown): ComfyDescriptor[] {
-	if (!isRecord(value)) return [];
+	if (!isRecord(value)) throw new AdapterError("comfy history outputs is not an object");
 	const descriptors: ComfyDescriptor[] = [];
-	for (const node of Object.values(value)) {
-		if (!isRecord(node)) continue;
-		descriptors.push(...parseDescriptors(node.images));
-		descriptors.push(...parseDescriptors(node.gifs));
-		descriptors.push(...parseDescriptors(node.videos));
+	for (const [nodeId, node] of Object.entries(value)) {
+		if (!isRecord(node)) {
+			throw new AdapterError(`comfy output node "${nodeId}" is not an object`);
+		}
+		for (const [key, entries] of Object.entries(node)) {
+			if (!Array.isArray(entries)) continue;
+			descriptors.push(...parseDescriptors(nodeId, key, entries));
+		}
 	}
 	return descriptors;
 }
 
-function parseDescriptors(value: unknown): ComfyDescriptor[] {
-	if (!Array.isArray(value)) return [];
+// ComfyUI nodes carry metadata arrays under keys such as animated, text, 3d, and camera_info. An array is a file-descriptor list only when it contains descriptor objects with a non-empty string filename, so the parser decides from content rather than a fixed key list and ignores other array metadata rather than failing a normal preview workflow.
+function parseDescriptors(nodeId: string, key: string, value: unknown[]): ComfyDescriptor[] {
+	const hasDescriptor = value.some(isDescriptorEntry);
+	if (!hasDescriptor) {
+		for (const [index, entry] of value.entries()) {
+			if (isRecord(entry) && "filename" in entry) {
+				throw new AdapterError(
+					`comfy output "${key}" on node "${nodeId}" entry ${index} has an invalid filename`,
+				);
+			}
+		}
+		return [];
+	}
 	const descriptors: ComfyDescriptor[] = [];
-	for (const entry of value) {
-		if (!isRecord(entry)) continue;
-		if (typeof entry.filename !== "string") continue;
+	for (const [index, entry] of value.entries()) {
+		if (!isRecord(entry)) {
+			throw new AdapterError(`comfy output "${key}" on node "${nodeId}" entry ${index} is not an object`);
+		}
+		if (typeof entry.filename !== "string" || entry.filename.length === 0) {
+			throw new AdapterError(`comfy output "${key}" on node "${nodeId}" entry ${index} has no filename`);
+		}
+		const filename = entry.filename;
+		if (entry.subfolder !== undefined && entry.subfolder !== null && typeof entry.subfolder !== "string") {
+			throw new AdapterError(`comfy output filename "${filename}" has a non-string subfolder`);
+		}
+		if (entry.type !== undefined && entry.type !== null && typeof entry.type !== "string") {
+			throw new AdapterError(`comfy output filename "${filename}" has a non-string type`);
+		}
 		descriptors.push({
-			filename: entry.filename,
+			filename,
 			subfolder: typeof entry.subfolder === "string" ? entry.subfolder : null,
 			type: typeof entry.type === "string" ? entry.type : null,
 		});
 	}
 	return descriptors;
+}
+
+const MAX_OUTPUT_FILENAME_LENGTH = 180;
+
+function encodeFilenameComponent(value: string): string {
+	return Buffer.from(value, "utf8").toString("hex");
+}
+
+function localFilenameForDescriptor(jobId: string, descriptor: ComfyDescriptor): string {
+	const components = [
+		encodeFilenameComponent(jobId),
+		encodeFilenameComponent(descriptor.type ?? ""),
+		encodeFilenameComponent(descriptor.subfolder ?? ""),
+		encodeFilenameComponent(descriptor.filename),
+	];
+	const joined = components.join("_");
+	if (joined.length <= MAX_OUTPUT_FILENAME_LENGTH) return joined;
+	return createHash("sha256").update(joined).digest("hex");
 }
 
 interface ComfySession {
@@ -114,10 +168,16 @@ export class ComfyAdapter implements ModelAdapter {
 	}
 
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrlValue()}/system_stats`, {
-			signal: AbortSignal.timeout(this.requestTimeoutMs),
-		});
-		if (!res.ok) throw new Error(`comfy health check failed: ${res.status}`);
+		const res = await request(
+			`${this.baseUrlValue()}/system_stats`,
+			{ method: "GET" },
+			{
+				fetch: this.fetchImpl,
+				signal: AbortSignal.timeout(this.requestTimeoutMs),
+				timeoutMs: this.requestTimeoutMs,
+			},
+		);
+		requireOkResponse(res, "comfy health check");
 	}
 
 	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
@@ -140,8 +200,7 @@ export class ComfyAdapter implements ModelAdapter {
 			jsonRequest({ prompt: graph, client_id: job.id }),
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		if (!res.ok) throw adapterError(`comfy submit failed: ${res.status}`, res.status);
-		const body: unknown = await res.json();
+		const body = await readAdapterJson(res, "comfy submit");
 		const promptId = isRecord(body) ? body.prompt_id : undefined;
 		if (typeof promptId !== "string" || promptId.length === 0) {
 			throw new AdapterError("comfy submit response missing prompt_id");
@@ -183,7 +242,15 @@ export class ComfyAdapter implements ModelAdapter {
 		if (entry === null) throw new Error(`comfy history missing for ${handle.jobId}`);
 		const base = session.ctx.baseUrl(this.portValue());
 		const refs: OutputRef[] = [];
+		const usedFilenames = new Set<string>();
 		for (const descriptor of entry.outputs) {
+			const filename = sanitizeFilename(localFilenameForDescriptor(session.job.id, descriptor));
+			if (usedFilenames.has(filename)) {
+				throw new AdapterError(
+					`comfy output filename collision for "${descriptor.filename}" in subfolder "${descriptor.subfolder ?? ""}" type "${descriptor.type ?? ""}"`,
+				);
+			}
+			usedFilenames.add(filename);
 			const params = new URLSearchParams({ filename: descriptor.filename });
 			if (descriptor.subfolder !== null) params.set("subfolder", descriptor.subfolder);
 			if (descriptor.type !== null) params.set("type", descriptor.type);
@@ -196,22 +263,16 @@ export class ComfyAdapter implements ModelAdapter {
 			const mime = (res.headers.get("content-type")?.split(";")[0] ?? "").trim();
 			const bytes = new Uint8Array(await res.arrayBuffer());
 			const resolvedMime = mime.length > 0 ? mime : "application/octet-stream";
-			const filename = `${session.job.id}-${sanitizeFilename(descriptor.filename)}`;
-			const localPath = await writeOutput(session.ctx.outputsDir, filename, bytes);
 			refs.push(
-				this.recorder.record({
-					jobId: session.job.id,
-					ownerUserId: session.job.ownerUserId,
-					model: "comfy",
+				await collectOutput({ recorder: this.recorder }, session.ctx, session.job, {
 					filename,
 					mime: resolvedMime,
-					sizeBytes: bytes.byteLength,
-					state: "available",
-					localPath,
-					persistentPath: null,
-					createdAt: session.ctx.now(),
+					bytes,
 				}),
 			);
+		}
+		if (refs.length === 0) {
+			throw new AdapterError(`comfy collect produced no outputs for job ${handle.jobId}`);
 		}
 		this.sessions.delete(session.job.id);
 		return refs;
@@ -254,8 +315,7 @@ export class ComfyAdapter implements ModelAdapter {
 			{ method: "GET" },
 			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		if (!res.ok) throw adapterError(`comfy history failed: ${res.status}`, res.status);
-		const body: unknown = await res.json();
+		const body = await readAdapterJson(res, "comfy history");
 		const entry = isRecord(body) ? parseHistoryEntry(body[session.promptId]) : null;
 		if (entry === null) return null;
 		session.history = entry;

@@ -85,9 +85,16 @@ probe_model() {
 	fi
 }
 
+is_nonnegative_integer() {
+	case "$1" in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	return 0
+}
+
 guard_check() {
 	local used="$1"
-	if [ -z "$used" ]; then
+	if ! is_nonnegative_integer "$used"; then
 		printf 'WARN: GPU %s memory usage unavailable; refusing work\n' "$H3_GPU" >&2
 		return 1
 	fi
@@ -107,9 +114,15 @@ GPU_NAME="$(gpu_name)"
 TOTAL_USED_MB="$(gpu_total_used_mb)"
 TOTAL_TOTAL_MB="$(gpu_total_mb)"
 
-USED_MB="${TOTAL_USED_MB:-0}"
+USED_MB=0
+if is_nonnegative_integer "$TOTAL_USED_MB"; then
+	USED_MB="$TOTAL_USED_MB"
+fi
 USED_GB="$(awk -v m="$USED_MB" 'BEGIN { printf "%.1f", m / 1024 }')"
-TOTAL_MB="${TOTAL_TOTAL_MB:-0}"
+TOTAL_MB=0
+if is_nonnegative_integer "$TOTAL_TOTAL_MB"; then
+	TOTAL_MB="$TOTAL_TOTAL_MB"
+fi
 
 GUARD_OK=true
 if ! guard_check "$TOTAL_USED_MB" >/dev/null 2>&1; then

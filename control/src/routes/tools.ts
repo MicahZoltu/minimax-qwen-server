@@ -34,6 +34,7 @@ export async function handleComfyProxy(req: Request, ctx: AppContext): Promise<R
 	const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
 	const user = await ctx.auth.validate(token);
 	if (user === null) return errorResponse("unauthorized", 401);
+	if (user.mustChangePassword) return errorResponse("password change required", 403);
 	if (MUTATING_METHODS.has(req.method) && req.headers.get(CSRF_HEADER) !== "1") {
 		return errorResponse("forbidden", 403);
 	}

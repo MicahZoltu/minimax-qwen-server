@@ -696,7 +696,6 @@ function renderSettings(settings) {
 	$("setSshKnownHosts").value = settings.ssh.knownHostsPath || "";
 	$("setModelsSource").value = settings.artifacts.models.source;
 	$("setImageSource").value = settings.artifacts.image.source;
-	$("setCasesSource").value = settings.artifacts.cases.source;
 	$("setQueueMaxDepth").value = settings.queue.maxDepth;
 	$("setQueueMaxAttempts").value = settings.queue.maxAttempts;
 	$("setWatchdogIdle").value = settings.watchdog.idleMinutes;
@@ -734,8 +733,7 @@ function collectSettings() {
 		},
 		artifacts: {
 			models: { source: $("setModelsSource").value },
-			image: { source: $("setImageSource").value },
-			cases: { source: $("setCasesSource").value }
+			image: { source: $("setImageSource").value }
 		},
 		queue: {
 			maxDepth: Number($("setQueueMaxDepth").value),

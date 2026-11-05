@@ -110,7 +110,7 @@ const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 
-const ARTIFACT_KINDS = ["models", "image", "cases"] as const;
+const ARTIFACT_KINDS = ["models", "image"] as const;
 
 export interface LaunchCommandOptions {
 	payloadDir: string;
@@ -384,10 +384,21 @@ export class InstanceProvisioner implements Provisioner {
 	async refresh(): Promise<InstanceRecord> {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null || record.uuid.length === 0) return this.ensureInstance();
+		this.record = record;
 		let instance: MassedInstance | null;
 		try {
 			instance = await this.massed.getInstance(record.uuid);
 		} catch (error) {
+			if (error instanceof MassedNotFoundError) {
+				if (record.status === "tearing-down") {
+					return this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false });
+				}
+				return this.persist({
+					status: "error",
+					active: false,
+					lastError: "instance terminated out-of-band",
+				});
+			}
 			if (!isMassedError(error)) throw error;
 			const cls = classifyMassedError(error);
 			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
@@ -401,6 +412,14 @@ export class InstanceProvisioner implements Provisioner {
 				active: false,
 				lastError: "instance terminated out-of-band",
 			});
+		}
+		if (record.status === "tearing-down") {
+			await this.terminate("retry teardown");
+			const terminated = this.record;
+			if (terminated === null) {
+				throw new ProvisionError("teardown", "terminate completed without an instance record");
+			}
+			return terminated;
 		}
 		const updated = this.persist({
 			ip: instance.ip,
@@ -446,6 +465,15 @@ export class InstanceProvisioner implements Provisioner {
 					return;
 				}
 			} catch (error) {
+				if (error instanceof MassedNotFoundError) {
+					this.persist({
+						status: "terminated",
+						terminatedAt: this.nowIso(),
+						active: false,
+						osBooted: false,
+					});
+					return;
+				}
 				if (!isMassedError(error)) throw error;
 				this.log.warn("terminate attempt failed", { attempt: attempt + 1, error: errorMessage(error) });
 			}
@@ -802,7 +830,6 @@ export class InstanceProvisioner implements Provisioner {
 			WORK_DIR: storage.localRoot,
 			MODELS_SOURCE: artifacts.models.source,
 			IMAGE_SOURCE: artifacts.image.source,
-			CASES_SOURCE: artifacts.cases.source,
 			ARTIFACT_BASE_URL: artifactsBaseUrl(web.publicOrigin),
 		};
 		return env;

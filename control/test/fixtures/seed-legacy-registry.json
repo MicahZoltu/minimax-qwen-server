@@ -1,0 +1,9 @@
+{
+	"runtime": {
+		"artifacts": {
+			"models": { "source": "registry" },
+			"image": { "source": "hf-download" },
+			"cases": { "source": "control-server" }
+		}
+	}
+}

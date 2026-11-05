@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
+import { MassedNotFoundError } from "../src/massed/types.ts";
+import { ProvisionError } from "../src/provisioner/instance.ts";
 import {
 	IdleWatchdog,
 	storeActivity,
@@ -235,13 +237,10 @@ function makeSettings(): Settings {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
 			artifactsDir: "/tmp/control-test/artifacts",
-			outputCopyTimeoutSec: 900,
-			syncTimeoutSec: 900,
 		},
 		artifacts: {
 			models: { source: "massed-persistent" },
 			image: { source: "massed-persistent" },
-			cases: { source: "massed-persistent" },
 		},
 		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
@@ -538,7 +537,7 @@ describe("IdleWatchdog teardown", () => {
 		expect(gate.exclusive()).toBe(false);
 	});
 
-	test("re-checks queue depth inside the teardown retry loop", async () => {
+	test("finishes terminate when work arrives during host teardown and preserves the queued job", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
@@ -552,8 +551,13 @@ describe("IdleWatchdog teardown", () => {
 		const decision = await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(decision.action).toBe("teardown");
-		expect(ssh.execCalls).toHaveLength(1);
-		expect(provisioner.terminateCalls).toHaveLength(0);
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
+		expect(provisioner.terminateCalls).toHaveLength(1);
+		expect(queue.depth()).toBe(1);
 	});
 
 	test("tears down a failed instance with a live uuid", async () => {
@@ -580,6 +584,166 @@ describe("IdleWatchdog teardown", () => {
 		const decision = await watchdog.runOnce(clock.now + MINUTE);
 		expect(decision.action).toBe("none");
 		expect(provisioner.terminateCalls).toHaveLength(0);
+	});
+});
+
+describe("IdleWatchdog drain semantics", () => {
+	function watchdogWithSleep(ssh: FakeTeardownSsh, sleep: (ms: number) => Promise<void>): IdleWatchdog {
+		return new IdleWatchdog({
+			queue,
+			activity,
+			hub,
+			provisioner,
+			settings,
+			settingsProvider: null,
+			gate: new TeardownGate(),
+			ssh,
+			logger: new Logger("error", () => {}),
+			clock: clock.clock,
+			sleep,
+		});
+	}
+
+	test("manual terminate drains a running job before host teardown", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const job = makeJob("h3", "running", "job-running");
+		queue.jobs.push(job);
+		const ssh = new FakeTeardownSsh();
+		let sleeps = 0;
+		const sleep = async (ms: number): Promise<void> => {
+			sleeps += 1;
+			clock.now += ms;
+			if (sleeps === 1) queue.setStatus(job.id, "completed");
+		};
+		const watchdog = watchdogWithSleep(ssh, sleep);
+
+		const outcome = await watchdog.drainAndTeardown("manual terminate", true);
+
+		expect(outcome).toEqual({ kind: "terminated" });
+		expect(queue.get(job.id)?.status).toBe("completed");
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
+		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
+	});
+
+	test("force does not tear down a running job that exceeds the drain timeout", async () => {
+		const base = clock.now;
+		settings = { ...settings, provision: { ...settings.provision, teardownTimeoutSec: 3 } };
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const job = makeJob("h3", "running", "job-stuck");
+		queue.jobs.push(job);
+		const ssh = new FakeTeardownSsh();
+		const sleep = async (ms: number): Promise<void> => {
+			clock.now += ms;
+		};
+		const watchdog = watchdogWithSleep(ssh, sleep);
+
+		const outcome = await watchdog.drainAndTeardown("manual terminate", true);
+
+		expect(outcome.kind).toBe("drain-timeout");
+		expect(queue.get(job.id)?.status).toBe("running");
+		expect(ssh.execCalls).toHaveLength(0);
+		expect(provisioner.terminateCalls).toHaveLength(0);
+	});
+
+	test("force bypasses the queued-jobs check", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		const ssh = new FakeTeardownSsh();
+		const watchdog = makeWatchdog(ssh);
+
+		const outcome = await watchdog.drainAndTeardown("manual terminate", true);
+
+		expect(outcome).toEqual({ kind: "terminated" });
+		expect(ssh.execCalls).toEqual([
+			"'/opt/massed/host/teardown.sh'",
+			"'/opt/massed/host/status.sh' --json",
+		]);
+		expect(provisioner.terminateCalls).toHaveLength(1);
+	});
+
+	test("auto teardown aborts when work is admitted", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		const ssh = new FakeTeardownSsh();
+		const watchdog = makeWatchdog(ssh);
+
+		const outcome = await watchdog.drainAndTeardown("idle", false);
+
+		expect(outcome.kind).toBe("busy");
+		if (outcome.kind !== "busy") throw new Error("expected busy");
+		expect(outcome.reason).toBe("queued-work");
+		expect(ssh.execCalls).toHaveLength(0);
+		expect(provisioner.terminateCalls).toHaveLength(0);
+	});
+
+	test("retries terminate for a tearing-down record on later ticks", async () => {
+		const base = clock.now;
+		provisioner.record = {
+			...readyRecord(new Date(base).toISOString()),
+			status: "tearing-down",
+		};
+		provisioner.terminateError = new ProvisionError("teardown", "retry failed", {
+			retryable: true,
+		});
+		const watchdog = makeWatchdog(new FakeTeardownSsh());
+
+		const first = await watchdog.runOnce(base + MINUTE);
+		expect(first.reason).toBe("retrying terminate");
+		expect(provisioner.terminateCalls).toHaveLength(1);
+		expect(provisioner.record?.status).toBe("tearing-down");
+
+		provisioner.terminateError = null;
+		const second = await watchdog.runOnce(base + 2 * MINUTE);
+		expect(second.reason).toBe("retrying terminate");
+		expect(provisioner.terminateCalls).toHaveLength(2);
+		expect(provisioner.record).toBeNull();
+	});
+
+	test("watchdog retry treats MassedNotFoundError as confirmed gone without throwing", async () => {
+		const base = clock.now;
+		let record: InstanceRecord | null = {
+			...readyRecord(new Date(base).toISOString()),
+			status: "tearing-down",
+		};
+		const calls: string[] = [];
+		const provisionerWithNotFound: WatchdogProvisioner = {
+			current: () => record,
+			async terminate(reason: string): Promise<void> {
+				calls.push(reason);
+				record = null;
+				throw new MassedNotFoundError(404, "not_found", "instance is gone");
+			},
+			markIdle(): void {},
+		};
+		const watchdog = new IdleWatchdog({
+			queue,
+			activity,
+			hub,
+			provisioner: provisionerWithNotFound,
+			settings,
+			settingsProvider: null,
+			gate: new TeardownGate(),
+			ssh: new FakeTeardownSsh(),
+			logger: new Logger("error", () => {}),
+			clock: clock.clock,
+			sleep: clock.sleep,
+		});
+
+		const decision = await watchdog.runOnce(base + MINUTE);
+
+		expect(decision.reason).toBe("retrying terminate");
+		expect(calls).toEqual(["retry teardown"]);
+		expect(record).toBeNull();
 	});
 });
 

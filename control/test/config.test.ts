@@ -48,13 +48,10 @@ const RUNTIME = {
 	storage: {
 		localRoot: "/scratch",
 		persistentMount: "/persistent",
-		outputCopyTimeoutSec: 900,
-		syncTimeoutSec: 900,
 	},
 	artifacts: {
-		models: { source: "massed-persistent" },
-		image: { source: "massed-persistent" },
-		cases: { source: "massed-persistent" },
+		models: { source: "hf-download" },
+		image: { source: "control-server" },
 	},
 	queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 	security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
@@ -79,10 +76,16 @@ function clone<T>(value: T): T {
 	return structuredClone(value);
 }
 
-const REPOSITORY_ROOT = join(import.meta.dir, "..", "..");
-const EXAMPLE_SETTINGS = join(REPOSITORY_ROOT, "control", "config", "settings.example.json");
-const JSONC_SETTINGS = join(REPOSITORY_ROOT, "control", "bun.lock");
-const NOT_JSON_SETTINGS = join(REPOSITORY_ROOT, "README.md");
+const CONTROL_ROOT = join(import.meta.dir, "..");
+const EXAMPLE_SETTINGS = join(CONTROL_ROOT, "config", "settings.example.json");
+const JSONC_SETTINGS = join(CONTROL_ROOT, "bun.lock");
+const NOT_JSON_SETTINGS = join(import.meta.dir, "fixtures", "not-json.txt");
+const LEGACY_CONTROL_SERVER_SEED = join(
+	import.meta.dir,
+	"fixtures",
+	"seed-legacy-control-server.json",
+);
+const LEGACY_REGISTRY_SEED = join(import.meta.dir, "fixtures", "seed-legacy-registry.json");
 
 beforeEach(() => {
 	for (const key of ENV_KEYS) delete process.env[key];
@@ -148,7 +151,8 @@ describe("loadConfig", () => {
 		expect(config.deployment.trustProxy).toBe(false);
 		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
 		expect(config.runtime.storage.artifactsDir).toBe(ARTIFACTS_DIR);
-		expect(config.runtime.artifacts.models.source).toBe("massed-persistent");
+		expect(config.runtime.artifacts.models.source).toBe("hf-download");
+		expect(config.runtime.artifacts.image.source).toBe("control-server");
 	});
 
 	test("parses the shipped example", () => {
@@ -164,6 +168,16 @@ describe("loadConfig", () => {
 		expect(config.runtime.watchdog.reminderMinutes).toEqual([15, 10, 5]);
 		expect(config.runtime.queue.concurrency).toBe(1);
 		expect(config.runtime.provision.teardownTimeoutSec).toBe(600);
+	});
+
+	test("normalizes a legacy runtime seed before validating it", () => {
+		for (const fixture of [LEGACY_CONTROL_SERVER_SEED, LEGACY_REGISTRY_SEED]) {
+			process.env.CONTROL_CONFIG = fixture;
+			const config = loadConfig(ROOT);
+			expect(config.runtime.artifacts.models.source).toBe("hf-download");
+			expect(config.runtime.artifacts.image.source).toBe("control-server");
+			expect(Object.keys(config.runtime.artifacts).sort()).toEqual(["image", "models"]);
+		}
 	});
 
 	test("merges a partial runtime block over the built-in defaults", () => {
@@ -205,6 +219,49 @@ describe("loadConfig", () => {
 		expect(() =>
 			validateRuntimeSettings(broken, defaultRuntimeSettings(ARTIFACTS_DIR)),
 		).toThrow(/settings\.artifacts\.models\.source/);
+	});
+
+	test("accepts only host-executable model sources", () => {
+		const unsupported = clone(RUNTIME);
+		unsupported.artifacts.models.source = "control-server";
+		expect(() =>
+			validateRuntimeSettings(unsupported, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/settings\.artifacts\.models\.source/);
+
+		const persistent = clone(RUNTIME);
+		persistent.artifacts.models.source = "massed-persistent";
+		expect(() =>
+			validateRuntimeSettings(persistent, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).not.toThrow();
+	});
+
+	test("rejects hf-download for images and accepts executable image sources", () => {
+		const unsupported = clone(RUNTIME);
+		unsupported.artifacts.image.source = "hf-download";
+		expect(() =>
+			validateRuntimeSettings(unsupported, defaultRuntimeSettings(ARTIFACTS_DIR)),
+		).toThrow(/settings\.artifacts\.image\.source/);
+
+		for (const source of ["control-server", "registry", "massed-persistent"] as const) {
+			const supported = clone(RUNTIME);
+			supported.artifacts.image.source = source;
+			expect(() =>
+				validateRuntimeSettings(supported, defaultRuntimeSettings(ARTIFACTS_DIR)),
+			).not.toThrow();
+		}
+	});
+
+	test("ignores a legacy cases artifact key when validating the effective document", () => {
+		const legacy = clone(RUNTIME);
+		const withCases: Record<string, unknown> = { ...legacy.artifacts, cases: { source: "massed-persistent" } };
+		const parsed = validateRuntimeSettings(
+			{ ...legacy, artifacts: withCases },
+			defaultRuntimeSettings(ARTIFACTS_DIR),
+		);
+		expect(parsed.artifacts).toEqual({
+			models: { source: "hf-download" },
+			image: { source: "control-server" },
+		});
 	});
 
 	test("requires reminderMinutes to be strictly descending", () => {

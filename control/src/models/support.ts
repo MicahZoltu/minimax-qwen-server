@@ -1,6 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import type { ModelId, OutputRef, OutputState } from "../types.ts";
+import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
 
 export interface OutputRecordInput {
 	jobId: string | null;
@@ -55,6 +55,27 @@ export function adapterError(message: string, status: number): AdapterError {
 	return new AdapterError(message, { status, retryable: isRetryableStatus(status) });
 }
 
+export function requireOkResponse(res: Response, operation: string): void {
+	if (!res.ok) throw adapterError(`${operation} failed: ${res.status}`, res.status);
+}
+
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; responses with an error status are classified from the status before the body is read.
+export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
+	requireOkResponse(res, operation);
+	try {
+		return await res.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new AdapterError(`${operation} returned malformed JSON`, { cause: error });
+		}
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new AdapterError(`${operation} response read failed: ${detail}`, {
+			retryable: true,
+			cause: error,
+		});
+	}
+}
+
 export function isRetryableError(err: unknown): boolean {
 	if (err instanceof AdapterError) return err.retryable;
 	return true;
@@ -83,15 +104,175 @@ export function sanitizeFilename(name: string): string {
 	return base.length > 0 ? base : "output";
 }
 
-export async function writeOutput(
+type OutputWriteResult =
+	| { kind: "written"; path: string }
+	| { kind: "failed"; description: string };
+
+let temporaryFileSequence = 0;
+
+function isFileSystemError(error: unknown): error is Error & { code: string } {
+	if (!(error instanceof Error)) return false;
+	if (!("code" in error)) return false;
+	return typeof error.code === "string";
+}
+
+function describeFileSystemError(error: Error): string {
+	return `${error.name}: ${error.message}`;
+}
+
+async function openHandle(
+	path: string,
+	flags: "r" | "w",
+): Promise<{ kind: "opened"; handle: FileHandle } | { kind: "failed"; description: string }> {
+	try {
+		return { kind: "opened", handle: await open(path, flags) };
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return { kind: "failed", description: describeFileSystemError(error) };
+	}
+}
+
+async function writeFileHandle(handle: FileHandle, bytes: Uint8Array): Promise<string | null> {
+	try {
+		await handle.writeFile(bytes);
+		return null;
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return describeFileSystemError(error);
+	}
+}
+
+async function syncFileHandle(handle: FileHandle): Promise<string | null> {
+	try {
+		await handle.sync();
+		return null;
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return describeFileSystemError(error);
+	}
+}
+
+async function closeFileHandle(handle: FileHandle): Promise<string | null> {
+	try {
+		await handle.close();
+		return null;
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return describeFileSystemError(error);
+	}
+}
+
+async function writeTemporaryFile(path: string, bytes: Uint8Array): Promise<string | null> {
+	const opened = await openHandle(path, "w");
+	if (opened.kind === "failed") return opened.description;
+	const writeFailure = await writeFileHandle(opened.handle, bytes);
+	const syncFailure = writeFailure === null ? await syncFileHandle(opened.handle) : null;
+	const closeFailure = await closeFileHandle(opened.handle);
+	if (writeFailure !== null) return `file write failed: ${writeFailure}`;
+	if (syncFailure !== null) return `file fsync failed: ${syncFailure}`;
+	if (closeFailure !== null) return `file close failed: ${closeFailure}`;
+	return null;
+}
+
+async function renameIntoPlace(temporaryPath: string, targetPath: string): Promise<string | null> {
+	try {
+		await rename(temporaryPath, targetPath);
+		return null;
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return describeFileSystemError(error);
+	}
+}
+
+async function discardTemporaryFile(path: string): Promise<void> {
+	try {
+		await unlink(path);
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+	}
+}
+
+// The file is written and explicitly fsynced under a temporary name, then renamed into place, and the directory is fsynced after the rename, so a completed collect survives a crash with both the bytes and the directory entry durable. A file or directory fsync failure, including an unsupported platform, is reported as a write failure rather than silently claiming durability.
+async function writeOutputAtomically(
 	dir: string,
 	filename: string,
 	bytes: Uint8Array,
-): Promise<string> {
-	await mkdir(dir, { recursive: true });
-	const path = join(dir, sanitizeFilename(filename));
-	await writeFile(path, bytes);
-	return path;
+): Promise<OutputWriteResult> {
+	const safeFilename = sanitizeFilename(filename);
+	const targetPath = join(dir, safeFilename);
+	temporaryFileSequence += 1;
+	const temporaryPath = join(dir, `.${safeFilename}.${process.pid}.${temporaryFileSequence}.tmp`);
+	try {
+		await mkdir(dir, { recursive: true });
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		return { kind: "failed", description: describeFileSystemError(error) };
+	}
+	const writeFailure = await writeTemporaryFile(temporaryPath, bytes);
+	if (writeFailure !== null) {
+		await discardTemporaryFile(temporaryPath);
+		return { kind: "failed", description: writeFailure };
+	}
+	const renameFailure = await renameIntoPlace(temporaryPath, targetPath);
+	if (renameFailure !== null) {
+		await discardTemporaryFile(temporaryPath);
+		return { kind: "failed", description: renameFailure };
+	}
+	const directory = await openHandle(dir, "r");
+	if (directory.kind === "failed") {
+		return { kind: "failed", description: `directory fsync failed: ${directory.description}` };
+	}
+	const syncFailure = await syncFileHandle(directory.handle);
+	const closeFailure = await closeFileHandle(directory.handle);
+	if (syncFailure !== null) {
+		return { kind: "failed", description: `directory fsync failed: ${syncFailure}` };
+	}
+	if (closeFailure !== null) {
+		return { kind: "failed", description: `directory fsync close failed: ${closeFailure}` };
+	}
+	return { kind: "written", path: targetPath };
+}
+
+interface CollectedOutputInput {
+	filename: string;
+	mime: string;
+	bytes: Uint8Array;
+}
+
+// The row is created in "copying" before the bytes are written and only becomes "available" after the atomic write returns, so a completed job always has a complete control-plane file; a write failure marks that row "lost" before the adapter reports the failure.
+export async function collectOutput(
+	dependencies: { recorder: OutputRecorder },
+	ctx: AdapterContext,
+	job: Job,
+	output: CollectedOutputInput,
+): Promise<OutputRef> {
+	const filename = sanitizeFilename(output.filename);
+	const localPath = join(ctx.outputsDir, filename);
+	const createdAt = ctx.now();
+	const pendingInput: OutputRecordInput = {
+		jobId: job.id,
+		ownerUserId: job.ownerUserId,
+		model: job.model,
+		filename,
+		mime: output.mime,
+		sizeBytes: null,
+		state: "copying",
+		localPath,
+		persistentPath: null,
+		createdAt,
+	};
+	dependencies.recorder.record(pendingInput);
+	const written = await writeOutputAtomically(ctx.outputsDir, filename, output.bytes);
+	if (written.kind === "failed") {
+		dependencies.recorder.record({ ...pendingInput, state: "lost" });
+		throw new AdapterError(`failed to write output ${filename}: ${written.description}`);
+	}
+	return dependencies.recorder.record({
+		...pendingInput,
+		sizeBytes: output.bytes.byteLength,
+		state: "available",
+		localPath: written.path,
+	});
 }
 
 export function stripQueueParams(params: Record<string, unknown>): Record<string, unknown> {

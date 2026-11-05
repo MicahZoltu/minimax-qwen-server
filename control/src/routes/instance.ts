@@ -108,8 +108,11 @@ export function registerInstance(router: Router<AppContext>): void {
 		"/api/instance/terminate",
 		async (_req, _params, ctx, info) => {
 			touch(info, "instance-op", ctx.watchdog);
-			const done = await ctx.watchdog.drainAndTeardown("manual terminate", true);
-			if (!done) return conflict("a teardown is already in progress");
+			const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
+			if (outcome.kind === "drain-timeout") {
+				return conflict(`drain timed out: ${outcome.detail}`);
+			}
+			if (outcome.kind === "busy") return conflict(outcome.detail);
 			await ctx.tunnels.closeAll();
 			return json({ ok: true });
 		},

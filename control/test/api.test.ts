@@ -335,6 +335,28 @@ describe("instance routes", () => {
 		]);
 		expect(harness.provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
+
+	test("reports a typed drain timeout without terminating or closing tunnels", async () => {
+		harness.watchdog.outcome = {
+			kind: "drain-timeout",
+			detail: "the running job did not finish within 5s",
+		};
+
+		const res = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ drain: true }),
+			}),
+		);
+
+		expect(res.status).toBe(409);
+		expect(await res.json()).toEqual({
+			error: "drain timed out: the running job did not finish within 5s",
+		});
+		expect(harness.tunnels.closed).toBe(0);
+		expect(harness.provisioner.terminateCalls).toHaveLength(0);
+	});
 });
 
 describe("queue routes", () => {
@@ -515,7 +537,7 @@ describe("output routes", () => {
 				JSON.stringify({ runtime: { massed: { volumeName: "h3-artifacts" } } }),
 			),
 		);
-		const output = store.createOutput({
+		const output = store.upsertOutput({
 			jobId: null,
 			ownerUserId: memberId,
 			model: "qwen",
@@ -578,7 +600,7 @@ describe("output routes", () => {
 			}),
 		);
 		expect(res.status).toBe(201);
-		const output = store.createOutput({
+		const output = store.upsertOutput({
 			jobId: null,
 			ownerUserId: adminId,
 			model: "h3",
@@ -609,7 +631,7 @@ describe("output routes", () => {
 		const massed = requireRecord(requireRecord(parsed.runtime, "runtime").massed, "massed");
 		expect(requireString(massed.volumeName, "volumeName")).toBe("h3-artifacts");
 
-		const lost = store.createOutput({
+		const lost = store.upsertOutput({
 			jobId: null,
 			ownerUserId: memberId,
 			model: "h3",
@@ -623,6 +645,31 @@ describe("output routes", () => {
 		});
 		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${lost.id}/content`));
 		expect(res.status).toBe(410);
+	});
+
+	test("marks an available output lost when its file is missing and reopens the job", async () => {
+		const job = store.enqueue({ ownerUserId: memberId, model: "h3", kind: "t2va", params: {} });
+		store.updateJob(job.id, { status: "completed" });
+		const output = store.upsertOutput({
+			jobId: job.id,
+			ownerUserId: memberId,
+			model: "h3",
+			filename: "missing.mp4",
+			mime: "video/mp4",
+			sizeBytes: 10,
+			state: "available",
+			localPath: "/control-test/outputs/missing.mp4",
+			persistentPath: null,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`),
+		);
+
+		expect(res.status).toBe(410);
+		expect(store.getOutput(output.id)?.state).toBe("lost");
+		expect(store.getJob(job.id)?.status).toBe("interrupted");
 	});
 });
 
@@ -745,7 +792,7 @@ describe("host payload routes", () => {
 		expect(names.some((name) => name.startsWith("tools/comfy/"))).toBe(true);
 	});
 
-	test("includes the example cases in the payload", async () => {
+	test("includes the example request payloads in the payload", async () => {
 		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
 		const archive = new Bun.Archive(new Uint8Array(await res.arrayBuffer()));
 		const names = [...(await archive.files()).keys()];
@@ -773,6 +820,30 @@ describe("artifact routes", () => {
 		expect(res.status).toBe(200);
 		const example = requireRecord(JSON.parse(await res.text()), "example artifact");
 		expect(requireString(example.task, "task")).toBe("t2va");
+	});
+
+	test("streams a large image tarball with the tarball content type and content length", async () => {
+		context.settings.storage.artifactsDir = ARTIFACTS_DIR;
+		const artifactPath = join(ARTIFACTS_DIR, "sglang-diffusion-h3-qi21.tar");
+		const bytes = new Uint8Array(8 * 1024 * 1024);
+		bytes[0] = 0x42;
+		bytes[bytes.length - 1] = 0x24;
+		harness.files.files.set(artifactPath, bytes);
+		harness.files.readFileCalls.length = 0;
+
+		const res = await context.router.handle(
+			hostRequest("/artifacts/sglang-diffusion-h3-qi21.tar"),
+		);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get("content-type")).toBe("application/x-tar");
+		expect(res.headers.get("content-length")).toBe(String(bytes.byteLength));
+		expect(res.body).toBeInstanceOf(ReadableStream);
+		expect(harness.files.readFileCalls).not.toContain(artifactPath);
+		const body = new Uint8Array(await res.arrayBuffer());
+		expect(body.byteLength).toBe(bytes.byteLength);
+		expect(body[0]).toBe(0x42);
+		expect(body[body.length - 1]).toBe(0x24);
 	});
 
 	test("rejects traversal outside the artifacts directory", async () => {
@@ -846,6 +917,21 @@ describe("comfy proxy", () => {
 		expect(harness.fetch.calls).toHaveLength(1);
 		expect(harness.fetch.calls[0]?.url).toBe("http://127.0.0.1:8188/queue?x=1");
 	});
+
+	test("blocks a must-change user before proxying while a normal user is proxied", async () => {
+		const forced = await context.auth.createUser("forced-comfy", "initial-pw", false, true);
+		grantSession(store, forced.id, "forced-comfy-token");
+		const callsBefore = harness.fetch.calls.length;
+
+		const blocked = await handleComfyProxy(authed("forced-comfy-token", "/comfy/"), context);
+		expect(blocked.status).toBe(403);
+		expect(await blocked.json()).toEqual({ error: "password change required" });
+		expect(harness.fetch.calls.length).toBe(callsBefore);
+
+		const proxied = await handleComfyProxy(authed(MEMBER_TOKEN, "/comfy/"), context);
+		expect(proxied.status).toBe(200);
+		expect(harness.fetch.calls.length).toBe(callsBefore + 1);
+	});
 });
 
 describe("settings and secrets routes", () => {
@@ -862,6 +948,7 @@ describe("settings and secrets routes", () => {
 			secrets,
 			SECRETS_DIR,
 			defaultRuntimeSettings(ARTIFACTS_DIR),
+			() => {},
 		);
 		local = makeContext(store, { settingsStore, secrets });
 		registerRoutes(local.context.router);

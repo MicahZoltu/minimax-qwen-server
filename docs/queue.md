@@ -93,15 +93,16 @@ Warmup passes the VRAM guard; provision and teardown do not (there may be no ins
 queued      -> running      dispatcher claims the job and adapter.submit succeeds
 queued      -> queued       admission refused or submit failed transiently; retry later
 queued      -> failed       admission/submit failed permanently
-running     -> completed    adapter.collect succeeded
-running     -> failed       adapter error, timeout, or instance loss
+running     -> completed    adapter.collect durably wrote every output under the control-plane outputs directory
+running     -> failed       adapter error, timeout, write failure, or instance loss
 running     -> cancelled    cooperative cancel acknowledged
 running     -> interrupted  control-plane restart or instance loss mid-run
+completed   -> interrupted  an available output's local file is found absent
 interrupted -> queued       resume policy re-queues a fresh attempt
 failed      -> queued       manual retry (attempt++), if under the attempt cap
 ```
 
-`completed`, `cancelled`, and a `failed` job at the attempt cap are terminal. `interrupted` is resumable (section 9).
+`completed` is terminal for the dispatcher, but output reconciliation reopens it as `interrupted` if one of its output files is found missing. `cancelled` and a `failed` job at the attempt cap are terminal. `interrupted` is resumable (section 9).
 A retry reuses the same row and increments `attempt`; it never creates a second job.
 Outputs collected on a prior attempt are retained.
 The attempt cap is `queue.maxAttempts` (default `5`): when a retry would reach it, the job is failed instead of re-queued, both in the dispatcher and on the manual `POST /api/jobs/:id/requeue` path (section 11), so a permanently failing job cannot loop forever.
@@ -179,7 +180,7 @@ dispatch   claim the head atomically; adapter.submit(job, ctx) -> persist remote
   v
 await      adapter.poll(handle) on the poll interval; heartbeat; honor cancel
   v
-collect    adapter.collect(handle) -> outputs rows; setStatus("completed")
+collect    adapter.collect(handle) -> atomically written control-plane files and `available` output rows; setStatus("completed")
   v
 release    release permit; clear exclusive; loop
   v
@@ -191,6 +192,7 @@ The dispatcher registers the in-flight run before awaiting `adapter.submit`, so 
 
 A failed `adapter.submit` is classified: a retryable error (network, timeout, `429`, `5xx`) returns the job to `queued` with `attempt + 1` and the admission backoff; a terminal error (validation, `4xx`) fails the job.
 Only terminal adapter errors become `failed`.
+An unexpected non-`AdapterError` from `preflight`, `submit`, `poll`, or `collect` is a programming error: the dispatcher finalizes the job as `failed` with a clear error, releases the adapter session and permit, then rethrows so the process fails fast rather than leaving the job `running`.
 
 Interaction with provisioning (`provisioning.md`):
 
@@ -204,7 +206,7 @@ Interaction with the watchdog (`src/provisioner/watchdog.ts`):
 
 - The watchdog tears the instance down only when all of: queue depth is 0, no job is `running`, no exclusive lifecycle operation is active, and no user has been active for `watchdog.idleMinutes`.
 - Queue depth is an activity signal: `Watchdog.evaluate` reads `QueueStore.depth()`. Submissions, job start/end, output views, and queue reorders are `activity` rows (`architecture.md` §8) and reset idle time.
-- The watchdog never tears down to free VRAM and never races the dispatcher: it takes the same exclusive gate the dispatcher uses, so a teardown cannot start between claim and release. The on-host teardown sequence is in `bootstrap.md` §6 and the control-plane trigger in `provisioning.md` §7.3.
+- The watchdog never tears down to free VRAM and does not race the dispatcher: auto-teardown takes the same exclusive gate the dispatcher uses and re-checks work before the first host attempt; the dispatcher also re-checks the gate after admission before claiming. Manual terminate bypasses the queued-jobs check but waits for a `running` job to reach a terminal state, so it cannot kill a generation that is already in flight. The on-host teardown sequence is in `bootstrap.md` §6 and the control-plane trigger in `provisioning.md` §7.3.
 
 Resumability at the loop level:
 
@@ -219,7 +221,7 @@ An adapter reaches the instance through the reverse-tunnel base URL and never as
 
 `ModelAdapter`, `AdapterContext`, `AdapterHandle`, and `AdapterProgress` are defined once in `architecture.md` §9 and are not restated here.
 
-`submit` returns the handle whose `remoteId` is persisted to `jobs.remote_id`. `poll` reports status and coarse progress; the dispatcher treats a terminal `status` as the end of `await`. `collect` returns `OutputRef`s and writes media under `ctx.outputsDir`; it never returns a path outside it. `preflight` runs at adapter construction / first use and verifies the server is reachable and healthy. `ctx.baseUrl(port)` maps the stable in-instance port to a loopback tunnel URL. `ctx.mediaMount` is the in-instance media root that H3 `file://` URIs and ComfyUI input bindings reference. `ctx.signal` aborts the in-flight work on cancel or shutdown.
+`submit` returns the handle whose `remoteId` is persisted to `jobs.remote_id`. `poll` reports status and coarse progress; the dispatcher treats a terminal `status` as the end of `await`. `collect` returns `OutputRef`s and durably writes media under `ctx.outputsDir`; it never returns a path outside it. For each artifact it upserts the output row in `copying`, writes a flushed temporary file and renames it into place, then marks the row `available`; a write failure marks the row `lost` and fails the job. `preflight` runs at adapter construction / first use and verifies the server is reachable and healthy. `ctx.baseUrl(port)` maps the stable in-instance port to a loopback tunnel URL. `ctx.mediaMount` is the in-instance media root that H3 `file://` URIs and ComfyUI input bindings reference. `ctx.signal` aborts the in-flight work on cancel or shutdown.
 
 Two optional hooks support session lifetime and restart recovery. `release` drops the adapter's per-job session after a terminal state; the dispatcher calls it whenever a run reaches a terminal outcome, and the adapters also drop the session themselves once `collect` or `cancel` completes. `resume` rebuilds a session from a persisted `remote_id` so a job can re-enter `await` after a control-plane restart without a new `submit`; it returns `null` when the job cannot be reattached (Qwen, or a missing handle).
 
@@ -242,6 +244,7 @@ MiniMax H3 is asynchronous: submit, poll, then fetch content.
 | Cancel | no server-side abort; abort the local fetch |
 
 - `submit` maps `params` to the H3 wire payload, posts it, and returns a handle with `remoteId = id`.
+- The request path clamps any requested duration in `seconds` or `target.duration_seconds` to the server's supported 4-15 s range before posting, so an oversized value such as `H3_FRAMES=362` (15.08 s) cannot produce a rejected request.
 - `poll` reads `.status`, maps `completed`/`failed` to the corresponding `JobStatus`, and reports a coarse `step`. H3 does not expose a reliable step count, so `current`/`total` may be `null` and the UI shows an indeterminate spinner.
 - `collect` downloads `/v1/videos/{id}/content` into `outputsDir`, records the output row, and returns the `OutputRef`.
 - `cancel` aborts the adapter's local fetch, reports the job `cancelled`, and discards the eventual output, because H3 exposes no server-side abort: the generation runs to completion on the server, and the adapter must not stop the container.
@@ -280,10 +283,10 @@ ComfyUI is proxied by the control plane (`ANY /comfy/*`, `architecture.md` §7);
 
 - `submit` posts the workflow and returns a handle with `remoteId = prompt_id`.
 - `poll` polls `GET /history/{prompt_id}` and reports an indeterminate progress; the control plane does not proxy the ComfyUI WebSocket (`architecture.md` §7), so HTTP polling is the source of record.
-- `collect` reads the history outputs and downloads each artifact via `GET /view` into `outputsDir`, returning one `OutputRef` per artifact.
+- `collect` reads the history outputs and downloads each artifact via `GET /view` into `outputsDir`, returning one `OutputRef` per artifact. Descriptor lists are recognized by content (objects with a valid `filename`) under any key, so metadata arrays such as `animated`, `text`, `3d`, and `camera_info` are ignored while real file outputs are collected; it fails with a typed `AdapterError` for a malformed descriptor, a local filename collision, or zero outputs. Local filenames encode the job, type, subfolder, and filename into a safe hex alphabet (hashing long names) so same-named files from different folders cannot collapse.
 - `cancel` posts `POST /interrupt` and removes the item from `POST /queue`.
 - A ComfyUI workflow references input files under `ctx.mediaMount`; `params` carries the graph plus input bindings.
-- The adapter sends only `{ prompt, client_id }` and never a client-supplied `prompt_id`, so the `v0.25.0` tightening that a `prompt_id` be a canonical lowercase UUID does not affect it; the `POST /prompt` request schema and the `/history` output schema are otherwise unchanged across the pinned ComfyUI range (`v0.3.60` -> `v0.41.0`).
+- The adapter sends only `{ prompt, client_id }` and never a client-supplied `prompt_id`, so the `v0.25.0` tightening that a `prompt_id` be a canonical lowercase UUID does not affect it; the `POST /prompt` request schema and the `/history` output schema are otherwise unchanged across the pinned ComfyUI range (`v0.3.60` -> `v0.44.0`).
 
 ## 7. Per-user tagging and cross-user visibility
 
@@ -291,6 +294,11 @@ Attribution is `owner_user_id`; `tag` (`params.tag`) is an optional display labe
 Every output row carries the owner and the model.
 
 `architecture.md` §8 defines the `outputs` table; the queue relies on `id`, `job_id`, `owner_user_id`, `model`, `filename`, `mime`, `size_bytes`, `state`, `local_path`, `persistent_path`, and `created_at`. `state` is `copying`, `available`, or `lost`.
+
+The `(job_id, filename)` pair is unique when `job_id` is not null (partial unique index `idx_outputs_job_filename`).
+A repeated collect for the same job and filename upserts that row in one transaction, so a retry or resume cannot create a duplicate.
+The row starts in `copying` before the file is written, moves to `available` only after the control-plane file is complete, and moves to `lost` if the write fails or the file later disappears.
+`persistent_path` stays `null` unless a durable copy to the persistent volume actually happened and was verified; the control plane currently makes no such copy.
 
 `OutputRef` and `OutputView` are defined once in `architecture.md` §9 and are not restated here.
 
@@ -304,13 +312,15 @@ Visibility rules:
 
 ## 8. Output handling and teardown interaction
 
-During a session, media is produced on the instance's local NVMe and delivered to the control plane before the instance is torn down.
+The control plane is the authoritative output store.
+During a session, media is produced on the instance's local NVMe and the adapter collects it over the reverse tunnel into `ctx.outputsDir` on the control plane before the instance is torn down.
 The control plane owns delivery; the instance is never publicly exposed.
 
-- `collect` writes into `ctx.outputsDir` on the instance, then the adapter streams the artifact to the control plane through the SSH/tunnel path. `outputs.local_path` is the control-plane path and `outputs.persistent_path` the best-effort copy on the Massed persistent volume. `storage.md` owns the delivery, copy, and `sync` contract; `bootstrap.md` owns the host mounts.
-- Reproducible artifacts (the params/workflow that produced an output) are copied to the persistent volume; outputs themselves are best-effort on the volume and authoritative on the control plane.
-- Teardown ordering: the watchdog starts teardown only when the queue is empty and no job is `running` (section 5), so the queue drains before the instance goes away. An in-flight `collect` holds the exclusive gate and blocks teardown until it completes or the job reaches a terminal state.
-- If an output cannot be delivered before teardown, its row is `state = lost` and the job is `interrupted`, not `completed`, so the UI shows it as incomplete. The copy timeout is `storage.outputCopyTimeoutSec`.
+- `collect` writes the artifact atomically into the control-plane outputs directory (flushed temporary file, rename, then directory fsync) and only then marks the output row `available`. `outputs.local_path` is that control-plane path. The job cannot become `completed` before every output it collected is durably written there.
+- A write failure marks the row `lost` (when the row exists) and fails the job; the adapter never reports a successful collect with a partial or missing file.
+- `outputs.persistent_path` is `null` unless a durable copy to the Massed persistent volume actually happened and was verified. The control plane does not copy outputs to the volume and does not claim that durability. The host teardown may copy the session's local output tree to the volume as a best-effort, host-side safety net; that copy is never load-bearing for an output the control plane already collected. `storage.md` §6 owns that host-side copy-out and its markers.
+- Teardown ordering: the watchdog starts auto-teardown only when the queue is empty and no job is `running` (section 5), so the queue drains before the instance goes away. Manual terminate bypasses the queued-jobs check but waits for any `running` job to reach a terminal state, bounded by `provision.teardownTimeoutSec`, before host teardown.
+- If an output write fails, its row is `state = lost` and the job is `failed`, never `completed`. If an `available` row's local file is later found absent by `GET /api/outputs/:id/content`, the row becomes `lost` and a `completed` job becomes `interrupted`; the same reconciliation runs at control-plane startup. A lost output remains visible with its state, and the job is not shown as successfully complete.
 
 ## 9. Persistence and resumability
 
@@ -319,7 +329,7 @@ The queue also uses `kv` for the dispatcher's last-known phase if a durable mark
 
 Boot and resume policy (`architecture.md` §12):
 
-1. On boot, migrate the DB, then mark every `running` job `interrupted`.
+1. On boot, migrate the DB, reconcile output rows (recover a stale `copying` row whose file exists as `available`; mark `copying` or `available` rows whose local file is absent as `lost`, reopening an affected `completed` job as `interrupted`), then mark every `running` job `interrupted`.
 2. Reconnect SSH/tunnels to a live instance if one exists and re-read instance state from Massed.
 3. For each `interrupted` job, using the instance state re-read in step 2:
    - If the instance is `ready` and the adapter can reattach to a live `remote_id`, the dispatcher re-enters `await` without a new dispatch (H3 and ComfyUI); `ModelAdapter.resume` rebuilds the session from the persisted handle.
@@ -332,7 +342,8 @@ The automatic step 3 pass runs on boot (`resumeInterrupted` defaults to `true`);
 Idempotency:
 
 - Claiming a job is the `queued -> running` transition performed in one transaction; a job already `running` is not claimed again.
-- `remote_id` makes poll and collect idempotent; collecting the same remote output twice updates the same `outputs` row rather than creating a second.
+- `remote_id` makes poll and collect idempotent; collecting the same remote output twice upserts the same `outputs` row rather than creating a second, and the partial unique index on `(job_id, filename)` enforces the invariant in the database.
+- An output row's state only moves `copying -> available` after the atomic control-plane write, and to `lost` on a write failure or a later missing-file check.
 - Lifecycle host scripts are idempotent and safe to re-run (`bootstrap.md`).
 
 ## 10. TypeScript interfaces
@@ -381,7 +392,7 @@ The queue-relevant keys are:
 - `watchdog.pollIntervalSec` -- watchdog evaluation cadence.
 - `watchdog.activityDebounceSec` -- minimum spacing between activity resets.
 - `ssh.tunnels` -- stable in-instance ports the adapters target (`comfyui`, `h3`, `qwen`; the `comfyui` tunnel key maps to the `comfy` container).
-- `storage.outputCopyTimeoutSec` -- bound on the pre-teardown output copy.
+- `provision.teardownTimeoutSec` -- bound on the pre-teardown drain and on the host teardown invocation, including its copy and `sync` steps.
 
 Guard thresholds are host knobs, not runtime settings: `host/env.sh` defines the single `GPU_WARN_MB` used by `host/status.sh --guard` (`bootstrap.md` §9).
 Secrets are supplied through the admin UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`; they are never committed and never env vars (`architecture.md` §5).

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseJsonText } from "./json.ts";
+import { normalizeRuntimeSettingsDocument } from "./runtime-normalization.ts";
 import { defaultRuntimeSettings, validateRuntimeSettings } from "./settings.ts";
 import type { DeploymentSettings, RuntimeSettings } from "./types.ts";
 
@@ -228,6 +229,7 @@ export function loadConfig(root: string): LoadedConfig {
 		raw = requireRecord(readJsonc(paths.settingsPath), "settings.json");
 	}
 	const deployment = parseDeployment(raw.deployment);
-	const runtime = validateRuntimeSettings(raw.runtime ?? {}, defaults);
+	const normalizedSeed = normalizeRuntimeSettingsDocument(raw.runtime ?? {});
+	const runtime = validateRuntimeSettings(normalizedSeed.value, defaults);
 	return { paths, deployment, runtime };
 }

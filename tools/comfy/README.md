@@ -11,7 +11,7 @@ This directory is the deployment config.
 | Setting | Value |
 | --- | --- |
 | container name | `comfy` (`COMFY_CONTAINER`) |
-| image | `massed/comfyui:h3-qi21` (`COMFY_IMAGE`) |
+| image | `massed/comfyui:h3-qi21-v044` (`COMFY_IMAGE`) |
 | port | `127.0.0.1:8188:8188` (`COMFY_PORT`) |
 | GPU | `device=0` (`H3_GPU`), shared with both SGLang servers |
 
@@ -38,7 +38,7 @@ docker run -d --name comfy \
 	-v "$OUTPUT_DIR":/outputs \
 	-v "$COMFY_WORK_DIR":/opt/ComfyUI/user \
 	-v "$COMFY_CONFIG_DIR":/comfy-config:ro \
-	massed/comfyui:h3-qi21 \
+	massed/comfyui:h3-qi21-v044 \
 	python3 main.py --listen 0.0.0.0 --port 8188 --output-directory /outputs
 ```
 

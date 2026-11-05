@@ -76,6 +76,24 @@ The standard 14GB GitHub-hosted runner cannot build them; use a self-hosted or l
 The script defaults `SGLANG_BUILD_DIR` to `${TMPDIR:-/tmp}/sglang-build`, so a non-root builder does not try the host's `/scratch` work area.
 Set `PUSH=1` to push the built images, then pin the pushed images by digest wherever they are deployed.
 
+The default image source is `control-server`, so the host downloads the runtime tarballs from the control plane rather than building on the instance.
+Have the build produce those exact tarballs by setting `ARTIFACTS_OUT_DIR`:
+
+```bash
+export ARTIFACTS_OUT_DIR=/srv/control-artifacts
+tools/build-runtime-images.sh
+# -> $ARTIFACTS_OUT_DIR/$IMAGE_TARBALL
+# -> $ARTIFACTS_OUT_DIR/$COMFY_IMAGE_TARBALL
+```
+
+The file names (`sglang-diffusion-h3-qi21.tar` and `comfyui-h3-qi21-v044.tar` by default) come from `host/env.sh`; do not rename them.
+`ARTIFACTS_OUT_DIR` implies `--load` so the images can be saved, and `PUSH=1` still publishes them first; without `ARTIFACTS_OUT_DIR`, `PUSH` and `BUILD_CACHE_REF` behave exactly as before.
+Stage both tarballs into the control plane's `storage.artifactsDir`, which defaults to `/data/artifacts` on the `control-data` volume (the same durable volume as SQLite).
+For example, copy them into the running control container or into the volume with a helper container; `GET /artifacts/*` streams them to the host on launch.
+
+Models are not staged: the default model source is `hf-download`, so the instance pulls the weights from Hugging Face at boot.
+Bootstrap skips the persistent-volume POPULATE phase unless an operator selects a `massed-persistent` source for models or images; with the defaults the volume is used only for best-effort output storage.
+
 ## Deploy on the Swarm host
 
 Authenticate to GitHub Container Registry on the host with a GitHub username and a personal access token (classic) that has `read:packages`:
@@ -239,7 +257,7 @@ The control plane uses key authentication only: it never uses password auth and 
 
 Everything except the listen address is configured through the admin UI, backed by SQLite and the `/secrets` volume:
 
-- Settings -> runtime (`GET`/`PUT /api/settings`) for `web.publicOrigin`, the Massed product/region/volume names, watchdog and queue knobs, and so on. `control/config/settings.example.json` documents the full runtime document and the seeded defaults.
+- Settings -> runtime (`GET`/`PUT /api/settings`) for `web.publicOrigin`, the Massed product/region/volume names, watchdog and queue knobs, the artifact sources, and so on. `control/config/settings.example.json` documents the full runtime document and the seeded defaults (models `hf-download`, images `control-server`). The built-in defaults are written only on first boot, but an upgraded deployment is not stranded on the old document: startup normalizes the raw `settings.json` runtime seed before validating it, and normalizes a persisted `runtime.settings` document before validating it, ignoring the removed `artifacts.cases` block and mapping unsupported source values to the fixed built-in safe defaults for their kind. For the persisted document it logs a structured warning naming each changed key with its old and new value but leaves the stored document intact rather than silently rewriting it; the warning repeats each boot until the operator saves a settings update, at which point the normalized document is persisted.
 - Settings -> secrets (`PUT /api/settings/secrets/:name` for `massedToken`, `sshPrivateKey`, `hfToken`) to write the secret files on `/secrets`. Secret values are never returned by the API, written to the database, or logged.
 - Settings -> Prerequisites -> "Re-check prerequisites" (`POST /api/prerequisites`) to re-run the token / product / image / SSH-key probe after changing settings or secrets. The probe is also re-run automatically after any settings or secret write, so the dashboard panel and `GET /api/status` stop showing stale failures without a restart.
 

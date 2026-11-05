@@ -8,15 +8,16 @@ import type {
 } from "../types.ts";
 import {
 	AdapterError,
-	adapterError,
+	collectOutput,
 	decodeBase64,
 	extensionForMime,
 	isRecord,
 	jsonRequest,
 	linkAbort,
+	readAdapterJson,
 	request,
+	requireOkResponse,
 	stripQueueParams,
-	writeOutput,
 	type OutputRecorder,
 } from "./support.ts";
 
@@ -67,10 +68,16 @@ export class QwenAdapter implements ModelAdapter {
 	}
 
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrlValue()}/health`, {
-			signal: AbortSignal.timeout(this.requestTimeoutMs),
-		});
-		if (!res.ok) throw new Error(`qwen health check failed: ${res.status}`);
+		const res = await request(
+			`${this.baseUrlValue()}/health`,
+			{ method: "GET" },
+			{
+				fetch: this.fetchImpl,
+				signal: AbortSignal.timeout(this.requestTimeoutMs),
+				timeoutMs: this.requestTimeoutMs,
+			},
+		);
+		requireOkResponse(res, "qwen health check");
 	}
 
 	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
@@ -93,8 +100,7 @@ export class QwenAdapter implements ModelAdapter {
 			signal: controller.signal,
 			timeoutMs: this.requestTimeoutMs,
 		});
-		if (!res.ok) throw adapterError(`qwen submit failed: ${res.status}`, res.status);
-		const body: unknown = await res.json();
+		const body = await readAdapterJson(res, "qwen submit");
 		const rawData = isRecord(body) ? body.data : undefined;
 		const first = Array.isArray(rawData) ? rawData[0] : undefined;
 		const encoded = isRecord(first) ? first.b64_json : undefined;
@@ -124,18 +130,10 @@ export class QwenAdapter implements ModelAdapter {
 		const session = this.require(handle.jobId);
 		if (session.bytes === null) throw new Error(`qwen output not ready for ${handle.jobId}`);
 		const filename = `${session.job.id}.${extensionForMime(session.mime)}`;
-		const localPath = await writeOutput(session.ctx.outputsDir, filename, session.bytes);
-		const ref = this.recorder.record({
-			jobId: session.job.id,
-			ownerUserId: session.job.ownerUserId,
-			model: "qwen",
+		const ref = await collectOutput({ recorder: this.recorder }, session.ctx, session.job, {
 			filename,
 			mime: session.mime,
-			sizeBytes: session.bytes.byteLength,
-			state: "available",
-			localPath,
-			persistentPath: null,
-			createdAt: session.ctx.now(),
+			bytes: session.bytes,
 		});
 		this.sessions.delete(session.job.id);
 		return [ref];

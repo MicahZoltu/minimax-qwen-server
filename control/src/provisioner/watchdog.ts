@@ -1,6 +1,7 @@
 import { hostScriptPath } from "../config.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
+import { MassedNotFoundError } from "../massed/types.ts";
 import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
@@ -11,6 +12,7 @@ import type {
 	Settings,
 	SseEvent,
 	SshTransport,
+	TeardownOutcome,
 	Watchdog,
 	WatchdogDecision,
 } from "../types.ts";
@@ -49,6 +51,7 @@ export interface WatchdogDeps {
 
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TEARDOWN_ATTEMPTS = 5;
+const DRAIN_POLL_INTERVAL_MS = 1000;
 
 interface HostTeardownOutcome {
 	synced: boolean;
@@ -107,6 +110,7 @@ export class IdleWatchdog implements Watchdog {
 	private readonly maxTeardownAttempts: number;
 
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private retryingTermination = false;
 	private lastTouchAt = 0;
 	private readonly lastTouchByUser = new Map<number, number>();
 	private readonly emitted = new Set<number>();
@@ -221,18 +225,46 @@ export class IdleWatchdog implements Watchdog {
 	}
 
 	async runOnce(now: number): Promise<WatchdogDecision> {
+		const record = this.provisioner.current();
+		if (record !== null && record.status === "tearing-down") {
+			await this.retryTermination();
+			return {
+				action: "none",
+				idleMs: 0,
+				queueDepth: this.queue.depth(),
+				reason: "retrying terminate",
+			};
+		}
 		this.reconcileIdle(now);
 		const decision = this.evaluate(now);
 		if (decision.action === "teardown") await this.drainAndTeardown(decision.reason, false);
 		return decision;
 	}
 
+	private async retryTermination(): Promise<void> {
+		if (this.retryingTermination) return;
+		this.retryingTermination = true;
+		try {
+			await this.provisioner.terminate("retry teardown");
+		} catch (error) {
+			if (error instanceof MassedNotFoundError) return;
+			if (!(error instanceof ProvisionError)) throw error;
+			this.log.warn("terminate retry failed", { error: errorMessage(error) });
+		} finally {
+			this.retryingTermination = false;
+		}
+	}
+
 	isTearingDown(): boolean {
 		return this.gate.exclusive();
 	}
 
+	private hasRunningJob(): boolean {
+		return this.queue.list({ status: "running" }).length > 0;
+	}
+
 	private hasWork(): boolean {
-		return this.queue.depth() > 0 || this.queue.list({ status: "running" }).length > 0;
+		return this.queue.depth() > 0 || this.hasRunningJob();
 	}
 
 	private reconcileIdle(now: number): void {
@@ -244,15 +276,41 @@ export class IdleWatchdog implements Watchdog {
 		if (record.idleSince !== next) this.provisioner.markIdle(next);
 	}
 
-	async drainAndTeardown(reason: string, force = false): Promise<boolean> {
-		if (!this.gate.acquire()) return false;
+	async drainAndTeardown(reason: string, force = false): Promise<TeardownOutcome> {
+		if (!this.gate.acquire()) {
+			return {
+				kind: "busy",
+				reason: "already-tearing-down",
+				detail: "a teardown is already in progress",
+			};
+		}
 		try {
-			if (!force && this.hasWork()) return false;
+			if (!force && this.hasWork()) {
+				return {
+					kind: "busy",
+					reason: "queued-work",
+					detail: this.hasRunningJob() ? "a job is running" : "the queue is non-empty",
+				};
+			}
+			if (force) {
+				const drained = await this.waitForRunningJob();
+				if (!drained) {
+					return {
+						kind: "drain-timeout",
+						detail: `the running job did not finish within ${this.settings.provision.teardownTimeoutSec}s`,
+					};
+				}
+			}
 			const record = this.provisioner.current();
 			if (record !== null && record.ip !== null && this.ssh !== null) {
 				const outcome = await this.runHostTeardown(force);
-				if (outcome === null) return false;
-				if (!force && this.hasWork()) return false;
+				if (outcome === null) {
+					return {
+						kind: "busy",
+						reason: "work-admitted",
+						detail: "work was admitted before host teardown",
+					};
+				}
 				if (!outcome.synced) {
 					this.log.warn("host teardown finished without durable sync", {
 						detail: outcome.detail,
@@ -265,10 +323,21 @@ export class IdleWatchdog implements Watchdog {
 				});
 			}
 			await this.provisioner.terminate(reason);
-			return true;
+			return { kind: "terminated" };
 		} finally {
 			this.gate.release();
 		}
+	}
+
+	private async waitForRunningJob(): Promise<boolean> {
+		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		const deadline = this.clock() + timeoutMs;
+		while (this.hasRunningJob()) {
+			const remainingMs = deadline - this.clock();
+			if (remainingMs <= 0) return false;
+			await this.sleep(Math.min(remainingMs, DRAIN_POLL_INTERVAL_MS));
+		}
+		return true;
 	}
 
 	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome | null> {
@@ -280,7 +349,11 @@ export class IdleWatchdog implements Watchdog {
 		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
 		let attempt = 0;
 		for (;;) {
-			if (!force && this.hasWork()) return null;
+			// Work is checked only before the first host attempt. Once teardown has begun the containers may already be stopped, so returning busy would leave a non-serving instance billing forever; queued jobs persist and run on the next provision.
+			if (attempt === 0) {
+				if (this.hasRunningJob()) return null;
+				if (!force && this.hasWork()) return null;
+			}
 			try {
 				const result = await this.ssh.exec(shellQuote(script), { timeoutMs });
 				if (result.code === 0) return this.verifyTeardown();

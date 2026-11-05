@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseJsonText } from "./json.ts";
+import { migrate } from "./migrations.ts";
 import type {
 	Activity,
 	ActivityKind,
@@ -24,290 +25,6 @@ import type {
 } from "./types.ts";
 
 type BindValue = string | number | bigint | boolean | null | Uint8Array;
-
-const MIGRATION_V1 = `
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  username TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0,
-  disabled INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  last_seen_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
-
-CREATE TABLE IF NOT EXISTS login_attempts (
-  client_key TEXT PRIMARY KEY,
-  count INTEGER NOT NULL,
-  locked_until TEXT
-);
-
-CREATE TABLE IF NOT EXISTS instances (
-  uuid TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  product_name TEXT NOT NULL,
-  region TEXT NOT NULL,
-  image_id INTEGER NOT NULL,
-  ip TEXT,
-  ssh_user TEXT,
-  status TEXT NOT NULL,
-  os_booted INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 0,
-  degraded INTEGER NOT NULL DEFAULT 0,
-  price_cents_per_hour INTEGER,
-  volume_ids TEXT NOT NULL DEFAULT '[]',
-  launch_warning TEXT,
-  launched_at TEXT,
-  ready_at TEXT,
-  idle_since TEXT,
-  terminated_at TEXT,
-  last_error TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS jobs (
-  id TEXT PRIMARY KEY,
-  owner_user_id INTEGER NOT NULL REFERENCES users(id),
-  model TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  status TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  params TEXT NOT NULL DEFAULT '{}',
-  remote_id TEXT,
-  output_id INTEGER,
-  error TEXT,
-  attempt INTEGER NOT NULL DEFAULT 0,
-  submitted_at TEXT NOT NULL,
-  admitted_at TEXT,
-  started_at TEXT,
-  finished_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_status_position ON jobs (status, position);
-CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_user_id);
-
-CREATE TABLE IF NOT EXISTS outputs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  job_id TEXT REFERENCES jobs(id),
-  owner_user_id INTEGER NOT NULL REFERENCES users(id),
-  model TEXT NOT NULL,
-  filename TEXT NOT NULL,
-  mime TEXT NOT NULL,
-  size_bytes INTEGER,
-  state TEXT NOT NULL,
-  local_path TEXT,
-  persistent_path TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
-
-CREATE TABLE IF NOT EXISTS activity (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER REFERENCES users(id),
-  kind TEXT NOT NULL,
-  detail TEXT,
-  ts TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
-
-CREATE TABLE IF NOT EXISTS artifacts (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  strategy TEXT NOT NULL,
-  location TEXT NOT NULL,
-  size_bytes INTEGER,
-  checksum TEXT,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS volumes (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  state TEXT NOT NULL,
-  status_message TEXT,
-  mount_path TEXT NOT NULL,
-  instance_group TEXT,
-  instance_group_name TEXT,
-  can_manage INTEGER NOT NULL DEFAULT 0,
-  attached_to TEXT NOT NULL DEFAULT '[]',
-  hidden_attached_count INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS kv (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-`;
-
-const MIGRATION_V2 = `
-ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
-`;
-
-const MIGRATION_V3 = `
-CREATE TABLE instances_new (
-  uuid TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  product_name TEXT NOT NULL,
-  region TEXT NOT NULL,
-  image_id INTEGER NOT NULL,
-  ip TEXT,
-  ssh_user TEXT,
-  status TEXT NOT NULL CHECK (status IN ('launching', 'booting', 'ready', 'tearing-down', 'terminated', 'error')),
-  os_booted INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 0,
-  degraded INTEGER NOT NULL DEFAULT 0,
-  price_cents_per_hour INTEGER,
-  volume_ids TEXT NOT NULL DEFAULT '[]',
-  launch_warning TEXT,
-  launched_at TEXT,
-  ready_at TEXT,
-  idle_since TEXT,
-  terminated_at TEXT,
-  last_error TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-INSERT INTO instances_new SELECT * FROM instances;
-DROP TABLE instances;
-ALTER TABLE instances_new RENAME TO instances;
-
-CREATE TABLE jobs_new (
-  id TEXT PRIMARY KEY,
-  owner_user_id INTEGER NOT NULL REFERENCES users(id),
-  model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
-  kind TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
-  position INTEGER NOT NULL,
-  params TEXT NOT NULL DEFAULT '{}',
-  remote_id TEXT,
-  output_id INTEGER,
-  error TEXT,
-  attempt INTEGER NOT NULL DEFAULT 0,
-  submitted_at TEXT NOT NULL,
-  admitted_at TEXT,
-  started_at TEXT,
-  finished_at TEXT
-);
-INSERT INTO jobs_new SELECT * FROM jobs;
-DROP TABLE jobs;
-ALTER TABLE jobs_new RENAME TO jobs;
-CREATE INDEX IF NOT EXISTS idx_jobs_status_position ON jobs (status, position);
-CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_user_id);
-
-CREATE TABLE outputs_new (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  job_id TEXT REFERENCES jobs(id),
-  owner_user_id INTEGER NOT NULL REFERENCES users(id),
-  model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
-  filename TEXT NOT NULL,
-  mime TEXT NOT NULL,
-  size_bytes INTEGER,
-  state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
-  local_path TEXT,
-  persistent_path TEXT,
-  created_at TEXT NOT NULL
-);
-INSERT INTO outputs_new SELECT * FROM outputs;
-DROP TABLE outputs;
-ALTER TABLE outputs_new RENAME TO outputs;
-CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
-
-CREATE TABLE activity_new (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER REFERENCES users(id),
-  kind TEXT NOT NULL CHECK (kind IN ('login', 'ui', 'submit', 'job-start', 'job-end', 'output-view', 'queue-reorder', 'instance-op')),
-  detail TEXT,
-  ts TEXT NOT NULL
-);
-INSERT INTO activity_new SELECT * FROM activity;
-DROP TABLE activity;
-ALTER TABLE activity_new RENAME TO activity;
-CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
-
-CREATE TABLE artifacts_new (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('models', 'image', 'cases')),
-  strategy TEXT NOT NULL CHECK (strategy IN ('massed-persistent', 'control-server', 'registry', 'hf-download')),
-  location TEXT NOT NULL,
-  size_bytes INTEGER,
-  checksum TEXT,
-  updated_at TEXT NOT NULL
-);
-INSERT INTO artifacts_new SELECT * FROM artifacts;
-DROP TABLE artifacts;
-ALTER TABLE artifacts_new RENAME TO artifacts;
-
-CREATE TABLE volumes_new (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  state TEXT NOT NULL CHECK (state IN ('creating', 'active', 'deleting', 'error')),
-  status_message TEXT,
-  mount_path TEXT NOT NULL,
-  instance_group TEXT,
-  instance_group_name TEXT,
-  can_manage INTEGER NOT NULL DEFAULT 0,
-  attached_to TEXT NOT NULL DEFAULT '[]',
-  hidden_attached_count INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-INSERT INTO volumes_new SELECT * FROM volumes;
-DROP TABLE volumes;
-ALTER TABLE volumes_new RENAME TO volumes;
-`;
-
-interface Migration {
-	version: number;
-	sql: string;
-}
-
-const MIGRATIONS: readonly Migration[] = [
-	{ version: 1, sql: MIGRATION_V1 },
-	{ version: 2, sql: MIGRATION_V2 },
-	{ version: 3, sql: MIGRATION_V3 },
-];
-
-function migrate(db: Database): void {
-	db.exec(
-		"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
-	);
-	const applied = new Set(
-		db.query("SELECT version FROM schema_migrations").all().map(decodeMigrationVersion),
-	);
-	const pending = MIGRATIONS.filter((migration) => !applied.has(migration.version));
-	if (pending.length === 0) return;
-	// Table rebuilds must run with foreign keys disabled, which SQLite only honours outside a transaction; a final check rolls the whole batch back if a rebuild ever leaves a dangling reference.
-	db.exec("PRAGMA foreign_keys = OFF;");
-	try {
-		const tx = db.transaction(() => {
-			for (const migration of pending) {
-				db.exec(migration.sql);
-				db.query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(
-					migration.version,
-					nowIso(),
-				);
-			}
-			const violations = db.query("PRAGMA foreign_key_check").all();
-			if (violations.length > 0) {
-				throw new Error(`migrations left ${violations.length} foreign key violation(s)`);
-			}
-		});
-		tx();
-	} finally {
-		db.exec("PRAGMA foreign_keys = ON;");
-	}
-}
 
 type Row = Record<string, unknown>;
 
@@ -590,11 +307,6 @@ function decodeVolume(value: unknown): Volume {
 	return volume;
 }
 
-function decodeMigrationVersion(value: unknown): number {
-	const row = requireRow(value, "schema_migrations");
-	return requireInteger(row, "schema_migrations", "version");
-}
-
 function decodeJobPosition(value: unknown): number {
 	const row = requireRow(value, "jobs");
 	return requireInteger(row, "jobs", "position");
@@ -603,6 +315,11 @@ function decodeJobPosition(value: unknown): number {
 function decodeJobId(value: unknown): string {
 	const row = requireRow(value, "jobs");
 	return requireString(row, "jobs", "id");
+}
+
+function decodeOutputId(value: unknown): number {
+	const row = requireRow(value, "outputs");
+	return requireInteger(row, "outputs", "id");
 }
 
 function decodeJobCount(value: unknown): number {
@@ -1148,27 +865,87 @@ export class Store {
 		return Number(result.changes);
 	}
 
-	createOutput(input: OutputInput): Output {
+	upsertOutput(input: OutputInput): Output {
+		const tx = this.db.transaction((): Output => {
+			if (input.jobId !== null) {
+				const existing = this.db
+					.query(
+						"SELECT id FROM outputs WHERE job_id = ? AND filename = ? ORDER BY id DESC LIMIT 1",
+					)
+					.get(input.jobId, input.filename);
+				if (existing !== null) {
+					const id = decodeOutputId(existing);
+					this.db
+						.query(
+							`UPDATE outputs
+							 SET owner_user_id = ?, model = ?, mime = ?, size_bytes = ?, state = ?, local_path = ?, persistent_path = ?
+							 WHERE id = ?`,
+						)
+						.run(
+							input.ownerUserId,
+							input.model,
+							input.mime,
+							input.sizeBytes,
+							input.state,
+							input.localPath,
+							input.persistentPath,
+							id,
+						);
+					const output = this.getOutput(id);
+					if (output === null) throw new Error("failed to read updated output");
+					return output;
+				}
+			}
+			const result = this.db
+				.query(
+					`INSERT INTO outputs (job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				)
+				.run(
+					input.jobId,
+					input.ownerUserId,
+					input.model,
+					input.filename,
+					input.mime,
+					input.sizeBytes,
+					input.state,
+					input.localPath,
+					input.persistentPath,
+					input.createdAt,
+				);
+			const output = this.getOutput(Number(result.lastInsertRowid));
+			if (output === null) throw new Error("failed to read created output");
+			return output;
+		});
+		return tx();
+	}
+
+	markOutputAvailable(id: number): Output | null {
 		const result = this.db
-			.query(
-				`INSERT INTO outputs (job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			)
-			.run(
-				input.jobId,
-				input.ownerUserId,
-				input.model,
-				input.filename,
-				input.mime,
-				input.sizeBytes,
-				input.state,
-				input.localPath,
-				input.persistentPath,
-				input.createdAt,
-			);
-		const output = this.getOutput(Number(result.lastInsertRowid));
-		if (output === null) throw new Error("failed to read created output");
-		return output;
+			.query("UPDATE outputs SET state = 'available' WHERE id = ?")
+			.run(id);
+		if (Number(result.changes) === 0) return null;
+		return this.getOutput(id);
+	}
+
+	markOutputLost(id: number, reason: string, lostAt: string): Output | null {
+		const tx = this.db.transaction((): Output | null => {
+			const output = this.getOutput(id);
+			if (output === null) return null;
+			this.db.query("UPDATE outputs SET state = 'lost' WHERE id = ?").run(id);
+			if (output.jobId !== null) {
+				const job = this.getJob(output.jobId);
+				if (job !== null && job.status === "completed") {
+					this.updateJob(job.id, {
+						status: "interrupted",
+						error: reason,
+						finishedAt: lostAt,
+					});
+				}
+			}
+			return this.getOutput(id);
+		});
+		return tx();
 	}
 
 	getOutput(id: number): Output | null {

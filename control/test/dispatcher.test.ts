@@ -43,6 +43,7 @@ interface RunTracker {
 }
 
 interface ScriptedOptions {
+	preflightError?: unknown;
 	submitError?: unknown;
 	pollError?: unknown;
 	collectError?: unknown;
@@ -67,6 +68,7 @@ class ScriptedAdapter implements ModelAdapter {
 	}
 
 	async preflight(): Promise<void> {
+		if (this.options.preflightError !== undefined) throw this.options.preflightError;
 		this.tracker.preflights.push(this.model);
 	}
 
@@ -124,8 +126,10 @@ class ScriptedAdapter implements ModelAdapter {
 class FakeAdmission implements Admission {
 	result: AdmissionResult = { ok: true };
 	calls = 0;
+	onAdmit: (() => void) | null = null;
 	async admit(_job: Job): Promise<AdmissionResult> {
 		this.calls += 1;
+		this.onAdmit?.();
 		return this.result;
 	}
 }
@@ -274,6 +278,21 @@ describe("dispatcher state machine", () => {
 		admission.result = { ok: true };
 		await drain(dispatcher);
 		expect(store.get(a)?.status).toBe("completed");
+	});
+
+	test("does not claim a job when the exclusive gate is acquired during admission", async () => {
+		const adapter = new ScriptedAdapter("h3", tracker, new Map());
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("h3");
+		admission.onAdmit = () => {
+			instance.exclusiveFlag = true;
+		};
+
+		await dispatcher.pump();
+
+		expect(store.get(a)?.status).toBe("queued");
+		expect(tracker.events).toEqual([]);
+		expect(dispatcher.isBusy()).toBe(false);
 	});
 
 	test("grows the admission backoff exponentially and re-admits after it elapses", async () => {
@@ -542,7 +561,27 @@ describe("dispatcher retry classification", () => {
 		expect(store.get(a)?.error).toBe("bad parameters");
 	});
 
-	test("propagates a non-adapter programming error from submit instead of retrying it", async () => {
+	test("finalizes and propagates a non-adapter programming error from preflight", async () => {
+		const options: ScriptedOptions = { preflightError: new TypeError("preflight bug") };
+		const adapter = new ScriptedAdapter("h3", tracker, new Map(), options);
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const failed = enqueue("h3");
+		const next = enqueue("h3");
+
+		await expect(dispatcher.pump()).rejects.toThrow("preflight bug");
+		expect(store.get(failed)?.status).toBe("failed");
+		expect(store.get(failed)?.error).toContain("unexpected adapter error: preflight bug");
+		expect(tracker.releases.filter((id) => id === failed)).toHaveLength(1);
+		expect(store.list({ status: "running" })).toHaveLength(0);
+		expect(dispatcher.isBusy()).toBe(false);
+
+		options.preflightError = undefined;
+		await drain(dispatcher);
+		expect(store.get(next)?.status).toBe("completed");
+		expect(store.list({ status: "running" })).toHaveLength(0);
+	});
+
+	test("finalizes and propagates a non-adapter programming error from submit", async () => {
 		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
 			submitError: new TypeError("submit bug"),
 		});
@@ -550,10 +589,13 @@ describe("dispatcher retry classification", () => {
 		const a = enqueue("h3");
 
 		await expect(dispatcher.pump()).rejects.toThrow("submit bug");
-		expect(store.get(a)?.status).toBe("running");
+		expect(store.get(a)?.status).toBe("failed");
+		expect(store.get(a)?.error).toContain("unexpected adapter error: submit bug");
+		expect(tracker.releases.filter((id) => id === a)).toHaveLength(1);
+		expect(dispatcher.isBusy()).toBe(false);
 	});
 
-	test("propagates a non-adapter programming error from poll instead of failing the job", async () => {
+	test("finalizes and propagates a non-adapter programming error from poll", async () => {
 		const adapter = new ScriptedAdapter("h3", tracker, new Map(), {
 			pollError: new TypeError("poll bug"),
 		});
@@ -561,10 +603,13 @@ describe("dispatcher retry classification", () => {
 		const a = enqueue("h3");
 
 		await expect(dispatcher.pump()).rejects.toThrow("poll bug");
-		expect(store.get(a)?.status).toBe("running");
+		expect(store.get(a)?.status).toBe("failed");
+		expect(store.get(a)?.error).toContain("unexpected adapter error: poll bug");
+		expect(tracker.releases.filter((id) => id === a)).toHaveLength(1);
+		expect(dispatcher.isBusy()).toBe(false);
 	});
 
-	test("propagates a non-adapter programming error from collect instead of failing the job", async () => {
+	test("finalizes and propagates a non-adapter programming error from collect", async () => {
 		const plan = new Map<string, JobStatus[]>();
 		const adapter = new ScriptedAdapter("h3", tracker, plan, {
 			collectError: new TypeError("collect bug"),
@@ -574,7 +619,29 @@ describe("dispatcher retry classification", () => {
 		plan.set(a, ["completed"]);
 
 		await expect(dispatcher.pump()).rejects.toThrow("collect bug");
-		expect(store.get(a)?.status).toBe("running");
+		expect(store.get(a)?.status).toBe("failed");
+		expect(store.get(a)?.error).toContain("unexpected adapter error: collect bug");
+		expect(tracker.releases.filter((id) => id === a)).toHaveLength(1);
+		expect(dispatcher.isBusy()).toBe(false);
+	});
+
+	test("can continue with the next job after an unexpected adapter error", async () => {
+		const plan = new Map<string, JobStatus[]>();
+		const options: ScriptedOptions = { pollError: new TypeError("poll bug") };
+		const adapter = new ScriptedAdapter("h3", tracker, plan, options);
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const failed = enqueue("h3");
+		const next = enqueue("h3");
+		plan.set(next, ["completed"]);
+
+		await expect(dispatcher.pump()).rejects.toThrow("poll bug");
+		expect(store.get(failed)?.status).toBe("failed");
+		expect(store.list({ status: "running" })).toHaveLength(0);
+
+		options.pollError = undefined;
+		await drain(dispatcher);
+		expect(store.get(next)?.status).toBe("completed");
+		expect(store.list({ status: "running" })).toHaveLength(0);
 	});
 
 	test("claims the head transactionally through claimNext", async () => {

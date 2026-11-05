@@ -35,14 +35,11 @@
 		"storage": {
 			"localRoot": "/scratch",
 			"persistentMount": "/persistent",
-			"artifactsDir": "/data/artifacts",
-			"outputCopyTimeoutSec": 900,
-			"syncTimeoutSec": 900
+			"artifactsDir": "/data/artifacts"
 		},
 		"artifacts": {
-			"models": { "source": "massed-persistent" },
-			"image": { "source": "massed-persistent" },
-			"cases": { "source": "massed-persistent" }
+			"models": { "source": "hf-download" },
+			"image": { "source": "control-server" }
 		},
 		"queue": {
 			"concurrency": 1,

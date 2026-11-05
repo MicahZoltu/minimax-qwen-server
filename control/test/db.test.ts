@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Store, createIdGenerator, newId } from "../src/db.ts";
+import { migrate } from "../src/migrations.ts";
 import type { OutputInput } from "../src/db.ts";
 import type { InstanceRecord, Volume } from "../src/types.ts";
 
@@ -104,7 +105,7 @@ describe("users", () => {
 
 	test("retains jobs, outputs and activity when a user is deleted", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const output = store.createOutput({
+		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: userId,
 			model: "h3",
@@ -352,7 +353,7 @@ describe("jobs", () => {
 
 describe("outputs", () => {
 	function createOutput(jobId: string | null, overrides: Partial<OutputInput> = {}) {
-		return store.createOutput({
+		return store.upsertOutput({
 			jobId,
 			ownerUserId: userId,
 			model: "h3",
@@ -377,6 +378,49 @@ describe("outputs", () => {
 		const updated = store.updateOutput(output.id, { state: "lost", sizeBytes: 2048 });
 		expect(updated?.state).toBe("lost");
 		expect(updated?.sizeBytes).toBe(2048);
+	});
+
+	test("upserts a repeated collect for the same job and filename", () => {
+		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const first = createOutput(job.id, {
+			filename: "clip.mp4",
+			state: "copying",
+			sizeBytes: null,
+		});
+		const second = createOutput(job.id, {
+			filename: "clip.mp4",
+			state: "available",
+			sizeBytes: 2048,
+			localPath: "/outputs/clip.mp4",
+		});
+
+		expect(second.id).toBe(first.id);
+		expect(store.listOutputs({ jobId: job.id })).toHaveLength(1);
+		expect(store.getOutput(first.id)?.state).toBe("available");
+		expect(store.getOutput(first.id)?.sizeBytes).toBe(2048);
+	});
+
+	test("keeps separate rows for different files of one job", () => {
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const first = createOutput(job.id, { filename: "one.png" });
+		const second = createOutput(job.id, { filename: "two.png" });
+
+		expect(second.id).not.toBe(first.id);
+		expect(store.listOutputs({ jobId: job.id })).toHaveLength(2);
+	});
+
+	test("marking an output lost also reopens a completed job", () => {
+		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		store.updateJob(job.id, { status: "completed" });
+		const output = createOutput(job.id);
+
+		const lost = store.markOutputLost(output.id, "file missing", "2026-01-02T00:00:00.000Z");
+
+		expect(lost?.state).toBe("lost");
+		const updated = store.getJob(job.id);
+		expect(updated?.status).toBe("interrupted");
+		expect(updated?.error).toBe("file missing");
+		expect(updated?.finishedAt).toBe("2026-01-02T00:00:00.000Z");
 	});
 
 	test("deletes an output and reports whether a row was removed", () => {
@@ -462,7 +506,139 @@ describe("migrations", () => {
 			{ version: 1 },
 			{ version: 2 },
 			{ version: 3 },
+			{ version: 4 },
+			{ version: 5 },
 		]);
+	});
+
+	test("rebuilds the artifacts kind CHECK and retains cases rows in artifacts_legacy", () => {
+		const raw = new Database(":memory:");
+		raw.exec(
+			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+		);
+		raw.exec(
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z');",
+		);
+		raw.exec(
+			`CREATE TABLE artifacts (
+				id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL CHECK (kind IN ('models', 'image', 'cases')),
+				strategy TEXT NOT NULL CHECK (strategy IN ('massed-persistent', 'control-server', 'registry', 'hf-download')),
+				location TEXT NOT NULL,
+				size_bytes INTEGER,
+				checksum TEXT,
+				updated_at TEXT NOT NULL
+			);`,
+		);
+		raw.exec(
+			`INSERT INTO artifacts (id, kind, strategy, location, size_bytes, checksum, updated_at) VALUES
+				('m1', 'models', 'hf-download', 'hf://h3', 10, NULL, '2026-01-01T00:00:00.000Z'),
+				('i1', 'image', 'control-server', 'control://image.tar', 20, 'abc', '2026-01-02T00:00:00.000Z'),
+				('c1', 'cases', 'massed-persistent', 'volume://cases', 30, NULL, '2026-01-03T00:00:00.000Z');`,
+		);
+		raw.exec(
+			"CREATE TABLE outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, filename TEXT NOT NULL);",
+		);
+		raw.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, output_id INTEGER);");
+
+		migrate(raw);
+
+		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
+			{ version: 1 },
+			{ version: 2 },
+			{ version: 3 },
+			{ version: 4 },
+			{ version: 5 },
+		]);
+		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts ORDER BY id").all()).toEqual([
+			{
+				id: "i1",
+				kind: "image",
+				strategy: "control-server",
+				location: "control://image.tar",
+				size_bytes: 20,
+				checksum: "abc",
+			},
+			{
+				id: "m1",
+				kind: "models",
+				strategy: "hf-download",
+				location: "hf://h3",
+				size_bytes: 10,
+				checksum: null,
+			},
+		]);
+		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts_legacy ORDER BY id").all()).toEqual([
+			{
+				id: "c1",
+				kind: "cases",
+				strategy: "massed-persistent",
+				location: "volume://cases",
+				size_bytes: 30,
+				checksum: null,
+			},
+		]);
+		expect(() =>
+			raw
+				.query(
+					"INSERT INTO artifacts (id, kind, strategy, location, updated_at) VALUES ('c2', 'cases', 'massed-persistent', 'volume://cases', '2026-01-04T00:00:00.000Z')",
+				)
+				.run(),
+		).toThrow();
+
+		migrate(raw);
+		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
+			{ version: 1 },
+			{ version: 2 },
+			{ version: 3 },
+			{ version: 4 },
+			{ version: 5 },
+		]);
+		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts").get()).toEqual({ count: 2 });
+		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts_legacy").get()).toEqual({ count: 1 });
+
+		raw.close();
+	});
+
+	test("resolves legacy output duplicates without deleting rows and repoints jobs.output_id", () => {
+		const raw = new Database(":memory:");
+		raw.exec(
+			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+		);
+		raw.exec(
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z');",
+		);
+		raw.exec(
+			"CREATE TABLE outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, filename TEXT NOT NULL);",
+		);
+		raw.exec(
+			`INSERT INTO outputs (job_id, filename) VALUES
+				('job-1', 'out.mp4'), ('job-1', 'out.mp4'), ('job-1', 'other.mp4'), (NULL, 'out.mp4'), (NULL, 'out.mp4');`,
+		);
+		raw.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, output_id INTEGER);");
+		raw.exec("INSERT INTO jobs (id, output_id) VALUES ('job-1', 1), ('job-2', 4);");
+
+		migrate(raw);
+
+		expect(raw.query("SELECT COUNT(*) AS count FROM outputs").get()).toEqual({ count: 5 });
+		expect(
+			raw.query("SELECT COUNT(*) AS count FROM outputs WHERE job_id = 'job-1' AND filename = 'out.mp4'").get(),
+		).toEqual({ count: 1 });
+		expect(
+			raw.query("SELECT id FROM outputs WHERE job_id = 'job-1' AND filename = 'out.mp4'").get(),
+		).toEqual({ id: 2 });
+		expect(raw.query("SELECT output_id FROM jobs WHERE id = 'job-1'").get()).toEqual({
+			output_id: 2,
+		});
+		expect(raw.query("SELECT output_id FROM jobs WHERE id = 'job-2'").get()).toEqual({
+			output_id: null,
+		});
+		expect(() =>
+			raw
+				.query("INSERT INTO outputs (job_id, filename) VALUES ('job-1', 'out.mp4')")
+				.run(),
+		).toThrow();
+		raw.close();
 	});
 });
 
@@ -544,7 +720,7 @@ describe("row decoding", () => {
 		expect(readJob?.status).toBe("queued");
 		expect(readJob?.params).toEqual({ prompt: "x", priority: 0 });
 
-		const output = store.createOutput({
+		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: userId,
 			model: "comfy",

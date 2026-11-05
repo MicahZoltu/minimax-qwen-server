@@ -74,10 +74,41 @@ export function registerOutputs(router: Router<AppContext>): void {
 		if (!Number.isInteger(id)) return badRequest("invalid output id");
 		const output = ctx.store.getOutput(id);
 		if (output === null) return notFound("output not found");
+		if (
+			output.state === "available" &&
+			(output.localPath === null || !ctx.files.exists(output.localPath))
+		) {
+			const lostAt = new Date(ctx.now()).toISOString();
+			const reason =
+				output.localPath === null
+					? `output "${output.filename}" is lost: no local path is recorded`
+					: `output "${output.filename}" is lost: local file is missing`;
+			const lost = ctx.store.markOutputLost(output.id, reason, lostAt);
+			if (lost !== null) {
+				ctx.sse.emit({
+					type: "output.updated",
+					output: toOutputView(ctx.store, lost),
+				});
+				if (lost.jobId !== null) {
+					const job = ctx.store.getJob(lost.jobId);
+					if (job !== null) {
+						ctx.sse.emit({
+							type: "job.updated",
+							jobId: job.id,
+							status: job.status,
+							admittedAt: job.admittedAt,
+							startedAt: job.startedAt,
+							finishedAt: job.finishedAt,
+							error: job.error,
+						});
+					}
+				}
+			}
+			return errorResponse("output is lost: local file is missing", 410);
+		}
 		if (output.state !== "available" || output.localPath === null) {
 			return errorResponse("output is not available", 410);
 		}
-		if (!ctx.files.exists(output.localPath)) return notFound("output file missing");
 		touch(info, "output-view", ctx.watchdog);
 		return new Response(req.method === "HEAD" ? null : await ctx.files.readFile(output.localPath), {
 			headers: {

@@ -8,19 +8,22 @@ import type {
 } from "../types.ts";
 import {
 	AdapterError,
-	adapterError,
+	collectOutput,
 	extensionForMime,
 	isRecord,
 	jsonRequest,
 	linkAbort,
+	readAdapterJson,
 	request,
+	requireOkResponse,
 	stripQueueParams,
-	writeOutput,
 	type OutputRecorder,
 } from "./support.ts";
 
 const H3_PORT = 30010;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+const H3_MIN_DURATION_SECONDS = 4;
+const H3_MAX_DURATION_SECONDS = 15;
 
 interface H3Session {
 	job: Job;
@@ -42,6 +45,31 @@ function mapStatus(status: unknown): AdapterProgress["status"] {
 	if (status === "completed" || status === "succeeded" || status === "success") return "completed";
 	if (status === "failed" || status === "error" || status === "cancelled") return "failed";
 	return "running";
+}
+
+function clampDuration(value: number): number {
+	return Math.min(H3_MAX_DURATION_SECONDS, Math.max(H3_MIN_DURATION_SECONDS, value));
+}
+
+// The server rejects durations outside its supported 4-15 s window, so both accepted duration fields are clamped before the payload is sent rather than letting an oversized frame count produce a failed request.
+function boundH3Duration(params: Record<string, unknown>): Record<string, unknown> {
+	const bounded: Record<string, unknown> = { ...params };
+	const seconds = bounded.seconds;
+	if (seconds !== undefined) {
+		if (typeof seconds !== "number" || !Number.isFinite(seconds)) {
+			throw new AdapterError("h3 seconds must be a finite number");
+		}
+		bounded.seconds = clampDuration(seconds);
+	}
+	const target = bounded.target;
+	if (!isRecord(target)) return bounded;
+	const duration = target.duration_seconds;
+	if (duration === undefined) return bounded;
+	if (typeof duration !== "number" || !Number.isFinite(duration)) {
+		throw new AdapterError("h3 target.duration_seconds must be a finite number");
+	}
+	bounded.target = { ...target, duration_seconds: clampDuration(duration) };
+	return bounded;
 }
 
 export class H3Adapter implements ModelAdapter {
@@ -71,10 +99,16 @@ export class H3Adapter implements ModelAdapter {
 	}
 
 	async preflight(): Promise<void> {
-		const res = await this.fetchImpl(`${this.baseUrlValue()}/health`, {
-			signal: AbortSignal.timeout(this.requestTimeoutMs),
-		});
-		if (!res.ok) throw new Error(`h3 health check failed: ${res.status}`);
+		const res = await request(
+			`${this.baseUrlValue()}/health`,
+			{ method: "GET" },
+			{
+				fetch: this.fetchImpl,
+				signal: AbortSignal.timeout(this.requestTimeoutMs),
+				timeoutMs: this.requestTimeoutMs,
+			},
+		);
+		requireOkResponse(res, "h3 health check");
 	}
 
 	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
@@ -85,11 +119,10 @@ export class H3Adapter implements ModelAdapter {
 		const base = ctx.baseUrl(this.portValue());
 		const res = await request(
 			`${base}/v1/videos`,
-			jsonRequest(stripQueueParams(job.params)),
+			jsonRequest(boundH3Duration(stripQueueParams(job.params))),
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		if (!res.ok) throw adapterError(`h3 submit failed: ${res.status}`, res.status);
-		const body: unknown = await res.json();
+		const body = await readAdapterJson(res, "h3 submit");
 		const remoteId = isRecord(body) ? body.id : undefined;
 		if (typeof remoteId !== "string" || remoteId.length === 0) {
 			throw new AdapterError("h3 submit response missing id");
@@ -115,8 +148,7 @@ export class H3Adapter implements ModelAdapter {
 			{ method: "GET" },
 			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		if (!res.ok) throw adapterError(`h3 poll failed: ${res.status}`, res.status);
-		const body: unknown = await res.json();
+		const body = await readAdapterJson(res, "h3 poll");
 		const record: Record<string, unknown> = isRecord(body) ? body : {};
 		const progress = isRecord(record.progress) ? record.progress : {};
 		const current = progress.current;
@@ -139,22 +171,14 @@ export class H3Adapter implements ModelAdapter {
 			{ method: "GET" },
 			{ fetch: session.ctx.fetch, signal: session.controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		if (!res.ok) throw adapterError(`h3 content fetch failed: ${res.status}`, res.status);
+		requireOkResponse(res, "h3 content fetch");
 		const mime = (res.headers.get("content-type")?.split(";")[0] ?? "video/mp4").trim();
 		const bytes = new Uint8Array(await res.arrayBuffer());
 		const filename = `${session.job.id}.${extensionForMime(mime)}`;
-		const localPath = await writeOutput(session.ctx.outputsDir, filename, bytes);
-		const ref = this.recorder.record({
-			jobId: session.job.id,
-			ownerUserId: session.job.ownerUserId,
-			model: "h3",
+		const ref = await collectOutput({ recorder: this.recorder }, session.ctx, session.job, {
 			filename,
 			mime,
-			sizeBytes: bytes.byteLength,
-			state: "available",
-			localPath,
-			persistentPath: null,
-			createdAt: session.ctx.now(),
+			bytes,
 		});
 		this.sessions.delete(session.job.id);
 		return [ref];

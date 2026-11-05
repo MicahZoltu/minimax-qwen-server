@@ -18,9 +18,15 @@ export interface RouterContext {
 	auth: AuthGate;
 }
 
+export interface FileStream {
+	stream: ReadableStream<Uint8Array>;
+	size: number;
+}
+
 export interface FileAccess {
 	exists(path: string): boolean;
 	readFile(path: string): Promise<Uint8Array>;
+	streamFile(path: string): FileStream;
 	listFiles(root: string): string[];
 }
 
@@ -130,12 +136,14 @@ export function resolveTrustProxy(configured: boolean, env: string | undefined):
 	return configured;
 }
 
+// The documented single reverse proxy appends the peer it observed with $proxy_add_x_forwarded_for, so the last entry is the only hop the proxy vouched for; earlier entries are client-supplied and spoofable, and an empty last entry means the proxy did not append a peer.
 export function resolveClientIp(req: Request, socketIp: string, trustProxy: boolean): string {
 	if (trustProxy) {
 		const forwarded = req.headers.get("x-forwarded-for");
 		if (forwarded !== null) {
-			const first = forwarded.split(",")[0]?.trim();
-			if (first !== undefined && first.length > 0) return first;
+			const entries = forwarded.split(",");
+			const last = entries[entries.length - 1]?.trim();
+			if (last !== undefined && last.length > 0) return last;
 		}
 	}
 	return socketIp;

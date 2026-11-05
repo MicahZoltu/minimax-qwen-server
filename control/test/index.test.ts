@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Auth } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
-import { buildApp, type AppDeps } from "../src/index.ts";
+import { buildApp, handleUnhandledRejection, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { COOKIE_NAME } from "../src/router.ts";
@@ -12,6 +12,7 @@ import {
 	FakeBilling,
 	FakeDispatcher,
 	FakeFetch,
+	FakeFileAccess,
 	FakeHostStatus,
 	FakeMassed,
 	FakeProvisioner,
@@ -105,6 +106,30 @@ describe("buildApp wiring", () => {
 		expect(store.getJob(job.id)?.status).toBe("interrupted");
 	});
 
+	test("reconciles available outputs with missing files on boot", async () => {
+		const user = store.createUser({ username: "member", passwordHash: "h" });
+		const job = store.enqueue({ ownerUserId: user.id, model: "h3", kind: "t2va", params: {} });
+		store.updateJob(job.id, { status: "completed" });
+		const output = store.upsertOutput({
+			jobId: job.id,
+			ownerUserId: user.id,
+			model: "h3",
+			filename: "gone.mp4",
+			mime: "video/mp4",
+			sizeBytes: 4,
+			state: "available",
+			localPath: "/control-test/outputs/gone.mp4",
+			persistentPath: null,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const { deps } = makeDeps({ files: new FakeFileAccess() });
+		await buildApp(deps);
+
+		expect(store.getOutput(output.id)?.state).toBe("lost");
+		expect(store.getJob(job.id)?.status).toBe("interrupted");
+	});
+
 	test("creates the first admin only once and forces a password change", async () => {
 		const first = makeDeps({ adminPassword: "pw" });
 		await buildApp(first.deps);
@@ -126,6 +151,34 @@ describe("buildApp wiring", () => {
 		live.provisioner.record = makeInstanceRecord();
 		await buildApp(live.deps);
 		expect(live.provisioner.refreshCalls).toBe(1);
+	});
+});
+
+describe("unhandled rejection guard", () => {
+	test("logs only the rejection kind and exits non-zero", () => {
+		const lines: string[] = [];
+		const exits: number[] = [];
+		handleUnhandledRejection(new Error("secret-bearing detail"), {
+			logger: new Logger("error", (line) => lines.push(line)),
+			exit: (code) => exits.push(code),
+		});
+
+		expect(exits).toEqual([1]);
+		const output = lines.join("");
+		expect(output).toContain("unhandled promise rejection");
+		expect(output).toContain("Error");
+		expect(output).not.toContain("secret-bearing detail");
+	});
+
+	test("logs the type of a non-error rejection reason", () => {
+		const lines: string[] = [];
+		handleUnhandledRejection("secret-bearing detail", {
+			logger: new Logger("error", (line) => lines.push(line)),
+			exit: () => {},
+		});
+		const output = lines.join("");
+		expect(output).toContain("string");
+		expect(output).not.toContain("secret-bearing detail");
 	});
 });
 

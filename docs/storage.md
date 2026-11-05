@@ -12,21 +12,22 @@ Related documents: [`provisioning.md`](./provisioning.md) (instance lifecycle, t
 
 ## 1. Storage roles
 
-There are exactly two storage tiers, and they have disjoint jobs.
+On the instance there are exactly two storage tiers, and they have disjoint jobs.
 
 | Tier | Nature | Holds | Lifetime |
 |---|---|---|---|
 | Local NVMe (`$WORK_DIR`) | fast, ephemeral, dies with the instance | **all live I/O** | one instance |
-| Massed persistent volume (`/persistent/<name>`) | object storage behind a filesystem layer, slow, survives terminate | **reproducible artifacts** + best-effort session outputs | account, billed while stored |
+| Massed persistent volume (`/persistent/<name>`) | object storage behind a filesystem layer, slow, survives terminate | best-effort session outputs; optionally a **reproducible-artifact cache** when a `massed-persistent` source is selected | account, billed while stored |
+
+Separately, the control plane's outputs directory (`CONTROL_OUTPUTS_DIR`, passed to adapters as `ctx.outputsDir`) is the authoritative store for every output an adapter collects.
+An output is written there atomically and its row is marked `available` before the job can become `completed`; the instance and the volume are not involved in that guarantee.
 
 The rule:
 
-> **All live I/O runs on local NVMe. The persistent volume never serves live
-> I/O.** The volume holds only artifacts that can be reproduced from an
-> authoritative source, plus a best-effort safety net for session outputs.
+> **All live I/O runs on local NVMe. The persistent volume never serves live I/O.** The volume's default role is a best-effort safety net for session outputs; it holds artifacts only when the operator selects a `massed-persistent` source, and those artifacts are always reproducible from an authoritative source. The volume copy is never load-bearing for an output the control plane has already collected.
 
 Containers, model servers, the ComfyUI process, the work queue's working state, logs, and intermediate tensors touch local NVMe only.
-The volume is read in bulk at boot (copy-in) and written in bulk at teardown (copy-out); it is never on the hot path of a generation request.
+The volume is read in bulk at boot only for a `massed-persistent` source (copy-in) and written in bulk at teardown (copy-out); it is never on the hot path of a generation request.
 
 ### There is no additional archive or storage system
 
@@ -34,7 +35,7 @@ The system deliberately does **not** add a backup tier, an object-store mirror, 
 This is a decision, not an omission:
 
 - **Outputs are regenerable.** Every output is the deterministic (modulo sampling seed) product of a case plus resident models. Losing an output wastes GPU time, not data of record.
-- **Users download outputs through normal use.** The control plane delivers results to the requesting user during the session, from local NVMe. A user who wants durable output keeps the downloaded copy; the platform is not the system of record for their media.
+- **Users download outputs through normal use.** The control plane delivers results to the requesting user from its authoritative outputs directory. A user who wants durable output keeps the downloaded copy; the platform is not a long-term media archive.
 - **Anything on the volume must be reproducible anyway** (section 8), so a second copy of it adds cost and failure modes without adding safety.
 
 The persistent volume's `outputs/` tree is therefore a *convenience and resumption* aid, not a durability guarantee.
@@ -80,11 +81,14 @@ The layout under the mount is fixed:
 ```
 /persistent/<name>/
 	manifest.json              # volume manifest marker; written last by population, asserted by bootstrap
-	models/                    # reproducible model weights (H3, Qwen-Image)
-	images/                    # saved runtime image tarball(s)
-	cases/                     # benchmark / work cases (inputs of record)
+	models/                    # reproducible model weights (H3, Qwen-Image) for the persistent source
+	images/                    # saved runtime image tarball(s) for the persistent source
 	outputs/<session>/         # best-effort session outputs
 ```
+
+The artifact trees are populated per kind: `models/` only when the models source is `massed-persistent`, and `images/` only when the image source is `massed-persistent`.
+A kind sourced from `hf-download`, `control-server`, or `registry` is never written to the volume.
+With the default sources (`models` from `hf-download`, `image` from `control-server`) the volume is used only for best-effort session outputs, and bootstrap skips POPULATE entirely.
 
 Measured on a live instance: the mount is a FUSE filesystem, `fuse.geesefs` (GeeseFS, an object-store gateway), not a block device, and `df` reports a nominal 1 PiB.
 The mount unit starts 37 s after the OS boots.
@@ -95,27 +99,33 @@ A first-run POPULATE wrote the ~199 GB model set and the ~20 GB image tarballs t
 
 Rationale:
 
-- `manifest.json` is the volume marker `bootstrap.sh` asserts before it trusts the mount (`bootstrap.md` §3b); its absence means the volume is unmounted or unpopulated. It is written **last** by the POPULATE phase, so its presence implies every artifact exists.
-- `models/` and `images/` are the two heavy, fully reproducible inputs; boot copy-in reads only these.
-- `cases/` is small, authored, and the only *input* that is not regenerable from upstream. It is still reproducible in the sense that it is under version control on the control-server and can be re-pushed; the volume copy is a cache.
-- `outputs/<session>/` is partitioned by session so copy-out is a single directory move and so a failed session can be garbage-collected without touching others.
+- `manifest.json` is the volume marker `bootstrap.sh` asserts before it trusts the mount (`bootstrap.md` §3b); its absence means the volume is unmounted or the configured persistent artifacts are not populated. It is written **last** by the POPULATE phase, so its presence implies every configured persistent artifact exists.
+- `models/` and `images/` are the two heavy, fully reproducible inputs, each present only when that kind uses the `massed-persistent` source; boot copy-in reads only those configured persistent trees.
+- `outputs/<session>/` is partitioned by session so copy-out is a single directory move and so a failed session can be garbage-collected without touching others. It is the volume's only role when no persistent artifact source is configured.
 
 ### Volume population
 
-A brand-new volume is empty. `bootstrap.sh` detects that and populates it on first run, so no manual pre-seeding is required (`bootstrap.md` §3b, §3b.1).
+A brand-new volume is empty. `bootstrap.sh` populates it on first run only when at least one configured artifact source is `massed-persistent`, and it populates only the kinds configured persistent, so no manual pre-seeding is required for those kinds (`bootstrap.md` §3b, §3b.1).
+When all configured sources are non-persistent, POPULATE is skipped and the volume is used only for best-effort output storage.
 The host-side definition of **populated** is fixed and single-sourced in `host/env.sh` (`volume_is_populated`):
 
-> A volume is populated when it contains a valid `manifest.json`, the model
-> directories `up.sh` mounts (`models/MiniMax-H3`, `models/Qwen-Image-2.1`, and
-> `models/Qwen3-VL-32B-FP8` when `H3_TEXT_ENCODER_FP8=1`), and the image
-> tarballs `env.sh` names (`images/$IMAGE_TARBALL`,
-> `images/$COMFY_IMAGE_TARBALL`).
+> A volume is populated when it contains a valid `manifest.json` and the
+> completion markers required for the kinds configured `massed-persistent`.
+> When models are persistent, the model directories `up.sh` mounts
+> (`models/MiniMax-H3`, `models/Qwen-Image-2.1`, and `models/Qwen3-VL-32B-FP8`
+> when `H3_TEXT_ENCODER_FP8=1`) must each have a `.populate-complete` marker.
+> When images are persistent, the image tarballs `env.sh` names
+> (`images/$IMAGE_TARBALL`, `images/$COMFY_IMAGE_TARBALL`) must each have a
+> matching `<tarball>.populate-complete` marker. A non-persistent kind is not
+> required.
 
-Population proceeds models → images → cases → manifest, and each step is skipped when its artifact is already present.
+When a valid manifest predates the marker scheme, bootstrap backfills markers only for the artifact kinds configured `massed-persistent` and already present under the legacy layout instead of re-downloading or rebuilding them.
+A model directory or image tarball is not backfilled when the manifest is invalid or the artifact is absent or empty, so a truly partial artifact is redone.
+Population proceeds through the configured persistent kinds (models → images) and then the manifest, and each step is skipped only when its artifact and completion marker are both present.
 Two properties follow:
 
-- **Idempotent.** Re-running bootstrap converges: an already-populated volume is used directly, and a partially-populated one re-enters POPULATE and skips the completed steps.
-- **Resumable.** `manifest.json` is written **last**, only after every artifact exists, and image tarballs are written through a temporary file and renamed. A crash or interruption therefore leaves either a manifest (populated) or no manifest (re-populate), never a volume that is falsely reported as complete.
+- **Idempotent.** Re-running bootstrap converges: an already-populated volume is used directly, and a partially-populated one re-enters POPULATE and skips the completed artifacts.
+- **Resumable.** Every model and image tarball gets its own completion marker written only after the copy fully succeeds; image tarballs are also written through a temporary file and renamed, and `manifest.json` is written **last**, only after every required marker exists. A crash or interruption therefore leaves either a manifest (populated) or no manifest plus a missing marker (re-populate that artifact), never a volume that is falsely reported as complete.
 
 `status.sh` reports the state as `host.volume.state` (`empty | populating | populated | error`) plus a coarse `progress` marker, so the control plane and UI can show first-run progress without treating an empty volume as an error.
 
@@ -176,43 +186,50 @@ Consequences the operator must know:
 
 ## 5. Artifact distribution (host-driven)
 
-Distribution is a **pluggable strategy per artifact kind**, but the strategy is executed by the **host**, not the control plane. `artifacts.<kind>.source` selects it (`architecture.md` §10) and the control plane passes the selection to `bootstrap.sh` as the `MODELS_SOURCE` / `IMAGE_SOURCE` / `CASES_SOURCE` environment variables in the launch `command` (`bootstrap.md` §2, §3c).
+Distribution is a **pluggable strategy per artifact kind**, but the strategy is executed by the **host**, not the control plane. `artifacts.<kind>.source` selects it (`architecture.md` §10) and the control plane passes the selection to `bootstrap.sh` as the `MODELS_SOURCE` / `IMAGE_SOURCE` environment variables in the launch `command` (`bootstrap.md` §2, §3c).
 The control plane never fetches artifacts itself; its only artifact role is serving files from `storage.artifactsDir` at `GET /artifacts/*` for the `control-server` strategy (`architecture.md` §7).
-The `ArtifactKind` (`models | image | cases`) and `ArtifactSourceName` types are defined once in `architecture.md` §9; the host-side fetch mechanics are in `bootstrap.md` §3c.
+The `ArtifactKind` (`models | image`) and `ArtifactSourceName` types are defined once in `architecture.md` §9; the host-side fetch mechanics are in `bootstrap.md` §3c.
 
-The default is `massed-persistent`.
-Every artifact name that the host joins into a path (`archive`, `filename`, or a case/`id`-derived name) must be a plain filename: not empty, not absolute, and free of `..`, path separators, and NUL, so an untrusted spec cannot escape the target directory.
+The defaults and the sources the host can execute are:
+
+| Artifact kind | Default | Allowed sources |
+|---|---|---|
+| `models` | `hf-download` | `hf-download`, `massed-persistent` |
+| `image` | `control-server` | `control-server`, `registry`, `massed-persistent` |
+
+A registry is image-only, `hf-download` is model-only, and the control plane rejects any other combination at settings validation.
+Every artifact name that the host joins into a path (`archive`, `filename`, or an `id`-derived name) must be a plain filename: not empty, not absolute, and free of `..`, path separators, and NUL, so an untrusted spec cannot escape the target directory.
 Path safety is enforced by the host fetch mechanics (`bootstrap.md` §3c).
 
-The four strategies:
+The strategies:
 
-### `massed-persistent` (default)
+### `hf-download` (default for models)
+
+- **Model:** pull from Hugging Face with a token from the environment (`HF_TOKEN`), straight into local NVMe. Cold, slow, requires network and gated-repo access.
+- **Image:** not supported; the control plane rejects `hf-download` for images.
+- **Why:** the default path avoids populating or reading the persistent volume for the multi-hundred-GB weights, and it is also the path POPULATE uses to seed an empty `massed-persistent` volume when that source is selected (`bootstrap.md` §3b.1).
+
+### `control-server` (default for images)
+
+- The control plane streams read-only files from `storage.artifactsDir` at `GET /artifacts/*` (path traversal rejected, launch-token-gated, GET-only with no `HEAD`/Range support). `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts` and is carried in the launch `command` (`architecture.md` §7, `provisioning.md` §4.3). The host scripts download the full file with `curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`sglang-diffusion-h3-qi21.tar`) and a kind-prefixed path (`image/<tarball>`) resolve to files under the artifacts directory.
+- **Image:** HTTP download of the saved tarball to local NVMe, written through a temporary file and renamed, then `docker load`. The tarballs are produced off the instance by `tools/build-runtime-images.sh` (`docs/deployment.md` "Building the runtime images") and staged into `storage.artifactsDir`.
+- **Model:** not exposed by the control plane; use `hf-download` or `massed-persistent`.
+- **Why:** the control plane already owns distribution, and this removes volume reads (and their download charges, section 7) at the cost of control-plane egress.
+
+### `massed-persistent`
 
 - **Model:** whole-file copy from `/persistent/<name>/models/<id>` into `$WORK_DIR/models`. Uses `rsync --whole-file` (section 6). Best case for this storage is **whole large files**, so a model is stored as a single large archive (`models/<id>.tar`) and streamed/extracted locally rather than read as a tree of many small files. **(inference: the archive layout is a recommendation to exploit the whole-file property; the canonical fact is only that models use whole-file copy.)**
 - **Image:** `docker load` of `/persistent/<name>/images/<id>.tar`, a tarball produced by `docker save`. One large file, one sequential read.
-- **Why:** no external network dependency at boot, no registry credentials on the instance, and the copy is bounded by volume read bandwidth.
-
-### `control-server`
-
-- The control plane serves read-only files from `storage.artifactsDir` at `GET /artifacts/*` (path traversal rejected). `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts` and is carried in the launch `command` (`architecture.md` §7, `provisioning.md` §4.3). The route is session-free but launch-token-gated, so the host scripts download with `curl -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`models.tar`, `sglang-diffusion-h3-qi21.tar`, `cases.tar`) and a kind-prefixed path (`models/<archive>`) resolve to files under the artifacts directory.
-- **Model:** HTTP download to `$WORK_DIR/models`, then extract.
-- **Image:** HTTP download of the saved tarball then `docker load`, or `docker pull` from a registry the control-server exposes.
-- **Why:** the control plane already owns artifact distribution; this removes volume reads (and their download charges, section 7) at the cost of control plane egress.
-
-These four names are the contract; the implementation is the host's (`bootstrap.md` §3c), and there is no control-plane artifact-fetch class.
-The `hf-download` strategy takes its token from the same short-lived secret channel as the host (`GET /host/secrets`).
+- **Why:** no external network dependency at boot, no registry credentials on the instance, and the copy is bounded by volume read bandwidth. It requires POPULATE and is not the default.
 
 ### `registry`
 
 - **Image:** `docker pull <imageRef>`. Native, deduplicated, efficient.
-- **Model:** a container registry is a poor fit for multi-hundred-GB model weights unless published as OCI artifacts; treat registry as **image-only** and fall through for models. **(inference.)**
+- **Model:** a container registry is a poor fit for multi-hundred-GB model weights unless published as OCI artifacts; registry is **image-only**, and the control plane rejects it for models. **(inference.)**
 - **Why:** ideal for the runtime image; not a general artifact store.
 
-### `hf-download` (cold fallback)
-
-- **Model:** pull from Hugging Face with a token from the environment (`HF_TOKEN`). Cold, slow, requires network and gated-repo access.
-- **Image:** not applicable; the image is built or pulled elsewhere. **(inference.)**
-- **Why:** disaster fallback when the volume is unavailable or corrupt, and the path the POPULATE phase uses to seed an empty `massed-persistent` volume on first run (`bootstrap.md` §3b.1).
+The implementation is the host's (`bootstrap.md` §3c), and there is no control-plane artifact-fetch class.
+The `hf-download` strategy takes its token from the same short-lived secret channel as the host (`GET /host/secrets`).
 
 ### Why a registry *on the volume* is the worst case
 
@@ -223,7 +240,7 @@ Hence: save/load a tarball on the volume, or pull from a real registry — never
 
 ### Config shape
 
-Artifact source is chosen per artifact kind (`models`, `image`, `cases`) by `artifacts.<kind>.source` in `architecture.md` §10; every kind defaults to `massed-persistent`.
+Artifact source is chosen per artifact kind (`models`, `image`) by `artifacts.<kind>.source` in `architecture.md` §10; the defaults are `hf-download` for models and `control-server` for images.
 This document does not restate the config schema.
 
 ## 6. Copy-in / copy-out protocol
@@ -231,20 +248,22 @@ This document does not restate the config schema.
 ### Copy-in at boot
 
 1. Verify the volume is `active` and attached (`ensureActive`, `attachForLaunch`), and that the launch reported no `warning`.
-2. If the volume is mounted but not populated, run the POPULATE phase first (`bootstrap.md` §3b.1): models are downloaded to local NVMe and whole-file copied into the volume, images are built and `docker save`d, and `manifest.json` is written last.
-3. Copy each artifact from `/persistent/<name>` into `$WORK_DIR` with `rsync --whole-file` (delta computation is pointless and expensive against object storage). For tarballs, stream with `tar -C $WORK_DIR -xf` or `rsync --whole-file` then extract.
+2. If a `massed-persistent` source is configured and the volume is mounted but not populated, run the POPULATE phase first (`bootstrap.md` §3b.1): for each configured persistent kind, models are downloaded to local NVMe and whole-file copied into the volume, and images are built and `docker save`d; `manifest.json` is written last. Non-persistent kinds are never written to the volume. With no persistent source, skip POPULATE and fetch the configured sources directly into local NVMe.
+3. For each `massed-persistent` artifact, copy it from `/persistent/<name>` into `$WORK_DIR` with `rsync --whole-file` (delta computation is pointless and expensive against object storage). For tarballs, stream with `tar -C $WORK_DIR -xf` or `rsync --whole-file` then extract.
 4. **Never mount the volume live into containers.** Containers bind-mount local NVMe paths only; the volume is not a container filesystem. The volume's partial POSIX (fixed `0777` dirs / `0666` files, no hard links, 15 s timeouts) is not a container-grade filesystem.
 5. Run `docker load` on the image tarball once, before the workload starts.
 
-### Copy-out at teardown
+### Copy-out at teardown (best-effort)
 
+The control-plane output copy is authoritative: the adapter writes the file under a temporary name, explicitly fsyncs the file, renames it into place, and fsyncs the output directory before the row becomes `available`, so a job is `completed` only after that write-and-rename sequence succeeds. The host copy-out below is an additional, best-effort safety net for the session's local output tree; if a file or directory fsync is unavailable, the collect fails rather than silently claiming durability.
+The control plane never sets `outputs.persistent_path` from this copy because it cannot verify the host-side write, so a volume copy or `sync` failure is an incomplete volume copy, not an unreported output loss.
 The authoritative on-host teardown sequence is `bootstrap.md` §6, triggered by the control plane as described in `provisioning.md` §7.3.
-It is ordered and **best-effort** for outputs:
+It is ordered, and the host reports a clean volume copy only when the copy, sync, and completion marker all succeed:
 
 1. Drain and stop the workload (the queue is already drained; containers are stopped gracefully).
-2. Copy session outputs from `$WORK_DIR/outputs/<session>` to `/persistent/<name>/outputs/<session>`.
+2. Copy session outputs from `$WORK_DIR/outputs/<session>` to `/persistent/<name>/outputs/<session>`. A failed copy removes any stale `.complete` and records `.incomplete` with reason `copy_failed`; the local source is kept.
 3. `sync /persistent/<name>` and wait for it to return.
-4. Write the completion marker **last**, only after `sync` returns (below).
+4. Write the completion marker **last**, only after the copy and `sync` return, and delete the local source only after the marker is confirmed on disk (below).
 5. The control plane — not the host — terminates the instance with `POST /instance/terminate` once it observes the marker.
 
 ### Async-write hazard and `sync`
@@ -254,8 +273,9 @@ A successful `write()` means the data is in RAM, not durable.
 If the instance is stopped or terminated before the buffers flush, **unflushed data is lost**.
 Therefore:
 
-> **Always run `sync /persistent/<name>` before stop or terminate.** This is the
-> only step that makes copy-out durable.
+> **Always run `sync /persistent/<name>` before stop or terminate.** This is the only step that makes the volume copy durable.
+
+That requirement applies to the best-effort volume copy only; a control-plane output is flushed and renamed into its authoritative location before its row becomes `available`, so it does not depend on the instance's volume buffers.
 
 ### Knowing an upload finished
 
@@ -268,8 +288,10 @@ The protocol makes completion explicit:
 4. Only then consider the session's copy-out durable.
 
 A reader treats a session directory as complete **only if the marker exists**; without it the directory is partial and may be overwritten or discarded.
-If `sync` fails, the host writes `outputs/<session>/.incomplete` instead and never writes `.complete`, so the session is unambiguously partial.
-After a successful copy and sync the host removes the session directory from local NVMe to bound disk growth (`§2`).
+If the copy fails, the host removes any stale `outputs/<session>/.complete` and writes `.incomplete` with reason `copy_failed` (or `copy_and_sync_failed` when the sync also fails).
+If `sync` fails, the host writes `.incomplete` with reason `sync_failed` and never writes `.complete`, so the session is unambiguously partial.
+If the completion marker write fails, the host writes `.incomplete` with reason `marker_failed` and keeps the local source instead of deleting unverified output.
+The host removes the session directory from local NVMe only after a successful copy, sync, and confirmed `.complete` marker, to bound disk growth (`§2`).
 **(inference: rename-based atomicity is not assumed, because the mount is only partially POSIX; the marker is the portable signal.)**
 
 ## 7. Cost model
@@ -300,11 +322,12 @@ Copy-out to the volume is an **upload**, so the output safety net adds no transf
 
 ### First-run population cost
 
-The very first boot against an empty volume pays a one-time population cost instead of a volume copy-in: the ~110 GB of weights come from Hugging Face (cold, network-bound) and both runtime images are built from their Dockerfiles before being saved.
+When at least one source is `massed-persistent`, the very first boot against an empty volume pays a one-time population cost for the kinds configured persistent instead of a volume copy-in: persistent model weights come from Hugging Face (cold, network-bound) and persistent runtime images are built from their Dockerfiles before being saved.
 Writing them to the volume is an **upload**, which is free, and the HF download does not consume the volume's download allowance.
-Every subsequent boot reads the now-populated volume and pays the ordinary copy-in described below.
+Every subsequent boot reads the now-populated persistent trees and pays the ordinary copy-in described below.
 Because population is resumable and skips completed artifacts, an interrupted first boot does not restart the whole download.
 The practical consequence is that the first launch of a fresh volume is slower and is not representative of steady-state boot time; provisioners should not treat a long first boot as a failure.
+With the default `hf-download` / `control-server` sources there is no POPULATE cost: models are downloaded straight to local NVMe and image tarballs come from the control plane.
 
 ### Why this favors longer sessions
 
@@ -315,15 +338,16 @@ Session sizing should therefore prefer fewer boots.
 
 ### How the pluggable artifact source mitigates it
 
-If `models.h3`, `models.qwen`, and `image.*` are served by `control-server`, `registry`, or `hf-download` instead of `massed-persistent`, the ~150 GB boot copy-in never reads the volume, so it never consumes the download allowance.
-The volume then only receives output uploads (free) and is read only for recovery.
+With the default sources — models from `hf-download` and images from `control-server` — the ~150 GB boot copy-in never reads the volume, so it never consumes the download allowance.
+The volume then only receives best-effort output uploads (free) and is not read at boot at all.
+Selecting `registry` for images has the same effect; selecting `massed-persistent` for either kind restores the volume copy-in.
 This trades volume read charges for control-plane egress or cold download time.
 **(inference: control-server egress may itself carry cost; not specified in the brief.)**
 
 ## 8. Durability and risk
 
 - **Durability is unspecified.** Replication, snapshots, and durability guarantees are not documented for this beta. Treat the volume as **non-durable**.
-- **Anything on the volume must be reproducible.** `models/`, `images/`, and `cases/` all have an authoritative source (upstream repo, control-server, registry). If the volume is lost, the system must be able to rebuild it from source. Nothing that exists only on the volume may be load-bearing.
+- **Anything on the volume must be reproducible.** Model weights come from Hugging Face or the upstream source, and images from the control-server, a registry, or a local build. If the volume is lost, the system must be able to rebuild it from source. Nothing that exists only on the volume may be load-bearing.
 - **Beta exit.** The API, permissions, pricing, and even availability may change or disappear when the beta ends. No SLA is assumed; the system must degrade to `hf-download`/`control-server` if the storage API is withdrawn.
 - **Volume delete is irreversible.** There is no undo. Delete returns `409` while attached (even to a stopped instance); detach first. Multi-pass polling may be needed to confirm deletion.
 - **Instance terminate with unsynced data loses it.** Unflushed writes are in RAM; terminating without `sync /persistent/<name>` discards them (section 6).
@@ -332,5 +356,5 @@ This trades volume read charges for control-plane egress or cold download time.
 ## 9. Config keys (`settings.json`)
 
 The config schema is single-sourced in `architecture.md` §10; this document does not restate it.
-Artifact sources are `artifacts.<kind>.source` (`models`, `image`, `cases`), each defaulting to `massed-persistent`; the selection is passed to the host as a launch-command env var and the control plane never fetches artifacts.
+Artifact sources are `artifacts.<kind>.source` (`models`, `image`); models default to `hf-download` and images to `control-server`. The selection is passed to the host as a launch-command env var and the control plane never fetches artifacts itself. Existing deployments keep the `runtime.settings` row already stored in `kv`, but startup normalizes a legacy document in memory before validation: it ignores `artifacts.cases`, maps unsupported sources to the default for that kind, and logs a structured warning with old and new values. The stored document is left intact rather than silently rewritten; the warning repeats each boot until the operator saves a settings update, at which point the normalized document is persisted.
 Env-var placeholders only, and no real credentials, tokens, or hostnames appear in configuration.

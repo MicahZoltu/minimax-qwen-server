@@ -39,6 +39,7 @@ import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
 import { toJobView } from "./routes/shared.ts";
+import { reconcileOutputs } from "./outputs/reconcile.ts";
 import type { FileAccess } from "./router.ts";
 import { createVolumeStore } from "./storage/volumes.ts";
 import { SseHub } from "./sse.ts";
@@ -110,6 +111,26 @@ export interface App {
 // The config loader reports invalid input with a plain Error, so this distinguishes that expected failure from a subclass (for example TypeError) that signals a programming error.
 function isPlainError(error: unknown): error is Error {
 	return error instanceof Error && error.constructor === Error;
+}
+
+export interface UnhandledRejectionDeps {
+	logger: Logger;
+	exit(code: number): void;
+}
+
+function rejectionKind(reason: unknown): string {
+	if (reason instanceof Error) return reason.name;
+	return typeof reason;
+}
+
+// An unhandled rejection leaves the process in an unknown state, so the supervisor is asked to restart it instead of letting the service wedge while holding the GPU instance.
+// Only the rejection's class name is logged because an arbitrary rejection message can contain secret-bearing request detail.
+export function handleUnhandledRejection(
+	reason: unknown,
+	deps: UnhandledRejectionDeps,
+): void {
+	deps.logger.error("unhandled promise rejection", { reasonType: rejectionKind(reason) });
+	deps.exit(1);
 }
 
 class TunnelController implements TunnelControllerLike {
@@ -277,6 +298,10 @@ function createFileAccess(): FileAccess {
 	return {
 		exists: (path) => existsSync(path),
 		readFile: async (path) => readFileSync(path),
+		streamFile: (path) => {
+			const file = Bun.file(path);
+			return { stream: file.stream(), size: file.size };
+		},
 		listFiles: (root) => (existsSync(root) ? collectFiles(root) : []),
 	};
 }
@@ -354,7 +379,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {
-		record: (input) => toOutputRef(store.createOutput(input)),
+		record: (input) => toOutputRef(store.upsertOutput(input)),
 	};
 	const adapters = deps.adapters ?? createAdapters(settingsStore, recorder, deps.fetch);
 	const provisioner =
@@ -443,6 +468,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	});
 	registerRoutes(context.router);
 
+	const reconciliation = reconcileOutputs({
+		store,
+		fileExists: (path) => files.exists(path),
+		nowIso: () => new Date(deps.now()).toISOString(),
+	});
+	if (reconciliation.lost > 0 || reconciliation.recovered > 0) {
+		logger.warn("output reconciliation updated incomplete rows", {
+			checked: reconciliation.checked,
+			recovered: reconciliation.recovered,
+			lost: reconciliation.lost,
+		});
+	}
 	store.markRunningJobsInterrupted();
 	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
@@ -519,6 +556,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
 export async function main(): Promise<void> {
 	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL), (line) => process.stdout.write(line));
+	process.on("unhandledRejection", (reason) => {
+		handleUnhandledRejection(reason, { logger, exit: (code) => process.exit(code) });
+	});
 	let config: ReturnType<typeof loadConfig>;
 	// Configuration is a precondition for every downstream dependency, so a load failure exits non-zero rather than booting a partially configured control plane.
 	try {
@@ -541,6 +581,7 @@ export async function main(): Promise<void> {
 			secrets,
 			config.paths.secrets,
 			config.runtime,
+			(message, fields) => logger.warn(message, fields),
 		);
 		settings = settingsStore.get();
 	} catch (error) {

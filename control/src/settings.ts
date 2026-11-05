@@ -1,5 +1,11 @@
 import type { Store } from "./db.ts";
 import { parseJsonText } from "./json.ts";
+import {
+	IMAGE_ARTIFACT_SOURCES,
+	MODEL_ARTIFACT_SOURCES,
+	normalizeRuntimeSettingsDocument,
+	type RuntimeSettingsNormalizationChange,
+} from "./runtime-normalization.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
 	ArtifactConfig,
@@ -24,13 +30,6 @@ export const SETTINGS_KV_KEY = "runtime.settings";
 const PLACEHOLDER_PRODUCT_NAME = "MASSED_PRODUCT_NAME";
 
 const PUBLIC_ORIGIN_MESSAGE = "must be an absolute http or https origin";
-
-const ARTIFACT_SOURCES: readonly ArtifactSourceName[] = [
-	"massed-persistent",
-	"control-server",
-	"registry",
-	"hf-download",
-];
 
 export interface SettingsProvider {
 	get(): Settings;
@@ -67,13 +66,10 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
 			artifactsDir,
-			outputCopyTimeoutSec: 900,
-			syncTimeoutSec: 900,
 		},
 		artifacts: {
-			models: { source: "massed-persistent" },
-			image: { source: "massed-persistent" },
-			cases: { source: "massed-persistent" },
+			models: { source: "hf-download" },
+			image: { source: "control-server" },
 		},
 		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
@@ -210,17 +206,20 @@ function optionalInt(value: unknown, where: string): number | null {
 	return requireInt(value, where);
 }
 
-function parseArtifactConfig(raw: unknown, where: string): ArtifactConfig {
+function parseArtifactConfig(
+	raw: unknown,
+	where: string,
+	allowed: readonly ArtifactSourceName[],
+): ArtifactConfig {
 	const entry = requireRecord(raw, where);
-	return { source: requireEnum(entry.source, ARTIFACT_SOURCES, `${where}.source`) };
+	return { source: requireEnum(entry.source, allowed, `${where}.source`) };
 }
 
 function parseArtifacts(raw: unknown): ArtifactsSettings {
 	const rec = requireRecord(raw, "settings.artifacts");
 	return {
-		models: parseArtifactConfig(rec.models, "settings.artifacts.models"),
-		image: parseArtifactConfig(rec.image, "settings.artifacts.image"),
-		cases: parseArtifactConfig(rec.cases, "settings.artifacts.cases"),
+		models: parseArtifactConfig(rec.models, "settings.artifacts.models", MODEL_ARTIFACT_SOURCES),
+		image: parseArtifactConfig(rec.image, "settings.artifacts.image", IMAGE_ARTIFACT_SOURCES),
 	};
 }
 
@@ -332,14 +331,6 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 			"settings.storage.persistentMount",
 		),
 		artifactsDir: requireString(storage.artifactsDir, "settings.storage.artifactsDir"),
-		outputCopyTimeoutSec: requirePositiveInt(
-			storage.outputCopyTimeoutSec,
-			"settings.storage.outputCopyTimeoutSec",
-		),
-		syncTimeoutSec: requirePositiveInt(
-			storage.syncTimeoutSec,
-			"settings.storage.syncTimeoutSec",
-		),
 	};
 	const queueSettings: QueueSettings = {
 		concurrency,
@@ -475,18 +466,29 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 		private readonly secrets: SecretsStore,
 		private readonly secretsDir: string,
 		seed: RuntimeSettings,
+		private readonly warn: (message: string, fields?: Record<string, unknown>) => void,
 	) {
 		const existing = store.getKv(SETTINGS_KV_KEY);
+		const normalizedSeed = normalizeRuntimeSettingsDocument(seed);
 		if (existing === null) {
-			this.cache = validateRuntimeSettings(seed, seed);
+			this.cache = validateRuntimeSettings(normalizedSeed.value, seed);
 			store.setKv(SETTINGS_KV_KEY, JSON.stringify(this.cache));
+			this.reportNormalization(normalizedSeed.changes);
 			return;
 		}
 		const parsed = parseJsonText(existing);
 		if (parsed.kind === "not-json") {
 			throw new Error(`stored runtime settings are not valid JSON: ${parsed.description}`);
 		}
-		this.cache = validateRuntimeSettings(parsed.value, seed);
+		const normalized = normalizeRuntimeSettingsDocument(parsed.value);
+		this.cache = validateRuntimeSettings(normalized.value, seed);
+		// The stored document is the operator's original configuration, so normalization is applied in memory only; rewriting it here would silently destroy legacy values such as artifacts.cases that are no longer in the runtime schema.
+		this.reportNormalization(normalized.changes);
+	}
+
+	private reportNormalization(changes: RuntimeSettingsNormalizationChange[]): void {
+		if (changes.length === 0) return;
+		this.warn("runtime settings were normalized to supported artifact sources", { changes });
 	}
 
 	runtime(): RuntimeSettings {

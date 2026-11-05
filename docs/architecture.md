@@ -213,6 +213,8 @@ TLS, certificates, and trust are the proxy's job; there is no cert generation, n
 **Proxy trust.**
 `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) is `true` in the documented deployment, where the service sits behind the TLS-terminating reverse proxy that sets `X-Forwarded-For`.
 It is `false` when the service is reached directly with no trusted proxy in front, because a client can otherwise spoof its own address in that header.
+When trusted, only the rightmost `X-Forwarded-For` entry is used: the single documented proxy appends the peer it observed with `$proxy_add_x_forwarded_for`, so earlier entries are client-supplied and spoofable.
+An empty rightmost entry means the proxy did not append a peer, and the socket address is used instead.
 The built-in default and `settings.example.json` are `false`; the Docker stack sets `CONTROL_TRUST_PROXY=true`.
 The flag is fixed at process start and is not editable from the UI (§10).
 
@@ -289,7 +291,7 @@ Errors are JSON `{ "error": string }` with the matching status code.
 | GET | `/api/instance/balance` | auth | — | `{balance,spendCents}` | Balance degrades to `unavailable`. |
 | POST | `/api/instance/launch` | admin | `{regionName?}` | `{instance}` | Idempotent while one is live; `regionName` overrides `massed.regionName` for the launch. |
 | POST | `/api/instance/restart` | admin | — | `{instance}` | |
-| POST | `/api/instance/terminate` | admin | — | `{ok:true}` | Runs the exclusive-gated drain → host teardown → terminate sequence. |
+| POST | `/api/instance/terminate` | admin | — | `{ok:true}` | Runs the exclusive-gated drain → host teardown → terminate sequence. It bypasses the queued-jobs check but waits for a `running` job to finish within `provision.teardownTimeoutSec`; a drain timeout is `409` and leaves the instance running. |
 | GET | `/api/queue` | auth | — | `{jobs:JobView[]}` | Global order, all users. |
 | POST | `/api/queue` | auth | `JobSubmit` | `{job}` | Owner = caller. |
 | PATCH | `/api/queue/:id` | auth | `{position}` | `{job}` | Any user may reorder. |
@@ -302,7 +304,7 @@ Errors are JSON `{ "error": string }` with the matching status code.
 | POST | `/api/jobs/:id/requeue` | auth | — | `{job}` | Owner or admin; requeues `interrupted`/`failed` under the attempt cap. |
 | GET | `/api/outputs` | auth | `?user=&model=` | `{outputs:OutputView[]}` | Cross-user visible. |
 | GET | `/api/outputs/:id` | auth | — | `OutputView` | Metadata only. |
-| GET | `/api/outputs/:id/content` | auth | — | binary stream | Download; `Content-Type` from record. |
+| GET | `/api/outputs/:id/content` | auth | — | binary stream | Download; `Content-Type` from record; `410` for `copying` or `lost`, and an `available` row whose local file is absent is marked `lost` before returning `410`. |
 | DELETE | `/api/outputs/:id` | auth | — | `{ok:true}` | Owner or admin. |
 | GET | `/api/tools` | auth | — | `{tools:Tool[], items:Tool[]}` | Available tools incl. ComfyUI; `items` mirrors `tools`. |
 | GET | `/api/status` | auth | — | `StatusSnapshot` | Instance, models, volume, queue depth, spend. |
@@ -336,6 +338,7 @@ The hub (ring buffer, `Last-Event-ID` replay, heartbeat) is defined in §3; thes
 ComfyUI is not re-implemented; it is proxied.
 The control plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is **not** proxied.
 The proxy authenticates the session cookie, enforces the CSRF header on mutating methods, and forwards over the reverse tunnel to `127.0.0.1:8188` on the instance.
+It also enforces the forced-password-change gate: while `mustChangePassword` is set, every `/comfy/*` request is rejected with `403 { error: "password change required" }` before any forwarding.
 ComfyUI's own auth is disabled because the control-plane origin is the only reachable path.
 Progress is therefore obtained by polling the HTTP history/queue endpoints rather than by subscribing to the ComfyUI websocket; see `tools/comfy/README.md`.
 The same HTTP-only pattern applies to any tool mounted under `/api/tools/<tool>/*`.
@@ -343,7 +346,7 @@ The same HTTP-only pattern applies to any tool mounted under `/api/tools/<tool>/
 **Host payload and artifacts.**
 The instance fetches the bootstrap payload from the control-plane origin before any session exists, so the host routes are **session-free**.
 They are not open, however: every `/host/*` and `/artifacts/*` route requires the short-lived, per-launch capability token carried in the launch command as `Authorization: Bearer <launch token>`; an invalid or expired token is `401`.
-The tarball contains the repository `host/` directory at `host/`, the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it is extracted into `host.payloadDir` (default `/opt/massed`), so the host scripts run from `<payloadDir>/host/`, the ComfyUI build context is at `<payloadDir>/tools/comfy/`, and the POPULATE phase can seed `cases/` from `<payloadDir>/examples/`. `GET /artifacts/*` serves read-only files from `storage.artifactsDir` (path traversal rejected) for the `control-server` artifact source; `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves the same token and returns the runtime secrets (`HF_TOKEN`) as JSON.
+The tarball contains the repository `host/` directory at `host/`, the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it is extracted into `host.payloadDir` (default `/opt/massed`), so the host scripts run from `<payloadDir>/host/` and the ComfyUI build context is at `<payloadDir>/tools/comfy/`. `GET /artifacts/*` streams read-only files from `storage.artifactsDir` (path traversal rejected) for the `control-server` artifact source, reporting `Content-Length` and a tarball `Content-Type` without buffering the whole file; it is GET-only and supports neither `HEAD` nor Range, and the host fetches the full tarball with `curl -fsSL`. `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`. `GET /host/secrets` resolves the same token and returns the runtime secrets (`HF_TOKEN`) as JSON.
 Every other route is gated by a session.
 
 ## 8. SQLite schema
@@ -443,6 +446,7 @@ CREATE TABLE IF NOT EXISTS outputs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS activity (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -454,6 +458,16 @@ CREATE TABLE IF NOT EXISTS activity (
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
 
 CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  strategy TEXT NOT NULL,
+  location TEXT NOT NULL,
+  size_bytes INTEGER,
+  checksum TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifacts_legacy (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   strategy TEXT NOT NULL,
@@ -485,6 +499,8 @@ CREATE TABLE IF NOT EXISTS kv (
 ```
 
 Migration `2` adds `users.must_change_password` to a pre-existing database.
+Migration `4` rebuilds `artifacts` in a transaction to narrow `kind` to `models` and `image`, preserving model and image rows. Retired `cases` rows are copied to `artifacts_legacy` with the same columns before the rebuild, so the legacy metadata remains inspectable instead of being deleted.
+Migration `5` adds the partial unique index on `outputs (job_id, filename) WHERE job_id IS NOT NULL` so collect is an upsert; legacy duplicate rows are preserved, with all but the newest row for a pair detached from the job (`job_id = NULL`) rather than deleted.
 The `kv` table stores the single runtime-settings document under the key `runtime.settings` (§10); it is the source of truth after first-boot seeding.
 
 **Status enums.**
@@ -494,7 +510,7 @@ The `kv` table stores the single runtime-settings document under the key `runtim
 | `instances.status` | `launching`, `booting`, `ready`, `tearing-down`, `terminated`, `error` |
 | `jobs.status` | `queued`, `running`, `completed`, `failed`, `cancelled`, `interrupted` |
 | `outputs.state` | `copying`, `available`, `lost` |
-| `artifacts.kind` | `models`, `image`, `cases` |
+| `artifacts.kind` | `models`, `image` |
 | `artifacts.strategy` | `massed-persistent`, `control-server`, `registry`, `hf-download` |
 | `volumes.state` | `creating`, `active`, `deleting`, `error` |
 | `activity.kind` | `login`, `ui`, `submit`, `job-start`, `job-end`, `output-view`, `queue-reorder`, `instance-op` |
@@ -503,6 +519,8 @@ The `kv` table stores the single runtime-settings document under the key `runtim
 The derived `idle` state is `now - idle_since >= watchdog.reminderMinutes[0]`; `busy` always takes precedence. `instances.degraded` records a launch that proceeded without a working persistent volume (see `bootstrap.md` §3b).
 
 The `volumes` table caches the Massed API `Volume` fields (§9). `state`, `name`, `mount_path`, `created_at`, and `updated_at` are control-plane-authoritative; `status_message`, `instance_group`, `instance_group_name`, `can_manage`, `attached_to`, and `hidden_attached_count` are refreshed from `GET /storage-volumes` on each `VolumeStore.list()` and are not authoritative locally. `mount_path` is derived locally as `/persistent/<name>` and is not an API field.
+
+`outputs.local_path` is the authoritative control-plane file path under `CONTROL_OUTPUTS_DIR`. The row is created in `copying`, the file is flushed to a temporary name, renamed into place, and the output directory is fsynced, and only then is the row set to `available`; a write or directory-fsync failure sets it to `lost`. Startup reconciliation recovers a `copying` row whose file exists as `available`, and marks a `copying` or `available` row whose file is absent as `lost`, reopening a `completed` job as `interrupted` when needed. `outputs.persistent_path` remains `null` unless a durable volume copy actually happened and was verified; the control plane makes no such copy, so the host-side teardown copy is best-effort and never load-bearing.
 
 `jobs.position` is the global queue order; reordering rewrites positions transactionally.
 There is no `priority` column: the ordering key is `position ASC, id ASC`, and "priority"/"bump" is expressed only by rewriting positions (see `queue.md` §3). `jobs.remote_id` is the adapter's handle (H3 video id, ComfyUI prompt id). `activity` is the watchdog's source of truth for per-user idle time.
@@ -533,7 +551,7 @@ export type InstanceStatus =
   | "terminated"
   | "error";
 export type VolumeStatus = "creating" | "active" | "deleting" | "error";
-export type ArtifactKind = "models" | "image" | "cases";
+export type ArtifactKind = "models" | "image";
 export type ArtifactSourceName =
   | "massed-persistent"
   | "control-server"
@@ -657,10 +675,15 @@ export interface Provisioner {
   markIdle(idleSince: string | null): void;
 }
 
+export type TeardownOutcome =
+  | { kind: "terminated" }
+  | { kind: "busy"; reason: "already-tearing-down" | "queued-work" | "work-admitted"; detail: string }
+  | { kind: "drain-timeout"; detail: string };
+
 export interface Watchdog {
   touch(userId: number, kind: ActivityKind): void;
   evaluate(now: number): WatchdogDecision;
-  drainAndTeardown(reason: string, force?: boolean): Promise<boolean>;
+  drainAndTeardown(reason: string, force?: boolean): Promise<TeardownOutcome>;
   start(): void;
   stop(): void;
 }
@@ -989,14 +1012,11 @@ Configuration is split into two layers.
     "storage": {
       "localRoot": "/scratch",
       "persistentMount": "/persistent",
-      "artifactsDir": "/data/artifacts",
-      "outputCopyTimeoutSec": 900,
-      "syncTimeoutSec": 900
+      "artifactsDir": "/data/artifacts"
     },
     "artifacts": {
-      "models": { "source": "massed-persistent" },
-      "image": { "source": "massed-persistent" },
-      "cases": { "source": "massed-persistent" }
+      "models": { "source": "hf-download" },
+      "image": { "source": "control-server" }
     },
     "queue": { "concurrency": 1, "maxDepth": 1000, "defaultTimeoutSec": 3600, "maxAttempts": 5 },
     "security": { "maxLoginAttempts": 5, "lockoutMinutes": 15 },
@@ -1024,9 +1044,14 @@ Configuration is split into two layers.
 **Runtime settings store.**
 On first boot, `src/settings.ts` merges the built-in defaults with the `runtime` seed and writes the result to the `kv` table under the key `runtime.settings`.
 After that the DB document is authoritative and the file's `runtime` block is only a seed.
+The artifact defaults (`models` from `hf-download`, `image` from `control-server`) therefore apply only on first boot.
+Startup applies a pure normalization step to the raw `settings.json` runtime seed before that seed is validated, and to a persisted `runtime.settings` document before it is validated: it drops a removed `artifacts.cases` block and maps now-unsupported source values to the fixed built-in safe defaults, independent of the seed (`models`: `control-server`/`registry`/unknown -> `hf-download`; `image`: `hf-download`/unknown -> `control-server`).
+When normalization of the persisted document changes anything, startup logs a structured warning with each affected `settings.artifacts.*` key and its old and new value, but deliberately leaves the persisted `kv` document intact; normalization applies only to the in-memory effective settings, so the operator's original legacy values are not silently rewritten.
+The warning repeats on each boot until the operator saves a settings update through the admin UI, and that explicit save writes the validated normalized document.
 Reads go through a `SettingsProvider`: `get()` returns the effective `Settings` (runtime merged with deployment and the secrets-derived `massed.token` / `ssh.privateKeyPath`), `runtime()` returns the editable document, and `update(patch)` deep-merges the patch, validates the merged document, and persists it.
 Every write is validated with the same rules as startup; an invalid field is rejected with its `settings.<path>` message.
-Unknown keys (for example `web.host`) are dropped, so a runtime patch can never change deployment.
+Models accept `hf-download` or `massed-persistent`; images accept `control-server`, `registry`, or `massed-persistent`.
+Unknown keys (for example `web.host` or a legacy `artifacts.cases`) are dropped, so a runtime patch can never change deployment or reintroduce a removed artifact kind.
 
 **Live application.**
 Modules read settings at use-time rather than capturing frozen values, so an admin edit takes effect without a restart.
@@ -1083,8 +1108,8 @@ bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 
 State lives in SQLite plus the Massed volume, so killing and restarting the control plane must not corrupt state or lose completed runs.
 
-- **Control-plane restart.** On boot: migrate DB, mark any `running` jobs `interrupted`, reconnect SSH/tunnels to a live instance if one exists, re-read instance state from Massed, and resume the dispatcher. The queue order is preserved.
-- **Instance dies unexpectedly.** The `SshTransport` `close` event and polling `GET /instance` both signal loss. `SshCliTransport` opens a fresh SSH process per command, so a dropped instance does not by itself raise `close`; the transport synthesizes the event after `failureThreshold` (default 3) consecutive connection failures (SSH exit `255` or a spawn error) while a regular command is tracked, and resets the counter on any success. Boot-time probes (`waitForSsh`) never count, so a not-yet-reachable host is not mistaken for a lost one. In-flight job becomes `failed` (or `interrupted` if retryable); instance record becomes `terminated`; the next submission triggers a fresh launch. Partial outputs are best-effort.
+- **Control-plane restart.** On boot: migrate DB, reconcile output rows (recover a `copying` row whose file exists as `available`; mark `copying` or `available` rows whose file is absent as `lost`, reopening an affected `completed` job as `interrupted`), mark any `running` jobs `interrupted`, reconnect SSH/tunnels to a live instance if one exists, re-read instance state from Massed, and resume the dispatcher. The queue order is preserved.
+- **Instance dies unexpectedly.** The `SshTransport` `close` event and polling `GET /instance` both signal loss. `SshCliTransport` opens a fresh SSH process per command, so a dropped instance does not by itself raise `close`; the transport synthesizes the event after `failureThreshold` (default 3) consecutive connection failures (SSH exit `255` or a spawn error) while a regular command is tracked, and resets the counter on any success. Boot-time probes (`waitForSsh`) never count, so a not-yet-reachable host is not mistaken for a lost one. In-flight job becomes `failed` (or `interrupted` if retryable); instance record becomes `terminated`; the next submission triggers a fresh launch. Outputs already collected are durable on the control plane; any artifact that existed only on the lost instance is surfaced as an incomplete or lost output rather than being silently assumed present.
 - **Launch warning (volume failed to attach).** `POST /instance/launch` can return `202` with a `warning`. The policy is single-sourced in `bootstrap.md` §3b: if **any** configured `ArtifactSource` is `massed-persistent` and the volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane marks the instance `error` and alerts the operator, and the idle watchdog tears the instance down; there is no auto-relaunch loop (the dispatcher backs off while a live `error` instance remains). Only when all configured sources are non-persistent does the launch continue degraded with `instances.degraded = 1`. The warning is stored on the instance record and surfaced in the UI either way.
 - **SSH loss.** Tunnels drop and are re-established with backoff. Jobs whose remote handles cannot be polled are marked `interrupted` and may be requeued.
-- **Teardown failure.** The on-host sequence is `host/teardown.sh` (`bootstrap.md` §6); the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries, and if it still fails it surfaces a partial-sync `instance.teardown` event rather than silently terminating. If terminate itself fails, the watchdog retries with backoff and the instance is flagged `error` in the UI; a failed terminate is never silently ignored because it costs money per minute.
+- **Teardown failure.** The on-host sequence is `host/teardown.sh` (`bootstrap.md` §6); the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries, and if it still fails it surfaces a partial-sync `instance.teardown` event rather than silently terminating. If terminate itself fails, the record stays `tearing-down` and the watchdog (and the next boot refresh) retries the Massed terminate with backoff until the instance is confirmed gone; a failed terminate is never silently ignored because it costs money per minute.

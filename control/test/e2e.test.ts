@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 // The model adapters persist collected output bytes through node:fs/promises; this in-memory stand-in keeps the end-to-end run off the filesystem.
+let writeFailure: Error | null = null;
 mock.module("node:fs/promises", () => ({
 	mkdir: async (): Promise<void> => {},
-	writeFile: async (): Promise<void> => {},
+	rename: async (): Promise<void> => {},
+	unlink: async (): Promise<void> => {},
+	open: async () => ({
+		writeFile: async (): Promise<void> => {
+			if (writeFailure !== null) throw writeFailure;
+		},
+		sync: async (): Promise<void> => {},
+		close: async (): Promise<void> => {},
+	}),
 }));
 
 import { Store } from "../src/db.ts";
@@ -180,6 +189,7 @@ let e2e: E2E | null = null;
 
 beforeEach(() => {
 	e2e = null;
+	writeFailure = null;
 });
 
 afterEach(async () => {
@@ -293,8 +303,30 @@ describe("e2e: queue with real adapters", () => {
 		const outputs = e2e.store.listOutputs({ jobId: job.id });
 		expect(outputs).toHaveLength(1);
 		expect(outputs[0]?.mime).toBe("image/png");
-		expect(outputs[0]?.filename.endsWith("-out.png")).toBe(true);
+		expect(outputs[0]?.filename).toMatch(/^[0-9a-f_]+$/);
 		expect(e2e.store.getUser(outputs[0]?.ownerUserId ?? 0)?.username).toBe("carol");
+	});
+
+	test("fails the job and marks the output lost when the durable write fails", async () => {
+		e2e = await setup(["completed"]);
+		await e2e.app.context.provisioner.ensureInstance();
+		const dave = e2e.store.createUser({ username: "dave", passwordHash: "h" }).id;
+		const queue = e2e.app.context.queue;
+		const job = queue.enqueue({
+			ownerUserId: dave,
+			model: "qwen",
+			kind: "t2i",
+			params: { prompt: "will not persist" },
+		});
+		writeFailure = new Error("disk full");
+		Object.assign(writeFailure, { code: "ENOSPC" });
+
+		await drain(e2e);
+
+		expect(queue.get(job.id)?.status).toBe("failed");
+		const outputs = e2e.store.listOutputs({ jobId: job.id });
+		expect(outputs).toHaveLength(1);
+		expect(outputs[0]?.state).toBe("lost");
 	});
 });
 

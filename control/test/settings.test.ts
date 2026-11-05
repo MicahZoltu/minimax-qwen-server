@@ -10,7 +10,7 @@ import {
 	unconfiguredSettingsWarnings,
 	validateRuntimeSettings,
 } from "../src/settings.ts";
-import type { DeploymentSettings, Settings } from "../src/types.ts";
+import type { ArtifactSourceName, DeploymentSettings, Settings } from "../src/types.ts";
 import { makeSettings } from "./fakes.ts";
 
 const DEPLOYMENT: DeploymentSettings = { host: "127.0.0.1", port: 8080, trustProxy: false };
@@ -28,36 +28,106 @@ afterEach(() => {
 	store.close();
 });
 
-function makeStore(secrets = new MemorySecretsStore()): DbSettingsStore {
+const noopWarn = (_message: string, _fields?: Record<string, unknown>): void => {};
+
+function makeStore(
+	secrets: MemorySecretsStore,
+	warn: (message: string, fields?: Record<string, unknown>) => void,
+): DbSettingsStore {
 	return new DbSettingsStore(
 		store,
 		DEPLOYMENT,
 		secrets,
 		SECRETS_DIR,
 		defaultRuntimeSettings(ARTIFACTS_DIR),
+		warn,
 	);
 }
 
+interface LegacyArtifactCase {
+	description: string;
+	artifacts: Record<string, unknown>;
+	expectedModels: ArtifactSourceName;
+	expectedImage: ArtifactSourceName;
+	expectedChanges: Array<{ key: string; from: unknown; to: unknown }>;
+}
+
+const LEGACY_ARTIFACT_CASES: LegacyArtifactCase[] = [
+	{
+		description: "maps control-server models and hf-download images",
+		artifacts: {
+			models: { source: "control-server" },
+			image: { source: "hf-download" },
+			cases: { source: "massed-persistent" },
+		},
+		expectedModels: "hf-download",
+		expectedImage: "control-server",
+		expectedChanges: [
+			{ key: "settings.artifacts.cases", from: { source: "massed-persistent" }, to: null },
+			{ key: "settings.artifacts.models.source", from: "control-server", to: "hf-download" },
+			{ key: "settings.artifacts.image.source", from: "hf-download", to: "control-server" },
+		],
+	},
+	{
+		description: "maps registry models while preserving a valid persistent image source",
+		artifacts: {
+			models: { source: "registry" },
+			image: { source: "massed-persistent" },
+		},
+		expectedModels: "hf-download",
+		expectedImage: "massed-persistent",
+		expectedChanges: [
+			{ key: "settings.artifacts.models.source", from: "registry", to: "hf-download" },
+		],
+	},
+	{
+		description: "maps unknown source values to the defaults",
+		artifacts: {
+			models: { source: "smb" },
+			image: { source: 7 },
+		},
+		expectedModels: "hf-download",
+		expectedImage: "control-server",
+		expectedChanges: [
+			{ key: "settings.artifacts.models.source", from: "smb", to: "hf-download" },
+			{ key: "settings.artifacts.image.source", from: 7, to: "control-server" },
+		],
+	},
+	{
+		description: "drops cases even when the remaining sources are valid",
+		artifacts: {
+			models: { source: "massed-persistent" },
+			image: { source: "registry" },
+			cases: { source: "control-server" },
+		},
+		expectedModels: "massed-persistent",
+		expectedImage: "registry",
+		expectedChanges: [
+			{ key: "settings.artifacts.cases", from: { source: "control-server" }, to: null },
+		],
+	},
+];
+
 describe("DbSettingsStore", () => {
 	test("seeds built-in defaults and persists them to the kv table", () => {
-		const settingsStore = makeStore();
+		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
 		expect(settingsStore.runtime().massed.volumeName).toBe("h3-artifacts");
 		expect(settingsStore.runtime().massed.productName).toBe("gpu_1x_h200_nvl");
 		expect(store.getKv(SETTINGS_KV_KEY)).not.toBeNull();
 
-		const reloaded = makeStore();
+		const reloaded = makeStore(new MemorySecretsStore(), noopWarn);
 		expect(reloaded.runtime().massed.volumeName).toBe("h3-artifacts");
 	});
 
 	test("keeps warning when a persisted product name is still the placeholder", () => {
 		store.setKv(SETTINGS_KV_KEY, JSON.stringify({ massed: { productName: "MASSED_PRODUCT_NAME" } }));
-		const settingsStore = makeStore();
+		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
 		const warnings = unconfiguredSettingsWarnings(settingsStore.get());
 		expect(warnings.some((warning) => /settings\.massed\.productName/.test(warning))).toBe(true);
 	});
 
 	test("updates runtime settings and validates the merged document", () => {
-		const settingsStore = makeStore();
+		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example" },
 			massed: { productName: "gpu_1x_h200_nvl" },
@@ -68,7 +138,7 @@ describe("DbSettingsStore", () => {
 		expect(next.queue.maxDepth).toBe(25);
 		expect(next.massed.volumeName).toBe("h3-artifacts");
 
-		const reopened = makeStore();
+		const reopened = makeStore(new MemorySecretsStore(), noopWarn);
 		expect(reopened.runtime().web.publicOrigin).toBe("https://control.example");
 		expect(reopened.runtime().queue.maxDepth).toBe(25);
 	});
@@ -76,26 +146,26 @@ describe("DbSettingsStore", () => {
 	test("fails fast without overwriting a corrupt stored document", () => {
 		const corrupt = "{ this is not json";
 		store.setKv(SETTINGS_KV_KEY, corrupt);
-		expect(() => makeStore()).toThrow(/not valid JSON/);
+		expect(() => makeStore(new MemorySecretsStore(), noopWarn)).toThrow(/not valid JSON/);
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(corrupt);
 	});
 
 	test("fails fast without overwriting a stored document that fails validation", () => {
 		const invalid = JSON.stringify({ queue: { concurrency: 2 } });
 		store.setKv(SETTINGS_KV_KEY, invalid);
-		expect(() => makeStore()).toThrow(/settings\.queue\.concurrency/);
+		expect(() => makeStore(new MemorySecretsStore(), noopWarn)).toThrow(/settings\.queue\.concurrency/);
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(invalid);
 	});
 
 	test("rejects an invalid patch and leaves the stored document unchanged", () => {
-		const settingsStore = makeStore();
+		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
 		expect(() => settingsStore.update({ queue: { concurrency: 2 } })).toThrow(/settings\.queue\.concurrency/);
 		expect(() => settingsStore.update({ watchdog: { idleMinutes: 0 } })).toThrow(/settings\.watchdog\.idleMinutes/);
 		expect(settingsStore.runtime().queue.concurrency).toBe(1);
 	});
 
 	test("ignores deployment fields injected into a runtime patch", () => {
-		const settingsStore = makeStore();
+		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
 		const next = settingsStore.update({ web: { host: "0.0.0.0", port: 1234 } });
 		expect("host" in next.web).toBe(false);
 		expect(settingsStore.get().web.host).toBe("127.0.0.1");
@@ -104,7 +174,7 @@ describe("DbSettingsStore", () => {
 
 	test("merges secrets into the effective settings at read time", () => {
 		const secrets = new MemorySecretsStore();
-		const settingsStore = makeStore(secrets);
+		const settingsStore = makeStore(secrets, noopWarn);
 		expect(settingsStore.get().massed.token).toBeNull();
 		expect(settingsStore.get().ssh.privateKeyPath).toBeNull();
 
@@ -113,6 +183,97 @@ describe("DbSettingsStore", () => {
 		const effective = settingsStore.get();
 		expect(effective.massed.token).toBe("user_uuid.api_key");
 		expect(effective.ssh.privateKeyPath).toBe(secretPath(SECRETS_DIR, "sshPrivateKey"));
+	});
+});
+
+describe("legacy artifact settings normalization", () => {
+	for (const testCase of LEGACY_ARTIFACT_CASES) {
+		test(`normalizes in memory without rewriting a stored document that ${testCase.description}`, () => {
+			const original = JSON.stringify({ artifacts: testCase.artifacts });
+			store.setKv(SETTINGS_KV_KEY, original);
+			const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+
+			const settingsStore = makeStore(new MemorySecretsStore(), (message, fields) => {
+				warnings.push({ message, fields });
+			});
+
+			expect(settingsStore.runtime().artifacts.models.source).toBe(testCase.expectedModels);
+			expect(settingsStore.runtime().artifacts.image.source).toBe(testCase.expectedImage);
+
+			expect(warnings).toHaveLength(1);
+			const serialized = JSON.stringify(warnings);
+			for (const expected of testCase.expectedChanges) {
+				expect(serialized).toContain(JSON.stringify(expected));
+			}
+
+			expect(store.getKv(SETTINGS_KV_KEY)).toBe(original);
+		});
+	}
+
+	test("leaves a valid stored document unchanged and does not rewrite it", () => {
+		const valid = JSON.stringify({
+			artifacts: {
+				models: { source: "massed-persistent" },
+				image: { source: "registry" },
+			},
+		});
+		store.setKv(SETTINGS_KV_KEY, valid);
+		const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+
+		const settingsStore = makeStore(new MemorySecretsStore(), (message, fields) => {
+			warnings.push({ message, fields });
+		});
+
+		expect(settingsStore.runtime().artifacts.models.source).toBe("massed-persistent");
+		expect(settingsStore.runtime().artifacts.image.source).toBe("registry");
+		expect(warnings).toEqual([]);
+		expect(store.getKv(SETTINGS_KV_KEY)).toBe(valid);
+	});
+
+	test("uses fixed built-in fallbacks rather than a non-default seed", () => {
+		const seed = defaultRuntimeSettings(ARTIFACTS_DIR);
+		seed.artifacts.models.source = "massed-persistent";
+		seed.artifacts.image.source = "massed-persistent";
+		store.setKv(
+			SETTINGS_KV_KEY,
+			JSON.stringify({
+				artifacts: {
+					models: { source: "control-server" },
+					image: { source: "hf-download" },
+				},
+			}),
+		);
+		const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+
+		const settingsStore = new DbSettingsStore(
+			store,
+			DEPLOYMENT,
+			new MemorySecretsStore(),
+			SECRETS_DIR,
+			seed,
+			(message, fields) => {
+				warnings.push({ message, fields });
+			},
+		);
+
+		expect(settingsStore.runtime().artifacts.models.source).toBe("hf-download");
+		expect(settingsStore.runtime().artifacts.image.source).toBe("control-server");
+		expect(warnings).toHaveLength(1);
+		const serialized = JSON.stringify(warnings);
+		expect(serialized).toContain(
+			JSON.stringify({
+				key: "settings.artifacts.models.source",
+				from: "control-server",
+				to: "hf-download",
+			}),
+		);
+		expect(serialized).toContain(
+			JSON.stringify({
+				key: "settings.artifacts.image.source",
+				from: "hf-download",
+				to: "control-server",
+			}),
+		);
 	});
 });
 

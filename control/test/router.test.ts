@@ -249,12 +249,26 @@ describe("client ip", () => {
 			headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
 		});
 		expect(resolveClientIp(forwarded, "10.0.0.2", false)).toBe("10.0.0.2");
-		expect(resolveClientIp(forwarded, "10.0.0.2", true)).toBe("203.0.113.9");
+		expect(resolveClientIp(forwarded, "10.0.0.2", true)).toBe("10.0.0.1");
 		expect(resolveClientIp(request("/api/x"), "10.0.0.2", true)).toBe("10.0.0.2");
 		expect(resolveTrustProxy(false, undefined)).toBe(false);
 		expect(resolveTrustProxy(false, "true")).toBe(true);
 		expect(resolveTrustProxy(true, "0")).toBe(false);
 		expect(resolveTrustProxy(false, "garbage")).toBe(false);
+	});
+
+	test("ignores a spoofed leftmost entry", () => {
+		const spoofed = request("/api/x", {
+			headers: { "x-forwarded-for": "198.51.100.66, 203.0.113.9, 10.0.0.1" },
+		});
+		expect(resolveClientIp(spoofed, "10.0.0.2", true)).toBe("10.0.0.1");
+	});
+
+	test("does not fall back to a client-supplied hop when the last entry is empty", () => {
+		const emptyRightmost = request("/api/x", {
+			headers: { "x-forwarded-for": "198.51.100.66, 203.0.113.9, " },
+		});
+		expect(resolveClientIp(emptyRightmost, "10.0.0.2", true)).toBe("10.0.0.2");
 	});
 
 	test("applies trustProxy to the request info", async () => {

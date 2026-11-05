@@ -43,13 +43,25 @@ function authorized(ctx: AppContext, req: Request): boolean {
 	return ctx.launchSecrets.resolve(bearerToken(req)) !== null;
 }
 
-async function serveArtifact(ctx: AppContext, rel: string): Promise<Response> {
+function artifactContentType(path: string): string {
+	const lower = path.toLowerCase();
+	if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "application/gzip";
+	if (lower.endsWith(".tar")) return "application/x-tar";
+	return "application/octet-stream";
+}
+
+function serveArtifact(ctx: AppContext, rel: string): Response {
 	if (rel.length === 0) return errorResponse("artifact not found", 404);
 	const target = resolveStaticPath(ctx.settings.storage.artifactsDir, `/${rel}`);
 	if (target === null) return errorResponse("artifact not found", 404);
 	if (!ctx.files.exists(target)) return errorResponse("artifact not found", 404);
-	return new Response(await ctx.files.readFile(target), {
-		headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
+	const file = ctx.files.streamFile(target);
+	return new Response(file.stream, {
+		headers: {
+			"content-type": artifactContentType(target),
+			"content-length": String(file.size),
+			"cache-control": "no-store",
+		},
 	});
 }
 

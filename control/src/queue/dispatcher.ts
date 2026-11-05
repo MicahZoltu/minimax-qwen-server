@@ -311,6 +311,11 @@ export class QueueDispatcher implements Dispatcher {
 		}
 		this.failures = 0;
 		this.retryAt = null;
+		// Admission awaits, so a teardown can acquire the exclusive gate while this tick is in flight; re-check before claiming so a manual terminate cannot have a job start underneath it.
+		if (this.instance.exclusive()) {
+			this.setPhase({ phase: "idle", instance: this.instance.status() });
+			return;
+		}
 		const claimed = this.store.claimNext();
 		if (claimed === null) return;
 		if (claimed.id !== job.id) {
@@ -326,14 +331,6 @@ export class QueueDispatcher implements Dispatcher {
 			this.finish(job.id, "failed", `no adapter registered for model ${job.model}`);
 			return;
 		}
-		try {
-			await this.preflight(adapter);
-		} catch (error) {
-			if (!(error instanceof AdapterError)) throw error;
-			this.requeue(job, errorMessage(error), "model-down");
-			return;
-		}
-		this.setPhase({ phase: "dispatching", jobId: job.id });
 		const controller = new AbortController();
 		const progress: AdapterProgress = { status: "running", current: null, total: null, step: null };
 		const ctx = this.makeContext(job, controller, progress);
@@ -347,6 +344,17 @@ export class QueueDispatcher implements Dispatcher {
 			deadlineAt: this.clock() + this.jobTimeoutMs(),
 			cancelled: false,
 		};
+		try {
+			await this.preflight(adapter);
+		} catch (error) {
+			if (!(error instanceof AdapterError)) {
+				this.failUnexpected(run, error);
+				throw error;
+			}
+			this.requeue(job, errorMessage(error), "model-down");
+			return;
+		}
+		this.setPhase({ phase: "dispatching", jobId: job.id });
 		this.active = run;
 		let handle: AdapterHandle;
 		try {
@@ -357,7 +365,7 @@ export class QueueDispatcher implements Dispatcher {
 				return;
 			}
 			if (!(error instanceof AdapterError)) {
-				this.abandon(run);
+				this.failUnexpected(run, error);
 				throw error;
 			}
 			if (isRetryableError(error)) {
@@ -393,7 +401,7 @@ export class QueueDispatcher implements Dispatcher {
 				return;
 			}
 			if (!(error instanceof AdapterError)) {
-				this.abandon(run);
+				this.failUnexpected(run, error);
 				throw error;
 			}
 			this.complete(run, "failed", errorMessage(error));
@@ -439,7 +447,7 @@ export class QueueDispatcher implements Dispatcher {
 				return;
 			}
 			if (!(error instanceof AdapterError)) {
-				this.abandon(run);
+				this.failUnexpected(run, error);
 				throw error;
 			}
 			this.complete(run, "failed", errorMessage(error));
@@ -476,9 +484,9 @@ export class QueueDispatcher implements Dispatcher {
 		run.adapter.release?.(run.handle);
 	}
 
-	private abandon(run: ActiveRun): void {
-		this.release(run);
-		this.active = null;
+	// A programming error still propagates, but the job and permit must be finalized first so the row cannot remain running forever and block the watchdog from tearing the instance down.
+	private failUnexpected(run: ActiveRun, error: unknown): void {
+		this.complete(run, "failed", `unexpected adapter error: ${errorMessage(error)}`);
 	}
 
 	private finish(id: string, status: JobStatus, error: string | null): void {

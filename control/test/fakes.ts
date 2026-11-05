@@ -34,6 +34,7 @@ import type {
 	SshKey,
 	SshTarget,
 	SshTransport,
+	TeardownOutcome,
 	Tunnel,
 	TunnelHandle,
 	TunnelName,
@@ -100,13 +101,10 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			localRoot: "/scratch",
 			persistentMount: "/persistent",
 			artifactsDir: "/tmp/control-test/artifacts",
-			outputCopyTimeoutSec: 900,
-			syncTimeoutSec: 900,
 		},
 		artifacts: {
 			models: { source: "massed-persistent" },
 			image: { source: "massed-persistent" },
-			cases: { source: "massed-persistent" },
 		},
 		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
@@ -399,6 +397,7 @@ export class FakeWatchdog implements Watchdog {
 	started = false;
 	stopped = false;
 	teardownCalls: Array<{ reason: string; force: boolean }> = [];
+	outcome: TeardownOutcome = { kind: "terminated" };
 	constructor(private readonly provisioner?: Provisioner) {}
 	touch(userId: number, kind: string): void {
 		this.touches.push({ userId, kind });
@@ -406,10 +405,12 @@ export class FakeWatchdog implements Watchdog {
 	evaluate(): WatchdogDecision {
 		return { action: "none", idleMs: 0, queueDepth: 0, reason: "" };
 	}
-	async drainAndTeardown(reason: string, force = false): Promise<boolean> {
+	async drainAndTeardown(reason: string, force = false): Promise<TeardownOutcome> {
 		this.teardownCalls.push({ reason, force });
-		if (this.provisioner !== undefined) await this.provisioner.terminate(reason);
-		return true;
+		if (this.outcome.kind === "terminated" && this.provisioner !== undefined) {
+			await this.provisioner.terminate(reason);
+		}
+		return this.outcome;
 	}
 	start(): void {
 		this.started = true;
@@ -481,6 +482,7 @@ export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() =
 
 export class FakeFileAccess implements FileAccess {
 	readonly files = new Map<string, Uint8Array>();
+	readonly readFileCalls: string[] = [];
 
 	exists(path: string): boolean {
 		if (this.files.has(path)) return true;
@@ -492,9 +494,16 @@ export class FakeFileAccess implements FileAccess {
 	}
 
 	async readFile(path: string): Promise<Uint8Array> {
+		this.readFileCalls.push(path);
 		const bytes = this.files.get(path);
 		if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
 		return bytes;
+	}
+
+	streamFile(path: string): { stream: ReadableStream<Uint8Array>; size: number } {
+		const bytes = this.files.get(path);
+		if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
+		return { stream: new Blob([bytes]).stream(), size: bytes.byteLength };
 	}
 
 	listFiles(root: string): string[] {

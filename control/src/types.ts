@@ -18,7 +18,7 @@ export type InstanceStatus =
 
 export type VolumeStatus = "creating" | "active" | "deleting" | "error";
 
-export type ArtifactKind = "models" | "image" | "cases";
+export type ArtifactKind = "models" | "image";
 
 export type ArtifactSourceName =
 	| "massed-persistent"
@@ -157,10 +157,19 @@ export interface ExclusiveGate {
 	release(): void;
 }
 
+export type TeardownOutcome =
+	| { kind: "terminated" }
+	| {
+			kind: "busy";
+			reason: "already-tearing-down" | "queued-work" | "work-admitted";
+			detail: string;
+	  }
+	| { kind: "drain-timeout"; detail: string };
+
 export interface Watchdog {
 	touch(userId: number, kind: ActivityKind): void;
 	evaluate(now: number): WatchdogDecision;
-	drainAndTeardown(reason: string, force?: boolean): Promise<boolean>;
+	drainAndTeardown(reason: string, force?: boolean): Promise<TeardownOutcome>;
 	start(): void;
 	stop(): void;
 }
@@ -587,8 +596,6 @@ export interface StorageSettings {
 	localRoot: string;
 	persistentMount: string;
 	artifactsDir: string;
-	outputCopyTimeoutSec: number;
-	syncTimeoutSec: number;
 }
 
 export interface ArtifactConfig {
