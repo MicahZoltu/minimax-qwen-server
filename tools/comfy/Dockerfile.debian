@@ -28,10 +28,14 @@ RUN python3 -m venv /opt/comfy-venv
 ENV PATH="/opt/comfy-venv/bin:${PATH}"
 
 # Install the hash-locked dependency set before the application source so a ComfyUI tag change does not invalidate the expensive wheel install.
+# Skip bytecode compilation and prune any cached pyc, and drop the NVTX profiler shim that torch lists as a dependency but no torch library links, to keep the layer small.
 COPY requirements.v044.lock /opt/comfy-requirements.lock
 RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
 	set -e
-	pip install --require-hashes -r /opt/comfy-requirements.lock
+	pip install --no-compile --require-hashes -r /opt/comfy-requirements.lock
+	pip uninstall -y nvidia-nvtx
+	find /opt/comfy-venv -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+	find /opt/comfy-venv -type f -name '*.pyc' -delete 2>/dev/null || true
 EOF
 
 # ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
