@@ -1,0 +1,64 @@
+# syntax=docker/dockerfile:1
+
+# The base is Debian 13 (trixie) with Python 3.12, pinned by digest.
+# Debian 13 is the current stable release, and its snapshot origin is Fastly-backed and reachable over HTTPS from the build network where the live archive's HTTP path is not.
+FROM python:3.12-slim-trixie@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30
+
+# Aim apt at the Debian snapshot the base image was built against (its deb822 sources ship that snapshot's URL commented out above the live mirror).
+# The live mirror drops superseded packages, so only the frozen snapshot keeps rebuilds working, and pinning its metadata digests below makes the install reproducible.
+# Use HTTPS to the snapshot origin: the plain-HTTP path to Fastly is unreachable from the build network, and the Cloudflare mirror rate-limits the package flood, so the origin over HTTPS is the reliable route.
+# Install git (the ComfyUI checkout is fetched by tag) and ca-certificates, and verify the downloaded archive metadata against the digests captured from this base image's snapshot: a mismatch means the archive history changed under us and the build fails instead of installing from it.
+# The Python base ships a CA trust store, but install ca-certificates explicitly so the trust store is refreshed with the rest of the image and git's recommended dependency is not skipped.
+# The digest check doubles as the guard on the sed pair: if they stop matching the sources file, the metadata lands under the live mirror's filenames and sha256sum -c fails on the missing snapshot paths.
+RUN <<-EOF
+	set -e
+	sed -i 's|^URIs:|# URIs:|' /etc/apt/sources.list.d/debian.sources
+	sed -i 's|^# http://snapshot|URIs: https://snapshot|' /etc/apt/sources.list.d/debian.sources
+	apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5
+	echo "0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675  /var/lib/apt/lists/snapshot.debian.org_archive_debian_20261027T000000Z_dists_trixie_InRelease
+	3b036a4df7cfa529e65f718aaec07c6d126ccdfe6782db0df815d5d06ec7ea76  /var/lib/apt/lists/snapshot.debian.org_archive_debian_20261027T000000Z_dists_trixie-updates_InRelease
+	dfab8e28ea58bbf3bc3840bbd099d3e52ed44f72e447220e0b1b7c12ab0c0baf  /var/lib/apt/lists/snapshot.debian.org_archive_debian-security_20261027T000000Z_dists_trixie-security_InRelease" | sha256sum -c
+	apt-get install -y --no-install-recommends -o Acquire::Retries=5 git ffmpeg curl ca-certificates
+	test -s /etc/ssl/certs/ca-certificates.crt
+	rm -rf /var/lib/apt/lists/*
+EOF
+
+# Create the isolated virtual environment the ComfyUI server runs from.
+RUN python3 -m venv /opt/comfy-venv
+ENV PATH="/opt/comfy-venv/bin:${PATH}"
+
+# Install the hash-locked dependency set before the application source so a ComfyUI tag change does not invalidate the expensive wheel install.
+COPY requirements.v044.lock /opt/comfy-requirements.lock
+RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
+	set -e
+	pip install --require-hashes -r /opt/comfy-requirements.lock
+EOF
+
+# ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
+ARG COMFYUI_REF=v0.44.0
+ARG COMFYUI_COMMIT=2c75dc1b379a59e0880619d029607af5169a62ef
+RUN <<-EOF
+	set -e
+	git init /opt/ComfyUI
+	cd /opt/ComfyUI
+	git remote add origin https://github.com/Comfy-Org/ComfyUI.git
+	git fetch --depth 1 origin "refs/tags/${COMFYUI_REF}"
+	commit="$(git rev-parse FETCH_HEAD^{commit})"
+	if [ "$commit" != "${COMFYUI_COMMIT}" ]; then
+		echo "ComfyUI tag ${COMFYUI_REF} resolved to ${commit}, expected ${COMFYUI_COMMIT}" >&2
+		exit 1
+	fi
+	git checkout --detach "${COMFYUI_COMMIT}"
+EOF
+
+# These paths are bind-mounted by the host at runtime, so declaring them documents the container's writable surface.
+VOLUME /models
+VOLUME /outputs
+VOLUME /opt/ComfyUI/user
+VOLUME /comfy-config
+
+EXPOSE 8188
+
+WORKDIR /opt/ComfyUI
+
+CMD ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188"]
