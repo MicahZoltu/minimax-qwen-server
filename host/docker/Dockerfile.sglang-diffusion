@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/var/cache/apt,id=base-apt-snapshot <<-EOF
 		[ -f "$f" ] || continue
 		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g' "$f"
 	done
-	printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99snapshot
+	printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
 		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
@@ -640,7 +640,7 @@ RUN --mount=type=cache,target=/var/cache/apt,id=runtime-apt-snapshot <<-EOF
 		[ -f "$f" ] || continue
 		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g' "$f"
 	done
-	printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99snapshot
+	printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot
 	apt-get update -o Acquire::Check-Valid-Until=false
 	sha256sum -c <<-SUMS
 		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease

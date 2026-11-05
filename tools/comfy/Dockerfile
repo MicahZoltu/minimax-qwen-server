@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 		[ -f "$f" ] || continue
 		sed -i 's|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/20261017T000000Z|g' "$f"
 	done
-	apt-get update -o Acquire::Check-Valid-Until=false
+	apt-get update -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5
 	sha256sum -c <<-SUMS
 		cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble_InRelease
 		9d4f4371a10ab9d6210c4cc1c2be3bce6f650aaabce43c654bf1b810adb0b915  /var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_20261017T000000Z_dists_noble-updates_InRelease
