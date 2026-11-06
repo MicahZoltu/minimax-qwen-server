@@ -35,6 +35,7 @@ Because the Cloudflare mirror can rate-limit apt's package flood, the Dockerfile
 The image installs `tools/comfy/requirements.v044.lock` with `pip install --require-hashes` before checking out ComfyUI `v0.44.0`, and the resolved tag commit is asserted against `2c75dc1b379a59e0880619d029607af5169a62ef`.
 The base is Debian's Python 3.12 slim image rather than a CUDA base, so the CUDA runtime is whatever the hash-locked torch wheels bundle; there is no separate CUDA base image to keep in step with the torch build.
 The image is 7.14 GB on disk after removing pip bytecode and the unused NVTX profiler shim, versus 7.86 GB for the retired Ubuntu slim image, and it built and generated on an A6000.
+The image also installs `gcc` and `libc6-dev` because torch 2.14's native JIT compiles a C extension at the first MiniMax H3 text encode; without a compiler and the libc headers, generation fails with `Failed to find C compiler`.
 
 The control image has a separate Debian snapshot pin: `20261005T000000Z` from `snapshot.debian.org`, with its own committed digests in `control/Dockerfile`; it is independent of the ComfyUI snapshot above.
 

@@ -21,11 +21,28 @@ This file is not part of the system contract; `docs/` describes the system as it
 - Build the runtime images off the instance and publish them; the SGLang source build needs a builder with at least ~100 GB free, and the standard ~14 GB GitHub-hosted runner cannot build it.
 - Publish the images to GHCR and use the registry cache in CI; `tools/build-runtime-images.sh` writes the host-named `control-server` tarballs through `ARTIFACTS_OUT_DIR`, and `BUILD_CACHE_REF` drives the registry cache.
 
+## ComfyUI-only bake-off
+
+Tested on non-H200 hardware with ComfyUI v0.44.0 native nodes and the full, non-pruned Comfy-Org weights:
+
+- Qwen-Image 2.1: full BF16 and full INT8 both load and generate, and native image edit works. On an A6000, ComfyUI was faster than SGLang (BF16 17.1 s versus SGLang 27.3 s for 1024x1024/25 steps; INT8 129.0 s versus SGLang 211.7 s for 2752x1536/40 steps), but SGLang on the A6000 uses weight-only FP8 via Marlin, so this is not an H200 comparison.
+- MiniMax H3 Ref2VA: full INT8 loads and runs at 1344x768, 124 frames, 50 steps, with two reference images; the output is MP4 H.264 with AAC stereo audio, reference conditioning works, and `GET /history` plus `/view` expose the output. On an H100 NVL it took 648-668 s with a ~70 GB peak; SGLang with the same official weights and its forced layerwise offload took 931 s on the same GPU. Full BF16 H3 is ~123.6 GB of weights and cannot co-reside with Qwen on the 141 GB H200.
+- ComfyUI evicted Qwen when H3 ran even with `--highvram`; both models were not resident together on 94 GB, so alternating jobs pay a model reload unlike SGLang's two resident containers.
+- ComfyUI does not load the official Diffusers `MiniMaxAI/MiniMax-H3` and `Qwen/Qwen-Image-2.1` trees directly; it uses the Comfy-Org repackaged single-file full BF16 and full INT8 variants. Those are the same weights, not pruned, but they are a different artifact layout.
+- The Debian ComfyUI image needed `gcc` and `libc6-dev` for torch's native JIT; that is now in `tools/comfy/Dockerfile.debian`.
+- The published ComfyUI Qwen templates depend on a prompt-enhancer checkpoint and a `comfyui-workflow-templates` package that the image deliberately omits; the native API graph does not need them, but the template browser does.
+
+Remaining before choosing ComfyUI-only:
+
+- Run the H200 A/B at production shapes: Qwen 2752x1536/40 and H3 15 s/1344x768/50 steps, ComfyUI full INT8 against SGLang. The H100 NVL numbers are not an H200 comparison, and the published SGLang figure may be an 8-GPU result.
+- Confirm whether ComfyUI keeps H3 and Qwen resident together on 141 GB with `--highvram` (plus `--reserve-vram`/`--disable-smart-memory` as needed), or whether alternating jobs pay reloads.
+- Decide whether the Comfy-Org repackaged full BF16/INT8 artifacts are acceptable as the target weights versus the official Diffusers trees.
+- If ComfyUI-only is chosen, rebuild the Qwen/H3 job paths as native workflows: add `POST /upload/image`, video/audio muxing, and history/view collection; the existing ComfyUI adapter covers graph submit and polling.
+
 ## Very cheap non-H200 validation
 
 - Build and publish the runtime images on a builder with at least ~100 GB free disk.
 - Deploy the control image to a cheap CPU host behind a TLS-terminating proxy, run `docker stack deploy`, and exercise the first-run admin flow; the CI image build gate now passes with the self-contained test fixture.
-- Run the small-model SGLang path and the Debian ComfyUI image on an A6000 or L40, and run one real job through the control-plane queue end to end.
 - Verify the default no-POPULATE `hf-download`/`control-server` boot on non-H200 hardware with the staged tarballs.
 
 ## Running an H200 window
@@ -37,6 +54,7 @@ This file is not part of the system contract; `docs/` describes the system as it
 - Launch with a volume: `POST /instance/launch` `{imageId:184, productName:"gpu_1x_h200_nvl", regionName:"us-east-1", sshKeys:["opencode test"], volumeIds:[<id>]}`.
 - Stage the payload: `tar -czf payload.tgz -C /workspace host tools examples`; `scp` it to the instance; `sudo tar -xzf payload.tgz -C /opt/massed`; `sudo mkdir -p /scratch && sudo chown Ubuntu /scratch`; `sudo apt-get install -y python3-venv`; `python3 -m venv /scratch/hf-venv && /scratch/hf-venv/bin/pip install huggingface_hub==2.2.0`.
 - The model repos are public, so a dummy `HF_TOKEN` works (`HF_TOKEN=dummy`).
+- Add the ComfyUI-only A/B to this window: run the native ComfyUI H3 R2V and Qwen workflows at production shapes, compare against SGLang on the same H200, and verify whether both models stay resident on 141 GB.
 
 ### Host bootstrap to `ready`
 
