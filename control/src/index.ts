@@ -37,8 +37,14 @@ import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watch
 import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
+import {
+	authorizeComfyWebSocket,
+	comfyWebSocketHandler,
+	isComfyWebSocketPath,
+	type ComfyWebSocketData,
+} from "./routes/comfy-websocket.ts";
 import { handleComfyProxy } from "./routes/tools.ts";
-import { toJobView } from "./routes/shared.ts";
+import { errorResponse, toJobView } from "./routes/shared.ts";
 import { reconcileOutputs } from "./outputs/reconcile.ts";
 import type { FileAccess } from "./router.ts";
 import { createVolumeStore } from "./storage/volumes.ts";
@@ -606,12 +612,24 @@ export async function main(): Promise<void> {
 		now: Date.now,
 	});
 	app.start();
-	const server = Bun.serve({
+	const server = Bun.serve<ComfyWebSocketData>({
 		hostname: config.deployment.host,
 		port: config.deployment.port,
 		idleTimeout: 0,
+		websocket: comfyWebSocketHandler,
 		fetch: async (req, srv) => {
 			const url = new URL(req.url);
+			if (isComfyWebSocketPath(url.pathname)) {
+				const authorization = await authorizeComfyWebSocket(req, url, {
+					validate: (token) => app.context.auth.validate(token),
+					publicOrigin: app.context.settings.web.publicOrigin,
+					comfyPort: app.context.settings.ssh.tunnels.comfyui,
+				});
+				if (authorization.kind === "reject") return authorization.response;
+				app.context.watchdog.touch(authorization.user.id, "ui");
+				if (srv.upgrade(req, { data: authorization.data })) return;
+				return errorResponse("websocket upgrade failed", 400);
+			}
 			if (url.pathname === "/comfy" || url.pathname.startsWith("/comfy/")) {
 				return handleComfyProxy(req, app.context);
 			}

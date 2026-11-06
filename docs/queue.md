@@ -272,7 +272,7 @@ Qwen-Image 2.1 is synchronous: one request returns the image inline.
 ### Comfy adapter (workflow jobs)
 
 ComfyUI is driven through its HTTP API; a workflow submission is a job.
-ComfyUI is proxied by the control plane (`ANY /comfy/*`, `architecture.md` §7); the adapter talks to it over the reverse tunnel to `127.0.0.1:8188`.
+ComfyUI is proxied by the control plane (`ANY /comfy/*` and the `/comfy/ws` WebSocket, `architecture.md` §7); the adapter talks to it over the reverse tunnel to `127.0.0.1:8188`.
 
 | Step | Wire call |
 |------|-----------|
@@ -282,7 +282,7 @@ ComfyUI is proxied by the control plane (`ANY /comfy/*`, `architecture.md` §7);
 | Cancel | `POST /interrupt`, then `POST /queue` delete |
 
 - `submit` posts the workflow and returns a handle with `remoteId = prompt_id`.
-- `poll` polls `GET /history/{prompt_id}` and reports an indeterminate progress; the control plane does not proxy the ComfyUI WebSocket (`architecture.md` §7), so HTTP polling is the source of record.
+- `poll` polls `GET /history/{prompt_id}` and reports an indeterminate progress; the UI's ComfyUI WebSocket subscription is proxied at `/comfy/ws` (`architecture.md` §7), but the queue adapter treats HTTP polling as its source of record.
 - `collect` reads the history outputs and downloads each artifact via `GET /view` into `outputsDir`, returning one `OutputRef` per artifact. Descriptor lists are recognized by content (objects with a valid `filename`) under any key, so metadata arrays such as `animated`, `text`, `3d`, and `camera_info` are ignored while real file outputs are collected; it fails with a typed `AdapterError` for a malformed descriptor, a local filename collision, or zero outputs. Local filenames encode the job, type, subfolder, and filename into a safe hex alphabet (hashing long names) so same-named files from different folders cannot collapse.
 - `cancel` posts `POST /interrupt` and removes the item from `POST /queue`.
 - A ComfyUI workflow references input files under `ctx.mediaMount`; `params` carries the graph plus input bindings.

@@ -51,7 +51,8 @@ There is no `--restart` policy: a container must not silently restart after tear
 
 ## Control-plane proxy
 
-The control plane proxies ComfyUI under `/comfy/*` over **HTTP only** (`control/src/routes/tools.ts`, `docs/architecture.md` §7).
-The ComfyUI WebSocket path (`/ws`) is **not** proxied today: the proxy is a plain HTTP request forwarder and does not perform the WebSocket upgrade.
-Clients therefore read progress from the HTTP history/queue endpoints rather than a live websocket.
-Adding upgrade proxying later is a control-plane change; the container and tunnel configuration do not change.
+The control plane proxies ComfyUI under `/comfy/*` over HTTP and its WebSocket at `/comfy/ws` over the same reverse tunnel (`control/src/routes/tools.ts`, `control/src/routes/comfy-websocket.ts`, `docs/architecture.md` §7).
+Both paths authenticate the session cookie and enforce the forced-password-change gate; the WebSocket upgrade additionally requires an exact `Origin` match against `web.publicOrigin`.
+Public `POST /comfy/prompt` and its `/comfy/api/prompt` alias are blocked, so workflow submission goes through the control-plane queue rather than the ComfyUI UI.
+The control-plane ComfyUI adapter talks to `127.0.0.1:8188` over the tunnel directly, so the public prompt block does not affect queued workflows.
+The container and tunnel configuration do not change.

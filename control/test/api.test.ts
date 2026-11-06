@@ -918,6 +918,74 @@ describe("comfy proxy", () => {
 		expect(harness.fetch.calls[0]?.url).toBe("http://127.0.0.1:8188/queue?x=1");
 	});
 
+	test("blocks both public workflow submission aliases before forwarding", async () => {
+		const aliases = [
+			"/comfy/prompt",
+			"/comfy/prompt/",
+			"/comfy/api/prompt",
+			"/comfy/api/prompt/?x=1",
+			"/comfy//api//prompt",
+		];
+		const before = harness.fetch.calls.length;
+		for (const path of aliases) {
+			const blocked = await handleComfyProxy(
+				authed(MEMBER_TOKEN, path, {
+					method: "POST",
+					headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+					body: JSON.stringify({ prompt: {} }),
+				}),
+				context,
+			);
+			expect(blocked.status).toBe(403);
+			expect(await blocked.json()).toEqual({
+				error:
+					"workflow submission through the ComfyUI UI is disabled; submit through the control-plane queue",
+			});
+		}
+		expect(harness.fetch.calls.length).toBe(before);
+	});
+
+	test("forwards other comfy methods and paths", async () => {
+		const before = harness.fetch.calls.length;
+
+		const queueGet = await handleComfyProxy(authed(MEMBER_TOKEN, "/comfy/queue?x=1"), context);
+		expect(queueGet.status).toBe(200);
+		expect(harness.fetch.calls[before]?.url).toBe("http://127.0.0.1:8188/queue?x=1");
+
+		const queuePost = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/queue", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+			context,
+		);
+		expect(queuePost.status).toBe(200);
+		expect(harness.fetch.calls[before + 1]?.url).toBe("http://127.0.0.1:8188/queue");
+
+		const upload = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+			context,
+		);
+		expect(upload.status).toBe(200);
+		expect(harness.fetch.calls[before + 2]?.url).toBe("http://127.0.0.1:8188/upload/image");
+
+		const history = await handleComfyProxy(authed(MEMBER_TOKEN, "/comfy/history/abc"), context);
+		expect(history.status).toBe(200);
+		expect(harness.fetch.calls[before + 3]?.url).toBe("http://127.0.0.1:8188/history/abc");
+
+		const view = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/view?filename=x.png"),
+			context,
+		);
+		expect(view.status).toBe(200);
+		expect(harness.fetch.calls[before + 4]?.url).toBe(
+			"http://127.0.0.1:8188/view?filename=x.png",
+		);
+	});
+
 	test("blocks a must-change user before proxying while a normal user is proxied", async () => {
 		const forced = await context.auth.createUser("forced-comfy", "initial-pw", false, true);
 		grantSession(store, forced.id, "forced-comfy-token");

@@ -126,7 +126,8 @@ Control plane (`control/`, Bun service on the always-on host):
 | `src/routes/host.ts` | Session-free, launch-token-gated host endpoints: `/host/payload.tar.gz`, `/host/bootstrap.sh`, `GET /host/secrets`, and `GET /artifacts/*`. The payload tarball contains `host/`, `tools/comfy/`, and `examples/`. |
 | `src/routes/queue.ts` | Queue list/submit/reorder/cancel endpoints. |
 | `src/routes/outputs.ts` | Output listing, metadata, download, delete. |
-| `src/routes/tools.ts` | Tool catalog and ComfyUI proxy. |
+| `src/routes/tools.ts` | Tool catalog and ComfyUI HTTP proxy. |
+| `src/routes/comfy-websocket.ts` | ComfyUI WebSocket upgrade authorization and bidirectional frame relay. |
 | `src/routes/status.ts` | Aggregate status snapshot endpoint. |
 | `src/web/` | Single-page app served by the control plane. |
 | `test/` | GPU-free tests with mocks and fixtures. |
@@ -336,12 +337,15 @@ The hub (ring buffer, `Last-Event-ID` replay, heartbeat) is defined in §3; thes
 
 **ComfyUI proxy.**
 ComfyUI is not re-implemented; it is proxied.
-The control plane exposes `ANY /comfy/*` over **HTTP only**; the ComfyUI WebSocket path is **not** proxied.
-The proxy authenticates the session cookie, enforces the CSRF header on mutating methods, and forwards over the reverse tunnel to `127.0.0.1:8188` on the instance.
-It also enforces the forced-password-change gate: while `mustChangePassword` is set, every `/comfy/*` request is rejected with `403 { error: "password change required" }` before any forwarding.
+The control plane exposes `ANY /comfy/*` over HTTP and the ComfyUI WebSocket at `/comfy/ws`, both forwarded over the reverse tunnel to `127.0.0.1:8188` on the instance.
+Both paths authenticate the session cookie and enforce the forced-password-change gate: while `mustChangePassword` is set, every `/comfy/*` request and the `/comfy/ws` upgrade are rejected with `403 { error: "password change required" }` before any forwarding.
+The HTTP proxy additionally enforces the CSRF header on mutating methods.
+The GET WebSocket upgrade does not require the CSRF header; it relies on `SameSite=Strict` plus an exact `Origin` check against `web.publicOrigin`, rejecting a missing or mismatched Origin with `403` before the upgrade.
+The upgrade strips the control-plane session cookie before opening the upstream connection, relays text and binary frames in both directions, and closes the peer when either side closes or errors.
 ComfyUI's own auth is disabled because the control-plane origin is the only reachable path.
-Progress is therefore obtained by polling the HTTP history/queue endpoints rather than by subscribing to the ComfyUI websocket; see `tools/comfy/README.md`.
-The same HTTP-only pattern applies to any tool mounted under `/api/tools/<tool>/*`.
+Public `POST /comfy/prompt` and its `/comfy/api/prompt` alias are blocked with `403 { error: "workflow submission through the ComfyUI UI is disabled; submit through the control-plane queue" }` (both are matched with optional trailing slashes and any query string); the control-plane ComfyUI adapter is unaffected because it talks to the tunnel directly.
+Progress can come from the proxied WebSocket subscription, while the queue adapter continues to poll the HTTP history/queue endpoints as its source of record; see `tools/comfy/README.md`.
+The same proxy pattern applies to any tool mounted under `/api/tools/<tool>/*`.
 
 **Host payload and artifacts.**
 The instance fetches the bootstrap payload from the control-plane origin before any session exists, so the host routes are **session-free**.

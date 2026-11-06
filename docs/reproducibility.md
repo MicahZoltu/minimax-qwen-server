@@ -8,7 +8,7 @@ Every base image is pinned by digest, not by tag, so a build starts from the exa
 apt is pinned to an immutable distribution snapshot: Debian for `control/` and the ComfyUI image, Ubuntu for the SGLang image.
 The snapshot's `InRelease` metadata is verified against committed SHA-256 digests, which gives strong hash-based pinning to every `apt-get` installed dependency.
 Every source checkout is pinned by commit SHA, and where a release tag is used the resolved commit is asserted against a known hash, so a moved or retagged upstream source cannot change the build.
-Every Python dependency is pinned to an exact version with a SHA-256 hash in a committed requirements lock (`tools/comfy/requirements.v044.lock`), installed with `pip install --require-hashes`.
+Every Python dependency is pinned to an exact version with a SHA-256 hash in a committed requirements lock (`tools/comfy/requirements.v044.lock`), installed with `pip install --require-hashes`; the ComfyUI workflow-template meta package and its core and JSON packages are pinned the same way in `tools/comfy/templates.requirements`.
 The SGLang runtime image is built from a pinned source tarball rather than a prebuilt base image.
 
 ## SGLang runtime image
@@ -33,6 +33,10 @@ The Fastly frontend for `snapshot.debian.org` kept serving stale cached 404s for
 The origin switch does not change the snapshot metadata: the `trixie`, `trixie-updates`, and `trixie-security` `InRelease` files are verified against the same committed SHA-256 digests, so every `apt-get` dependency comes from immutable, hash-checked metadata.
 Because the Cloudflare mirror can rate-limit apt's package flood, the Dockerfile configures apt retries (`Acquire::Retries=5`).
 The image installs `tools/comfy/requirements.v044.lock` with `pip install --require-hashes` before checking out ComfyUI `v0.44.0`, and the resolved tag commit is asserted against `2c75dc1b379a59e0880619d029607af5169a62ef`.
+It then installs `tools/comfy/templates.requirements` with `pip install --no-compile --no-deps --require-hashes`, which installs the `comfyui-workflow-templates` meta package alongside its core and JSON packages.
+The template file pins `comfyui-workflow-templates==0.11.101` (`sha256:ce332cd1267ce3f10b805ed91dce1def69cfc65b76a47daa0954d1391ca0a8c1`, 10,890-byte wheel), `comfyui-workflow-templates-core==0.3.392` (`sha256:43870fae65cfbb2d209e302b65fac49bbadced3dab50f18b9d6dc9576e545346`, 87,355-byte wheel), and `comfyui-workflow-templates-json==0.1.127` (`sha256:a3dc52abc392846d301a0fa129e23a770b2e68379955dd9413f814bdd03ec3fe`, 4,308,601-byte wheel), which total about 4.2 MiB.
+`--no-deps` is what keeps pip from following the meta-package's hard dependency on the media bundles; those bundles add roughly 520 MB of preview assets and are deliberately omitted.
+The frontend template list is served from `/templates/index.json` and `/templates/*` using the JSON bundle, while `/api/workflow_templates` is the custom-node examples route; both still work, but template preview media may be unavailable because the asset handler skips assets whose media bundle is not installed.
 The base is Debian's Python 3.12 slim image rather than a CUDA base, so the CUDA runtime is whatever the hash-locked torch wheels bundle; there is no separate CUDA base image to keep in step with the torch build.
 The image is 7.14 GB on disk after removing pip bytecode and the unused NVTX profiler shim, versus 7.86 GB for the retired Ubuntu slim image, and it built and generated on an A6000.
 The image also installs `gcc` and `libc6-dev` because torch 2.14's native JIT compiles a C extension at the first MiniMax H3 text encode; without a compiler and the libc headers, generation fails with `Failed to find C compiler`.
@@ -121,7 +125,7 @@ Run this inside the built ComfyUI image (built from `tools/comfy/Dockerfile.debi
 # uv is not part of the built ComfyUI image, so install the pinned version first.
 pip install "uv==0.13.1"
 # Drop the bare torch/torchvision lines; requirements.in pins them by direct wheel URL instead.
-# Also drop the UI-only workflow-template packages, which supply sample media and are not needed to serve.
+# Also drop the workflow-template meta package; the separate templates.requirements pins the meta package plus core+JSON, while its media bundles stay out of the image.
 curl -fsSL https://raw.githubusercontent.com/Comfy-Org/ComfyUI/v0.44.0/requirements.txt | grep -vxE 'torch|torchvision' | grep -v '^comfyui-workflow-templates' > /opt/ComfyUI/requirements.txt
 uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 --only-binary=:all: --no-annotate --no-header --no-emit-index-url --no-emit-find-links --output-file requirements.v044.lock requirements.in
 ```
@@ -129,7 +133,8 @@ uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-
 `torch` and `torchvision` are pinned in `requirements.in` by direct wheel URL from the PyTorch CUDA 13.0 index, so no PyTorch index is added as a package source.
 A bare `torch`/`torchvision` requirement alongside a torch URL makes uv treat the URL's directory as a source and resolve common pure-Python packages from the PyTorch index's stale copies (for example `requests 2.28.1` and `urllib3 1.26.13` instead of their current releases), so those lines are filtered out above and PyPI stays authoritative for every other package.
 `torchaudio` is deliberately absent: ComfyUI `v0.44.0` does not list or import it, and it would otherwise pair a `2.11.0` wheel with the `2.14.1` torch build.
-The generated lock excludes `comfyui-workflow-templates*`, which is UI-only sample media; ComfyUI logs an error and serves without templates when those packages are absent.
+The generated lock excludes the `comfyui-workflow-templates` meta-package, so the lock itself stays media-free; the separate `tools/comfy/templates.requirements` is intentional and installs the meta package with its core and JSON dependencies.
+The media bundles are still omitted, so template previews that rely on them may be unavailable even though the template definitions are installed and served.
 
 The torch wheels are pinned by direct URL to the CUDA 13.0 index, and the Debian base carries no CUDA of its own, so the wheels' bundled CUDA runtime is the one the image uses.
 

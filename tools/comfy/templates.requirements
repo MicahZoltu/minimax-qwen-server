@@ -1,0 +1,6 @@
+comfyui-workflow-templates==0.11.101 \
+    --hash=sha256:ce332cd1267ce3f10b805ed91dce1def69cfc65b76a47daa0954d1391ca0a8c1
+comfyui-workflow-templates-core==0.3.392 \
+    --hash=sha256:43870fae65cfbb2d209e302b65fac49bbadced3dab50f18b9d6dc9576e545346
+comfyui-workflow-templates-json==0.1.127 \
+    --hash=sha256:a3dc52abc392846d301a0fa129e23a770b2e68379955dd9413f814bdd03ec3fe

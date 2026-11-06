@@ -39,6 +39,17 @@ RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
 	find /opt/comfy-venv -type f -name '*.pyc' -delete 2>/dev/null || true
 EOF
 
+# Install the workflow-template definitions the frontend template browser serves from /templates/index.json and /templates/*.
+# The meta package is installed alongside its core and JSON packages: those carry the template manifest and definitions, while the media bundles are the ~520 MB of preview assets.
+# --no-deps keeps pip from following the meta-package's hard dependency on those media bundles; every installed wheel is still hash-pinned.
+COPY templates.requirements /opt/comfy-templates.requirements
+RUN --mount=type=cache,target=/root/.cache/pip <<-EOF
+	set -e
+	pip install --no-compile --no-deps --require-hashes -r /opt/comfy-templates.requirements
+	find /opt/comfy-venv -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+	find /opt/comfy-venv -type f -name '*.pyc' -delete 2>/dev/null || true
+EOF
+
 # ComfyUI is pinned to a release tag, and the resolved commit is asserted against a known hash so a moved or retagged upstream tag fails the build.
 ARG COMFYUI_REF=v0.44.0
 ARG COMFYUI_COMMIT=2c75dc1b379a59e0880619d029607af5169a62ef

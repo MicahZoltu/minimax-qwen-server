@@ -30,7 +30,7 @@ Tested on non-H200 hardware with ComfyUI v0.44.0 native nodes and the full, non-
 - ComfyUI evicted Qwen when H3 ran even with `--highvram`; both models were not resident together on 94 GB, so alternating jobs pay a model reload unlike SGLang's two resident containers.
 - ComfyUI does not load the official Diffusers `MiniMaxAI/MiniMax-H3` and `Qwen/Qwen-Image-2.1` trees directly; it uses the Comfy-Org repackaged single-file full BF16 and full INT8 variants. Those are the same weights, not pruned, but they are a different artifact layout.
 - The Debian ComfyUI image needed `gcc` and `libc6-dev` for torch's native JIT; that is now in `tools/comfy/Dockerfile.debian`.
-- The published ComfyUI Qwen templates depend on a prompt-enhancer checkpoint and a `comfyui-workflow-templates` package that the image deliberately omits; the native API graph does not need them, but the template browser does.
+- The published ComfyUI Qwen templates depend on a prompt-enhancer checkpoint, which the image still omits; the image now installs the `comfyui-workflow-templates` core and JSON packages, so the template definitions are available, but the media preview bundles are deliberately omitted. The native API graph needs neither the checkpoint nor the templates package.
 
 Remaining before choosing ComfyUI-only:
 
