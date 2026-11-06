@@ -28,7 +28,7 @@ function jsonMutate(path: string, method: string, body: unknown): Request {
 
 async function submitJob(): Promise<string> {
 	const created = await context.router.handle(
-		jsonMutate("/api/queue", "POST", { model: "h3", kind: "t2va", params: {} }),
+		jsonMutate("/api/queue", "POST", { model: "comfy", kind: "workflow", params: { graph: {} } }),
 	);
 	const job = requireRecord(requireRecord(await created.json(), "response body").job, "job");
 	return requireString(job.id, "job id");
@@ -57,12 +57,12 @@ describe("parseModelStatuses", () => {
 
 	test("skips malformed entries and normalizes valid ones", () => {
 		const models = parseModelStatuses(
-			JSON.stringify({ models: [null, 5, { name: 7 }, { name: "h3", health: "weird" }] }),
+			JSON.stringify({ models: [null, 5, { name: 7 }, { name: "comfy", health: "weird" }] }),
 		);
 		expect(models).toEqual([
 			{
-				name: "h3",
-				container: "h3",
+				name: "comfy",
+				container: "comfy",
 				port: 0,
 				running: false,
 				health: "down",

@@ -45,13 +45,13 @@ function isDescriptorEntry(entry: unknown): entry is Record<string, unknown> & {
 
 function parseHistoryEntry(value: unknown): ComfyHistoryEntry | null {
 	if (!isRecord(value)) return null;
-	return {
-		outputs: parseOutputDescriptors(value.outputs),
-		statusStr:
-			isRecord(value.status) && typeof value.status.status_str === "string"
-				? value.status.status_str
-				: null,
-	};
+	const statusStr =
+		isRecord(value.status) && typeof value.status.status_str === "string"
+			? value.status.status_str
+			: null;
+	// A failed ComfyUI history entry can omit outputs entirely, so the status is read first and an error is returned without parsing the missing output object; malformed outputs remain a typed error only for successful entries.
+	if (statusStr === "error") return { outputs: [], statusStr };
+	return { outputs: parseOutputDescriptors(value.outputs), statusStr };
 }
 
 function parseOutputDescriptors(value: unknown): ComfyDescriptor[] {
@@ -181,7 +181,7 @@ export class ComfyAdapter implements ModelAdapter {
 	}
 
 	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
-		const graph = job.params.graph ?? job.params.prompt ?? job.params.workflow;
+		const graph = job.params.graph;
 		if (graph === undefined) throw new AdapterError("comfy params missing graph");
 		const controller = new AbortController();
 		linkAbort(ctx.signal, controller);
@@ -240,6 +240,7 @@ export class ComfyAdapter implements ModelAdapter {
 		const session = this.require(handle.jobId);
 		const entry = session.history ?? (await this.fetchHistory(session));
 		if (entry === null) throw new Error(`comfy history missing for ${handle.jobId}`);
+		if (entry.statusStr === "error") throw new AdapterError(`comfy history reported error for ${handle.jobId}`);
 		const base = session.ctx.baseUrl(this.portValue());
 		const refs: OutputRef[] = [];
 		const usedFilenames = new Set<string>();

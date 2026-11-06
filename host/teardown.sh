@@ -91,7 +91,7 @@ HOST_READY=false
 write_state || true
 signal_status
 
-for ctr in "$COMFY_CONTAINER" "$QWEN_CONTAINER" "$H3_CONTAINER"; do
+for ctr in "$COMFY_CONTAINER"; do
 	if docker inspect "$ctr" >/dev/null 2>&1; then
 		docker stop -t "$STOP_TIMEOUT_SEC" "$ctr" >/dev/null 2>&1 || true
 		docker rm "$ctr" >/dev/null 2>&1 || true

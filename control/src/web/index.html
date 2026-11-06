@@ -10,7 +10,7 @@
 	<div id="loginView" class="view login-view">
 		<form id="loginForm" class="login-card" autocomplete="off">
 			<h1>Control plane</h1>
-			<p class="muted">H200 NVL &middot; MiniMax H3 + Qwen-Image</p>
+			<p class="muted">H200 NVL &middot; ComfyUI</p>
 			<label for="username">Username</label>
 			<input id="username" name="username" type="text" autocomplete="username" required>
 			<label for="password">Password</label>
@@ -88,21 +88,18 @@
 						<tbody id="queueBody"></tbody>
 					</table>
 				</div>
-				<div class="subhead">Add job</div>
+				<div class="subhead">Add ComfyUI workflow</div>
+				<p class="muted">Paste a ComfyUI API prompt graph (the <span class="mono">class_type</span>/<span class="mono">inputs</span> JSON exported by the API format), or load it from a file. Upload any input images through the <a class="link" href="/comfy/" target="_blank" rel="noopener">ComfyUI editor</a> first; the graph references them by filename.</p>
 				<form id="jobForm" class="form-grid">
-					<label>Model
-						<select id="jobModel">
-							<option value="h3">h3</option>
-							<option value="qwen">qwen</option>
-							<option value="comfy">comfy</option>
-						</select>
-					</label>
-					<label>Kind <input id="jobKind" type="text" placeholder="t2va / t2i / workflow" required></label>
+					<label>Kind <input id="jobKind" type="text" placeholder="e.g. t2i, edit, r2v" required></label>
 					<label>Tag <input id="jobTag" type="text" placeholder="optional"></label>
-					<label class="wide">Params (JSON)
-						<textarea id="jobParams" rows="4" spellcheck="false">{}</textarea>
+					<label class="wide">Load graph from file
+						<input id="jobGraphFile" type="file" accept="application/json,.json">
 					</label>
-					<div class="button-row"><button type="submit">Submit</button></div>
+					<label class="wide">Workflow graph (ComfyUI API prompt JSON)
+						<textarea id="jobGraph" rows="12" spellcheck="false" placeholder="{&quot;3&quot;:{&quot;class_type&quot;:&quot;KSampler&quot;,&quot;inputs&quot;:{...}}}"></textarea>
+					</label>
+					<div class="button-row"><button type="submit">Submit workflow</button></div>
 				</form>
 			</section>
 
@@ -114,8 +111,6 @@
 						<label>Model
 							<select id="filterModel">
 								<option value="">any</option>
-								<option value="h3">h3</option>
-								<option value="qwen">qwen</option>
 								<option value="comfy">comfy</option>
 							</select>
 						</label>

@@ -11,7 +11,7 @@ let bob: number;
 function submit(overrides: Partial<NewJob> = {}): string {
 	return store.enqueue({
 		ownerUserId: alice,
-		model: "h3",
+		model: "comfy",
 		kind: "t2va",
 		params: { prompt: "x" },
 		...overrides,
@@ -121,10 +121,10 @@ describe("per-user tagging and filters", () => {
 	});
 
 	test("list filters by owner, model, and status", () => {
-		const a = submit({ ownerUserId: alice, model: "h3" });
-		const b = submit({ ownerUserId: bob, model: "qwen" });
+		const a = submit({ ownerUserId: alice, model: "comfy" });
+		const b = submit({ ownerUserId: bob, model: "comfy" });
 		expect(store.list({ ownerUserId: bob }).map((job) => job.id)).toEqual([b]);
-		expect(store.list({ model: "h3" }).map((job) => job.id)).toEqual([a]);
+		expect(store.list({ model: "comfy" }).map((job) => job.id)).toEqual([a, b]);
 		store.setStatus(a, "running");
 		expect(store.list({ status: "queued" }).map((job) => job.id)).toEqual([b]);
 		expect(store.list({ status: "running" }).map((job) => job.id)).toEqual([a]);

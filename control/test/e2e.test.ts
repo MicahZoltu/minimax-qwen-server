@@ -37,7 +37,7 @@ import {
 	WEB_DIR,
 } from "./fakes.ts";
 import { defaultInstance, MockMassed } from "./mock-massed.ts";
-import { MockSglang } from "./mock-sglang.ts";
+import { MockComfyUI } from "./mock-comfy.ts";
 
 const MINUTE = 60_000;
 const MASSED_BASE_URL = "https://massed.test";
@@ -56,7 +56,7 @@ class FakeClock {
 interface E2E {
 	store: Store;
 	massed: MockMassed;
-	sglang: MockSglang;
+	comfy: MockComfyUI;
 	ssh: FakeHostSsh;
 	tunnels: FakeTunnel;
 	fetch: RecordingFetch;
@@ -67,10 +67,10 @@ interface E2E {
 function activeVolume(): Record<string, unknown> {
 	return {
 		id: "vol-1",
-		name: "h3-artifacts",
+		name: "comfy-artifacts",
 		status: "active",
 		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: "/persistent/h3-artifacts",
+		mountPath: "/persistent/comfy-artifacts",
 		canManage: true,
 		attachedTo: [],
 		hiddenAttachedCount: 0,
@@ -92,14 +92,14 @@ function seedMassed(massed: MockMassed): void {
 	});
 }
 
-async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promise<E2E> {
+async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 	const store = Store.open(":memory:");
 	const massed = new MockMassed({ sleep: immediateSleep });
-	const sglang = new MockSglang({ h3PollStatuses, sleep: immediateSleep });
+	const comfy = new MockComfyUI({ historyStatuses, sleep: immediateSleep });
 	seedMassed(massed);
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
-	const recordingFetch = new RecordingFetch(sglang.fetch);
+	const recordingFetch = new RecordingFetch(comfy.fetch);
 	const base = makeSettings();
 	const settings = makeSettings({
 		massed: { ...base.massed, baseUrl: MASSED_BASE_URL, token: "test-token" },
@@ -138,7 +138,7 @@ async function setup(h3PollStatuses: string[] = ["running", "completed"]): Promi
 	});
 	const admin = store.getUserByUsername("admin");
 	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
-	return { store, massed, sglang, ssh, tunnels, fetch: recordingFetch, settings, app };
+	return { store, massed, comfy, ssh, tunnels, fetch: recordingFetch, settings, app };
 }
 
 async function teardown(e2e: E2E): Promise<void> {
@@ -219,66 +219,62 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(body.command).toContain("MASSED_CP_URL=");
 		expect(body.command).toContain("bootstrap.sh");
 
-		expect(e2e.tunnels.named).toEqual(["h3", "qwen", "comfyui"]);
+		expect(e2e.tunnels.named).toEqual(["comfyui"]);
 		expect(e2e.ssh.execCalls).toContain("true");
 		expect(e2e.ssh.execCalls.some((command) => command.includes("status.sh"))).toBe(true);
 	});
 });
 
 describe("e2e: queue with real adapters", () => {
-	test("runs H3 then Qwen at global concurrency 1 and attributes outputs", async () => {
-		e2e = await setup(["running", "completed"]);
+	test("runs two ComfyUI workflows at global concurrency 1 and attributes outputs", async () => {
+		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
 		const bob = e2e.store.createUser({ username: "bob", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const dispatcher = e2e.app.context.dispatcher;
 
-		const h3 = queue.enqueue({
+		const first = queue.enqueue({
 			ownerUserId: alice,
-			model: "h3",
-			kind: "t2va",
-			params: { prompt: "clip" },
+			model: "comfy",
+			kind: "qwen-t2i",
+			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
 		});
-		const qwen = queue.enqueue({
+		const second = queue.enqueue({
 			ownerUserId: bob,
-			model: "qwen",
-			kind: "t2i",
-			params: { prompt: "still" },
+			model: "comfy",
+			kind: "qwen-edit",
+			params: { graph: { "2": { class_type: "LoadImage", inputs: {} } } },
 		});
 
 		await dispatcher.pump();
-		expect(queue.get(h3.id)?.status).toBe("running");
-		expect(queue.get(qwen.id)?.status).toBe("queued");
-		expect(dispatcher.isBusy()).toBe(true);
-
-		await dispatcher.pump();
-		expect(queue.get(h3.id)?.status).toBe("completed");
-		expect(queue.get(qwen.id)?.status).toBe("queued");
+		expect(queue.get(first.id)?.status).toBe("completed");
+		expect(queue.get(second.id)?.status).toBe("queued");
 		expect(dispatcher.isBusy()).toBe(false);
 
 		await dispatcher.pump();
-		expect(queue.get(qwen.id)?.status).toBe("completed");
+		expect(queue.get(second.id)?.status).toBe("completed");
 		expect(dispatcher.isBusy()).toBe(false);
 
-		expect(e2e.sglang.maxActiveRequests).toBe(1);
+		expect(e2e.comfy.maxActiveRequests).toBe(1);
 
 		const adapterPaths = e2e.fetch.calls.map((url) => new URL(url).pathname);
-		expect(adapterPaths).toContain("/health");
-		expect(adapterPaths).toContain("/v1/videos");
-		expect(adapterPaths).toContain("/v1/images/generations");
+		expect(adapterPaths).toContain("/system_stats");
+		expect(adapterPaths).toContain("/prompt");
+		expect(adapterPaths.some((path) => path.startsWith("/history/"))).toBe(true);
+		expect(adapterPaths).toContain("/view");
 
 		const outputs = e2e.store.listOutputs();
 		expect(outputs).toHaveLength(2);
 		const byJob = new Map(outputs.map((output) => [output.jobId, output]));
-		const h3Output = byJob.get(h3.id);
-		const qwenOutput = byJob.get(qwen.id);
-		expect(h3Output?.mime).toBe("video/mp4");
-		expect(qwenOutput?.mime).toBe("image/png");
-		expect(e2e.store.getUser(h3Output?.ownerUserId ?? 0)?.username).toBe("alice");
-		expect(e2e.store.getUser(qwenOutput?.ownerUserId ?? 0)?.username).toBe("bob");
-		expect(h3Output?.state).toBe("available");
-		expect(qwenOutput?.state).toBe("available");
+		const firstOutput = byJob.get(first.id);
+		const secondOutput = byJob.get(second.id);
+		expect(firstOutput?.mime).toBe("image/png");
+		expect(secondOutput?.mime).toBe("image/png");
+		expect(e2e.store.getUser(firstOutput?.ownerUserId ?? 0)?.username).toBe("alice");
+		expect(e2e.store.getUser(secondOutput?.ownerUserId ?? 0)?.username).toBe("bob");
+		expect(firstOutput?.state).toBe("available");
+		expect(secondOutput?.state).toBe("available");
 	});
 
 	test("runs a ComfyUI workflow against the mock ComfyUI endpoints", async () => {
@@ -296,9 +292,9 @@ describe("e2e: queue with real adapters", () => {
 		await drain(e2e);
 
 		expect(queue.get(job.id)?.status).toBe("completed");
-		expect(e2e.sglang.requests.some((entry) => entry.path === "/prompt")).toBe(true);
-		expect(e2e.sglang.requests.some((entry) => entry.path.startsWith("/history/"))).toBe(true);
-		expect(e2e.sglang.requests.some((entry) => entry.path === "/view")).toBe(true);
+		expect(e2e.comfy.requests.some((entry) => entry.path === "/prompt")).toBe(true);
+		expect(e2e.comfy.requests.some((entry) => entry.path.startsWith("/history/"))).toBe(true);
+		expect(e2e.comfy.requests.some((entry) => entry.path === "/view")).toBe(true);
 
 		const outputs = e2e.store.listOutputs({ jobId: job.id });
 		expect(outputs).toHaveLength(1);
@@ -308,15 +304,15 @@ describe("e2e: queue with real adapters", () => {
 	});
 
 	test("fails the job and marks the output lost when the durable write fails", async () => {
-		e2e = await setup(["completed"]);
+		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
 		const dave = e2e.store.createUser({ username: "dave", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const job = queue.enqueue({
 			ownerUserId: dave,
-			model: "qwen",
+			model: "comfy",
 			kind: "t2i",
-			params: { prompt: "will not persist" },
+			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
 		});
 		writeFailure = new Error("disk full");
 		Object.assign(writeFailure, { code: "ENOSPC" });
@@ -332,13 +328,13 @@ describe("e2e: queue with real adapters", () => {
 
 describe("e2e: on-demand provisioning", () => {
 	test("provisions the instance from the dispatcher when a job is queued", async () => {
-		e2e = await setup(["completed"]);
+		e2e = await setup();
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
 		const job = e2e.app.context.queue.enqueue({
 			ownerUserId: alice,
-			model: "qwen",
+			model: "comfy",
 			kind: "t2i",
-			params: { prompt: "lazy" },
+			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
 		});
 
 		expect(e2e.app.context.provisioner.current()).toBeNull();
@@ -375,7 +371,7 @@ describe("e2e: idle teardown", () => {
 		});
 
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
-		const job = queue.enqueue({ ownerUserId: alice, model: "h3", kind: "t2va", params: {} });
+		const job = queue.enqueue({ ownerUserId: alice, model: "comfy", kind: "t2va", params: {} });
 
 		const past = base + (e2e.settings.watchdog.idleMinutes + 1) * MINUTE;
 		let decision = await watchdog.runOnce(past);
@@ -402,7 +398,7 @@ describe("e2e: idle teardown", () => {
 
 describe("e2e: HTTP surface", () => {
 	test("drives login, queue submission, and outputs through the router", async () => {
-		e2e = await setup(["completed"]);
+		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
 		const context = e2e.app.context;
 
@@ -427,9 +423,9 @@ describe("e2e: HTTP surface", () => {
 					[CSRF_HEADER]: "1",
 				},
 				body: JSON.stringify({
-					model: "qwen",
+					model: "comfy",
 					kind: "t2i",
-					params: { prompt: "hello", tag: "demo" },
+					params: { graph: { "1": { class_type: "KSampler", inputs: {} } }, tag: "demo" },
 				}),
 			}),
 		);
@@ -454,7 +450,7 @@ describe("e2e: HTTP surface", () => {
 		);
 		expect(outputs).toHaveLength(1);
 		expect(outputs[0]?.owner).toBe("admin");
-		expect(outputs[0]?.model).toBe("qwen");
+		expect(outputs[0]?.model).toBe("comfy");
 		expect(outputs[0]?.mime).toBe("image/png");
 	});
 });

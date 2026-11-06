@@ -67,31 +67,29 @@ The image:
 - declares `VOLUME /data` and `VOLUME /secrets`, and creates both (plus `/data/outputs` and `/data/logs`) owned by `bun`;
 - exposes `80` and starts with `bun run start` (the image sets `CONTROL_PORT=80`).
 
-## Building the runtime images
+## Building the runtime image
 
-`tools/build-runtime-images.sh` builds the SGLang-Diffusion and ComfyUI runtime images from the pinned sources and Dockerfiles.
-The SGLang image is roughly 11GB compressed and the ComfyUI image is roughly 4GB, so build them on a host with at least ~100GB of free disk.
-The standard 14GB GitHub-hosted runner cannot build them; use a self-hosted or larger runner and set `BUILD_CACHE_REF` to a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) to reuse the build cache; the script appends `/sglang:cache` and `/comfy:cache`.
+`tools/build-comfy-image.sh` builds the single ComfyUI runtime image from the pinned Dockerfile.
+The image is roughly 4GB compressed and about 8GB on disk, so build it on a host with enough free disk for the image, its layers, and the build cache.
+The standard 14GB GitHub-hosted runner may be tight; use a self-hosted or larger runner and set `BUILD_CACHE_REF` to a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) to reuse the build cache; the script appends `/comfy:cache`.
 `BUILD_CACHE_REF` requires a buildx builder that supports registry cache export (e.g. `docker buildx create --driver docker-container --use`), because the default `docker` driver refuses `--cache-to type=registry`.
-The script defaults `SGLANG_BUILD_DIR` to `${TMPDIR:-/tmp}/sglang-build`, so a non-root builder does not try the host's `/scratch` work area.
-Set `PUSH=1` to push the built images, then pin the pushed images by digest wherever they are deployed.
+Set `PUSH=1` to push the built image, then pin the pushed image by digest wherever it is deployed.
 
-The default image source is `control-server`, so the host downloads the runtime tarballs from the control plane rather than building on the instance.
-Have the build produce those exact tarballs by setting `ARTIFACTS_OUT_DIR`:
+The default image source is `control-server`, so the host downloads the runtime tarball from the control plane rather than building on the instance.
+Have the build produce that exact tarball by setting `ARTIFACTS_OUT_DIR`:
 
 ```bash
 export ARTIFACTS_OUT_DIR=/srv/control-artifacts
-tools/build-runtime-images.sh
-# -> $ARTIFACTS_OUT_DIR/$IMAGE_TARBALL
+tools/build-comfy-image.sh
 # -> $ARTIFACTS_OUT_DIR/$COMFY_IMAGE_TARBALL
 ```
 
-The file names (`sglang-diffusion-h3-qi21.tar` and `comfyui-h3-qi21-v044.tar` by default) come from `host/env.sh`; do not rename them.
-`ARTIFACTS_OUT_DIR` implies `--load` so the images can be saved, and `PUSH=1` still publishes them first; without `ARTIFACTS_OUT_DIR`, `PUSH` and `BUILD_CACHE_REF` behave exactly as before.
-Stage both tarballs into the control plane's `storage.artifactsDir`, which defaults to `/data/artifacts` on the `control-data` volume (the same durable volume as SQLite).
-For example, copy them into the running control container or into the volume with a helper container; `GET /artifacts/*` streams them to the host on launch.
+The file name (`comfyui-v044.tar` by default) comes from `host/env.sh`; do not rename it.
+`ARTIFACTS_OUT_DIR` implies `--load` so the image can be saved, and `PUSH=1` still publishes it first; without `ARTIFACTS_OUT_DIR`, `PUSH` and `BUILD_CACHE_REF` behave as before.
+Stage the tarball into the control plane's `storage.artifactsDir`, which defaults to `/data/artifacts` on the `control-data` volume (the same durable volume as SQLite).
+For example, copy it into the running control container or into the volume with a helper container; `GET /artifacts/*` streams it to the host on launch.
 
-Models are not staged: the default model source is `hf-download`, so the instance pulls the weights from Hugging Face at boot.
+Models are not staged: the default model source is `hf-download`, so the instance pulls the seven full non-pruned Comfy-Org INT8 files from `Comfy-Org/MiniMax-H3` and `Comfy-Org/Qwen-Image-2.1` at boot.
 Bootstrap skips the persistent-volume POPULATE phase unless an operator selects a `massed-persistent` source for models or images; with the defaults the volume is used only for best-effort output storage.
 
 ## Deploy on the Swarm host

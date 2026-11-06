@@ -719,16 +719,14 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async openTunnels(): Promise<void> {
 		const target = this.sshTarget();
-		for (const name of ["h3", "qwen", "comfyui"] as const) {
-			try {
-				await this.tunnels.openNamed(target, name);
-			} catch (error) {
-				if (!isSshError(error)) throw error;
-				throw new ProvisionError("tunnel", `failed to open ${name} tunnel: ${errorMessage(error)}`, {
-					retryable: true,
-					cause: error,
-				});
-			}
+		try {
+			await this.tunnels.openNamed(target, "comfyui");
+		} catch (error) {
+			if (!isSshError(error)) throw error;
+			throw new ProvisionError("tunnel", `failed to open comfyui tunnel: ${errorMessage(error)}`, {
+				retryable: true,
+				cause: error,
+			});
 		}
 	}
 

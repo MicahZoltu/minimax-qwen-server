@@ -1,17 +1,20 @@
 # Massed Compute control plane
 
-A control plane that provisions a single transient H200 NVL (141 GB) instance from Massed Compute on demand and runs MiniMax H3 FP8 + Qwen-Image 2.1 co-resident on that one GPU.
+A control plane that provisions a single transient H200 NVL (141 GB) instance from Massed Compute on demand and runs one ComfyUI runtime on that GPU.
 It exposes ComfyUI to multiple trusted users through a persistent, reorderable work queue with per-user output tagging and cross-user visibility, and automatically tears the instance down when it goes idle.
 Persistent storage is the safety net across instance lifecycles.
 
 ## Architecture
 
 - **Control plane** runs on an always-on host: it owns the queue, auth, model catalog, storage, and the ComfyUI front end, and it is the only component users talk to.
-- **Transient instance**: on demand the control plane provisions one H200 NVL (141 GB) instance from Massed Compute and pushes a slim `host/` payload (`bootstrap.sh`, `up.sh`, `down.sh`, `teardown.sh`, `status.sh`, `warmup.sh`, `env.sh`) that brings up SGLang-Diffusion.
-- **One GPU, two models**: MiniMax H3 FP8 and Qwen-Image 2.1 are co-resident on the single GPU; execution is serialized by the queue.
-- **Queue**: a persistent, reorderable work queue tags outputs per user and keeps them visible across users.
-- **Tools**: ComfyUI.
+- **Transient instance**: on demand the control plane provisions one H200 NVL (141 GB) instance from Massed Compute and pushes a slim `host/` payload that starts the ComfyUI container with `host/up.sh comfy`. There is no separate inference server and no separate model-loading phase.
+- **One ComfyUI runtime**: ComfyUI listens on `127.0.0.1:8188` on the instance, reached through the single `comfyui` reverse tunnel. The control plane never exposes the instance directly.
+- **Generic jobs**: every queue entry is `{model:"comfy", kind:<label>, params:{graph:<ComfyUI API prompt>}}`. The control plane adapter submits the graph to ComfyUI's `/prompt` and collects results from `/history` and `/view`.
+- **Queue**: a persistent, reorderable work queue tags outputs per user and keeps them visible across users. Global concurrency is fixed at 1.
+- **Tools**: ComfyUI, proxied at `/comfy/` and `/comfy/ws`.
 - **Auto-teardown**: the instance is released when idle, and persistent storage carries state safely across lifecycles.
+
+Models are the full, non-pruned Comfy-Org INT8 artifacts under `MODEL_DIR/{diffusion_models,text_encoders,vae}`. The control plane does not fetch model files; the host handles artifact population, and a workflow graph references those filenames.
 
 ## Repository layout
 
@@ -19,7 +22,28 @@ Persistent storage is the safety net across instance lifecycles.
     host/         slim payload copied onto the transient instance
     tools/comfy/  ComfyUI deployment config
     docs/         authoritative architecture contracts
-    examples/     request payloads
+    examples/     ComfyUI API prompt JobSubmit payloads
+
+## Submitting a workflow
+
+Submit through the queue API or the Queue tab in the UI:
+
+```json
+{
+  "model": "comfy",
+  "kind": "t2i",
+  "params": {
+    "graph": {
+      "3": { "class_type": "KSampler", "inputs": {} }
+    },
+    "tag": "optional label"
+  }
+}
+```
+
+`params.graph` must be the ComfyUI API prompt format (`class_type`/`inputs`), not the UI workflow format.
+Input images for `LoadImage` nodes must already exist in the dedicated ComfyUI input directory: upload them through the proxied ComfyUI editor (`/comfy/`), then reference the uploaded filename in the graph. The upload is a same-origin browser request and does not require the control-plane CSRF header.
+The files in `examples/` are complete JobSubmit payloads for text-to-image, image edit, and reference-to-video, using the verified Comfy-Org INT8 filenames.
 
 ## Running the control plane (Docker)
 
@@ -42,9 +66,9 @@ See `docs/deployment.md` for the required external setup, the CI image tags, GHC
 
     docs/architecture.md    system overview and component boundaries
     docs/provisioning.md    Massed Compute instance lifecycle and teardown
-    docs/queue.md           persistent reorderable queue, tagging, visibility
+    docs/queue.md           persistent reorderable queue and ComfyUI workflow jobs
     docs/storage.md         persistent storage and the cross-lifecycle safety net
-    docs/bootstrap.md       host payload bootstrap and model bring-up
+    docs/bootstrap.md       host payload bootstrap and ComfyUI bring-up
     docs/deployment.md      Docker image and stack deployment runbook
     docs/reproducibility.md supply-chain model for the control image
 

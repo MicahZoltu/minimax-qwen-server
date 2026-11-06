@@ -32,8 +32,8 @@ const RUNTIME = {
 		productName: "MASSED_PRODUCT_NAME",
 		imageId: null,
 		imageName: null,
-		volumeName: "h3-artifacts",
-		instanceNamePrefix: "h3-control",
+		volumeName: "comfy-artifacts",
+		instanceNamePrefix: "comfy-control",
 		sshKeyName: null,
 		inventoryPollSec: 60,
 		launchTimeoutSec: 300,
@@ -61,7 +61,7 @@ const RUNTIME = {
 		knownHostsPath: null,
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,
-		tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+		tunnels: { comfyui: 8188 },
 	},
 	host: {
 		payloadDir: "/opt/massed",
@@ -164,7 +164,7 @@ describe("loadConfig", () => {
 		expect(config.deployment.host).toBe("127.0.0.1");
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
-		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.runtime.massed.volumeName).toBe("comfy-artifacts");
 		expect(config.runtime.storage.artifactsDir).toBe(ARTIFACTS_DIR);
 		expect(config.runtime.artifacts.models.source).toBe("hf-download");
 		expect(config.runtime.artifacts.image.source).toBe("control-server");
@@ -177,9 +177,8 @@ describe("loadConfig", () => {
 		expect(config.deployment.port).toBe(8080);
 		expect(config.deployment.trustProxy).toBe(false);
 		expect(config.runtime.web.publicOrigin).toBe("https://control.example");
-		expect(config.runtime.massed.instanceNamePrefix).toBe("h3-control");
-		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
-		expect(config.runtime.ssh.tunnels.qwen).toBe(30011);
+		expect(config.runtime.massed.instanceNamePrefix).toBe("comfy-control");
+		expect(config.runtime.massed.volumeName).toBe("comfy-artifacts");
 		expect(config.runtime.watchdog.reminderMinutes).toEqual([15, 10, 5]);
 		expect(config.runtime.queue.concurrency).toBe(1);
 		expect(config.runtime.provision.teardownTimeoutSec).toBe(600);
@@ -239,14 +238,14 @@ describe("loadConfig", () => {
 			defaultRuntimeSettings(ARTIFACTS_DIR),
 		);
 		expect(config.massed.productName).toBe("custom-product");
-		expect(config.massed.volumeName).toBe("h3-artifacts");
+		expect(config.massed.volumeName).toBe("comfy-artifacts");
 		expect(config.queue.maxAttempts).toBe(5);
 	});
 
 	test("tolerates JSONC trailing commas", () => {
 		process.env.CONTROL_CONFIG = JSONC_SETTINGS;
 		const config = loadConfig(ROOT, NO_WARN);
-		expect(config.runtime.massed.volumeName).toBe("h3-artifacts");
+		expect(config.runtime.massed.volumeName).toBe("comfy-artifacts");
 		expect(config.deployment.port).toBe(8080);
 	});
 

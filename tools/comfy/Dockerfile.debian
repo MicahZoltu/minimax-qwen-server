@@ -67,8 +67,9 @@ RUN <<-EOF
 	git checkout --detach "${COMFYUI_COMMIT}"
 EOF
 
-# These paths are bind-mounted by the host at runtime, so declaring them documents the container's writable surface.
-VOLUME /models
+# These paths are bind-mounted by the host at runtime, so declaring them documents the container's mount surface.
+VOLUME /opt/ComfyUI/models
+VOLUME /opt/ComfyUI/input
 VOLUME /outputs
 VOLUME /opt/ComfyUI/user
 VOLUME /comfy-config

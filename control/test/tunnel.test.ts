@@ -20,7 +20,7 @@ const SECURITY = {
 	keepaliveSec: 15,
 } as const;
 
-const TUNNELS: SshTunnels = { comfyui: 8188, h3: 30010, qwen: 30011 };
+const TUNNELS: SshTunnels = { comfyui: 8188 };
 
 class FakeProcess implements SpawnedProcess {
 	readonly pid: number | null = 4242;
@@ -127,40 +127,17 @@ describe("TunnelManager.start", () => {
 		expect(forward[forward.indexOf("-L") + 1]).toBe("127.0.0.1:8188:127.0.0.1:8188");
 		expect(forward.at(-1)).toBe("root@127.0.0.1");
 		expect(tunnels.health("comfyui")).toBe("up");
-		expect(tunnels.health("h3")).toBe("down");
-	});
-
-	test("maps each named tunnel to its configured port on both ends", async () => {
-		const spawner = new FakeSpawner();
-		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
-		await tunnels.start("h3");
-		await tunnels.start("qwen");
-		expect(spawner.forwardTargets()).toEqual([
-			"127.0.0.1:8188:127.0.0.1:8188",
-			"127.0.0.1:30010:127.0.0.1:30010",
-			"127.0.0.1:30011:127.0.0.1:30011",
-		]);
-	});
-
-	test("reuses one master across multiple tunnels", async () => {
-		const spawner = new FakeSpawner();
-		const tunnels = manager(spawner);
-		await tunnels.start("h3");
-		await tunnels.start("qwen");
-		const masters = spawner.spawns.filter((argv) => argv.includes("-M"));
-		expect(masters).toHaveLength(1);
 	});
 
 	test("is idempotent for an already-open tunnel", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("h3");
-		await tunnels.start("h3");
-		const h3 = spawner.spawns.filter(
-			(argv) => argv.includes("-L") && argv.includes("127.0.0.1:30010:127.0.0.1:30010"),
+		await tunnels.start("comfyui");
+		await tunnels.start("comfyui");
+		const forwards = spawner.spawns.filter(
+			(argv) => argv.includes("-L") && argv.includes("127.0.0.1:8188:127.0.0.1:8188"),
 		);
-		expect(h3).toHaveLength(1);
+		expect(forwards).toHaveLength(1);
 	});
 });
 
@@ -178,9 +155,9 @@ describe("TunnelManager.stop", () => {
 	test("stopping an unopened tunnel is a no-op", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.stop("qwen");
+		await tunnels.stop("comfyui");
 		expect(spawner.spawns).toHaveLength(0);
-		expect(tunnels.health("qwen")).toBe("down");
+		expect(tunnels.health("comfyui")).toBe("down");
 	});
 });
 
@@ -197,14 +174,12 @@ describe("TunnelManager.open", () => {
 });
 
 describe("TunnelManager.status", () => {
-	test("reports the configured mapping and health per named tunnel", async () => {
+	test("reports the configured mapping and health for the ComfyUI tunnel", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("qwen");
+		await tunnels.start("comfyui");
 		expect(tunnels.status()).toEqual([
-			{ name: "comfyui", localPort: 8188, remotePort: 8188, health: "down" },
-			{ name: "h3", localPort: 30010, remotePort: 30010, health: "down" },
-			{ name: "qwen", localPort: 30011, remotePort: 30011, health: "up" },
+			{ name: "comfyui", localPort: 8188, remotePort: 8188, health: "up" },
 		]);
 	});
 });
@@ -213,12 +188,10 @@ describe("TunnelManager.closeAll", () => {
 	test("kills every forward and the master", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("h3");
-		await tunnels.start("qwen");
+		await tunnels.start("comfyui");
 		const master = spawner.processWithArgv("-M");
 		await tunnels.closeAll();
-		expect(tunnels.health("h3")).toBe("down");
-		expect(tunnels.health("qwen")).toBe("down");
+		expect(tunnels.health("comfyui")).toBe("down");
 		expect(master.killed).toBe(true);
 	});
 });
@@ -227,9 +200,9 @@ describe("TunnelManager master liveness", () => {
 	test("marks forwards down when the master exits", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("h3");
+		await tunnels.start("comfyui");
 		spawner.processWithArgv("-M").exitWith(1);
 		await immediateSleep(0);
-		expect(tunnels.health("h3")).toBe("down");
+		expect(tunnels.health("comfyui")).toBe("down");
 	});
 });

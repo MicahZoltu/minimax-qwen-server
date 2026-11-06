@@ -15,8 +15,8 @@
 			"productName": "gpu_1x_h200_nvl",
 			"imageId": null,
 			"imageName": "Ubuntu Server 24.04",
-			"volumeName": "h3-artifacts",
-			"instanceNamePrefix": "h3-control",
+			"volumeName": "comfy-artifacts",
+			"instanceNamePrefix": "comfy-control",
 			"sshKeyName": null,
 			"inventoryPollSec": 60,
 			"launchTimeoutSec": 300
@@ -57,7 +57,7 @@
 			"knownHostsPath": null,
 			"connectTimeoutSec": 20,
 			"keepaliveSec": 15,
-			"tunnels": { "comfyui": 8188, "h3": 30010, "qwen": 30011 }
+			"tunnels": { "comfyui": 8188 }
 		},
 		"host": {
 			"payloadDir": "/opt/massed",

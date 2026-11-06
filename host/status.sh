@@ -53,15 +53,15 @@ json_escape() {
 }
 
 gpu_name() {
-	nvidia-smi --id="$H3_GPU" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//'
+	nvidia-smi --id="$GPU_ID" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//'
 }
 
 gpu_total_used_mb() {
-	nvidia-smi --id="$H3_GPU" --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' '
+	nvidia-smi --id="$GPU_ID" --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' '
 }
 
 gpu_total_mb() {
-	nvidia-smi --id="$H3_GPU" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' '
+	nvidia-smi --id="$GPU_ID" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' '
 }
 
 container_running() {
@@ -95,11 +95,11 @@ is_nonnegative_integer() {
 guard_check() {
 	local used="$1"
 	if ! is_nonnegative_integer "$used"; then
-		printf 'WARN: GPU %s memory usage unavailable; refusing work\n' "$H3_GPU" >&2
+		printf 'WARN: GPU %s memory usage unavailable; refusing work\n' "$GPU_ID" >&2
 		return 1
 	fi
 	if [ "$used" -gt "$GPU_WARN_MB" ]; then
-		printf 'WARN: GPU %s at %s MiB > %s MiB\n' "$H3_GPU" "$used" "$GPU_WARN_MB" >&2
+		printf 'WARN: GPU %s at %s MiB > %s MiB\n' "$GPU_ID" "$used" "$GPU_WARN_MB" >&2
 		return 1
 	fi
 	return 0
@@ -160,22 +160,14 @@ if command -v docker >/dev/null 2>&1; then
 	fi
 fi
 
-probe_model "$H3_CONTAINER" /health "$H3_PORT"
-H3_RUNNING="$MODEL_RUNNING"
-H3_HEALTH="$MODEL_HEALTH"
-probe_model "$QWEN_CONTAINER" /health "$QWEN_PORT"
-QWEN_RUNNING="$MODEL_RUNNING"
-QWEN_HEALTH="$MODEL_HEALTH"
 probe_model "$COMFY_CONTAINER" /system_stats "$COMFY_PORT"
 COMFY_RUNNING="$MODEL_RUNNING"
 COMFY_HEALTH="$MODEL_HEALTH"
 
 CONTAINERS_RUNNING=0
-for running in "$H3_RUNNING" "$QWEN_RUNNING" "$COMFY_RUNNING"; do
-	if [ "$running" = true ]; then
-		CONTAINERS_RUNNING=$((CONTAINERS_RUNNING + 1))
-	fi
-done
+if [ "$COMFY_RUNNING" = true ]; then
+	CONTAINERS_RUNNING=1
+fi
 
 FREE_KB="$(df -Pk "${WORK_DIR:-/}" 2>/dev/null | awk 'NR==2 { print $4 }')"
 TOTAL_KB="$(df -Pk "${WORK_DIR:-/}" 2>/dev/null | awk 'NR==2 { print $2 }')"
@@ -199,8 +191,6 @@ model_json() {
 		"$(json_escape "$name")" "$(json_escape "$ctr")" "$port" "$running" "$(json_escape "$health")" "$USED_MB" "$USED_GB"
 }
 
-H3_JSON="$(model_json h3 "$H3_CONTAINER" "$H3_PORT" "$H3_RUNNING" "$H3_HEALTH")"
-QWEN_JSON="$(model_json qwen-image "$QWEN_CONTAINER" "$QWEN_PORT" "$QWEN_RUNNING" "$QWEN_HEALTH")"
 COMFY_JSON="$(model_json comfy "$COMFY_CONTAINER" "$COMFY_PORT" "$COMFY_RUNNING" "$COMFY_HEALTH")"
 
 if [ -n "$HOST_ERROR" ]; then
@@ -244,8 +234,6 @@ if [ "$MODE" = pretty ]; then
 	printf 'volume:     %s mounted=%s populated=%s state=%s\n' "$HOST_VOLUME_NAME" "$MOUNTED" "$POPULATED" "$VOLUME_STATE"
 	printf 'disk:       %s GB free / %s GB total\n' "$FREE_GB" "$TOTAL_GB"
 	printf '%-12s %-12s %-6s %-7s %s\n' NAME CONTAINER PORT RUNNING HEALTH
-	printf '%-12s %-12s %-6s %-7s %s\n' h3 "$H3_CONTAINER" "$H3_PORT" "$H3_RUNNING" "$H3_HEALTH"
-	printf '%-12s %-12s %-6s %-7s %s\n' qwen-image "$QWEN_CONTAINER" "$QWEN_PORT" "$QWEN_RUNNING" "$QWEN_HEALTH"
 	printf '%-12s %-12s %-6s %-7s %s\n' comfy "$COMFY_CONTAINER" "$COMFY_PORT" "$COMFY_RUNNING" "$COMFY_HEALTH"
 	printf '\nGPU utilisation:\n'
 	nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv 2>/dev/null || true
@@ -271,11 +259,9 @@ cat <<EOF
 		"outputs": { "pending_sessions": [$PENDING] }
 	},
 	"gpus": [
-		{ "index": $H3_GPU, "name": "$(json_escape "$GPU_NAME")", "vram_total_mb": $TOTAL_MB, "vram_used_mb": $USED_MB }
+		{ "index": $GPU_ID, "name": "$(json_escape "$GPU_NAME")", "vram_total_mb": $TOTAL_MB, "vram_used_mb": $USED_MB }
 	],
 	"models": [
-		$H3_JSON,
-		$QWEN_JSON,
 		$COMFY_JSON
 	]
 }

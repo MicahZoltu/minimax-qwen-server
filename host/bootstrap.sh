@@ -7,10 +7,7 @@ EXIT_VOLUME=20
 EXIT_ARTIFACTS=30
 EXIT_IMAGE=40
 EXIT_CONTAINERS=50
-EXIT_WARMUP=60
 EXIT_READINESS=70
-
-MODELS_ARCHIVE=models.tar
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! source "$HOST_ROOT/env.sh" 2>/dev/null; then
@@ -45,9 +42,7 @@ require_plain_filename() {
 	return 0
 }
 
-if ! require_plain_filename "$IMAGE_TARBALL" IMAGE_TARBALL \
-	|| ! require_plain_filename "$COMFY_IMAGE_TARBALL" COMFY_IMAGE_TARBALL \
-	|| ! require_plain_filename "$MODELS_ARCHIVE" MODELS_ARCHIVE; then
+if ! require_plain_filename "$COMFY_IMAGE_TARBALL" COMFY_IMAGE_TARBALL; then
 	exit "$EXIT_USAGE"
 fi
 
@@ -140,7 +135,7 @@ fail() {
 }
 
 if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" \
-	"$OUTPUT_DIR" "$LOG_DIR" "$SCRATCH_DIR" "$HF_HOME_DIR" "$TORCH_CACHE_DIR"; then
+	"$OUTPUT_DIR" "$LOG_DIR" "$SCRATCH_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
@@ -332,18 +327,6 @@ check_disk() {
 	fi
 }
 
-extract_archives() {
-	local dir="$1" f
-	shopt -s nullglob
-	for f in "$dir"/*.tar; do
-		tar -C "$dir" -xf "$f" || return 1
-	done
-	for f in "$dir"/*.tar.gz "$dir"/*.tgz; do
-		tar -C "$dir" -xzf "$f" || return 1
-	done
-	shopt -u nullglob
-}
-
 # Ubuntu 24.04 marks the system interpreter externally managed (PEP 668), so `pip install --user` is refused; the CLI is installed into an isolated virtualenv instead, and a failed install is left to fail loudly.
 ensure_hf_cli() {
 	if [ -x "$HF_VENV_DIR/bin/hf" ]; then
@@ -387,14 +370,57 @@ load_launch_secrets() {
 	return 0
 }
 
-fetch_models_hf() {
-	ensure_hf_cli || return 1
-	[ -n "${HF_TOKEN:-}" ] || return 1
-	HF_TOKEN="$HF_TOKEN" hf_cli download "$H3_MODEL_ID" --include "model_index.json" --include "Ref2VA/*" --local-dir "$MODEL_DIR/MiniMax-H3" || return 1
-	HF_TOKEN="$HF_TOKEN" hf_cli download "$QWEN_MODEL_ID" --local-dir "$MODEL_DIR/Qwen-Image-2.1" || return 1
-	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
-		HF_TOKEN="$HF_TOKEN" hf_cli download Qwen/Qwen3-VL-32B-Instruct-FP8 --local-dir "$MODEL_DIR/Qwen3-VL-32B-FP8" || return 1
+hf_download_file() {
+	local repo="$1" file="$2" target_dir="$3"
+	if [ -n "${HF_TOKEN:-}" ]; then
+		HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$file" --local-dir "$target_dir"
+	else
+		hf_cli download "$repo" "$file" --local-dir "$target_dir"
 	fi
+}
+
+fetch_hf_file() {
+	local repo="$1" file="$2"
+	local dest="$MODEL_DIR/$file"
+	local stage="$SCRATCH_DIR/fetch/$(basename "$file").$$"
+	local tmp="$dest.tmp.$$"
+	if [ -s "$dest" ]; then
+		return 0
+	fi
+	mkdir -p "$(dirname "$dest")" || return 1
+	rm -rf "$stage"
+	mkdir -p "$stage" || return 1
+	if ! hf_download_file "$repo" "$file" "$stage"; then
+		rm -rf "$stage"
+		return 1
+	fi
+	if [ ! -s "$stage/$file" ]; then
+		rm -rf "$stage"
+		return 1
+	fi
+	if ! mv -f "$stage/$file" "$tmp"; then
+		rm -f "$tmp"
+		rm -rf "$stage"
+		return 1
+	fi
+	if ! mv -f "$tmp" "$dest"; then
+		rm -f "$tmp"
+		rm -rf "$stage"
+		return 1
+	fi
+	rm -rf "$stage"
+	return 0
+}
+
+fetch_models_hf() {
+	local file
+	ensure_hf_cli || return 1
+	for file in "${COMFY_MODEL_FILES_H3[@]}"; do
+		fetch_hf_file "$COMFY_MODEL_REPO_H3" "$file" || return 1
+	done
+	for file in "${COMFY_MODEL_FILES_QWEN[@]}"; do
+		fetch_hf_file "$COMFY_MODEL_REPO_QWEN" "$file" || return 1
+	done
 	return 0
 }
 
@@ -403,20 +429,6 @@ fetch_models() {
 	massed-persistent)
 		[ -d "$PERSISTENT_MOUNT/models" ] || return 1
 		retry rsync -a --whole-file "$PERSISTENT_MOUNT/models"/ "$MODEL_DIR"/ || return 1
-		extract_archives "$MODEL_DIR" || return 1
-		;;
-	control-server)
-		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		local archive_tmp="$SCRATCH_DIR/$MODELS_ARCHIVE.tmp.$$"
-		if ! curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$MODELS_ARCHIVE"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		if ! mv -f "$archive_tmp" "$SCRATCH_DIR/$MODELS_ARCHIVE"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		tar -C "$MODEL_DIR" -xf "$SCRATCH_DIR/$MODELS_ARCHIVE" || return 1
 		;;
 	hf-download)
 		fetch_models_hf || return 1
@@ -426,39 +438,10 @@ fetch_models() {
 		printf 'bootstrap: models are not available from a registry source\n' >&2
 		return 1
 		;;
-	*)
+	control-server)
+		printf 'bootstrap: models are not available from a control-server source\n' >&2
 		return 1
 		;;
-	esac
-	return 0
-}
-
-fetch_image() {
-	case "$IMAGE_SOURCE" in
-	massed-persistent)
-		if [ ! -f "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" ]; then
-			printf 'bootstrap: image tarball %s is missing from the persistent volume\n' "$IMAGE_TARBALL" >&2
-			return 1
-		fi
-		retry rsync -a --whole-file "$PERSISTENT_MOUNT/images/$IMAGE_TARBALL" "$IMAGE_DIR/$IMAGE_TARBALL" || return 1
-		;;
-	control-server)
-		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		local archive_tmp="$IMAGE_DIR/$IMAGE_TARBALL.tmp.$$"
-		if ! curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$IMAGE_TARBALL"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		if ! mv -f "$archive_tmp" "$IMAGE_DIR/$IMAGE_TARBALL"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		;;
-	registry)
-		: ;;
-	hf-download)
-		# hf-download supplies model weights only, so the image is built from its Dockerfile.
-		: ;;
 	*)
 		return 1
 		;;
@@ -559,11 +542,7 @@ legacy_artifact_complete() {
 	local path="$1" kind="$2"
 	volume_manifest_valid || return 1
 	case "$kind" in
-	model)
-		[ -d "$path" ] || return 1
-		[ -n "$(find "$path" -type f -size +0c -print -quit 2>/dev/null)" ] || return 1
-		;;
-	image)
+	file | image)
 		[ -s "$path" ] || return 1
 		;;
 	*)
@@ -579,107 +558,65 @@ backfill_legacy_completion_markers() {
 	fi
 	local models_dir="$PERSISTENT_MOUNT/models"
 	local images_dir="$PERSISTENT_MOUNT/images"
-	local model tarball marker
+	local file marker
 	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		for model in MiniMax-H3 Qwen-Image-2.1; do
-			marker="$models_dir/$model/.populate-complete"
-			if [ ! -f "$marker" ] && legacy_artifact_complete "$models_dir/$model" model; then
-				write_completion_marker "$marker" "$model" || return 1
+		for file in "${COMFY_MODEL_FILES_H3[@]}" "${COMFY_MODEL_FILES_QWEN[@]}"; do
+			marker="$models_dir/$file.populate-complete"
+			if [ ! -f "$marker" ] && legacy_artifact_complete "$models_dir/$file" file; then
+				write_completion_marker "$marker" "$(basename "$file")" || return 1
 			fi
 		done
-		if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
-			model=Qwen3-VL-32B-FP8
-			marker="$models_dir/$model/.populate-complete"
-			if [ ! -f "$marker" ] && legacy_artifact_complete "$models_dir/$model" model; then
-				write_completion_marker "$marker" "$model" || return 1
-			fi
-		fi
 	fi
 	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
-		for tarball in "$IMAGE_TARBALL" "$COMFY_IMAGE_TARBALL"; do
-			marker="$images_dir/$tarball.populate-complete"
-			if [ ! -f "$marker" ] && legacy_artifact_complete "$images_dir/$tarball" image; then
-				write_completion_marker "$marker" "$tarball" || return 1
-			fi
-		done
+		marker="$images_dir/$COMFY_IMAGE_TARBALL.populate-complete"
+		if [ ! -f "$marker" ] && legacy_artifact_complete "$images_dir/$COMFY_IMAGE_TARBALL" image; then
+			write_completion_marker "$marker" "$COMFY_IMAGE_TARBALL" || return 1
+		fi
 	fi
 	return 0
 }
 
-populate_hf_model() {
-	local repo="$1" dest="$2"
-	shift 2
-	local marker="$dest/.populate-complete"
-	local new="$dest.populate-new"
-	local old="$dest.populate-old"
-	if [ ! -e "$dest" ] && [ -d "$old" ]; then
-		mv "$old" "$dest" || return 1
-	fi
-	if [ -f "$marker" ]; then
-		rm -rf "$new" "$old"
+populate_hf_file() {
+	local repo="$1" file="$2"
+	local dest="$PERSISTENT_MOUNT/models/$file"
+	local marker="$dest.populate-complete"
+	local tmp="$dest.tmp.$$"
+	if [ -f "$marker" ] && [ -s "$dest" ]; then
 		return 0
 	fi
-	if legacy_artifact_complete "$dest" model; then
+	if legacy_artifact_complete "$dest" file; then
 		write_completion_marker "$marker" "$(basename "$dest")" || return 1
-		rm -rf "$new" "$old"
 		return 0
 	fi
 	reachable "https://huggingface.co" || return 1
 	ensure_hf_cli || return 1
 	load_launch_secrets
-	[ -n "${HF_TOKEN:-}" ] || return 1
-	local stage="$SCRATCH_DIR/populate/$(basename "$dest")"
-	rm -rf "$stage" "$new"
-	mkdir -p "$stage" || return 1
-	if ! HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$@" --local-dir "$stage"; then
-		rm -rf "$stage"
+	fetch_hf_file "$repo" "$file" || return 1
+	mkdir -p "$(dirname "$dest")" || return 1
+	if ! retry rsync -a --whole-file "$MODEL_DIR/$file" "$tmp"; then
+		rm -f "$tmp"
 		return 1
 	fi
-	mkdir -p "$(dirname "$dest")" || {
-		rm -rf "$stage"
-		return 1
-	}
-	mkdir -p "$new" || {
-		rm -rf "$stage"
-		return 1
-	}
-	if ! retry rsync -a --whole-file "$stage"/ "$new"/; then
-		rm -rf "$stage" "$new"
-		return 1
-	fi
-	rm -rf "$stage"
-	rm -rf "$old"
-	if [ -e "$dest" ]; then
-		if ! mv "$dest" "$old"; then
-			rm -rf "$new"
-			return 1
-		fi
-	fi
-	if ! mv "$new" "$dest"; then
-		rm -rf "$dest"
-		if [ -e "$old" ]; then
-			mv "$old" "$dest" 2>/dev/null || true
-		fi
+	if ! mv -f "$tmp" "$dest"; then
+		rm -f "$tmp"
 		return 1
 	fi
 	if ! write_completion_marker "$marker" "$(basename "$dest")"; then
-		rm -rf "$dest"
-		if [ -e "$old" ]; then
-			mv "$old" "$dest" 2>/dev/null || true
-		fi
+		rm -f "$dest"
 		return 1
 	fi
-	rm -rf "$old"
 	return 0
 }
 
 populate_models() {
+	local file
 	mkdir -p "$PERSISTENT_MOUNT/models" || return 1
-	populate_hf_model "$H3_MODEL_ID" "$PERSISTENT_MOUNT/models/MiniMax-H3" --include "model_index.json" --include "Ref2VA/*" || return 1
-	populate_hf_model "$QWEN_MODEL_ID" "$PERSISTENT_MOUNT/models/Qwen-Image-2.1" || return 1
-	if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
-		populate_hf_model Qwen/Qwen3-VL-32B-Instruct-FP8 "$PERSISTENT_MOUNT/models/Qwen3-VL-32B-FP8" || return 1
-	fi
+	for file in "${COMFY_MODEL_FILES_H3[@]}"; do
+		populate_hf_file "$COMFY_MODEL_REPO_H3" "$file" || return 1
+	done
+	for file in "${COMFY_MODEL_FILES_QWEN[@]}"; do
+		populate_hf_file "$COMFY_MODEL_REPO_QWEN" "$file" || return 1
+	done
 	return 0
 }
 
@@ -695,35 +632,6 @@ save_image() {
 		return 1
 	}
 	write_completion_marker "$marker" "$(basename "$dest")" || return 1
-	return 0
-}
-
-build_sglang_image() {
-	prepare_sglang_source || return 1
-	docker build --target runtime --build-arg CUDA_BASE_IMAGE="$SGLANG_CUDA_BASE_IMAGE" --build-arg CUDA_VERSION=13.0.3 --build-arg BRANCH_TYPE=local --build-arg SETUPTOOLS_SCM_PRETEND_VERSION="${SGLANG_SOURCE_TAG#v}" --build-arg FLASHINFER_JIT_CACHE_ARCH="$FLASHINFER_JIT_CACHE_ARCH" --build-arg INSTALL_FLASHINFER_JIT_CACHE=1 --build-arg SGL_VERSION="${SGLANG_SOURCE_TAG#v}" -f "$HOST_ROOT/docker/Dockerfile.sglang-diffusion" -t "$IMAGE_TAG" "$SGLANG_BUILD_DIR/src"
-}
-
-populate_sglang_image() {
-	local dest="$PERSISTENT_MOUNT/images/$IMAGE_TARBALL"
-	if [ -f "$dest" ] && [ -f "$dest.populate-complete" ]; then
-		return 0
-	fi
-	if legacy_artifact_complete "$dest" image; then
-		write_completion_marker "$dest.populate-complete" "$IMAGE_TARBALL" || return 1
-		return 0
-	fi
-	if [ -f "$IMAGE_DIR/$IMAGE_TARBALL" ]; then
-		docker load -i "$IMAGE_DIR/$IMAGE_TARBALL" || return 1
-	elif [ "$IMAGE_SOURCE" = registry ]; then
-		docker pull "$IMAGE_REF" || return 1
-		if [ "$IMAGE_REF" != "$IMAGE_TAG" ]; then
-			docker tag "$IMAGE_REF" "$IMAGE_TAG" || return 1
-		fi
-	else
-		build_sglang_image || return 1
-	fi
-	docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || return 1
-	save_image "$IMAGE_TAG" "$dest" || return 1
 	return 0
 }
 
@@ -750,7 +658,6 @@ populate_comfy_image() {
 
 populate_images() {
 	mkdir -p "$PERSISTENT_MOUNT/images" || return 1
-	populate_sglang_image || return 1
 	populate_comfy_image || return 1
 	return 0
 }
@@ -758,17 +665,16 @@ populate_images() {
 write_volume_manifest() {
 	local manifest="$PERSISTENT_MOUNT/manifest.json"
 	local tmp="$manifest.tmp.$$"
-	local populated_at models="" images=""
+	local populated_at models="" images="" file
 	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		volume_model_dirs_present || return 1
-		models="\"MiniMax-H3\", \"Qwen-Image-2.1\""
-		if [ "$H3_TEXT_ENCODER_FP8" = "1" ]; then
-			models="$models, \"Qwen3-VL-32B-FP8\""
-		fi
+		volume_model_files_present || return 1
+		for file in "${COMFY_MODEL_FILES_H3[@]}" "${COMFY_MODEL_FILES_QWEN[@]}"; do
+			models="${models}${models:+, }\"$file\""
+		done
 	fi
 	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
 		volume_image_tarballs_present || return 1
-		images="\"$IMAGE_TARBALL\", \"$COMFY_IMAGE_TARBALL\""
+		images="\"$COMFY_IMAGE_TARBALL\""
 	fi
 	populated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	{
@@ -812,13 +718,13 @@ if [ "${GPU_COUNT:-0}" -ne 1 ]; then
 	fail "$EXIT_PREFLIGHT" preflight "expected exactly 1 GPU, found ${GPU_COUNT:-0}"
 fi
 
-GPU_NAME="$(nvidia-smi --id="$H3_GPU" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//')"
+GPU_NAME="$(nvidia-smi --id="$GPU_ID" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//')"
 case "$GPU_NAME" in
 *H200*) ;;
 *) fail "$EXIT_PREFLIGHT" preflight "unexpected GPU: ${GPU_NAME:-none}" ;;
 esac
 
-GPU_TOTAL_MB="$(nvidia-smi --id="$H3_GPU" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')"
+GPU_TOTAL_MB="$(nvidia-smi --id="$GPU_ID" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')"
 if [ "${GPU_TOTAL_MB:-0}" -lt 130000 ]; then
 	fail "$EXIT_PREFLIGHT" preflight "GPU VRAM too small: ${GPU_TOTAL_MB:-0} MiB"
 fi
@@ -841,7 +747,7 @@ fi
 check_disk "$EXIT_PREFLIGHT" preflight
 
 reachable "$MASSED_CP_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${MASSED_CP_URL:-<unset>}"
-if [ "$MODELS_SOURCE" = control-server ] || [ "$IMAGE_SOURCE" = control-server ]; then
+if [ "$IMAGE_SOURCE" = control-server ]; then
 	reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
 fi
 if [ "$MODELS_SOURCE" = hf-download ]; then
@@ -907,24 +813,11 @@ check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 load_launch_secrets
 fetch_models || fail "$EXIT_ARTIFACTS" fetch-artifacts "model artifact fetch failed"
 fetch_comfy_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "comfy image artifact fetch failed"
-fetch_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "image artifact fetch failed"
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 
 step load-image
 
 check_disk "$EXIT_IMAGE" load-image
-
-if [ -f "$IMAGE_DIR/$IMAGE_TARBALL" ]; then
-	docker load -i "$IMAGE_DIR/$IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "docker load failed"
-elif [ "$IMAGE_SOURCE" = registry ]; then
-	docker pull "$IMAGE_REF" || fail "$EXIT_IMAGE" load-image "docker pull failed"
-	if [ "$IMAGE_REF" != "$IMAGE_TAG" ]; then
-		docker tag "$IMAGE_REF" "$IMAGE_TAG" || fail "$EXIT_IMAGE" load-image "docker tag failed"
-	fi
-else
-	build_sglang_image || fail "$EXIT_IMAGE" load-image "docker build failed"
-fi
-docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $IMAGE_TAG not present after load/build"
 
 if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
 	docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "comfy docker load failed"
@@ -939,14 +832,6 @@ check_disk "$EXIT_IMAGE" load-image
 
 step start-containers
 
-if ! H3_NGPUS="$H3_NGPUS" bash "$HOST_ROOT/up.sh" h3; then
-	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
-	fail "$EXIT_CONTAINERS" start-containers "h3 failed to start"
-fi
-if ! bash "$HOST_ROOT/up.sh" qwen-image; then
-	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
-	fail "$EXIT_CONTAINERS" start-containers "qwen-image failed to start"
-fi
 if ! bash "$HOST_ROOT/up.sh" comfy; then
 	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
 	fail "$EXIT_CONTAINERS" start-containers "comfy failed to start"
@@ -954,13 +839,7 @@ fi
 
 step wait-healthy
 
-wait_healthy "$H3_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "h3 not healthy within ${HEALTH_TIMEOUT_SEC}s"
-wait_healthy "$QWEN_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "qwen-image not healthy within ${HEALTH_TIMEOUT_SEC}s"
 wait_healthy "$COMFY_PORT" /system_stats || fail "$EXIT_CONTAINERS" wait-healthy "comfy not healthy within ${HEALTH_TIMEOUT_SEC}s"
-
-step warmup
-
-bash "$HOST_ROOT/warmup.sh" || fail "$EXIT_WARMUP" warmup "warmup failed"
 
 step ready
 

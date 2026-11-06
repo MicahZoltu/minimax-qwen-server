@@ -21,7 +21,7 @@ function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	const now = new Date().toISOString();
 	return {
 		uuid: "uuid-1",
-		name: "h3-control-1",
+		name: "comfy-control-1",
 		productName: "h200-nvl-1x",
 		region: "any",
 		imageId: 7,
@@ -48,10 +48,10 @@ function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 function makeVolume(overrides: Partial<Volume> = {}): Volume {
 	return {
 		id: "vol-1",
-		name: "h3-artifacts",
+		name: "comfy-artifacts",
 		status: "active",
 		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: "/persistent/h3-artifacts",
+		mountPath: "/persistent/comfy-artifacts",
 		canManage: true,
 		attachedTo: ["uuid-1"],
 		hiddenAttachedCount: 0,
@@ -104,11 +104,11 @@ describe("users", () => {
 	});
 
 	test("retains jobs, outputs and activity when a user is deleted", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: userId,
-			model: "h3",
+			model: "comfy",
 			filename: "out.mp4",
 			mime: "video/mp4",
 			sizeBytes: 10,
@@ -196,10 +196,10 @@ describe("login attempts", () => {
 describe("instances", () => {
 	test("upserts, reads, lists and finds the latest", () => {
 		store.upsertInstance(makeInstance({ updatedAt: "2026-01-01T00:00:00.000Z" }));
-		expect(store.getInstance("uuid-1")?.name).toBe("h3-control-1");
+		expect(store.getInstance("uuid-1")?.name).toBe("comfy-control-1");
 		expect(store.getInstance("missing")).toBeNull();
 
-		store.upsertInstance(makeInstance({ uuid: "uuid-2", name: "h3-control-2", updatedAt: "2026-01-01T00:00:01.000Z" }));
+		store.upsertInstance(makeInstance({ uuid: "uuid-2", name: "comfy-control-2", updatedAt: "2026-01-01T00:00:01.000Z" }));
 		expect(store.listInstances()).toHaveLength(2);
 
 		store.upsertInstance(makeInstance({ status: "ready", readyAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }));
@@ -231,13 +231,13 @@ describe("jobs", () => {
 	test("enqueues with increasing positions and reads them back", () => {
 		const first = store.enqueue({
 			ownerUserId: userId,
-			model: "h3",
+			model: "comfy",
 			kind: "video",
 			params: { prompt: "a" },
 		});
 		const second = store.enqueue({
 			ownerUserId: userId,
-			model: "qwen",
+			model: "comfy",
 			kind: "image",
 			params: { prompt: "b" },
 			tag: "demo",
@@ -255,20 +255,20 @@ describe("jobs", () => {
 	});
 
 	test("lists jobs by filter in position order", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "h3", kind: "video", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "qwen", kind: "image", params: {} });
+		const a = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "video", params: {} });
+		const b = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "image", params: {} });
 		const bob = store.createUser({ username: "bob", passwordHash: "x" });
-		const c = store.enqueue({ ownerUserId: bob.id, model: "h3", kind: "video", params: {} });
+		const c = store.enqueue({ ownerUserId: bob.id, model: "comfy", kind: "video", params: {} });
 
 		expect(store.listJobs().map((j) => j.id)).toEqual([a.id, b.id, c.id]);
-		expect(store.listJobs({ model: "h3" }).map((j) => j.id)).toEqual([a.id, c.id]);
+		expect(store.listJobs({ model: "comfy" }).map((j) => j.id)).toEqual([a.id, b.id, c.id]);
 		expect(store.listJobs({ ownerUserId: bob.id }).map((j) => j.id)).toEqual([c.id]);
 		expect(store.listJobs({ status: "queued" })).toHaveLength(3);
 		expect(store.listJobs({ status: "running" })).toHaveLength(0);
 	});
 
 	test("updates job fields", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "video", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "video", params: {} });
 		store.updateJob(job.id, {
 			status: "running",
 			remoteId: "remote-1",
@@ -284,9 +284,9 @@ describe("jobs", () => {
 	});
 
 	test("reorders queued jobs and keeps positions dense", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const c = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const a = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const c = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 
 		store.reorder(c.id, 0);
 		expect(store.listJobs().map((j) => j.id)).toEqual([c.id, a.id, b.id]);
@@ -301,14 +301,14 @@ describe("jobs", () => {
 	});
 
 	test("rejects reordering a non-queued job", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		store.claimNext();
 		expect(() => store.reorder(job.id, 0)).toThrow(/only queued jobs/);
 	});
 
 	test("claimNext claims the lowest position and marks it running", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const a = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 
 		const claimed = store.claimNext();
 		expect(claimed?.id).toBe(a.id);
@@ -322,15 +322,15 @@ describe("jobs", () => {
 	});
 
 	test("claimNext respects reordering", () => {
-		store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		store.reorder(b.id, 0);
 		expect(store.claimNext()?.id).toBe(b.id);
 	});
 
 	test("cancel only cancels queued jobs", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const a = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		expect(store.cancel(a.id)).toBe(true);
 		expect(store.getJob(a.id)?.status).toBe("cancelled");
 		store.claimNext();
@@ -339,8 +339,8 @@ describe("jobs", () => {
 	});
 
 	test("marks only running jobs interrupted", () => {
-		const running = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
-		const queued = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const running = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const queued = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		store.updateJob(running.id, { status: "running" });
 		store.updateJob(queued.id, { status: "completed" });
 
@@ -356,7 +356,7 @@ describe("outputs", () => {
 		return store.upsertOutput({
 			jobId,
 			ownerUserId: userId,
-			model: "h3",
+			model: "comfy",
 			filename: "out.mp4",
 			mime: "video/mp4",
 			sizeBytes: 1024,
@@ -369,7 +369,7 @@ describe("outputs", () => {
 	}
 
 	test("creates, gets and updates outputs", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		const output = createOutput(job.id);
 		expect(output.id).toBeGreaterThan(0);
 		expect(store.getOutput(output.id)?.filename).toBe("out.mp4");
@@ -381,7 +381,7 @@ describe("outputs", () => {
 	});
 
 	test("upserts a repeated collect for the same job and filename", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		const first = createOutput(job.id, {
 			filename: "clip.mp4",
 			state: "copying",
@@ -410,7 +410,7 @@ describe("outputs", () => {
 	});
 
 	test("marking an output lost also reopens a completed job", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		store.updateJob(job.id, { status: "completed" });
 		const output = createOutput(job.id);
 
@@ -431,14 +431,14 @@ describe("outputs", () => {
 	});
 
 	test("filters outputs by owner, model, job and state", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "h3", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
 		createOutput(job.id);
-		createOutput(null, { model: "qwen", filename: "img.png", state: "copying" });
+		createOutput(null, { model: "comfy", filename: "img.png", state: "copying" });
 		const bob = store.createUser({ username: "bob", passwordHash: "x" });
 		createOutput(null, { ownerUserId: bob.id, model: "comfy" });
 
 		expect(store.listOutputs()).toHaveLength(3);
-		expect(store.listOutputs({ model: "qwen" })).toHaveLength(1);
+		expect(store.listOutputs({ model: "comfy" })).toHaveLength(3);
 		expect(store.listOutputs({ jobId: job.id })).toHaveLength(1);
 		expect(store.listOutputs({ state: "copying" })).toHaveLength(1);
 		expect(store.listOutputs({ ownerUserId: bob.id })).toHaveLength(1);
@@ -474,8 +474,8 @@ describe("activity", () => {
 describe("volumes", () => {
 	test("upserts, reads, lists and deletes volumes", () => {
 		store.upsertVolume(makeVolume());
-		expect(store.getVolume("vol-1")?.name).toBe("h3-artifacts");
-		expect(store.getVolumeByName("h3-artifacts")?.id).toBe("vol-1");
+		expect(store.getVolume("vol-1")?.name).toBe("comfy-artifacts");
+		expect(store.getVolumeByName("comfy-artifacts")?.id).toBe("vol-1");
 		expect(store.getVolume("missing")).toBeNull();
 		expect(store.listVolumes()).toHaveLength(1);
 
@@ -508,6 +508,7 @@ describe("migrations", () => {
 			{ version: 3 },
 			{ version: 4 },
 			{ version: 5 },
+			{ version: 6 },
 		]);
 	});
 
@@ -517,7 +518,7 @@ describe("migrations", () => {
 			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
 		);
 		raw.exec(
-			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z');",
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z');",
 		);
 		raw.exec(
 			`CREATE TABLE artifacts (
@@ -532,7 +533,7 @@ describe("migrations", () => {
 		);
 		raw.exec(
 			`INSERT INTO artifacts (id, kind, strategy, location, size_bytes, checksum, updated_at) VALUES
-				('m1', 'models', 'hf-download', 'hf://h3', 10, NULL, '2026-01-01T00:00:00.000Z'),
+				('m1', 'models', 'hf-download', 'hf://comfy', 10, NULL, '2026-01-01T00:00:00.000Z'),
 				('i1', 'image', 'control-server', 'control://image.tar', 20, 'abc', '2026-01-02T00:00:00.000Z'),
 				('c1', 'cases', 'massed-persistent', 'volume://cases', 30, NULL, '2026-01-03T00:00:00.000Z');`,
 		);
@@ -549,6 +550,7 @@ describe("migrations", () => {
 			{ version: 3 },
 			{ version: 4 },
 			{ version: 5 },
+			{ version: 6 },
 		]);
 		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts ORDER BY id").all()).toEqual([
 			{
@@ -563,7 +565,7 @@ describe("migrations", () => {
 				id: "m1",
 				kind: "models",
 				strategy: "hf-download",
-				location: "hf://h3",
+				location: "hf://comfy",
 				size_bytes: 10,
 				checksum: null,
 			},
@@ -593,6 +595,7 @@ describe("migrations", () => {
 			{ version: 3 },
 			{ version: 4 },
 			{ version: 5 },
+			{ version: 6 },
 		]);
 		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts").get()).toEqual({ count: 2 });
 		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts_legacy").get()).toEqual({ count: 1 });
@@ -606,7 +609,7 @@ describe("migrations", () => {
 			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
 		);
 		raw.exec(
-			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z');",
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z');",
 		);
 		raw.exec(
 			"CREATE TABLE outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, filename TEXT NOT NULL);",
@@ -640,13 +643,159 @@ describe("migrations", () => {
 		).toThrow();
 		raw.close();
 	});
+	test("maps legacy model rows to comfy and preserves the original model", () => {
+		const raw = new Database(":memory:");
+		raw.exec(
+			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+		);
+		raw.exec(
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z'), (5, '2026-01-01T00:00:00.000Z');",
+		);
+		raw.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL);");
+		raw.exec("INSERT INTO users (id, username) VALUES (1, 'alice');");
+		raw.exec(
+			`CREATE TABLE jobs (
+				id TEXT PRIMARY KEY,
+				owner_user_id INTEGER NOT NULL REFERENCES users(id),
+				model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
+				kind TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+				position INTEGER NOT NULL,
+				params TEXT NOT NULL DEFAULT '{}',
+				remote_id TEXT,
+				output_id INTEGER,
+				error TEXT,
+				attempt INTEGER NOT NULL DEFAULT 0,
+				submitted_at TEXT NOT NULL,
+				admitted_at TEXT,
+				started_at TEXT,
+				finished_at TEXT
+			);`,
+		);
+		raw.exec(
+			`CREATE TABLE outputs (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				job_id TEXT REFERENCES jobs(id),
+				owner_user_id INTEGER NOT NULL REFERENCES users(id),
+				model TEXT NOT NULL CHECK (model IN ('h3', 'qwen', 'comfy')),
+				filename TEXT NOT NULL,
+				mime TEXT NOT NULL,
+				size_bytes INTEGER,
+				state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
+				local_path TEXT,
+				persistent_path TEXT,
+				created_at TEXT NOT NULL
+			);`,
+		);
+		raw.exec(
+			`INSERT INTO jobs (id, owner_user_id, model, kind, status, position, params, remote_id, output_id, error, attempt, submitted_at, admitted_at, started_at, finished_at) VALUES
+				('job-h3', 1, 'h3', 'video', 'completed', 0, '{"graph":{"1":{}}}', 'vid-1', 1, NULL, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z', '2026-01-01T00:00:02.000Z', '2026-01-01T00:00:03.000Z'),
+				('job-qwen', 1, 'qwen', 'image', 'completed', 1, '{"graph":{"2":{}}}', NULL, 2, NULL, 1, '2026-01-01T00:01:00.000Z', '2026-01-01T00:01:01.000Z', '2026-01-01T00:01:02.000Z', '2026-01-01T00:01:03.000Z'),
+				('job-comfy', 1, 'comfy', 'workflow', 'queued', 2, '{"graph":{"3":{}}}', NULL, NULL, NULL, 0, '2026-01-01T00:02:00.000Z', NULL, NULL, NULL);`,
+		);
+		raw.exec(
+			`INSERT INTO outputs (id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at) VALUES
+				(1, 'job-h3', 1, 'h3', 'out.mp4', 'video/mp4', 10, 'available', '/outputs/out.mp4', NULL, '2026-01-01T00:00:03.000Z'),
+				(2, 'job-qwen', 1, 'qwen', 'out.png', 'image/png', 20, 'available', '/outputs/out.png', NULL, '2026-01-01T00:01:03.000Z'),
+				(3, 'job-comfy', 1, 'comfy', 'out.json', 'application/json', 30, 'available', '/outputs/out.json', NULL, '2026-01-01T00:02:03.000Z');`,
+		);
+
+		migrate(raw);
+
+		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
+			{ version: 1 },
+			{ version: 2 },
+			{ version: 3 },
+			{ version: 4 },
+			{ version: 5 },
+			{ version: 6 },
+		]);
+		expect(
+			raw.query("SELECT id, model, legacy_model, kind, status, remote_id FROM jobs ORDER BY id").all(),
+		).toEqual([
+			{
+				id: "job-comfy",
+				model: "comfy",
+				legacy_model: null,
+				kind: "workflow",
+				status: "queued",
+				remote_id: null,
+			},
+			{
+				id: "job-h3",
+				model: "comfy",
+				legacy_model: "h3",
+				kind: "video",
+				status: "completed",
+				remote_id: "vid-1",
+			},
+			{
+				id: "job-qwen",
+				model: "comfy",
+				legacy_model: "qwen",
+				kind: "image",
+				status: "completed",
+				remote_id: null,
+			},
+		]);
+		expect(
+			raw.query("SELECT id, model, legacy_model, filename, size_bytes FROM outputs ORDER BY id").all(),
+		).toEqual([
+			{
+				id: 1,
+				model: "comfy",
+				legacy_model: "h3",
+				filename: "out.mp4",
+				size_bytes: 10,
+			},
+			{
+				id: 2,
+				model: "comfy",
+				legacy_model: "qwen",
+				filename: "out.png",
+				size_bytes: 20,
+			},
+			{
+				id: 3,
+				model: "comfy",
+				legacy_model: null,
+				filename: "out.json",
+				size_bytes: 30,
+			},
+		]);
+
+		expect(() =>
+			raw
+				.query(
+					"INSERT INTO jobs (id, owner_user_id, model, kind, status, position, params, submitted_at) VALUES ('job-new', 1, 'h3', 'x', 'queued', 3, '{}', '2026-01-01T00:03:00.000Z')",
+				)
+				.run(),
+		).toThrow();
+		expect(() =>
+			raw
+				.query(
+					"INSERT INTO outputs (job_id, owner_user_id, model, filename, mime, state, created_at) VALUES ('job-h3', 1, 'qwen', 'new.png', 'image/png', 'available', '2026-01-01T00:03:00.000Z')",
+				)
+				.run(),
+		).toThrow();
+
+		migrate(raw);
+		expect(raw.query("SELECT COUNT(*) AS count FROM jobs").get()).toEqual({ count: 3 });
+		expect(raw.query("SELECT COUNT(*) AS count FROM outputs").get()).toEqual({ count: 3 });
+		expect(raw.query("SELECT model, legacy_model FROM jobs WHERE id = 'job-h3'").get()).toEqual({
+			model: "comfy",
+			legacy_model: "h3",
+		});
+		raw.close();
+	});
+
 });
 
 describe("resumability", () => {
 	test("queue order and statuses are preserved on one connection", () => {
 		const owner = store.createUser({ username: "resume", passwordHash: "h" });
-		const a = store.enqueue({ ownerUserId: owner.id, model: "h3", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: owner.id, model: "qwen", kind: "i", params: {} });
+		const a = store.enqueue({ ownerUserId: owner.id, model: "comfy", kind: "v", params: {} });
+		const b = store.enqueue({ ownerUserId: owner.id, model: "comfy", kind: "i", params: {} });
 		const c = store.enqueue({ ownerUserId: owner.id, model: "comfy", kind: "w", params: {} });
 		expect(store.claimNext()?.id).toBe(a.id);
 		expect(store.cancel(c.id)).toBe(true);
@@ -711,12 +860,12 @@ describe("row decoding", () => {
 
 		const job = store.enqueue({
 			ownerUserId: userId,
-			model: "qwen",
+			model: "comfy",
 			kind: "image",
 			params: { prompt: "x" },
 		});
 		const readJob = store.getJob(job.id);
-		expect(readJob?.model).toBe("qwen");
+		expect(readJob?.model).toBe("comfy");
 		expect(readJob?.status).toBe("queued");
 		expect(readJob?.params).toEqual({ prompt: "x", priority: 0 });
 

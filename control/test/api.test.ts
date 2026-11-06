@@ -86,8 +86,8 @@ function seedFiles(): void {
 	harness.files.files.set(join(context.paths.host, "bootstrap.sh"), encoder.encode("#!/bin/sh\n"));
 	harness.files.files.set(join(context.paths.tools, "comfy", "README.md"), encoder.encode("comfy"));
 	harness.files.files.set(
-		join(context.paths.root, "examples", "h3-t2va.json"),
-		encoder.encode(JSON.stringify({ task: "t2va" })),
+		join(context.paths.root, "examples", "comfy-qwen-t2i.json"),
+		encoder.encode(JSON.stringify({ model: "comfy", kind: "qwen-t2i", params: { graph: {} } })),
 	);
 	harness.files.files.set(join(context.paths.root, "README.md"), encoder.encode("control plane readme"));
 }
@@ -127,13 +127,13 @@ describe("auth gating and csrf", () => {
 			authed(MEMBER_TOKEN, "/api/queue", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ model: "h3", kind: "t2va", params: {} }),
+				body: JSON.stringify({ model: "comfy", kind: "t2va", params: { graph: {} } }),
 			}),
 		);
 		expect(noCsrf.status).toBe(403);
 
 		const withCsrf = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		expect(withCsrf.status).toBe(201);
 	});
@@ -363,9 +363,9 @@ describe("queue routes", () => {
 	test("submits, lists, reorders, bumps, and cancels jobs", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
-				model: "qwen",
+				model: "comfy",
 				kind: "t2i",
-				params: { tag: "sunset", prompt: "hello" },
+				params: { graph: {}, tag: "sunset", prompt: "hello" },
 			}),
 		);
 		expect(created.status).toBe(201);
@@ -406,26 +406,26 @@ describe("queue routes", () => {
 
 	test("rejects invalid submissions and enforces max depth", async () => {
 		const badModel = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "nope", kind: "x", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "nope", kind: "x", params: { graph: {} } }),
 		);
 		expect(badModel.status).toBe(400);
 
 		const badParams = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "x", params: 5 }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: 5 }),
 		);
 		expect(badParams.status).toBe(400);
 
 		context.settings.queue.maxDepth = 1;
-		await context.router.handle(mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "x", params: {} }));
+		await context.router.handle(mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: { graph: {} } }));
 		const full = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "x", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: { graph: {} } }),
 		);
 		expect(full.status).toBe(429);
 	});
 
 	test("only the owner or an admin may cancel", async () => {
 		const job = await context.router.handle(
-			mutate(ADMIN_TOKEN, "/api/queue", { model: "h3", kind: "x", params: {} }),
+			mutate(ADMIN_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: { graph: {} } }),
 		);
 		const id = await createdJobId(job);
 		const forbidden = await context.router.handle(
@@ -442,11 +442,11 @@ describe("queue routes", () => {
 describe("job routes", () => {
 	test("lists, details, and logs jobs", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
 
-		const list = await context.router.handle(authed(MEMBER_TOKEN, "/api/jobs?model=h3"));
+		const list = await context.router.handle(authed(MEMBER_TOKEN, "/api/jobs?model=comfy"));
 		expect(requireArray((await jsonRecord(list)).jobs, "jobs")).toHaveLength(1);
 
 		const detail = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${id}`));
@@ -462,7 +462,7 @@ describe("job routes", () => {
 
 	test("cancels a job via the dispatcher", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
 
@@ -479,7 +479,7 @@ describe("job routes", () => {
 
 	test("requeues an interrupted job and increments the attempt", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: 1 });
@@ -497,7 +497,7 @@ describe("job routes", () => {
 
 	test("fails a requeue at the attempt cap", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: context.settings.queue.maxAttempts - 1 });
@@ -514,7 +514,7 @@ describe("job routes", () => {
 
 	test("rejects requeueing a queued job", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "h3", kind: "t2va", params: {} }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
 		const res = await context.router.handle(
@@ -534,13 +534,13 @@ describe("output routes", () => {
 		harness.files.files.set(
 			OUTPUT_LOCAL_PATH,
 			new TextEncoder().encode(
-				JSON.stringify({ runtime: { massed: { volumeName: "h3-artifacts" } } }),
+				JSON.stringify({ runtime: { massed: { volumeName: "comfy-artifacts" } } }),
 			),
 		);
 		const output = store.upsertOutput({
 			jobId: null,
 			ownerUserId: memberId,
-			model: "qwen",
+			model: "comfy",
 			filename: "out.png",
 			mime: "image/png",
 			sizeBytes: 7,
@@ -562,8 +562,8 @@ describe("output routes", () => {
 		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?user=member"));
 		expect(requireArray((await jsonRecord(byUser)).outputs, "outputs")).toHaveLength(1);
 
-		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=h3"));
-		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(0);
+		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=comfy"));
+		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(1);
 
 		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${id}`));
 		expect(await detail.json()).toMatchObject({ id, owner: "member" });
@@ -596,14 +596,14 @@ describe("output routes", () => {
 			authed(ADMIN_TOKEN, "/api/queue", {
 				method: "POST",
 				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
-				body: JSON.stringify({ model: "h3", kind: "x", params: {} }),
+				body: JSON.stringify({ model: "comfy", kind: "x", params: { graph: {} } }),
 			}),
 		);
 		expect(res.status).toBe(201);
 		const output = store.upsertOutput({
 			jobId: null,
 			ownerUserId: adminId,
-			model: "h3",
+			model: "comfy",
 			filename: "admin.mp4",
 			mime: "video/mp4",
 			sizeBytes: null,
@@ -629,12 +629,12 @@ describe("output routes", () => {
 		expect(content.headers.get("content-type")).toBe("image/png");
 		const parsed = requireRecord(JSON.parse(await content.text()), "output content");
 		const massed = requireRecord(requireRecord(parsed.runtime, "runtime").massed, "massed");
-		expect(requireString(massed.volumeName, "volumeName")).toBe("h3-artifacts");
+		expect(requireString(massed.volumeName, "volumeName")).toBe("comfy-artifacts");
 
 		const lost = store.upsertOutput({
 			jobId: null,
 			ownerUserId: memberId,
-			model: "h3",
+			model: "comfy",
 			filename: "gone.mp4",
 			mime: "video/mp4",
 			sizeBytes: null,
@@ -648,12 +648,12 @@ describe("output routes", () => {
 	});
 
 	test("marks an available output lost when its file is missing and reopens the job", async () => {
-		const job = store.enqueue({ ownerUserId: memberId, model: "h3", kind: "t2va", params: {} });
+		const job = store.enqueue({ ownerUserId: memberId, model: "comfy", kind: "t2va", params: { graph: {} } });
 		store.updateJob(job.id, { status: "completed" });
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: memberId,
-			model: "h3",
+			model: "comfy",
 			filename: "missing.mp4",
 			mime: "video/mp4",
 			sizeBytes: 10,
@@ -686,9 +686,9 @@ describe("tools and status", () => {
 		harness.ssh.statusJson = JSON.stringify({
 			models: [
 				{
-					name: "h3",
-					container: "h3",
-					port: 30010,
+					name: "comfy",
+					container: "comfy",
+					port: 8188,
 					running: true,
 					health: "ok",
 					vram_used_mb: 81920,
@@ -721,7 +721,7 @@ describe("tools and status", () => {
 			error: null,
 			models: [],
 			volume: {
-				name: "h3-artifacts",
+				name: "comfy-artifacts",
 				mounted: true,
 				populated: false,
 				state: "populating",
@@ -741,7 +741,7 @@ describe("tools and status", () => {
 function makeReady(): InstanceRecord {
 	return {
 		uuid: "uuid-1",
-		name: "h3-control-test",
+		name: "comfy-control-test",
 		productName: "gpu_1x_h200_nvl",
 		region: "any",
 		imageId: 7,
@@ -816,15 +816,16 @@ describe("artifact routes", () => {
 
 	test("serves a kind-prefixed artifact path", async () => {
 		context.settings.storage.artifactsDir = context.paths.root;
-		const res = await context.router.handle(hostRequest("/artifacts/examples/h3-t2va.json"));
+		const res = await context.router.handle(hostRequest("/artifacts/examples/comfy-qwen-t2i.json"));
 		expect(res.status).toBe(200);
 		const example = requireRecord(JSON.parse(await res.text()), "example artifact");
-		expect(requireString(example.task, "task")).toBe("t2va");
+		expect(requireString(example.model, "model")).toBe("comfy");
+		expect(requireRecord(example.params, "params").graph).toBeDefined();
 	});
 
 	test("streams a large image tarball with the tarball content type and content length", async () => {
 		context.settings.storage.artifactsDir = ARTIFACTS_DIR;
-		const artifactPath = join(ARTIFACTS_DIR, "sglang-diffusion-h3-qi21.tar");
+		const artifactPath = join(ARTIFACTS_DIR, "comfyui-runtime-qwen.tar");
 		const bytes = new Uint8Array(8 * 1024 * 1024);
 		bytes[0] = 0x42;
 		bytes[bytes.length - 1] = 0x24;
@@ -832,7 +833,7 @@ describe("artifact routes", () => {
 		harness.files.readFileCalls.length = 0;
 
 		const res = await context.router.handle(
-			hostRequest("/artifacts/sglang-diffusion-h3-qi21.tar"),
+			hostRequest("/artifacts/comfyui-runtime-qwen.tar"),
 		);
 
 		expect(res.status).toBe(200);
@@ -911,6 +912,130 @@ describe("comfy proxy", () => {
 		expect(noCsrf.status).toBe(403);
 	});
 
+	test("allows same-origin reference-image uploads without the csrf header", async () => {
+		const publicOrigin = context.settings.web.publicOrigin;
+		const before = harness.fetch.calls.length;
+		const paths = ["/comfy/upload/image?x=1", "/comfy//api//upload//image/"];
+		for (const path of paths) {
+			const res = await handleComfyProxy(
+				authed(MEMBER_TOKEN, path, {
+					method: "POST",
+					headers: { origin: publicOrigin },
+				}),
+				context,
+			);
+			expect(res.status).toBe(200);
+		}
+		expect(harness.fetch.calls.length).toBe(before + paths.length);
+	});
+
+	test("allows same-origin mask uploads without the csrf header", async () => {
+		const publicOrigin = context.settings.web.publicOrigin;
+		const before = harness.fetch.calls.length;
+		const paths = ["/comfy/upload/mask", "/comfy//api//upload//mask/"];
+		for (const path of paths) {
+			const res = await handleComfyProxy(
+				authed(MEMBER_TOKEN, path, {
+					method: "POST",
+					headers: { origin: publicOrigin },
+				}),
+				context,
+			);
+			expect(res.status).toBe(200);
+		}
+		expect(harness.fetch.calls.length).toBe(before + paths.length);
+	});
+
+	test("strips browser origin and fetch metadata before forwarding an upload", async () => {
+		const publicOrigin = context.settings.web.publicOrigin;
+		const res = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: {
+					origin: publicOrigin,
+					referer: `${publicOrigin}/comfy/`,
+					"sec-fetch-site": "same-origin",
+					"sec-fetch-mode": "cors",
+					"sec-fetch-dest": "empty",
+					"sec-fetch-user": "?1",
+					[CSRF_HEADER]: "1",
+				},
+			}),
+			context,
+		);
+		expect(res.status).toBe(200);
+		const call = harness.fetch.calls.at(-1);
+		if (call === undefined) throw new Error("expected a forwarded request");
+		const headers = new Headers(call.init?.headers);
+		for (const name of [
+			"origin",
+			"referer",
+			"sec-fetch-site",
+			"sec-fetch-mode",
+			"sec-fetch-dest",
+			"sec-fetch-user",
+			"cookie",
+			"host",
+			CSRF_HEADER,
+		]) {
+			expect(headers.has(name)).toBe(false);
+		}
+		expect(headers.get("x-forwarded-proto")).toBe("https");
+	});
+
+	test("accepts the same-origin fetch metadata when Origin is omitted", async () => {
+		const publicOrigin = context.settings.web.publicOrigin;
+		const before = harness.fetch.calls.length;
+
+		const secFetch = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: { "sec-fetch-site": "same-origin" },
+			}),
+			context,
+		);
+		expect(secFetch.status).toBe(200);
+
+		const referer = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: { referer: `${publicOrigin}/comfy/` },
+			}),
+			context,
+		);
+		expect(referer.status).toBe(200);
+		expect(harness.fetch.calls.length).toBe(before + 2);
+	});
+
+	test("rejects uploads without a matching same-origin signal", async () => {
+		const before = harness.fetch.calls.length;
+
+		const missing = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", { method: "POST" }),
+			context,
+		);
+		expect(missing.status).toBe(403);
+
+		const mismatched = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: { origin: "https://evil.example" },
+			}),
+			context,
+		);
+		expect(mismatched.status).toBe(403);
+
+		const wrongReferer = await handleComfyProxy(
+			authed(MEMBER_TOKEN, "/comfy/upload/image", {
+				method: "POST",
+				headers: { referer: "https://evil.example/comfy/" },
+			}),
+			context,
+		);
+		expect(wrongReferer.status).toBe(403);
+		expect(harness.fetch.calls.length).toBe(before);
+	});
+
 	test("forwards requests to the comfy tunnel", async () => {
 		const res = await handleComfyProxy(authed(MEMBER_TOKEN, "/comfy/queue?x=1"), context);
 		expect(res.status).toBe(200);
@@ -965,7 +1090,7 @@ describe("comfy proxy", () => {
 		const upload = await handleComfyProxy(
 			authed(MEMBER_TOKEN, "/comfy/upload/image", {
 				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
+				headers: { origin: context.settings.web.publicOrigin },
 			}),
 			context,
 		);
@@ -1034,7 +1159,7 @@ describe("settings and secrets routes", () => {
 			trustProxy: false,
 		});
 		const massed = requireRecord(requireRecord(data.runtime, "runtime").massed, "massed");
-		expect(requireString(massed.volumeName, "volumeName")).toBe("h3-artifacts");
+		expect(requireString(massed.volumeName, "volumeName")).toBe("comfy-artifacts");
 	});
 
 	test("updates runtime settings and rejects invalid patches", async () => {

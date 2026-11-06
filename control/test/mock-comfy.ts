@@ -1,23 +1,23 @@
 import { defineFetch, toRequest } from "./fakes.ts";
 
-export interface MockSglangOptions {
+export interface MockComfyOptions {
 	latencyMs?: number;
-	h3PollStatuses?: string[];
+	historyStatuses?: string[];
 	sleep: (ms: number) => Promise<void>;
 }
 
-export interface MockSglangRequest {
+export interface MockComfyRequest {
 	method: string;
 	path: string;
 	body: unknown;
 }
 
-interface H3Job {
+interface ComfyJob {
 	polls: number;
 }
 
-export class MockSglang {
-	readonly requests: MockSglangRequest[] = [];
+export class MockComfyUI {
+	readonly requests: MockComfyRequest[] = [];
 	activeRequests = 0;
 	maxActiveRequests = 0;
 
@@ -27,14 +27,14 @@ export class MockSglang {
 
 	private readonly latencyMs: number;
 	private readonly sleep: (ms: number) => Promise<void>;
-	private readonly h3PollStatuses: string[];
-	private readonly h3Jobs = new Map<string, H3Job>();
+	private readonly historyStatuses: string[];
+	private readonly jobs = new Map<string, ComfyJob>();
 	private counter = 0;
 
-	constructor(options: MockSglangOptions) {
+	constructor(options: MockComfyOptions) {
 		this.latencyMs = options.latencyMs ?? 0;
 		this.sleep = options.sleep;
-		this.h3PollStatuses = options.h3PollStatuses ?? ["completed"];
+		this.historyStatuses = options.historyStatuses ?? ["success"];
 	}
 
 	private async handle(req: Request): Promise<Response> {
@@ -46,43 +46,29 @@ export class MockSglang {
 			const body = await readBody(req);
 			this.requests.push({ method: req.method, path, body });
 
-			if (req.method === "GET" && path === "/health") {
-				return Response.json({ status: "ok" });
-			}
 			if (req.method === "GET" && path === "/system_stats") {
-				return Response.json({});
-			}
-			if (req.method === "POST" && path === "/v1/videos") {
-				const id = `vid-${++this.counter}`;
-				this.h3Jobs.set(id, { polls: 0 });
-				return Response.json({ id });
-			}
-			const h3Poll = capture(path.match(/^\/v1\/videos\/([^/]+)$/), 1);
-			if (req.method === "GET" && h3Poll !== null) {
-				const job = this.h3Jobs.get(h3Poll);
-				if (job === undefined) return Response.json({ error: "not found" }, { status: 404 });
-				const index = Math.min(job.polls, this.h3PollStatuses.length - 1);
-				job.polls += 1;
-				return Response.json({ status: this.h3PollStatuses[index] ?? "completed" });
-			}
-			const h3Content = capture(path.match(/^\/v1\/videos\/([^/]+)\/content$/), 1);
-			if (req.method === "GET" && h3Content !== null) {
-				return new Response(new TextEncoder().encode(`mock-mp4:${h3Content}`), {
-					headers: { "content-type": "video/mp4" },
-				});
-			}
-			if (req.method === "POST" && path === "/v1/images/generations") {
-				return Response.json({ data: [{ b64_json: btoa("mock-image") }] });
+				return Response.json({ system: { os: "test" } });
 			}
 			if (req.method === "POST" && path === "/prompt") {
-				return Response.json({ prompt_id: `prompt-${++this.counter}` });
+				const id = `prompt-${++this.counter}`;
+				this.jobs.set(id, { polls: 0 });
+				return Response.json({ prompt_id: id });
 			}
 			const history = capture(path.match(/^\/history\/([^/]+)$/), 1);
 			if (req.method === "GET" && history !== null) {
+				const job = this.jobs.get(history);
+				if (job === undefined) return Response.json({ error: "not found" }, { status: 404 });
+				const index = Math.min(job.polls, this.historyStatuses.length - 1);
+				job.polls += 1;
+				const status = this.historyStatuses[index] ?? "success";
 				return Response.json({
 					[history]: {
-						outputs: { "9": { images: [{ filename: "out.png", subfolder: "", type: "output" }] } },
-						status: { completed: true, status_str: "success" },
+						outputs: {
+							"9": {
+								images: [{ filename: "out.png", subfolder: "", type: "output" }],
+							},
+						},
+						status: { completed: status === "success", status_str: status },
 					},
 				});
 			}
@@ -90,6 +76,12 @@ export class MockSglang {
 				return new Response(new TextEncoder().encode("mock-png"), {
 					headers: { "content-type": "image/png" },
 				});
+			}
+			if (req.method === "POST" && path === "/interrupt") {
+				return Response.json({});
+			}
+			if (req.method === "POST" && path === "/queue") {
+				return Response.json({});
 			}
 			return Response.json({ error: "not found" }, { status: 404 });
 		} finally {

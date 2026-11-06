@@ -140,7 +140,7 @@ class FakeTunnel implements Tunnel {
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [h200()];
-	imagesResult: VmImage[] = [{ id: 7, name: "sglang-diffusion" }];
+	imagesResult: VmImage[] = [{ id: 7, name: "comfyui-runtime" }];
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
@@ -216,14 +216,14 @@ function h200(overrides: Partial<GpuSku> = {}): GpuSku {
 function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
 	return {
 		uuid: "uuid-1",
-		name: "h3-control-test",
+		name: "comfy-control-test",
 		ip: "203.0.113.10",
 		username: "root",
 		status: "running",
 		osBooted: true,
 		active: true,
 		commandStartup: "",
-		image: "sglang-diffusion",
+		image: "comfyui-runtime",
 		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
 	};
@@ -247,11 +247,7 @@ function readyStatus(): string {
 		phase: "ready",
 		ready: true,
 		error: null,
-		models: [
-			{ name: "h3", running: true, health: "ok" },
-			{ name: "qwen-image", running: true, health: "ok" },
-			{ name: "comfy", running: true, health: "ok" },
-		],
+		models: [{ name: "comfy", running: true, health: "ok" }],
 	};
 	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
 }
@@ -281,9 +277,9 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
 			imageId: null,
-			imageName: "sglang-diffusion",
-			volumeName: "h3-artifacts",
-			instanceNamePrefix: "h3-control",
+			imageName: "comfyui-runtime",
+			volumeName: "comfy-artifacts",
+			instanceNamePrefix: "comfy-control",
 			sshKeyName: "control",
 			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
@@ -310,7 +306,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+			tunnels: { comfyui: 8188 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -348,7 +344,7 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 		sleep: clock.sleep,
 		random: () => 1,
 		sessionId: "session-1",
-		instanceName: "h3-control-test",
+		instanceName: "comfy-control-test",
 	});
 }
 
@@ -372,7 +368,7 @@ describe("buildLaunchCommand", () => {
 			payloadDir: "/opt/massed",
 			bootstrapScript: "host/bootstrap.sh",
 			env: {
-				VOLUME_NAME: "h3-artifacts",
+				VOLUME_NAME: "comfy-artifacts",
 				WORK_DIR: "/scratch",
 				MODELS_SOURCE: "massed-persistent",
 				IMAGE_SOURCE: "control-server",
@@ -382,7 +378,7 @@ describe("buildLaunchCommand", () => {
 		});
 		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
-		expect(command).toContain("VOLUME_NAME='h3-artifacts'");
+		expect(command).toContain("VOLUME_NAME='comfy-artifacts'");
 		expect(command).toContain("WORK_DIR='/scratch'");
 		expect(command).toContain("IMAGE_SOURCE='control-server'");
 		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
@@ -418,7 +414,7 @@ describe("parseHostState", () => {
 		const state = parseHostState(
 			JSON.stringify({
 				host: { phase: "ready", ready: true, error: null },
-				models: [{ name: "h3", running: true, health: "ok" }],
+				models: [{ name: "comfy", running: true, health: "ok" }],
 			}),
 		);
 		expect(state.ready).toBe(true);
@@ -434,7 +430,7 @@ describe("parseHostState", () => {
 					ready: false,
 					error: null,
 					volume: {
-						name: "h3-artifacts",
+						name: "comfy-artifacts",
 						mounted: true,
 						populated: false,
 						state: "populating",
@@ -460,7 +456,7 @@ describe("parseHostState", () => {
 					ready: true,
 					error: null,
 					volume: {
-						name: "h3-artifacts",
+						name: "comfy-artifacts",
 						mounted: true,
 						populated: true,
 						state: "populated",
@@ -484,7 +480,7 @@ describe("parseHostState", () => {
 					phase: "ready",
 					ready: true,
 					error: null,
-					volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: null },
+					volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: null },
 				},
 				models: [],
 			}),
@@ -527,12 +523,12 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.sshKeys).toEqual(["control"]);
 		expect(spec.volumeIds).toEqual(["vol-1"]);
 		expect(spec.command).toContain("curl -fsSL");
-		expect(spec.command).toContain("VOLUME_NAME='h3-artifacts'");
+		expect(spec.command).toContain("VOLUME_NAME='comfy-artifacts'");
 		expect(spec.command).toContain("WORK_DIR='/scratch'");
 		expect(spec.command).toContain("MODELS_SOURCE='massed-persistent'");
 		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(spec.command).not.toContain("HF_TOKEN");
-		expect(spec.instanceName).toBe("h3-control-test");
+		expect(spec.instanceName).toBe("comfy-control-test");
 
 		const stored = db.getInstance("uuid-1");
 		expect(stored?.status).toBe("ready");
@@ -626,19 +622,19 @@ describe("InstanceProvisioner launch sequence", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		expect(tunnels.opened).toEqual(["h3", "qwen", "comfyui"]);
+		expect(tunnels.opened).toEqual(["comfyui"]);
 	});
 
 	test("fails to error when a tunnel cannot be established", async () => {
 		massed.instance = massedInstance();
-		tunnels.failures = ["qwen"];
+		tunnels.failures = ["comfyui"];
 		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("tunnel");
-		expect(tunnels.opened).toEqual(["h3"]);
+		expect(tunnels.opened).toEqual([]);
 	});
 
 	test("keeps polling boot through a transient getInstance error", async () => {
@@ -815,7 +811,7 @@ describe("InstanceProvisioner failure modes", () => {
 			code: 0,
 			stdout: JSON.stringify({
 				host: { phase: "ready", ready: false, error: null },
-				models: [{ name: "h3", running: true, health: "down" }],
+				models: [{ name: "comfy", running: true, health: "down" }],
 			}),
 			stderr: "",
 		});
@@ -823,7 +819,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'h3'"]);
+		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'comfy'"]);
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {

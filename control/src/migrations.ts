@@ -312,6 +312,63 @@ WHERE output_id IS NOT NULL
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
 `;
 
+// Migration 3 allowed h3, qwen, and comfy, but this build has one runtime and a ModelId of "comfy" only. Narrowing the CHECK in place would leave an already-migrated database with unreachable legacy rows, so this migration maps every legacy model value to "comfy" and preserves the original in legacy_model before rebuilding both tables with the narrowed CHECK. Rows and all other columns are retained; the mapping is historical metadata, not a new job model.
+const MIGRATION_V6 = `
+ALTER TABLE jobs ADD COLUMN legacy_model TEXT;
+UPDATE jobs SET legacy_model = model WHERE model <> 'comfy';
+UPDATE jobs SET model = 'comfy' WHERE model <> 'comfy';
+
+CREATE TABLE jobs_v6 (
+  id TEXT PRIMARY KEY,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  model TEXT NOT NULL CHECK (model IN ('comfy')),
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+  position INTEGER NOT NULL,
+  params TEXT NOT NULL DEFAULT '{}',
+  remote_id TEXT,
+  output_id INTEGER,
+  error TEXT,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  submitted_at TEXT NOT NULL,
+  admitted_at TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  legacy_model TEXT
+);
+INSERT INTO jobs_v6 (id, owner_user_id, model, kind, status, position, params, remote_id, output_id, error, attempt, submitted_at, admitted_at, started_at, finished_at, legacy_model)
+  SELECT id, owner_user_id, model, kind, status, position, params, remote_id, output_id, error, attempt, submitted_at, admitted_at, started_at, finished_at, legacy_model FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_v6 RENAME TO jobs;
+CREATE INDEX IF NOT EXISTS idx_jobs_status_position ON jobs (status, position);
+CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_user_id);
+
+ALTER TABLE outputs ADD COLUMN legacy_model TEXT;
+UPDATE outputs SET legacy_model = model WHERE model <> 'comfy';
+UPDATE outputs SET model = 'comfy' WHERE model <> 'comfy';
+
+CREATE TABLE outputs_v6 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT REFERENCES jobs(id),
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  model TEXT NOT NULL CHECK (model IN ('comfy')),
+  filename TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
+  local_path TEXT,
+  persistent_path TEXT,
+  created_at TEXT NOT NULL,
+  legacy_model TEXT
+);
+INSERT INTO outputs_v6 (id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at, legacy_model)
+  SELECT id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at, legacy_model FROM outputs;
+DROP TABLE outputs;
+ALTER TABLE outputs_v6 RENAME TO outputs;
+CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -323,6 +380,7 @@ const MIGRATIONS: readonly Migration[] = [
 	{ version: 3, sql: MIGRATION_V3 },
 	{ version: 4, sql: MIGRATION_V4 },
 	{ version: 5, sql: MIGRATION_V5 },
+	{ version: 6, sql: MIGRATION_V6 },
 ];
 
 export function migrate(db: Database): void {

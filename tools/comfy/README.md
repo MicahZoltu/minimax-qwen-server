@@ -1,6 +1,6 @@
 # ComfyUI deployment config
 
-ComfyUI runs as the `comfy` container on the transient GPU instance, co-resident with the SGLang servers on the single H200.
+ComfyUI runs as the `comfy` container on the transient GPU instance and is the only runtime on the single H200.
 The control plane never exposes it publicly; it is reached through the reverse tunnel on `127.0.0.1:8188`.
 
 This directory is the deployment config.
@@ -11,20 +11,22 @@ This directory is the deployment config.
 | Setting | Value |
 | --- | --- |
 | container name | `comfy` (`COMFY_CONTAINER`) |
-| image | `massed/comfyui:h3-qi21-v044` (`COMFY_IMAGE`) |
+| image | `massed/comfyui:v044` (`COMFY_IMAGE`) |
 | port | `127.0.0.1:8188:8188` (`COMFY_PORT`) |
-| GPU | `device=0` (`H3_GPU`), shared with both SGLang servers |
+| GPU | `device=0` (`GPU_ID`) |
 
 ## Mounts
 
 | Host path (`host/env.sh`) | Container path | Mode |
 | --- | --- | --- |
-| `$MODEL_DIR` | `/models` | read-only |
+| `$MODEL_DIR` | `/opt/ComfyUI/models` | read-only |
+| `$COMFY_INPUT_DIR` | `/opt/ComfyUI/input` | read-write |
 | `$OUTPUT_DIR` | `/outputs` | read-write |
 | `$COMFY_WORK_DIR` | `/opt/ComfyUI/user` | read-write |
 | `$COMFY_CONFIG_DIR` (this directory) | `/comfy-config` | read-only |
 
 Model weights are bind-mounted read-only from local NVMe; the persistent volume is never mounted into a container (`docs/storage.md` §6).
+The input mount keeps uploaded reference images reachable after the container is recreated during recovery.
 
 ## Startup command
 
@@ -34,15 +36,17 @@ docker run -d --name comfy \
 	--ipc=host --shm-size=16g \
 	-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 	-p 127.0.0.1:8188:8188 \
-	-v "$MODEL_DIR":/models:ro \
+	-v "$MODEL_DIR":/opt/ComfyUI/models:ro \
+	-v "$COMFY_INPUT_DIR":/opt/ComfyUI/input \
 	-v "$OUTPUT_DIR":/outputs \
 	-v "$COMFY_WORK_DIR":/opt/ComfyUI/user \
 	-v "$COMFY_CONFIG_DIR":/comfy-config:ro \
-	massed/comfyui:h3-qi21-v044 \
-	python3 main.py --listen 0.0.0.0 --port 8188 --output-directory /outputs
+	massed/comfyui:v044 \
+	python3 main.py --listen 0.0.0.0 --port 8188 --output-directory /outputs --highvram
 ```
 
-`host/up.sh comfy` issues this command with values expanded from `host/env.sh`: it removes any stale `comfy` container first, binds the port through `$COMFY_PORT`, runs `$COMFY_IMAGE`, and mounts `$COMFY_CONFIG_DIR` at `/comfy-config` only when that directory exists.
+`host/up.sh` (or `host/up.sh comfy`) issues this command with values expanded from `host/env.sh`: it removes any stale `comfy` container first, binds the port through `$COMFY_PORT`, runs `$COMFY_IMAGE`, and mounts `$COMFY_CONFIG_DIR` at `/comfy-config` only when that directory exists.
+`--highvram` keeps the INT8 diffusion and text-encoder weights resident instead of letting ComfyUI unload them between prompts.
 
 ## Health
 
@@ -54,5 +58,9 @@ There is no `--restart` policy: a container must not silently restart after tear
 The control plane proxies ComfyUI under `/comfy/*` over HTTP and its WebSocket at `/comfy/ws` over the same reverse tunnel (`control/src/routes/tools.ts`, `control/src/routes/comfy-websocket.ts`, `docs/architecture.md` §7).
 Both paths authenticate the session cookie and enforce the forced-password-change gate; the WebSocket upgrade additionally requires an exact `Origin` match against `web.publicOrigin`.
 Public `POST /comfy/prompt` and its `/comfy/api/prompt` alias are blocked, so workflow submission goes through the control-plane queue rather than the ComfyUI UI.
+
+Reference-image and mask uploads are the one exception to the control-plane CSRF-header requirement. The upload paths are `/comfy/upload/image`, `/comfy/api/upload/image`, `/comfy/upload/mask`, and `/comfy/api/upload/mask`; each requires an authenticated session and a same-origin signal (`Origin` exactly equals `web.publicOrigin`, or, when `Origin` is omitted, `Sec-Fetch-Site: same-origin` or a `Referer` beginning with `web.publicOrigin` followed by `/`). A missing or mismatched signal is rejected with `403`.
+Before forwarding any proxied request, the control plane strips the session cookie, Host, connection and content-length, X-Forwarded-*, the control-plane CSRF header, and the browser Origin, Referer, and Sec-Fetch-* headers. ComfyUI is loopback-only behind the proxy, and forwarding those browser headers would make its loopback-origin middleware reject the request. Uploaded files land in the dedicated ComfyUI input directory (`$COMFY_INPUT_DIR`), and a workflow graph references them by filename.
+
 The control-plane ComfyUI adapter talks to `127.0.0.1:8188` over the tunnel directly, so the public prompt block does not affect queued workflows.
 The container and tunnel configuration do not change.

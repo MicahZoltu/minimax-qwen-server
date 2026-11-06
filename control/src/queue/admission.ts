@@ -2,7 +2,7 @@ import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { isRecord } from "../massed/types.ts";
 import { SshError, isSshError, shellQuote } from "../remote/ssh.ts";
-import type { Admission, AdmissionResult, ExecOptions, ExecResult, Job, ModelId } from "../types.ts";
+import type { Admission, AdmissionResult, ExecOptions, ExecResult, Job } from "../types.ts";
 
 export interface GuardReport {
 	ok: boolean;
@@ -39,11 +39,7 @@ export interface SshHostStatusOptions {
 
 const DEFAULT_GUARD_TIMEOUT_MS = 30_000;
 
-const MODEL_NAMES: Record<ModelId, string> = {
-	h3: "h3",
-	qwen: "qwen-image",
-	comfy: "comfy",
-};
+const COMFY_MODEL_NAME = "comfy";
 
 export function parseHostStatus(text: string): HostStatusReport {
 	const parsed = parseJsonText(text);
@@ -118,7 +114,7 @@ export class HostAdmission implements Admission {
 		this.provider = provider;
 	}
 
-	async admit(job: Job): Promise<AdmissionResult> {
+	async admit(_job: Job): Promise<AdmissionResult> {
 		try {
 			const guard = await this.provider.guard();
 			if (!guard.ok) {
@@ -131,19 +127,19 @@ export class HostAdmission implements Admission {
 			if (!status.guardOk || !status.admit) {
 				return { ok: false, reason: "vram", detail: "host reported vram hot" };
 			}
-			const model = status.models.find((entry) => entry.name === MODEL_NAMES[job.model]);
+			const model = status.models.find((entry) => entry.name === COMFY_MODEL_NAME);
 			if (model === undefined) {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `no host status for ${MODEL_NAMES[job.model]}`,
+					detail: `no host status for ${COMFY_MODEL_NAME}`,
 				};
 			}
 			if (model.health !== "ok") {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `${MODEL_NAMES[job.model]} health is ${model.health}`,
+					detail: `${COMFY_MODEL_NAME} health is ${model.health}`,
 				};
 			}
 			return { ok: true };

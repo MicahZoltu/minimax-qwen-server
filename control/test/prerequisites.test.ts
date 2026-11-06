@@ -25,7 +25,7 @@ class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
 	inventoryResult: GpuSku[] = [sku()];
-	imagesResult: VmImage[] = [{ id: 7, name: "sglang-diffusion" }];
+	imagesResult: VmImage[] = [{ id: 7, name: "comfyui-runtime" }];
 	keysResult: SshKey[] = [{ id: "k1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 
 	async inventory(): Promise<GpuSku[]> {

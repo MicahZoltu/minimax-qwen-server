@@ -12,7 +12,7 @@ import {
 	touch,
 } from "./shared.ts";
 
-const MODELS: readonly ModelId[] = ["h3", "qwen", "comfy"];
+const MODELS: readonly ModelId[] = ["comfy"];
 const STATES: readonly OutputState[] = ["copying", "available", "lost"];
 
 function safeFilename(name: string): string {

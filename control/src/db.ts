@@ -28,7 +28,7 @@ type BindValue = string | number | bigint | boolean | null | Uint8Array;
 
 type Row = Record<string, unknown>;
 
-const MODEL_IDS: readonly ModelId[] = ["h3", "qwen", "comfy"];
+const MODEL_IDS: readonly ModelId[] = ["comfy"];
 const JOB_STATUSES: readonly JobStatus[] = [
 	"queued",
 	"running",

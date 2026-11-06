@@ -83,9 +83,9 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
 			imageId: null,
-			imageName: "sglang-diffusion",
-			volumeName: "h3-artifacts",
-			instanceNamePrefix: "h3-control",
+			imageName: "comfyui-runtime",
+			volumeName: "comfy-artifacts",
+			instanceNamePrefix: "comfy-control",
 			sshKeyName: "control",
 			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
@@ -115,7 +115,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+			tunnels: { comfyui: 8188 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -131,7 +131,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	return {
 		uuid: "uuid-1",
-		name: "h3-control-test",
+		name: "comfy-control-test",
 		productName: "gpu_1x_h200_nvl",
 		region: "any",
 		imageId: 7,
@@ -171,7 +171,7 @@ export class FakeMassed implements MassedClient {
 		return this.inventoryResult;
 	}
 	async images(): Promise<VmImage[]> {
-		return [{ id: 7, name: "sglang-diffusion" }];
+		return [{ id: 7, name: "comfyui-runtime" }];
 	}
 	async listInstances(): Promise<MassedInstance[]> {
 		return [];
@@ -270,9 +270,7 @@ export const READY_HOST_STATUS = JSON.stringify({
 		queue: { guard_ok: true, admit: true },
 	},
 	models: [
-		{ name: "h3", container: "h3", port: 30010, running: true, health: "ok", vram_used_mb: 81920, vram_used_gb: 80 },
-		{ name: "qwen-image", container: "qwen-image", port: 30011, running: true, health: "ok", vram_used_mb: 40960, vram_used_gb: 40 },
-		{ name: "comfy", container: "comfy", port: 8188, running: true, health: "ok", vram_used_mb: 2048, vram_used_gb: 2 },
+		{ name: "comfy", container: "comfy", port: 8188, running: true, health: "ok", vram_used_mb: 81920, vram_used_gb: 80 },
 	],
 });
 
@@ -353,7 +351,12 @@ export class FakeHostStatus implements HostStatusProvider {
 		admit: boolean;
 		models: { name: string; running: boolean; health: "ok" | "starting" | "down" }[];
 	}> {
-		return { ready: true, guardOk: true, admit: true, models: [] };
+		return {
+			ready: true,
+			guardOk: true,
+			admit: true,
+			models: [{ name: "comfy", running: true, health: "ok" }],
+		};
 	}
 }
 
@@ -624,7 +627,7 @@ export function grantSession(store: Store, userId: number, token: string): void 
 	store.createSession(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
 }
 
-export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "h3"): Job {
+export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "comfy"): Job {
 	const input: NewJob = { ownerUserId, model, kind: "t2va", params: {} };
 	return store.enqueue(input);
 }

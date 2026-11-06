@@ -5,25 +5,10 @@ This project pins and verifies every external input a build consumes, so an oper
 ## What is pinned
 
 Every base image is pinned by digest, not by tag, so a build starts from the exact same root filesystem every time.
-apt is pinned to an immutable distribution snapshot: Debian for `control/` and the ComfyUI image, Ubuntu for the SGLang image.
+apt is pinned to an immutable Debian distribution snapshot for `control/` and the ComfyUI image.
 The snapshot's `InRelease` metadata is verified against committed SHA-256 digests, which gives strong hash-based pinning to every `apt-get` installed dependency.
 Every source checkout is pinned by commit SHA, and where a release tag is used the resolved commit is asserted against a known hash, so a moved or retagged upstream source cannot change the build.
 Every Python dependency is pinned to an exact version with a SHA-256 hash in a committed requirements lock (`tools/comfy/requirements.v044.lock`), installed with `pip install --require-hashes`; the ComfyUI workflow-template meta package and its core and JSON packages are pinned the same way in `tools/comfy/templates.requirements`.
-The SGLang runtime image is built from a pinned source tarball rather than a prebuilt base image.
-
-## SGLang runtime image
-
-The SGLang runtime image is a pinned source build.
-The source tarball is fetched from `SGLANG_SOURCE_URL` and verified against `SGLANG_SOURCE_SHA256` before extraction.
-The build uses that verified tarball with `BRANCH_TYPE=local` and `SETUPTOOLS_SCM_PRETEND_VERSION`, not a clone of the moving `v0.5.22` tag.
-The `base` and `runtime` stages both use the digest-pinned `SGLANG_CUDA_BASE_IMAGE` (`nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04`), and the uv helper image is digest-pinned as well.
-Both stages pin apt to the Ubuntu snapshot `20261017T000000Z` and verify the snapshot `InRelease` files against committed SHA-256 digests, so every `apt-get` dependency comes from immutable, hash-checked metadata.
-`flashinfer-cubin` is deliberately not installed, because the runtime does not consume it.
-The FlashInfer JIT cache installs the `flashinfer-jit-cache` umbrella shim plus only the `flashinfer-jit-cache-<arch>` provider for the architecture named by `FLASHINFER_JIT_CACHE_ARCH`, so the image carries no JIT cache for a GPU it will never run on.
-The image is diffusion-only: the upstream dev-tools install (`pytest`, `black`, `pandas`, the cloud `runai` extras, and the rest) is omitted because it is not needed to serve and it conflicts with the pinned dependency set, and the `sgl-model-gateway` binary and `py-spy` are omitted because the diffusion server does not use them.
-
-The vendored SGLang Dockerfile still resolves a few inputs at build time, and those are known residual floats to pin in a follow-up rather than examples of the digest, tarball, and architecture pins above.
-`MSCCLPP_VERSION` is cloned by tag, `ai-dynamo` is installed as a prerelease from NVIDIA's package index, and `.[all]` is resolved from PyPI into the in-build `constraints.txt`, so each of those can change between builds of the same source tarball.
 
 ## ComfyUI runtime image
 
@@ -40,6 +25,24 @@ The frontend template list is served from `/templates/index.json` and `/template
 The base is Debian's Python 3.12 slim image rather than a CUDA base, so the CUDA runtime is whatever the hash-locked torch wheels bundle; there is no separate CUDA base image to keep in step with the torch build.
 The image is 7.14 GB on disk after removing pip bytecode and the unused NVTX profiler shim, versus 7.86 GB for the retired Ubuntu slim image, and it built and generated on an A6000.
 The image also installs `gcc` and `libc6-dev` because torch 2.14's native JIT compiles a C extension at the first MiniMax H3 text encode; without a compiler and the libc headers, generation fails with `Failed to find C compiler`.
+
+## Model files
+
+The runtime uses seven full, non-pruned Comfy-Org files fetched by name from two Hugging Face repositories.
+They are INT8 quantizations, not weight-pruned variants; the full BF16 H3 weights cannot co-reside with the Qwen-Image 2.1 set on the 141 GB card.
+`host/env.sh` owns the repository IDs and the file list, and the layout mirrors the ComfyUI model directories:
+
+| Repository | File |
+| --- | --- |
+| `Comfy-Org/MiniMax-H3` | `diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors` |
+| `Comfy-Org/MiniMax-H3` | `text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors` |
+| `Comfy-Org/MiniMax-H3` | `vae/minimax_h3_video_vae_fp16.safetensors` |
+| `Comfy-Org/MiniMax-H3` | `vae/minimax_h3_audio_vae_fp32.safetensors` |
+| `Comfy-Org/Qwen-Image-2.1` | `diffusion_models/qwen_image_2.1_int8_convrot.safetensors` |
+| `Comfy-Org/Qwen-Image-2.1` | `text_encoders/qwen3vl_8b_int8_convrot.safetensors` |
+| `Comfy-Org/Qwen-Image-2.1` | `vae/qwen_image_2.1_vae_bf16.safetensors` |
+
+The model files are inputs to the host, not build inputs: they are downloaded at bootstrap (or copied from a `massed-persistent` volume) and are not baked into the ComfyUI image.
 
 The control image has a separate Debian snapshot pin: `20261005T000000Z` from `snapshot.debian.org`, with its own committed digests in `control/Dockerfile`; it is independent of the ComfyUI snapshot above.
 
@@ -86,15 +89,6 @@ A moved or retagged upstream source cannot change a build, because the build fet
 The `InRelease` digests are SHA-256 over the raw file bytes, so compute them without a shell that strips a trailing newline.
 A `curl … | sha256sum` pipe is byte-exact, but capturing the body with `$(…)` command substitution strips the final newline and yields a digest that is off by one byte and fails the build.
 The safest method is to let apt fetch the files and hash them in place.
-For the Ubuntu SGLang base:
-
-```bash
-docker run --rm --entrypoint bash <base-image> -c '
-  sed -i "s|https\?://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/<timestamp>|g; s|https\?://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/<timestamp>|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources
-  apt-get update -o Acquire::Check-Valid-Until=false
-  sha256sum /var/lib/apt/lists/snapshot.ubuntu.com_*_InRelease'
-```
-
 For the Debian ComfyUI base, point the deb822 sources at the Cloudflare snapshot mirror over HTTPS, matching the `tools/comfy/Dockerfile.debian` sed pair:
 
 ```bash
@@ -139,7 +133,7 @@ The media bundles are still omitted, so template previews that rely on them may 
 The torch wheels are pinned by direct URL to the CUDA 13.0 index, and the Debian base carries no CUDA of its own, so the wheels' bundled CUDA runtime is the one the image uses.
 
 Changing these pins does not by itself invalidate an image tarball already saved on the persistent volume, because the POPULATE phase loads a tarball that exists instead of rebuilding it; remove or rename the cached tarball (or bump `COMFY_IMAGE_TARBALL`) when the pins change.
-The image and tarball names carry the ComfyUI version (`comfyui-h3-qi21-v044.tar`) so a cached tarball from the retired Ubuntu image cannot be adopted under the Debian image's name.
+The image and tarball names carry the ComfyUI version (`comfyui-v044.tar`) so a cached tarball from a retired runtime cannot be adopted under the current image's name.
 
 ## How an operator verifies
 

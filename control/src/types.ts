@@ -1,4 +1,4 @@
-export type ModelId = "h3" | "qwen" | "comfy";
+export type ModelId = "comfy";
 
 export type JobStatus =
 	| "queued"
@@ -40,7 +40,7 @@ export type OutputState = "copying" | "available" | "lost";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-export type TunnelName = "comfyui" | "h3" | "qwen";
+export type TunnelName = "comfyui";
 
 export interface GpuSku {
 	name: string;
@@ -618,8 +618,6 @@ export interface SecuritySettings {
 
 export interface SshTunnels {
 	comfyui: number;
-	h3: number;
-	qwen: number;
 }
 
 export interface SshRuntimeSettings {

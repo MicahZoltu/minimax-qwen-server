@@ -58,10 +58,10 @@ function makeVolumeStore(
 function volumeWire(overrides: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
 		id: "vol-1",
-		name: "h3-artifacts",
+		name: "comfy-artifacts",
 		status: "active",
 		createdAt: "2026-01-01T00:00:00Z",
-		mountPath: "/persistent/h3-artifacts",
+		mountPath: "/persistent/comfy-artifacts",
 		canManage: true,
 		attachedTo: [],
 		hiddenAttachedCount: 0,
@@ -88,17 +88,17 @@ describe("VolumeStore list and mapping", () => {
 		expect(volumes).toHaveLength(1);
 		const volume = volumes[0];
 		expect(volume?.id).toBe("vol-1");
-		expect(volume?.name).toBe("h3-artifacts");
+		expect(volume?.name).toBe("comfy-artifacts");
 		expect(volume?.status).toBe("active");
 		expect(volume?.attachedTo).toEqual([]);
-		expect(db.getVolumeByName("h3-artifacts")?.id).toBe("vol-1");
+		expect(db.getVolumeByName("comfy-artifacts")?.id).toBe("vol-1");
 	});
 
 	test("list tolerates a bare array envelope and maps attachments to uuids", async () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: [
 				volumeWire({
-					attachedTo: [{ uuid: "inst-1", name: "h3-control-1", status: "running" }],
+					attachedTo: [{ uuid: "inst-1", name: "comfy-control-1", status: "running" }],
 				}),
 			],
 		}));
@@ -142,21 +142,21 @@ describe("VolumeStore create", () => {
 			status: 201,
 			body: { storageVolume: volumeWire({ status: "creating" }) },
 		}));
-		const volume = await makeVolumeStore().create("h3-artifacts");
+		const volume = await makeVolumeStore().create("comfy-artifacts");
 		expect(volume.status).toBe("creating");
-		expect(mock.requests.at(-1)?.body).toEqual({ name: "h3-artifacts" });
-		expect(db.getVolumeByName("h3-artifacts")?.status).toBe("creating");
+		expect(mock.requests.at(-1)?.body).toEqual({ name: "comfy-artifacts" });
+		expect(db.getVolumeByName("comfy-artifacts")?.status).toBe("creating");
 	});
 
 	test("create maps 403 to StoragePermissionError", async () => {
 		mock.fail("POST", "/storage-volumes", 403, { message: "beta required", code: "forbidden" });
 		const store = makeVolumeStore();
-		await expect(store.create("h3-artifacts")).rejects.toBeInstanceOf(StoragePermissionError);
+		await expect(store.create("comfy-artifacts")).rejects.toBeInstanceOf(StoragePermissionError);
 	});
 
 	test("create maps 409 to VolumeConflictError, not VolumeAttachedError", async () => {
 		mock.fail("POST", "/storage-volumes", 409, { message: "name exists", code: "conflict" });
-		const err = await capture(makeVolumeStore().create("h3-artifacts"));
+		const err = await capture(makeVolumeStore().create("comfy-artifacts"));
 		expect(err).toBeInstanceOf(VolumeConflictError);
 		expect(err).not.toBeInstanceOf(VolumeAttachedError);
 	});
@@ -177,7 +177,7 @@ describe("VolumeStore resolve and ensureActive", () => {
 			body: { storageVolumes: [volumeWire()] },
 		}));
 		const store = makeVolumeStore();
-		expect((await store.resolveByName("h3-artifacts"))?.id).toBe("vol-1");
+		expect((await store.resolveByName("comfy-artifacts"))?.id).toBe("vol-1");
 		expect(await store.resolveByName("missing")).toBeUndefined();
 	});
 
@@ -185,7 +185,7 @@ describe("VolumeStore resolve and ensureActive", () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [volumeWire({ status: "active" })] },
 		}));
-		expect((await makeVolumeStore().ensureActive("h3-artifacts")).status).toBe("active");
+		expect((await makeVolumeStore().ensureActive("comfy-artifacts")).status).toBe("active");
 	});
 
 	test("ensureActive creates a missing volume then polls to active", async () => {
@@ -199,7 +199,7 @@ describe("VolumeStore resolve and ensureActive", () => {
 			status: 201,
 			body: { storageVolume: volumeWire({ status: "creating" }) },
 		}));
-		const volume = await makeVolumeStore().ensureActive("h3-artifacts");
+		const volume = await makeVolumeStore().ensureActive("comfy-artifacts");
 		expect(volume.status).toBe("active");
 		expect(listCalls).toBeGreaterThanOrEqual(2);
 	});
@@ -210,14 +210,14 @@ describe("VolumeStore resolve and ensureActive", () => {
 				storageVolumes: [volumeWire({ status: "error", statusMessage: "quota exceeded" })],
 			},
 		}));
-		await expect(makeVolumeStore().ensureActive("h3-artifacts")).rejects.toThrow("quota exceeded");
+		await expect(makeVolumeStore().ensureActive("comfy-artifacts")).rejects.toThrow("quota exceeded");
 	});
 
 	test("ensureActive is fatal for a deleting volume", async () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [volumeWire({ status: "deleting" })] },
 		}));
-		await expect(makeVolumeStore().ensureActive("h3-artifacts")).rejects.toBeInstanceOf(
+		await expect(makeVolumeStore().ensureActive("comfy-artifacts")).rejects.toBeInstanceOf(
 			VolumeError,
 		);
 	});
@@ -226,7 +226,7 @@ describe("VolumeStore resolve and ensureActive", () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [volumeWire({ status: "creating" })] },
 		}));
-		await expect(makeVolumeStore().ensureActive("h3-artifacts")).rejects.toThrow(
+		await expect(makeVolumeStore().ensureActive("comfy-artifacts")).rejects.toThrow(
 			"did not become active",
 		);
 	});
@@ -237,7 +237,7 @@ describe("VolumeStore attachForLaunch", () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [volumeWire({ status: "active" })] },
 		}));
-		expect(await makeVolumeStore().attachForLaunch("h3-artifacts")).toBe("vol-1");
+		expect(await makeVolumeStore().attachForLaunch("comfy-artifacts")).toBe("vol-1");
 	});
 
 	test("refuses a volume attached to another instance and carries attachedTo", async () => {
@@ -251,7 +251,7 @@ describe("VolumeStore attachForLaunch", () => {
 				],
 			},
 		}));
-		const err = await capture(makeVolumeStore().attachForLaunch("h3-artifacts"));
+		const err = await capture(makeVolumeStore().attachForLaunch("comfy-artifacts"));
 		expect(err).toBeInstanceOf(VolumeAttachedError);
 		if (!(err instanceof VolumeAttachedError)) throw err;
 		expect(err.attachedTo).toEqual(["other-instance"]);
@@ -268,14 +268,14 @@ describe("VolumeStore attachForLaunch", () => {
 				],
 			},
 		}));
-		expect(await makeVolumeStore().attachForLaunch("h3-artifacts", "inst-1")).toBe("vol-1");
+		expect(await makeVolumeStore().attachForLaunch("comfy-artifacts", "inst-1")).toBe("vol-1");
 	});
 
 	test("refuses a volume with hidden attachments", async () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [volumeWire({ status: "active", hiddenAttachedCount: 1 })] },
 		}));
-		await expect(makeVolumeStore().attachForLaunch("h3-artifacts")).rejects.toBeInstanceOf(
+		await expect(makeVolumeStore().attachForLaunch("comfy-artifacts")).rejects.toBeInstanceOf(
 			VolumeAttachedError,
 		);
 	});
@@ -377,11 +377,11 @@ describe("VolumeStore persistence", () => {
 			status: 201,
 			body: { storageVolume: volumeWire() },
 		}));
-		await makeVolumeStore().create("h3-artifacts");
-		const stored = db.getVolumeByName("h3-artifacts");
+		await makeVolumeStore().create("comfy-artifacts");
+		const stored = db.getVolumeByName("comfy-artifacts");
 		expect(stored?.id).toBe("vol-1");
 		expect(stored?.status).toBe("active");
-		expect(stored?.mountPath).toBe("/persistent/h3-artifacts");
+		expect(stored?.mountPath).toBe("/persistent/comfy-artifacts");
 		expect(stored?.canManage).toBe(true);
 	});
 });

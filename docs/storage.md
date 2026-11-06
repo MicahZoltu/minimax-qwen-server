@@ -47,28 +47,37 @@ This is the only fast storage the instance has.
 
 ```
 $WORK_DIR/                 # instance-local, ephemeral; never on the volume
-	models/                    # model weights, copied in from the artifact source
+	models/                    # seven Comfy-Org INT8 model files, copied in from the artifact source
+		diffusion_models/      # H3 and Qwen-Image diffusion weights
+		text_encoders/         # H3 and Qwen-Image text encoders
+		vae/                   # H3 video/audio VAEs and the Qwen-Image VAE
 	docker/                    # docker data-root: image layers, build cache
 	outputs/<session>/         # live generation output before copy-out
-	logs/                      # sglang + container + control-agent logs
-	scratch/                   # spool, warmup captures, temp
+	logs/                      # container + control-agent logs
+	scratch/                   # spool, download staging, temp
+	comfy/                     # ComfyUI user state
+		input/                    # uploaded reference images, kept across container recovery
 ```
 
 `$WORK_DIR` is the host local NVMe work area (`bootstrap.md` §9); the matching control-plane config key is `storage.localRoot` (`architecture.md` §10).
 The docker data-root **must** point at local NVMe; running Docker's layer store on the persistent volume is prohibited (section 5).
 
+ComfyUI bind-mounts local NVMe paths only:
+`$MODEL_DIR` at `/opt/ComfyUI/models` (read-only), `$COMFY_INPUT_DIR` at `/opt/ComfyUI/input` (read-write), `$OUTPUT_DIR` at `/outputs` (read-write), and `$COMFY_WORK_DIR` at `/opt/ComfyUI/user` (read-write).
+The input mount is what keeps uploaded reference images reachable after a container is recreated during recovery; the persistent volume is never mounted into the container.
+
 ### Fit check
 
 | Item | Size |
 |---|---|
-| Model weights (MiniMax H3 FP8 + Qwen-Image 2.1 Turbo) | ~110 GB |
-| Runtime image (saved tarball, loaded into Docker) | ~40 GB |
+| Model weights (seven full non-pruned Comfy-Org INT8 files) | ~100 GB |
+| Runtime image (saved ComfyUI tarball, loaded into Docker) | ~8 GB |
 | Docker layer store + build cache overhead | tens of GB |
-| Baseline artifact footprint | ~150 GB + overhead |
+| Baseline artifact footprint | ~110 GB + overhead |
 | Local disk | 750 GB |
 
 **Flag.**
-750 GB is comfortable for the ~150 GB artifact baseline: roughly 500-600 GB remain for outputs, logs, scratch, and Docker growth.
+750 GB is comfortable for the ~110 GB artifact baseline: roughly 600 GB remain for outputs, logs, scratch, and Docker growth.
 The risk is not artifacts, it is the *unbounded* set: per-session outputs, Docker build cache, and logs accumulate across a long-lived session. `outputs/` must be rotated as it is copied out, and the docker builder cache pruned; the copy-out budget at teardown is bounded by free space on the volume, not by local disk.
 Do not treat 750 GB as "all outputs fit".
 
@@ -81,8 +90,8 @@ The layout under the mount is fixed:
 ```
 /persistent/<name>/
 	manifest.json              # volume manifest marker; written last by population, asserted by bootstrap
-	models/                    # reproducible model weights (H3, Qwen-Image) for the persistent source
-	images/                    # saved runtime image tarball(s) for the persistent source
+	models/                    # seven reproducible Comfy-Org INT8 model files (diffusion_models/, text_encoders/, vae/)
+	images/                    # saved ComfyUI image tarball for the persistent source
 	outputs/<session>/         # best-effort session outputs
 ```
 
@@ -95,12 +104,12 @@ The mount unit starts 37 s after the OS boots.
 Whole-file write throughput is 98 MB/s; a cold `rsync --whole-file` copy from the volume to local NVMe took 2.085 s for 1 GiB; and `sync` took 0.96 s for 1 GiB.
 A sustained 16 GiB write (4-way parallel) ran at 119 MB/s and a sustained 16 GiB read back through `rsync --whole-file` ran at 262 MB/s, with no `EIO` observed.
 A larger sustained run (100 GiB, 8-way parallel) wrote at 54 MB/s and read back at 96 MB/s, so throughput falls under sustained load; no `EIO` was observed across the 100 GiB.
-A first-run POPULATE wrote the ~199 GB model set and the ~20 GB image tarballs to the volume in about 63 minutes (models about 45, images about 15), so the volume write rate, not the download, dominates first-run population.
+A first-run POPULATE writes the seven model files and the single ComfyUI image tarball to the volume; the volume write rate, not the download, dominates first-run population.
 
 Rationale:
 
 - `manifest.json` is the volume marker `bootstrap.sh` asserts before it trusts the mount (`bootstrap.md` §3b); its absence means the volume is unmounted or the configured persistent artifacts are not populated. It is written **last** by the POPULATE phase, so its presence implies every configured persistent artifact exists.
-- `models/` and `images/` are the two heavy, fully reproducible inputs, each present only when that kind uses the `massed-persistent` source; boot copy-in reads only those configured persistent trees.
+- `models/` and `images/` are the two heavy, fully reproducible inputs, each present only when that kind uses the `massed-persistent` source; boot copy-in reads only those configured persistent trees. `models/` holds the seven files in their ComfyUI `diffusion_models/`, `text_encoders/`, and `vae/` subdirectories, and `images/` holds the single ComfyUI tarball.
 - `outputs/<session>/` is partitioned by session so copy-out is a single directory move and so a failed session can be garbage-collected without touching others. It is the volume's only role when no persistent artifact source is configured.
 
 ### Volume population
@@ -111,21 +120,21 @@ The host-side definition of **populated** is fixed and single-sourced in `host/e
 
 > A volume is populated when it contains a valid `manifest.json` and the
 > completion markers required for the kinds configured `massed-persistent`.
-> When models are persistent, the model directories `up.sh` mounts
-> (`models/MiniMax-H3`, `models/Qwen-Image-2.1`, and `models/Qwen3-VL-32B-FP8`
-> when `H3_TEXT_ENCODER_FP8=1`) must each have a `.populate-complete` marker.
-> When images are persistent, the image tarballs `env.sh` names
-> (`images/$IMAGE_TARBALL`, `images/$COMFY_IMAGE_TARBALL`) must each have a
-> matching `<tarball>.populate-complete` marker. A non-persistent kind is not
+> When models are persistent, each of the seven model files `up.sh` mounts
+> (the `COMFY_MODEL_FILES_H3` and `COMFY_MODEL_FILES_QWEN` paths under `models/`)
+> must exist with a matching `<file>.populate-complete` marker.
+> When images are persistent, the ComfyUI image tarball `env.sh` names
+> (`images/$COMFY_IMAGE_TARBALL`) must have a matching
+> `<tarball>.populate-complete` marker. A non-persistent kind is not
 > required.
 
 When a valid manifest predates the marker scheme, bootstrap backfills markers only for the artifact kinds configured `massed-persistent` and already present under the legacy layout instead of re-downloading or rebuilding them.
-A model directory or image tarball is not backfilled when the manifest is invalid or the artifact is absent or empty, so a truly partial artifact is redone.
+A model file or image tarball is not backfilled when the manifest is invalid or the artifact is absent or empty, so a truly partial artifact is redone.
 Population proceeds through the configured persistent kinds (models → images) and then the manifest, and each step is skipped only when its artifact and completion marker are both present.
 Two properties follow:
 
 - **Idempotent.** Re-running bootstrap converges: an already-populated volume is used directly, and a partially-populated one re-enters POPULATE and skips the completed artifacts.
-- **Resumable.** Every model and image tarball gets its own completion marker written only after the copy fully succeeds; image tarballs are also written through a temporary file and renamed, and `manifest.json` is written **last**, only after every required marker exists. A crash or interruption therefore leaves either a manifest (populated) or no manifest plus a missing marker (re-populate that artifact), never a volume that is falsely reported as complete.
+- **Resumable.** Every model file and the image tarball get their own completion marker written only after the copy fully succeeds; the image tarball is also written through a temporary file and renamed, and `manifest.json` is written **last**, only after every required marker exists. A crash or interruption therefore leaves either a manifest (populated) or no manifest plus a missing marker (re-populate that artifact), never a volume that is falsely reported as complete.
 
 `status.sh` reports the state as `host.volume.state` (`empty | populating | populated | error`) plus a coarse `progress` marker, so the control plane and UI can show first-run progress without treating an empty volume as an error.
 
@@ -205,21 +214,21 @@ The strategies:
 
 ### `hf-download` (default for models)
 
-- **Model:** pull from Hugging Face with a token from the environment (`HF_TOKEN`), straight into local NVMe. Cold, slow, requires network and gated-repo access.
+- **Model:** pull the seven full non-pruned Comfy-Org INT8 files from `Comfy-Org/MiniMax-H3` and `Comfy-Org/Qwen-Image-2.1` straight into local NVMe, using `HF_TOKEN` from the environment when it is set. Cold and network-bound, but public repositories work without a token.
 - **Image:** not supported; the control plane rejects `hf-download` for images.
-- **Why:** the default path avoids populating or reading the persistent volume for the multi-hundred-GB weights, and it is also the path POPULATE uses to seed an empty `massed-persistent` volume when that source is selected (`bootstrap.md` §3b.1).
+- **Why:** the default path avoids populating or reading the persistent volume for the model files, and it is also the path POPULATE uses to seed an empty `massed-persistent` volume when that source is selected (`bootstrap.md` §3b.1).
 
 ### `control-server` (default for images)
 
-- The control plane streams read-only files from `storage.artifactsDir` at `GET /artifacts/*` (path traversal rejected, launch-token-gated, GET-only with no `HEAD`/Range support). `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts` and is carried in the launch `command` (`architecture.md` §7, `provisioning.md` §4.3). The host scripts download the full file with `curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`sglang-diffusion-h3-qi21.tar`) and a kind-prefixed path (`image/<tarball>`) resolve to files under the artifacts directory.
-- **Image:** HTTP download of the saved tarball to local NVMe, written through a temporary file and renamed, then `docker load`. The tarballs are produced off the instance by `tools/build-runtime-images.sh` (`docs/deployment.md` "Building the runtime images") and staged into `storage.artifactsDir`.
+- The control plane streams read-only files from `storage.artifactsDir` at `GET /artifacts/*` (path traversal rejected, launch-token-gated, GET-only with no `HEAD`/Range support). `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts` and is carried in the launch `command` (`architecture.md` §7, `provisioning.md` §4.3). The host scripts download the full file with `curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$ARTIFACT_BASE_URL/<name>"`; both a flat name (`comfyui-v044.tar`) and a kind-prefixed path (`image/<tarball>`) resolve to files under the artifacts directory.
+- **Image:** HTTP download of the saved ComfyUI tarball to local NVMe, written through a temporary file and renamed, then `docker load`. The tarball is produced off the instance by `tools/build-comfy-image.sh` (`docs/deployment.md` "Building the runtime image") and staged into `storage.artifactsDir`.
 - **Model:** not exposed by the control plane; use `hf-download` or `massed-persistent`.
 - **Why:** the control plane already owns distribution, and this removes volume reads (and their download charges, section 7) at the cost of control-plane egress.
 
 ### `massed-persistent`
 
-- **Model:** whole-file copy from `/persistent/<name>/models/<id>` into `$WORK_DIR/models`. Uses `rsync --whole-file` (section 6). Best case for this storage is **whole large files**, so a model is stored as a single large archive (`models/<id>.tar`) and streamed/extracted locally rather than read as a tree of many small files. **(inference: the archive layout is a recommendation to exploit the whole-file property; the canonical fact is only that models use whole-file copy.)**
-- **Image:** `docker load` of `/persistent/<name>/images/<id>.tar`, a tarball produced by `docker save`. One large file, one sequential read.
+- **Model:** whole-file copy of each of the seven files from `/persistent/<name>/models/<file>` into `$WORK_DIR/models/<file>`. Uses `rsync --whole-file` (section 6). Best case for this storage is **whole large files**, so each safetensors file is copied as one file rather than read as part of a tree of many small files.
+- **Image:** `docker load` of `/persistent/<name>/images/<tarball>`, a tarball produced by `docker save`. One large file, one sequential read.
 - **Why:** no external network dependency at boot, no registry credentials on the instance, and the copy is bounded by volume read bandwidth. It requires POPULATE and is not the default.
 
 ### `registry`
@@ -311,12 +320,12 @@ Storage: `250 GB × $0.085 = $21.25/month`, independent of instance uptime.
 
 Free download allowance: `3 × 250 = 750 GB/month`.
 
-A full boot copies in ~150 GB of artifacts:
+A full boot copies in ~110 GB of artifacts:
 
-- Boots covered by the allowance: `750 / 150 = 5 boots/month`.
-- Each boot **beyond** the allowance: `150 GB × $0.05 = $7.50`.
-- 20 boots/month: `20 × 150 = 3000 GB` read; excess `3000 − 750 = 2250 GB`; transfer `2250 × $0.05 = $112.50`; plus storage `$21.25` = **$133.75/month**.
-- 4 boots/month: `600 GB`, under the 750 GB allowance; total **$21.25/month**.
+- Boots covered by the allowance: `750 / 110 = 6 boots/month`.
+- Each boot **beyond** the allowance: `110 GB × $0.05 = $5.50`.
+- 20 boots/month: `20 × 110 = 2200 GB` read; excess `2200 − 750 = 1450 GB`; transfer `1450 × $0.05 = $72.50`; plus storage `$21.25` = **$93.75/month**.
+- 4 boots/month: `440 GB`, under the 750 GB allowance; total **$21.25/month**.
 
 Copy-out to the volume is an **upload**, so the output safety net adds no transfer cost; it only adds stored GB.
 
@@ -327,18 +336,18 @@ Writing them to the volume is an **upload**, which is free, and the HF download 
 Every subsequent boot reads the now-populated persistent trees and pays the ordinary copy-in described below.
 Because population is resumable and skips completed artifacts, an interrupted first boot does not restart the whole download.
 The practical consequence is that the first launch of a fresh volume is slower and is not representative of steady-state boot time; provisioners should not treat a long first boot as a failure.
-With the default `hf-download` / `control-server` sources there is no POPULATE cost: models are downloaded straight to local NVMe and image tarballs come from the control plane.
+With the default `hf-download` / `control-server` sources there is no POPULATE cost: models are downloaded straight to local NVMe and the image tarball comes from the control plane.
 
 ### Why this favors longer sessions
 
-Transfer cost scales with **boots**, not with session length: every boot pays ~150 GB of artifact copy-in against the allowance.
+Transfer cost scales with **boots**, not with session length: every boot pays ~110 GB of artifact copy-in against the allowance.
 Consolidating work into fewer, longer sessions keeps artifact reads under `3 × average stored GB` and collapses transfer cost to near zero.
-Shorter, more frequent sessions multiply the `$7.50` per-boot excess.
+Shorter, more frequent sessions multiply the `$5.50` per-boot excess.
 Session sizing should therefore prefer fewer boots.
 
 ### How the pluggable artifact source mitigates it
 
-With the default sources — models from `hf-download` and images from `control-server` — the ~150 GB boot copy-in never reads the volume, so it never consumes the download allowance.
+With the default sources — models from `hf-download` and images from `control-server` — the ~110 GB boot copy-in never reads the volume, so it never consumes the download allowance.
 The volume then only receives best-effort output uploads (free) and is not read at boot at all.
 Selecting `registry` for images has the same effect; selecting `massed-persistent` for either kind restores the volume copy-in.
 This trades volume read charges for control-plane egress or cold download time.

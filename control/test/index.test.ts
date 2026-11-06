@@ -98,7 +98,7 @@ describe("buildApp wiring", () => {
 
 	test("marks running jobs interrupted on boot", async () => {
 		const user = store.createUser({ username: "member", passwordHash: "h" });
-		const job = store.enqueue({ ownerUserId: user.id, model: "h3", kind: "t2va", params: {} });
+		const job = store.enqueue({ ownerUserId: user.id, model: "comfy", kind: "t2va", params: {} });
 		store.updateJob(job.id, { status: "running" });
 
 		const { deps } = makeDeps();
@@ -108,12 +108,12 @@ describe("buildApp wiring", () => {
 
 	test("reconciles available outputs with missing files on boot", async () => {
 		const user = store.createUser({ username: "member", passwordHash: "h" });
-		const job = store.enqueue({ ownerUserId: user.id, model: "h3", kind: "t2va", params: {} });
+		const job = store.enqueue({ ownerUserId: user.id, model: "comfy", kind: "t2va", params: {} });
 		store.updateJob(job.id, { status: "completed" });
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: user.id,
-			model: "h3",
+			model: "comfy",
 			filename: "gone.mp4",
 			mime: "video/mp4",
 			sizeBytes: 4,

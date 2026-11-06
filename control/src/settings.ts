@@ -50,8 +50,8 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 			productName: "gpu_1x_h200_nvl",
 			imageId: null,
 			imageName: null,
-			volumeName: "h3-artifacts",
-			instanceNamePrefix: "h3-control",
+			volumeName: "comfy-artifacts",
+			instanceNamePrefix: "comfy-control",
 			sshKeyName: null,
 			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
@@ -80,7 +80,7 @@ export function defaultRuntimeSettings(artifactsDir: string): RuntimeSettings {
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+			tunnels: { comfyui: 8188 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -366,8 +366,6 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 		keepaliveSec: requirePositiveInt(ssh.keepaliveSec, "settings.ssh.keepaliveSec"),
 		tunnels: {
 			comfyui: requirePort(tunnels.comfyui, "settings.ssh.tunnels.comfyui"),
-			h3: requirePort(tunnels.h3, "settings.ssh.tunnels.h3"),
-			qwen: requirePort(tunnels.qwen, "settings.ssh.tunnels.qwen"),
 		},
 	};
 	const hostSettings: HostSettings = {

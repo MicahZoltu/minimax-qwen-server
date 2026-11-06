@@ -22,10 +22,22 @@ const STRIPPED_HEADERS = new Set([
 	CSRF_HEADER,
 	"x-forwarded-for",
 	"x-forwarded-proto",
+	"origin",
+	"referer",
+	"sec-fetch-site",
+	"sec-fetch-mode",
+	"sec-fetch-dest",
+	"sec-fetch-user",
 ]);
 const PROMPT_BLOCK_MESSAGE =
 	"workflow submission through the ComfyUI UI is disabled; submit through the control-plane queue";
 const PROMPT_SUBMISSION_PATHS = new Set(["/comfy/prompt", "/comfy/api/prompt"]);
+const IMAGE_UPLOAD_PATHS = new Set([
+	"/comfy/upload/image",
+	"/comfy/api/upload/image",
+	"/comfy/upload/mask",
+	"/comfy/api/upload/mask",
+]);
 
 export function registerTools(router: Router<AppContext>): void {
 	router.add("GET", "/api/tools", (_req, _params, _ctx, _info) =>
@@ -54,11 +66,26 @@ function comfyTunnelPath(pathname: string): string {
 	return suffix.length > 0 ? suffix : "/";
 }
 
-function isComfyPromptSubmissionPath(pathname: string): boolean {
+function normalizeComfyPath(pathname: string): string {
 	const collapsed = pathname.replace(/\/+/g, "/");
-	const normalized =
-		collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
-	return PROMPT_SUBMISSION_PATHS.has(normalized);
+	return collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
+}
+
+function isComfyPromptSubmissionPath(pathname: string): boolean {
+	return PROMPT_SUBMISSION_PATHS.has(normalizeComfyPath(pathname));
+}
+
+function isComfyImageUploadPath(pathname: string): boolean {
+	return IMAGE_UPLOAD_PATHS.has(normalizeComfyPath(pathname));
+}
+
+// ComfyUI's frontend uploads reference images with a same-origin fetch but cannot attach the control-plane CSRF header. The session cookie plus SameSite=Strict remain the primary defense, and this check requires a same-origin signal before the upload path skips the header requirement.
+function hasSameOriginSignal(req: Request, publicOrigin: string): boolean {
+	const origin = req.headers.get("origin");
+	if (origin !== null) return origin === publicOrigin;
+	if (req.headers.get("sec-fetch-site") === "same-origin") return true;
+	const referer = req.headers.get("referer");
+	return referer !== null && referer.startsWith(`${publicOrigin}/`);
 }
 
 function comfyHttpTarget(url: URL, port: number): string {
@@ -78,8 +105,14 @@ export async function handleComfyProxy(req: Request, ctx: AppContext): Promise<R
 	if (session.kind === "password-change-required") {
 		return errorResponse("password change required", 403);
 	}
-	if (MUTATING_METHODS.has(req.method) && req.headers.get(CSRF_HEADER) !== "1") {
-		return errorResponse("forbidden", 403);
+	if (MUTATING_METHODS.has(req.method)) {
+		if (isComfyImageUploadPath(url.pathname)) {
+			if (!hasSameOriginSignal(req, ctx.settings.web.publicOrigin)) {
+				return errorResponse("forbidden", 403);
+			}
+		} else if (req.headers.get(CSRF_HEADER) !== "1") {
+			return errorResponse("forbidden", 403);
+		}
 	}
 	if (req.method === "POST" && isComfyPromptSubmissionPath(url.pathname)) {
 		return errorResponse(PROMPT_BLOCK_MESSAGE, 403);

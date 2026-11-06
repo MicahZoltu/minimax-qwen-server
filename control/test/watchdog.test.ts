@@ -181,7 +181,7 @@ function makeJob(model: ModelId, status: JobStatus, id: string, ownerUserId = 1)
 function readyRecord(readyAt: string): InstanceRecord {
 	return {
 		uuid: "uuid-1",
-		name: "h3-control-test",
+		name: "comfy-control-test",
 		productName: "gpu_1x_h200_nvl",
 		region: "any",
 		imageId: 7,
@@ -219,9 +219,9 @@ function makeSettings(): Settings {
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
 			imageId: null,
-			imageName: "sglang-diffusion",
-			volumeName: "h3-artifacts",
-			instanceNamePrefix: "h3-control",
+			imageName: "comfyui-runtime",
+			volumeName: "comfy-artifacts",
+			instanceNamePrefix: "comfy-control",
 			sshKeyName: "control",
 			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
@@ -251,7 +251,7 @@ function makeSettings(): Settings {
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188, h3: 30010, qwen: 30011 },
+			tunnels: { comfyui: 8188 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -390,7 +390,7 @@ describe("IdleWatchdog teardown", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -406,7 +406,7 @@ describe("IdleWatchdog teardown", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.jobs.push(makeJob("h3", "running", "job-running"));
+		queue.jobs.push(makeJob("comfy", "running", "job-running"));
 		const watchdog = makeWatchdog(new FakeTeardownSsh());
 
 		const decision = await watchdog.runOnce(base + 30 * MINUTE);
@@ -459,7 +459,7 @@ describe("IdleWatchdog teardown", () => {
 				phase: "torn_down",
 				ready: false,
 				error: null,
-				volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: "2026-01-01T00:20:00Z" },
+				volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: "2026-01-01T00:20:00Z" },
 			},
 			models: [],
 		});
@@ -487,7 +487,7 @@ describe("IdleWatchdog teardown", () => {
 				phase: "torn_down",
 				ready: false,
 				error: null,
-				volume: { name: "h3-artifacts", mounted: true, populated: true, synced_at: null },
+				volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: null },
 			},
 			models: [],
 		});
@@ -544,7 +544,7 @@ describe("IdleWatchdog teardown", () => {
 		const ssh = new FakeTeardownSsh();
 		ssh.teardownResults.push({ code: 1, stdout: "", stderr: "failed" });
 		ssh.onExec = () => {
-			queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+			queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
 		};
 		const watchdog = makeWatchdog(ssh);
 
@@ -608,7 +608,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		const job = makeJob("h3", "running", "job-running");
+		const job = makeJob("comfy", "running", "job-running");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
 		let sleeps = 0;
@@ -635,7 +635,7 @@ describe("IdleWatchdog drain semantics", () => {
 		settings = { ...settings, provision: { ...settings.provision, teardownTimeoutSec: 3 } };
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		const job = makeJob("h3", "running", "job-stuck");
+		const job = makeJob("comfy", "running", "job-stuck");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
 		const sleep = async (ms: number): Promise<void> => {
@@ -655,7 +655,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -673,7 +673,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -757,7 +757,7 @@ describe("IdleWatchdog idle_since tracking", () => {
 		await watchdog.runOnce(base + MINUTE);
 		expect(provisioner.idleUpdates).toEqual([new Date(base).toISOString()]);
 
-		queue.enqueue({ ownerUserId: 1, model: "h3", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
 		await watchdog.runOnce(base + 2 * MINUTE);
 		expect(provisioner.idleUpdates.at(-1)).toBeNull();
 	});

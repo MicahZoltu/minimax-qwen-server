@@ -111,12 +111,12 @@ const LEGACY_ARTIFACT_CASES: LegacyArtifactCase[] = [
 describe("DbSettingsStore", () => {
 	test("seeds built-in defaults and persists them to the kv table", () => {
 		const settingsStore = makeStore(new MemorySecretsStore(), noopWarn);
-		expect(settingsStore.runtime().massed.volumeName).toBe("h3-artifacts");
+		expect(settingsStore.runtime().massed.volumeName).toBe("comfy-artifacts");
 		expect(settingsStore.runtime().massed.productName).toBe("gpu_1x_h200_nvl");
 		expect(store.getKv(SETTINGS_KV_KEY)).not.toBeNull();
 
 		const reloaded = makeStore(new MemorySecretsStore(), noopWarn);
-		expect(reloaded.runtime().massed.volumeName).toBe("h3-artifacts");
+		expect(reloaded.runtime().massed.volumeName).toBe("comfy-artifacts");
 	});
 
 	test("keeps warning when a persisted product name is still the placeholder", () => {
@@ -136,7 +136,7 @@ describe("DbSettingsStore", () => {
 		expect(next.web.publicOrigin).toBe("https://control.example");
 		expect(next.massed.productName).toBe("gpu_1x_h200_nvl");
 		expect(next.queue.maxDepth).toBe(25);
-		expect(next.massed.volumeName).toBe("h3-artifacts");
+		expect(next.massed.volumeName).toBe("comfy-artifacts");
 
 		const reopened = makeStore(new MemorySecretsStore(), noopWarn);
 		expect(reopened.runtime().web.publicOrigin).toBe("https://control.example");

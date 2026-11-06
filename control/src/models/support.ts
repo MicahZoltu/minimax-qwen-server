@@ -81,24 +81,6 @@ export function isRetryableError(err: unknown): boolean {
 	return true;
 }
 
-const MIME_EXTENSIONS: Record<string, string> = {
-	"image/png": "png",
-	"image/jpeg": "jpg",
-	"image/webp": "webp",
-	"image/gif": "gif",
-	"video/mp4": "mp4",
-	"video/webm": "webm",
-	"audio/mpeg": "mp3",
-	"audio/wav": "wav",
-	"application/json": "json",
-	"text/plain": "txt",
-};
-
-export function extensionForMime(mime: string): string {
-	const normalized = (mime.split(";")[0] ?? "").trim().toLowerCase();
-	return MIME_EXTENSIONS[normalized] ?? "bin";
-}
-
 export function sanitizeFilename(name: string): string {
 	const base = name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
 	return base.length > 0 ? base : "output";
@@ -275,15 +257,6 @@ export async function collectOutput(
 	});
 }
 
-export function stripQueueParams(params: Record<string, unknown>): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(params)) {
-		if (key === "priority" || key === "tag") continue;
-		out[key] = value;
-	}
-	return out;
-}
-
 export function linkAbort(parent: AbortSignal, child: AbortController): void {
 	if (parent.aborted) {
 		child.abort(parent.reason);
@@ -316,16 +289,6 @@ export async function request(
 		const detail = error instanceof Error ? error.message : String(error);
 		throw new AdapterError(`request failed: ${detail}`, { retryable: true, cause: error });
 	}
-}
-
-export function decodeBase64(input: string): Uint8Array {
-	const cleaned = input.includes(",") && input.trimStart().startsWith("data:")
-		? input.slice(input.indexOf(",") + 1)
-		: input;
-	const binary = atob(cleaned);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-	return bytes;
 }
 
 export function jsonRequest(body: unknown): RequestInit {

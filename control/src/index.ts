@@ -20,8 +20,6 @@ import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
 import { ComfyAdapter } from "./models/comfy.ts";
-import { H3Adapter } from "./models/h3.ts";
-import { QwenAdapter } from "./models/qwen.ts";
 import type { OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -212,17 +210,15 @@ class TunnelController implements TunnelControllerLike {
 			port: ssh.port,
 			privateKeyPath: ssh.privateKeyPath,
 		};
-		for (const name of ["comfyui", "h3", "qwen"] as const) {
-			// Each tunnel is attempted independently: one forwarding failure must not prevent the others from coming up, and the failure is surfaced through the logger rather than swallowed.
-			try {
-				await this.openNamed(target, name);
-			} catch (error) {
-				if (!isSshError(error)) throw error;
-				this.logger.warn("tunnel start failed", {
-					name,
-					error: error.message,
-				});
-			}
+		// The forwarding failure is surfaced through the logger rather than swallowed; the next sync retries it.
+		try {
+			await this.openNamed(target, "comfyui");
+		} catch (error) {
+			if (!isSshError(error)) throw error;
+			this.logger.warn("tunnel start failed", {
+				name: "comfyui",
+				error: error.message,
+			});
 		}
 	}
 
@@ -257,18 +253,6 @@ function createAdapters(
 ): AdapterRegistry {
 	const tunnel = (name: TunnelName): number => settingsProvider.get().ssh.tunnels[name];
 	const adapters: Record<ModelId, ModelAdapter> = {
-		h3: new H3Adapter({
-			recorder,
-			baseUrl: () => `http://127.0.0.1:${tunnel("h3")}`,
-			port: () => tunnel("h3"),
-			fetch: fetchImpl,
-		}),
-		qwen: new QwenAdapter({
-			recorder,
-			baseUrl: () => `http://127.0.0.1:${tunnel("qwen")}`,
-			port: () => tunnel("qwen"),
-			fetch: fetchImpl,
-		}),
 		comfy: new ComfyAdapter({
 			recorder,
 			baseUrl: () => `http://127.0.0.1:${tunnel("comfyui")}`,
