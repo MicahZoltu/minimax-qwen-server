@@ -19,11 +19,15 @@ The control plane speaks plain HTTP only and must never be put directly on the p
 
 No secrets are needed at build or start time. The Massed API token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files on the `/secrets` volume.
 
-## Build the image (CI)
+## Build and publish the images (CI)
 
-`.github/workflows/build-control-image.yml` builds the image from the repository root with `control/Dockerfile` and pushes it to `ghcr.io/${{ github.repository }}` (lowercased).
-It runs on pushes to `main`, on `v*` tags, and on `workflow_dispatch`; pull requests build without pushing.
-Tags are `sha-<short-sha>` always, `latest` on `main`, and the tag name (`vX.Y.Z`) on version tags. Pin a deploy to a `sha-<short-sha>` tag or an image digest rather than `latest`.
+`.github/workflows/build-control-image.yml` builds both images and pushes them to GHCR:
+
+- the control plane from the repository root with `control/Dockerfile`, to `ghcr.io/<owner>/<repo>`;
+- the ComfyUI runtime from `tools/comfy` with `tools/comfy/Dockerfile.debian`, to `ghcr.io/<owner>/<repo>-comfyui`.
+
+It publishes on pushes to `master` or `main` and on version tags of the form `v<digits>`; pull requests and manual runs build without pushing, and a tag that is not `v<digits>` (for example `v1.2`) does not publish.
+Published tags are `sha-<short-sha>`, `latest` on `master`/`main`, and the exact git tag on `v<digits>` tags. Pin a deploy to a `sha-<short-sha>` tag or an image digest rather than `latest`.
 
 The build is also a validation gate: `control/Dockerfile` runs `bun run typecheck` and `bun test` before the image is accepted.
 The build context is the repository root so `host/`, `tools/`, and `examples/` are available.
@@ -67,13 +71,14 @@ The image:
 - declares `VOLUME /data` and `VOLUME /secrets`, and creates both (plus `/data/outputs` and `/data/logs`) owned by `bun`;
 - exposes `80` and starts with `bun run start` (the image sets `CONTROL_PORT=80`).
 
-## Building the runtime image
+## Building the ComfyUI runtime image
 
-`tools/build-comfy-image.sh` builds the single ComfyUI runtime image from the pinned Dockerfile.
-The image is roughly 4GB compressed and about 8GB on disk, so build it on a host with enough free disk for the image, its layers, and the build cache.
-The standard 14GB GitHub-hosted runner may be tight; use a self-hosted or larger runner and set `BUILD_CACHE_REF` to a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) to reuse the build cache; the script appends `/comfy:cache`.
-`BUILD_CACHE_REF` requires a buildx builder that supports registry cache export (e.g. `docker buildx create --driver docker-container --use`), because the default `docker` driver refuses `--cache-to type=registry`.
+CI publishes the ComfyUI image to `ghcr.io/<owner>/<repo>-comfyui` on the same triggers and tags as the control image.
+`tools/build-comfy-image.sh` remains for building the image outside CI, for producing the `control-server` tarball, and for a builder that needs more disk than a hosted runner.
+The image is roughly 7–8 GB on disk, so use a builder with enough free space for the image, its layers, and the build cache; the CI job frees the runner's preinstalled toolchains first and uses the GHA build cache.
+`BUILD_CACHE_REF` points the script at a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) and appends `/comfy:cache`; it requires a buildx builder that supports registry cache export.
 Set `PUSH=1` to push the built image, then pin the pushed image by digest wherever it is deployed.
+The default host artifact source is `control-server`, which downloads the tarball; to pull the published image instead, set `IMAGE_SOURCE=registry` and set `COMFY_IMAGE`/`COMFY_IMAGE_REF` in `host/env.sh` to the GHCR reference before building the control payload, or stage the tarball produced below.
 
 The default image source is `control-server`, so the host downloads the runtime tarball from the control plane rather than building on the instance.
 Have the build produce that exact tarball by setting `ARTIFACTS_OUT_DIR`:

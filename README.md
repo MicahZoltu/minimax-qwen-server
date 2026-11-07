@@ -48,7 +48,9 @@ The files in `examples/` are complete JobSubmit payloads for text-to-image, imag
 ## Running the control plane (Docker)
 
 The control service ships as a Docker image (`control/Dockerfile`) that CI builds and pushes to GitHub Container Registry (`.github/workflows/build-control-image.yml`).
-The Swarm host pulls that image and deploys the stack (`control/docker-compose.yml`); the host needs no build tooling.
+The same workflow builds the ComfyUI runtime image (`tools/comfy/Dockerfile.debian`) and pushes it as `ghcr.io/<owner>/<repo>-comfyui`.
+On a push to `master` or `main` both images get `latest`; on a `v<digits>` tag both get that exact tag.
+The Swarm host pulls the control image and deploys the stack (`control/docker-compose.yml`); the host needs no build tooling.
 The container runs as a non-root user, listens on plain HTTP port `80`, and keeps SQLite (`/data`) and secrets (`/secrets`) on named volumes.
 The service speaks plain HTTP only and must never be exposed directly to the public internet.
 A TLS-terminating reverse proxy with a certificate for the public hostname is a required component that the operator provides and runs outside the system; it terminates TLS and forwards to the control service over the stack's internal overlay network, which is the only network on which the service is reachable.
