@@ -3,7 +3,6 @@ name: Build and publish images
 on:
   push:
     branches:
-      - master
       - main
     tags:
       - "v*"
@@ -41,7 +40,7 @@ jobs:
               publish=true
               release="${GITHUB_REF_NAME}"
             fi
-          elif [ "${GITHUB_REF}" = "refs/heads/master" ] || [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             publish=true
           fi
           if [ "${publish}" = "true" ]; then

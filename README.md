@@ -49,7 +49,7 @@ The files in `examples/` are complete JobSubmit payloads for text-to-image, imag
 
 The control service ships as a Docker image (`control/Dockerfile`) that CI builds and pushes to GitHub Container Registry (`.github/workflows/build-control-image.yml`).
 The same workflow builds the ComfyUI runtime image (`tools/comfy/Dockerfile.debian`) and pushes it as `ghcr.io/<owner>/<repo>-comfyui`.
-On a push to `master` or `main` both images get `latest`; on a `v<digits>` tag both get that exact tag.
+On a push to `main` both images get `latest`; on a `v<digits>` tag both get that exact tag.
 The Swarm host pulls the control image and deploys the stack (`control/docker-compose.yml`); the host needs no build tooling.
 The container runs as a non-root user, listens on plain HTTP port `80`, and keeps SQLite (`/data`) and secrets (`/secrets`) on named volumes.
 The service speaks plain HTTP only and must never be exposed directly to the public internet.

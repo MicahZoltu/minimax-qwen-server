@@ -26,8 +26,8 @@ No secrets are needed at build or start time. The Massed API token, the SSH priv
 - the control plane from the repository root with `control/Dockerfile`, to `ghcr.io/<owner>/<repo>`;
 - the ComfyUI runtime from `tools/comfy` with `tools/comfy/Dockerfile.debian`, to `ghcr.io/<owner>/<repo>-comfyui`.
 
-It publishes on pushes to `master` or `main` and on version tags of the form `v<digits>`; pull requests and manual runs build without pushing, and a tag that is not `v<digits>` (for example `v1.2`) does not publish.
-Published tags are `sha-<short-sha>`, `latest` on `master`/`main`, and the exact git tag on `v<digits>` tags. Pin a deploy to a `sha-<short-sha>` tag or an image digest rather than `latest`.
+It publishes on pushes to `main` and on version tags of the form `v<digits>`; pull requests and manual runs build without pushing, and a tag that is not `v<digits>` (for example `v1.2`) does not publish.
+Published tags are `sha-<short-sha>`, `latest` on `main`, and the exact git tag on `v<digits>` tags. Pin a deploy to a `sha-<short-sha>` tag or an image digest rather than `latest`.
 
 The build is also a validation gate: `control/Dockerfile` runs `bun run typecheck` and `bun test` before the image is accepted.
 The build context is the repository root so `host/`, `tools/`, and `examples/` are available.

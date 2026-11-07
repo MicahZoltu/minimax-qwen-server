@@ -19,7 +19,7 @@ This file is not part of the system contract; `docs/` describes the system as it
 
 ## Runtime image
 
-- CI publishes both images to GHCR: the control plane to `ghcr.io/<owner>/<repo>` and ComfyUI to `ghcr.io/<owner>/<repo>-comfyui`, with `latest` on `master`/`main` and the exact `v<digits>` tag on version tags. Verify the ComfyUI build on the hosted runner's disk budget (the job frees preinstalled toolchains first) and that GHCR accepts the ~7.36 GB image.
+- CI publishes both images to GHCR: the control plane to `ghcr.io/<owner>/<repo>` and ComfyUI to `ghcr.io/<owner>/<repo>-comfyui`, with `latest` on `main` and the exact `v<digits>` tag on version tags. Verify the ComfyUI build on the hosted runner's disk budget (the job frees preinstalled toolchains first) and that GHCR accepts the ~7.36 GB image.
 - `tools/build-comfy-image.sh` remains for off-CI builds and for staging `comfyui-v044.tar` for the `control-server` source; use `ARTIFACTS_OUT_DIR` for the tarball and `BUILD_CACHE_REF` for the registry cache.
 - To consume the published ComfyUI image through the `registry` source, wire its ref (`COMFY_IMAGE`/`COMFY_IMAGE_REF`) into the host payload or launch env; the default `control-server` source uses the staged tarball and needs no registry.
 
