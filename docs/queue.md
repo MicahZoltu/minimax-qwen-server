@@ -11,10 +11,10 @@ This document owns queueing, ordering, admission, dispatch, and the `ModelAdapte
 
 The control plane provisions one transient H200 NVL (141 GB) instance and reaches it only through the single `comfyui` reverse tunnel.
 The instance runs one ComfyUI server on port `8188`; there is no second inference runtime.
-Every queued job is a ComfyUI API prompt graph, and ComfyUI may load any of the Comfy-Org INT8 model files under `MODEL_DIR/{diffusion_models,text_encoders,vae}` while executing it.
+Every queued job is a ComfyUI API prompt graph, and ComfyUI may load any of the Comfy-Org model files (INT8 diffusion and text encoders; FP16/FP32/BF16 VAEs) under `MODEL_DIR/{diffusion_models,text_encoders,vae}` while executing it.
 
 All GPU work flows through this queue.
-The queue is the single point of serialization for a resource (one GPU); global concurrency is fixed at 1.
+The queue is the single point of serialization for a resource (one GPU); global concurrency is fixed at 1 and is not configurable.
 Instance lifecycle work (provision, teardown) does not occupy a queue slot; it gates the queue (sections 5 and 9).
 
 ## 1. Goals and non-goals
@@ -121,7 +121,7 @@ failed      -> queued       manual retry (attempt++), if under the attempt cap
 ```
 
 `completed` is terminal for the dispatcher, but output reconciliation reopens it as `interrupted` if one of its output files is missing.
-The attempt cap is `queue.maxAttempts` (default `5`): a retry that would reach it fails the job instead of re-queuing it, both in the dispatcher and on `POST /api/jobs/:id/requeue`.
+The attempt cap is a fixed `5`: a retry that would reach it fails the job instead of re-queuing it, both in the dispatcher and on `POST /api/jobs/:id/requeue`.
 A retry reuses the same row and increments `attempt`; it never creates a second job.
 
 ## 3. Ordering and reordering
@@ -144,7 +144,7 @@ ORDER BY position ASC, id ASC
 ## 4. Global concurrency 1 and admission
 
 Exactly one job executes at a time.
-`queue.concurrency` is fixed at 1 and is not a policy knob.
+Global concurrency is fixed at 1 and is not a policy knob.
 The dispatcher holds one global permit from admission to release.
 
 Admission (`src/queue/admission.ts`) runs after the permit is held and before dispatch:
@@ -160,7 +160,7 @@ When admission refuses:
 
 - The job is not failed and remains `queued`.
 - The dispatcher backs off exponentially and retries.
-- The state is surfaced through the `admission` SSE event and the UI with the guard detail and next retry time.
+- The state is surfaced through the `admission` SSE event (`{jobId, ok, reason, detail}`) and the UI with the guard detail.
 - An `instance-down` result makes the dispatcher request a provision.
 
 The queue never stops ComfyUI to free VRAM.
@@ -205,7 +205,7 @@ Interaction with provisioning:
 
 Interaction with the watchdog:
 
-- The watchdog tears down only when the queue is empty and no job is running, after `watchdog.idleMinutes` of inactivity.
+- The watchdog tears down only when the queue is empty and no job is running, after 20 minutes of inactivity.
 - Queue depth, submissions, reorders, output views, and proxied ComfyUI traffic are activity signals.
 - Auto-teardown takes the same exclusive gate as the dispatcher and re-checks work before the first host attempt.
 
@@ -213,7 +213,7 @@ Interaction with the watchdog:
 
 `ModelAdapter` is model-agnostic; this build registers exactly one adapter, `ComfyAdapter`, for `model = "comfy"`.
 It reaches the instance through the `comfyui` tunnel base URL (`ctx.baseUrl(port)`) and never assumes the instance is directly reachable.
-`ModelAdapter`, `AdapterContext`, `AdapterHandle`, and `AdapterProgress` are defined in `architecture.md` §9.
+`ModelAdapter`, `AdapterContext`, `AdapterHandle`, and `AdapterProgress` are defined in `control/src/types.ts`.
 
 | Step | Wire call |
 |---|---|
@@ -256,7 +256,7 @@ ComfyUI writes media on the instance; the adapter collects it over the tunnel in
 
 - `collect` writes each artifact atomically into the control-plane outputs directory (flushed temporary file, rename, then directory fsync) and only then marks the output row `available`.
 - A write failure marks the row `lost` and fails the job; the adapter never reports a successful collect with a missing file.
-- Teardown runs only when the queue is empty and no job is running, so the queue drains before the instance goes away. Manual terminate waits for a running job, bounded by `provision.teardownTimeoutSec`.
+- Teardown runs only when the queue is empty and no job is running, so the queue drains before the instance goes away. Manual terminate waits for a running job, bounded by the fixed 600 s teardown timeout.
 - If an `available` row's local file is later found absent by `GET /api/outputs/:id/content`, the row becomes `lost` and a `completed` job becomes `interrupted`; the same reconciliation runs at startup.
 
 ## 9. Persistence and resumability
@@ -267,7 +267,7 @@ Queue state lives in SQLite (WAL mode, foreign keys on) on the control plane.
 Boot and resume policy (`architecture.md` §12):
 
 1. Migrate the DB, reconcile output rows, then mark every `running` job `interrupted`.
-2. Reconnect SSH and the `comfyui` tunnel to a live instance if one exists, and re-read instance state from Massed.
+2. Refresh the persisted instance record (re-reading state from Massed) and reconcile the `comfyui` tunnel to a live instance if one exists; there is no separate SSH transport reconnect step at boot.
 3. For each `interrupted` job, using the instance state:
    - If the instance is `ready` and the job has a persisted `remote_id`, the dispatcher re-enters `await` through `ComfyAdapter.resume` without a new submit.
    - If the instance is `ready` but the job has no `remote_id`, the dispatcher re-queues it as a fresh attempt, incrementing `attempt`.
@@ -283,7 +283,7 @@ Idempotency:
 
 ## 10. TypeScript interfaces
 
-Every queue and adapter interface -- `QueueStore`, `Dispatcher`, `Admission`, `ModelAdapter`, `AdapterContext`, `AdapterHandle`, `AdapterProgress`, `DispatcherPhase`, and `Job`, `NewJob`, `JobFilter`, `JobView`, `ModelId`, `JobStatus`, `OutputRef`, `AdmissionResult` -- is defined in `architecture.md` §9.
+Every queue and adapter interface -- `QueueStore`, `Dispatcher`, `Admission`, `ModelAdapter`, `AdapterContext`, `AdapterHandle`, `AdapterProgress`, `DispatcherPhase`, and `Job`, `NewJob`, `JobFilter`, `JobView`, `ModelId`, `JobStatus`, `OutputRef`, `AdmissionResult` -- is defined in `control/src/types.ts`.
 `ModelId` is exactly `"comfy"`.
 
 `QueueStore.next()` returns the lowest-position `queued` job, or `null` when the queued set is empty.
@@ -306,7 +306,7 @@ Mutating API routes require the CSRF header (`x-control-csrf: 1`) and the `SameS
 | GET | `/api/jobs/:id/log` | -- | `{jobId,lines}` | Structured lifecycle log lines. |
 | POST | `/api/jobs/:id/cancel` | -- | `{job}` | Owner or admin. |
 | POST | `/api/jobs/:id/requeue` | -- | `{job}` | Owner or admin; `interrupted`/`failed` under the attempt cap. |
-| GET | `/api/outputs` | `?user=&model=` | `{outputs:OutputView[]}` | Cross-user visible. |
+| GET | `/api/outputs` | `?status=&user=&model=` | `{outputs:OutputView[]}` | Cross-user visible; `status` filters `copying`, `available`, `lost`. |
 | GET | `/api/outputs/:id/content` | -- | binary stream | Download. |
 
 `DELETE /api/queue/:id` cancels a job before dispatch; cancelling a running job goes through `POST /api/jobs/:id/cancel` and the adapter's best-effort `/interrupt`.
@@ -314,20 +314,19 @@ Mutating API routes require the CSRF header (`x-control-csrf: 1`) and the `SameS
 SSE (`GET /api/events`) event types are single-sourced in `architecture.md` §7.
 The queue contributes `queue.updated`, `job.updated`, `job.progress`, `output.updated`, `admission`, and `instance.status`; `watchdog.reminder` is the watchdog's escalating teardown reminder.
 
-## 12. Config keys
+## 12. Queue limits and timing
 
 The config schema is single-sourced in `architecture.md` §10.
-The queue-relevant keys are:
+Queue and lifecycle limits are fixed code constants, not runtime settings:
 
-- `queue.concurrency` -- fixed at 1; the single global permit.
-- `queue.maxDepth` -- reject `POST /api/queue` with `429` beyond this depth.
-- `queue.defaultTimeoutSec` -- per-job dispatch/await timeout.
-- `queue.maxAttempts` -- attempt cap for automatic and manual retries (default `5`).
-- `watchdog.idleMinutes` -- idle time before teardown.
-- `watchdog.reminderMinutes` -- escalating reminders before teardown.
-- `watchdog.pollIntervalSec` -- watchdog evaluation cadence.
-- `watchdog.activityDebounceSec` -- minimum spacing between activity resets.
-- `ssh.tunnels.comfyui` -- the only tunnel; maps loopback `127.0.0.1:<port>` to the instance's ComfyUI port (default `8188`).
-- `provision.teardownTimeoutSec` -- bound on the pre-teardown drain and the host teardown invocation.
+- Concurrency: fixed at 1; the single global permit.
+- Maximum queue depth: `1000`. `POST /api/queue` returns `429` (`queue is full`) at or beyond this depth.
+- Per-job dispatch/await timeout: `3600` s.
+- Attempt cap: `5` for automatic and manual retries.
+- Watchdog idle time before teardown: `20` minutes.
+- Watchdog reminders: `[15, 10, 5]` minutes of idle.
+- Watchdog evaluation cadence: every `30` s.
+- `comfyui` tunnel: the only tunnel, mapping loopback `127.0.0.1:8188` to the instance's ComfyUI port.
+- Teardown drain: `600` s bound on the pre-teardown drain and the host teardown invocation.
 
-Guard thresholds are host knobs, not runtime settings: `host/env.sh` defines the `GPU_WARN_MB` used by `host/status.sh --guard`.
+Guard thresholds are host constants, not runtime settings: `host/env.sh` defines `GPU_WARN_MB` (`120000`) used by `host/status.sh --guard`.

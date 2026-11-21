@@ -1,7 +1,6 @@
 import { Logger, errorMessage } from "../logger.ts";
 import { AdapterError, isRetryableError } from "../models/support.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
-import type { SettingsProvider } from "../settings.ts";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -62,7 +61,6 @@ export interface DispatcherDeps {
 	logger: Logger;
 	fetch: typeof fetch;
 	clock: () => number;
-	settingsProvider?: SettingsProvider;
 	config?: Partial<DispatcherConfig>;
 }
 
@@ -99,7 +97,6 @@ export class QueueDispatcher implements Dispatcher {
 	private readonly log: Logger;
 	private readonly fetchImpl: typeof fetch;
 	private readonly clock: () => number;
-	private readonly settingsProvider: SettingsProvider | null;
 	private readonly config: DispatcherConfig;
 
 	private active: ActiveRun | null = null;
@@ -121,17 +118,15 @@ export class QueueDispatcher implements Dispatcher {
 		this.log = deps.logger;
 		this.fetchImpl = deps.fetch;
 		this.clock = deps.clock;
-		this.settingsProvider = deps.settingsProvider ?? null;
 		this.config = { ...DEFAULT_CONFIG, ...deps.config };
 	}
 
 	private jobTimeoutMs(): number {
-		const live = this.settingsProvider?.get().queue.defaultTimeoutSec;
-		return live === undefined ? this.config.jobTimeoutMs : live * 1000;
+		return this.config.jobTimeoutMs;
 	}
 
 	private maxAttempts(): number {
-		return this.settingsProvider?.get().queue.maxAttempts ?? this.config.maxAttempts;
+		return this.config.maxAttempts;
 	}
 
 	start(): void {

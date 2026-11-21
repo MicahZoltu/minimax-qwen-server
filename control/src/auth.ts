@@ -1,6 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { Store, NewUser } from "./db.ts";
-import type { SettingsProvider } from "./settings.ts";
 import type { User } from "./types.ts";
 
 function deriveKey(
@@ -39,12 +38,11 @@ export type LoginResult =
 	| { error: LoginFailure };
 
 export interface AuthConfig {
-	sessionHours?: number;
-	maxLoginAttempts?: number;
-	lockoutMinutes?: number;
+	sessionHours: number;
+	maxLoginAttempts: number;
+	lockoutMinutes: number;
 	maxConcurrentHashes?: number;
 	now?: () => number;
-	settingsProvider?: SettingsProvider;
 }
 
 export interface AdminBootstrap {
@@ -154,18 +152,15 @@ export class Auth {
 	}
 
 	private sessionHours(): number {
-		const live = this.config.settingsProvider?.get().web.sessionHours;
-		return live ?? this.config.sessionHours ?? 168;
+		return this.config.sessionHours;
 	}
 
 	private maxLoginAttempts(): number {
-		const live = this.config.settingsProvider?.get().security.maxLoginAttempts;
-		return live ?? this.config.maxLoginAttempts ?? 5;
+		return this.config.maxLoginAttempts;
 	}
 
 	private lockoutMinutes(): number {
-		const live = this.config.settingsProvider?.get().security.lockoutMinutes;
-		return live ?? this.config.lockoutMinutes ?? 15;
+		return this.config.lockoutMinutes;
 	}
 
 	get activeHashes(): number {

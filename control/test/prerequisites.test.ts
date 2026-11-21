@@ -8,7 +8,7 @@ import type {
 	SshKey,
 	VmImage,
 } from "../src/types.ts";
-import { makeSettings } from "./fakes.ts";
+import { makeConstants, makeSettings } from "./fakes.ts";
 
 function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
@@ -63,6 +63,7 @@ describe("startup prerequisite probe", () => {
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
+			constants: makeConstants(),
 			clock: () => 0,
 		});
 		expect(report.ok).toBe(true);
@@ -75,7 +76,12 @@ describe("startup prerequisite probe", () => {
 		massed.inventoryResult = [sku({ name: "other" })];
 		massed.imagesResult = [];
 		massed.keysResult = [];
-		const report = await runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 });
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
 		expect(report.ok).toBe(false);
 		const failing = report.items.filter((item) => !item.ok).map((item) => item.name);
 		expect(failing).toEqual(["token", "product", "image", "ssh-key"]);
@@ -84,7 +90,12 @@ describe("startup prerequisite probe", () => {
 	test("classifies a massed failure as a failed prerequisite item", async () => {
 		const massed = new ProbeMassed();
 		massed.tokenError = new MassedTransportError("network down");
-		const report = await runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 });
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
 		expect(report.ok).toBe(false);
 		const token = report.items.find((item) => item.name === "token");
 		expect(token?.ok).toBe(false);
@@ -95,7 +106,12 @@ describe("startup prerequisite probe", () => {
 		const massed = new ProbeMassed();
 		massed.tokenError = new TypeError("probe bug");
 		await expect(
-			runPrerequisiteProbe({ massed, settings: makeSettings(), clock: () => 0 }),
+			runPrerequisiteProbe({
+				massed,
+				settings: makeSettings(),
+				constants: makeConstants(),
+				clock: () => 0,
+			}),
 		).rejects.toThrow("probe bug");
 	});
 });

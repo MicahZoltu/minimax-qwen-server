@@ -23,7 +23,7 @@ This document owns:
 - the watchdog, idle teardown, and the instance state machine;
 - failure handling and retry policy for every provisioning call.
 
-It does **not** own the volume filesystem semantics (`storage.md`), what runs inside the instance (`bootstrap.md`), job scheduling (`queue.md`), or the config schema and env-var table (`architecture.md` §10 and §5).
+It does **not** own the volume filesystem semantics (`storage.md`), what runs inside the instance (`bootstrap.md`), job scheduling (`queue.md`), or the config schema (`architecture.md` §10).
 
 ## 2. `MassedClient`
 
@@ -32,15 +32,15 @@ It lives in `control/src/massed/client.ts` with wire types in `control/src/masse
 It is injected into the provisioner (`control/src/provisioner/instance.ts`) and the watchdog, so tests exercise the provisioner against a mock with no network and no GPU.
 The Massed storage-volume endpoints belong to `VolumeStore` and billing belongs to `BillingClient`.
 
-`MassedClient` and `BillingClient` are defined once in `architecture.md` §9.
+`MassedClient` and `BillingClient` are defined once in `control/src/types.ts`.
 `BillingClient.balance()` returns `{ status: "unavailable", reason }`, and the UI degrades accordingly (section 6).
 
 ### 2.1 Wire shapes and transport
 
 Field names are the wire names returned by the live API, including the envelope keys (`gpu_inventory`, `images`, `runningInstances`, `runningInstance`, `sshKeys`, `sshKey`, `storageVolumes`, `storageVolume`), snake_case response fields, and the camelCase launch request.
-The client maps these to the internal camelCase types (`GpuSku`, `VmImage`, `MassedInstance`, `LaunchSpec`, `SshKey`, `Volume`) in `architecture.md` §9; nothing else sees the wire shape.
+The client maps these to the internal camelCase types (`GpuSku`, `VmImage`, `MassedInstance`, `LaunchSpec`, `SshKey`, `Volume`) in `control/src/types.ts`; nothing else sees the wire shape.
 
-- The base URL comes from runtime `massed.baseUrl` (default the documented API base) and is read per request.
+- The base URL is the fixed constant `https://vm.massedcompute.com/api/v1` and is read per request.
 - Every request sets `Authorization: Bearer <token>` and `Accept: application/json`; mutating requests set `Content-Type: application/json`.
 - The token is read at use-time from the UI-supplied secret and is never logged, returned by the API, or written to the database.
 - Requests carry an `AbortSignal` and a fixed per-request timeout; a timeout is a retryable transport error.
@@ -86,7 +86,7 @@ Before the control plane may launch, an operator must satisfy, in the Massed con
 1. **Billing configured.** Avoids launch `402`. The billing endpoint confirms billing is configured, not that the account is funded.
 2. **Full-access API token.** Read-only tokens can list but cannot launch or manage storage.
 3. **Persistent Storage permission and beta enrollment** if a persistent volume is used. Without it, volume provisioning returns `403`. A launch may proceed without a volume, but the volume-warning policy in `bootstrap.md` §3b applies.
-4. **The named SSH key registered** via `POST /ssh-keys`, with the name set in `massed.sshKeyName`, and the matching private key supplied through the UI (`PUT /api/settings/secrets/sshPrivateKey`; stored as a mode-`0600` file under `CONTROL_SECRETS_DIR`). The launch supplies that key name; the control plane holds the private half only and never falls back to an arbitrary account key.
+4. **The named SSH key registered** via `POST /ssh-keys`, with the name set in `massed.sshKeyName`, and the matching private key supplied through the UI (`PUT /api/settings/secrets/sshPrivateKey`; stored as a mode-`0600` file under the fixed `/secrets` directory). The launch supplies that key name; the control plane holds the private half only and never falls back to an arbitrary account key.
 
 The Massed API token is likewise supplied through the UI and read at use-time; it is not an environment variable or a Docker secret.
 
@@ -101,26 +101,25 @@ Every step is resumable: a control-plane restart mid-launch reconciles from pers
 
 ### 4.1 Ensure volume
 
-Resolve the persistent volume named `massed.volumeName` through `VolumeStore` (see `storage.md` for create/delete, the `409`-while-attached rule, and the fact that attach/detach is website-only).
+Resolve the persistent volume named by the fixed `massed.volumeName` constant `comfy-artifacts` through `VolumeStore` (see `storage.md` for create/delete, the `409`-while-attached rule, and the fact that attach/detach is website-only).
 The volume id is passed as `volumeIds: [id]`.
 
 The volume-warning policy is single-sourced in `bootstrap.md` §3b.
-In short: if any configured `ArtifactSource` is `massed-persistent` and the volume did not mount, `bootstrap.sh` stops with exit `20`; the control plane marks the instance `error`, alerts the operator, and the idle watchdog tears the instance down.
+In short: a launch `warning` or a failed attach means the instance runs without the volume; `bootstrap.sh` marks the host `degraded` and continues, and outputs are not persisted.
+The instance still serves, and the idle watchdog tears it down normally.
 There is no auto-relaunch loop.
-Otherwise (all sources non-persistent) the launch continues degraded with `instances.degraded = 1`.
-A launch `warning` (volume failed to attach) follows the same policy.
 
 ### 4.2 Resolve product and image
 
-- Refresh `inventory()`; select the entry whose `instance_type.name` equals `massed.productName` (the H200 NVL 1x SKU is `gpu_1x_h200_nvl`). Confirm `capacity_available`; if false, remain in `launching` and surface a wait state.
-- Resolve `imageId` by matching `massed.imageName` against `images()`. If both `imageId` and `imageName` are set, fail with a validation error; if neither is set, fail with an image error. The control plane does not guess an image.
+- Refresh `inventory()`; select the entry whose name equals the fixed `massed.productName` constant `gpu_1x_h200_nvl`. Confirm `capacity_available`; if false, remain in `launching` and surface a wait state.
+- Resolve the image: if both `massed.imageId` and `massed.imageName` are set, fail with a validation error; if `massed.imageId` is set, use it directly; otherwise resolve the `massed.imageName` setting against `images()`. If neither is set, fail with an image error. The control plane does not guess an image.
 - Record `price_cents_per_hour` from the inventory entry for cost accounting.
 
 ### 4.3 Choose the SSH key and build `command`
 
 - Use the SSH key named by `massed.sshKeyName` and registered with Massed; fail with a prerequisite error if the name is unset or missing from the account's key list. There is no `keys[0]` fallback.
 - Set `command` to the one-line `curl | bash` from `bootstrap.md` §2. The instance makes an outbound HTTPS fetch of the host payload tarball from the control-plane origin and runs `bootstrap.sh`; no SSH tunnel exists at that point.
-- Carry the non-secret bootstrap parameters inline as environment assignments: `MASSED_CP_URL`, `HOST_SESSION_ID`, `HOST_LAUNCH_TOKEN`, `VOLUME_NAME`, `WORK_DIR`, the artifact selectors `MODELS_SOURCE`/`IMAGE_SOURCE`, and `ARTIFACT_BASE_URL` (`<publicOrigin>/artifacts`).
+- Carry the per-launch values inline as environment assignments: `MASSED_CP_URL`, `HOST_SESSION_ID`, `HOST_LAUNCH_TOKEN`, and `ARTIFACT_BASE_URL` (`<publicOrigin>/artifacts`). Everything else is a fixed constant in `host/env.sh`, including `VOLUME_NAME`, `WORK_DIR`, the model list, and the runtime image name.
 - Never embed `HF_TOKEN` or any other secret in the command. The command carries a short-lived per-launch capability token issued by `src/launch-secrets.ts`; `bootstrap.sh` exchanges it at the tokenized `GET /host/secrets` endpoint for the runtime secrets, which are held only in memory and never logged or written to the status JSON.
 - There are no model-specific ports, model paths, or runtime flags in the launch environment. `host/up.sh comfy` reads everything else from the host payload.
 
@@ -134,7 +133,7 @@ A launch `warning` (volume failed to attach) follows the same policy.
 	"productName": "gpu_1x_h200_nvl",
 	"regionName": "any",
 	"instanceName": "comfy-control-<short-id>",
-	"command": "VOLUME_NAME='comfy-artifacts' WORK_DIR='/scratch' MODELS_SOURCE='hf-download' IMAGE_SOURCE='control-server' ARTIFACT_BASE_URL='https://CONTROL_HOST/artifacts' MASSED_CP_URL='https://CONTROL_HOST' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL -H \"Authorization: Bearer $HOST_LAUNCH_TOKEN\" \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed; exec bash /opt/massed/host/bootstrap.sh'",
+	"command": "ARTIFACT_BASE_URL='https://control.example/artifacts' MASSED_CP_URL='https://control.example' HOST_SESSION_ID='<session-id>' HOST_LAUNCH_TOKEN='<short-lived-token>' bash -lc 'set -euo pipefail; curl -fsSL -H \"Authorization: Bearer $HOST_LAUNCH_TOKEN\" \"$MASSED_CP_URL/host/payload.tar.gz\" -o /tmp/host-payload.tar.gz; mkdir -p /opt/massed; tar -xzf /tmp/host-payload.tar.gz -C /opt/massed; exec bash /opt/massed/host/bootstrap.sh'",
 	"sshKeys": ["<registered-key-name>"],
 	"volumeIds": ["<volume-id>"]
 }
@@ -160,7 +159,7 @@ Poll `GET /instance/{uuid}` (there are no webhooks) until all hold:
 4. the single `comfyui` reverse tunnel is established (`control/src/remote/tunnel.ts`); the provisioner opens it before the health check and fails the launch to `error` if it cannot be opened;
 5. `host/status.sh --json` reports the host ready and the single `comfy` model healthy.
 
-The poll ceiling comes from `provision.bootTimeoutSec` and `provision.sshTimeoutSec`.
+The poll ceilings are fixed: 240 s for boot and health, and 300 s for SSH reachability.
 While the host is not ready, the provisioner also recovers a `comfy` container whose health is `down` by invoking `host/up.sh comfy` once per observed failure.
 `host/bootstrap.sh` goes directly from container health to host ready.
 
@@ -169,13 +168,13 @@ On boot/SSH timeout, follow section 8.
 
 ## 5. Availability and pricing UX
 
-The control plane polls `GET /gpu-inventory` on a timer (`massed.inventoryPollSec`) and caches the result for the UI and the launch path.
+The control plane fetches `GET /gpu-inventory` when it needs availability or price data: the launch path, the prerequisites probe, and the instance availability/price routes. It does not poll on a timer.
 
-- **Availability**: show `capacity_available` and, when present, `regions_with_capacity_available` for the configured product. If the product is absent from the inventory, show "not offered".
-- **Price**: show `price_cents_per_hour` for the configured product (and `final_price_hr` from a live instance when one exists). The H200 NVL 1x reference price is $3.62/hr (362 cents/hr) for a SKU with 141 GB VRAM, 16 vCPU, 180 GB RAM, and a 750 GB local disk.
-- **Estimated runtime from balance**: when `balance()` is available, the UI shows the remaining minutes at the current price. When balance is unavailable, it shows the price and accrued session spend instead, with runtime remaining unknown.
+- **Availability**: show `capacity_available` and, when present, `regions_with_capacity_available` for the fixed `gpu_1x_h200_nvl` product. If the product is absent from the inventory, show "not offered".
+- **Price**: show `price_cents_per_hour` for the fixed product (and `final_price_hr` from a live instance when one exists). The H200 NVL 1x reference price is $3.62/hr (362 cents/hr) for a SKU with 141 GB VRAM, 16 vCPU, 180 GB RAM, and a 750 GB local disk.
+- **Balance and spend**: show the account balance when available and the accrued session spend; there is no remaining-runtime estimate.
 
-The launch button is disabled unless `capacity_available` is true, an image and product resolve, and prerequisites pass.
+The Launch control is not disabled by capacity, image, or prerequisite state. Launch and prerequisite failures are reported by the backend and surfaced in the instance status and prerequisite panels rather than by disabling the button.
 
 ## 6. Billing and cost
 
@@ -202,29 +201,33 @@ Persistent storage is billed separately at $0.085/GB-month whether or not an ins
 ### 7.1 Activity signals
 
 The watchdog tracks a global `lastActivityAt` and a per-user `lastActivityAt`.
-Activity is any of:
+Activity is recorded by selected authenticated touch points:
 
-- a queue submission or reorder;
-- an authenticated control-plane API call;
-- tool/ComfyUI traffic proxied through the control plane;
-- an artifact or output download.
+- login and password changes;
+- instance launch, restart, and terminate operations;
+- queue submissions, reorders, and bumps;
+- job submit and requeue;
+- output downloads;
+- proxied ComfyUI HTTP and WebSocket traffic.
 
 A running job always counts as activity.
 `lastActivityAt` is the maximum over these signals.
 
 ### 7.2 Thresholds and escalating reminders
 
-- `watchdog.reminderMinutes` -- offsets at which the UI raises an escalating reminder (default `[15, 10, 5]` minutes of idle). The list is strictly descending and every entry is less than `idleMinutes`.
-- `watchdog.idleMinutes` -- idle time at which auto-teardown begins (default `20`).
-- `provision.teardownTimeoutSec` -- maximum time to let an in-flight job finish during the drain, also used as the SSH timeout for each host teardown and status invocation.
+- `watchdog.reminderMinutes` -- the fixed reminder offsets `[15, 10, 5]` minutes of idle. The list is strictly descending and every entry is less than `idleMinutes`.
+- `watchdog.idleMinutes` -- the fixed idle time of `20` minutes at which auto-teardown begins.
+- `provision.teardownTimeoutSec` -- the fixed 600 s maximum time to let an in-flight job finish during the drain, also used as the SSH timeout for each host teardown and status invocation.
+
+These are code constants, not runtime settings.
 
 A queue submission, API call, or download resets `lastActivityAt` and clears pending reminders.
 
 ### 7.3 Auto-teardown sequence
 
 1. **Freeze admission.** Acquire the shared exclusive gate that the dispatcher consults through `instance.exclusive()`, so no new job starts; hold it for the whole teardown. Auto-teardown re-checks queue depth and any `running` job before the first host teardown attempt; if work is already admitted, abort, release the gate, and do not terminate. Manual terminate bypasses only the queued-jobs check: a queued job is left for the next instance, but a `running` job is never killed.
-2. **Drain.** For manual terminate, wait for the in-flight `running` job to reach a terminal state, bounded by `provision.teardownTimeoutSec`. If the drain times out, release the gate and return the typed `drain-timeout` outcome; no host teardown or terminate is attempted. Auto-teardown already aborts while any work exists.
-3. **Hand off to the host teardown.** Invoke `host/teardown.sh` over SSH by absolute remote path. It stops the ComfyUI container gracefully, copies outputs, runs `sync /persistent/<name>`, and writes the completion marker last. It exits non-zero when the copy, sync, or marker fails, or when the volume is unmounted with pending outputs, so an incomplete teardown is a retryable failure. The authoritative on-host sequence is `bootstrap.md` §6. Do not use `host/down.sh` for teardown.
+2. **Drain.** For manual terminate, wait for the in-flight `running` job to reach a terminal state, bounded by the fixed 600 s teardown timeout. If the drain times out, release the gate and return the typed `drain-timeout` outcome; no host teardown or terminate is attempted. Auto-teardown already aborts while any work exists.
+3. **Hand off to the host teardown.** Invoke `host/teardown.sh` over SSH by absolute remote path. It stops the ComfyUI container gracefully, copies outputs, runs `sync /persistent/comfy-artifacts`, and writes the completion marker last. It exits non-zero when the copy, sync, or marker fails, or when the volume is unmounted with pending outputs, so an incomplete teardown is a retryable failure. The authoritative on-host sequence is `bootstrap.md` §6. Do not use `host/down.sh` for teardown.
 4. **Verify the durable marker, then terminate.** After `teardown.sh` exits 0, read `status.sh --json` and check `host.volume.synced_at`. Only a confirmed sync is reported as a clean teardown. If the volume is mounted but `synced_at` is absent, emit an `instance.teardown { synced: false, detail }` SSE event, log the partial outcome, and still terminate. Termination calls `POST /instance/terminate` with `{ instanceUuids: [uuid] }`.
 5. **Confirm.** Poll `GET /instance/{uuid}` until it is gone (`404` or `active === false`). Record `terminatedAt` and finalize the cost record.
 6. **Mark `terminated`.** If any step fails, follow section 8 and remain `tearing-down`, never silently orphaned.
@@ -271,19 +274,19 @@ error        -> terminated     instance confirmed gone
 ## 8. Failure modes
 
 - **Launch `402` (billing not configured).** Terminal, no retry. Transition `error`; the UI links the operator to the Massed billing console.
-- **Launch `403` (scope/permission/beta).** Terminal. Report the missing prerequisite and leave the instance `absent`.
+- **Launch `403` (scope/permission/beta).** Terminal. Report the missing prerequisite and transition to `error`.
 - **Launch `409`.** The documented launch `409` is a volume conflict. The control plane also reconciles with `GET /instance`: if an instance it owns already exists, it adopts it; if the instance is foreign, it transitions `error` and requires operator action. It never terminates an instance it does not own.
 - **Launch `422` (validation).** Terminal. Log the offending field and transition `error`.
 - **Launch `202` with a volume warning.** Follow the volume-warning policy in `bootstrap.md` §3b.
 - **Instance never boots.** Poll ceiling reached without `os_booted && active`. Attempt one `POST /instance/restart`; if the second ceiling is also reached, terminate and transition `error`.
-- **SSH unreachable.** Retry the SSH/tunnel handshake with backoff until `provision.sshTimeoutSec`; then treat as never-booted (restart once, then terminate + `error`).
+- **SSH unreachable.** Retry the SSH/tunnel handshake with backoff until the fixed 300 s SSH timeout; then treat as never-booted (restart once, then terminate + `error`).
 - **ComfyUI unhealthy after boot.** `status.sh` reports the `comfy` row; the provisioner invokes `host/up.sh comfy` once per observed down transition while waiting for readiness.
 - **Instance terminated out-of-band.** `GET /instance/{uuid}` returns `404` or `active === false` while not `tearing-down`. Transition `error` (or `terminated` if a teardown was in flight), finalize the cost record, and alert.
-- **Teardown failure.** `terminate` is retried with exponential backoff within `provision.teardownTimeoutSec`. A persisted `tearing-down` record is retried by the watchdog on its ticks and by the boot refresh. Never mark the instance gone until Massed confirms it; billing stops only on confirmed termination.
+- **Teardown failure.** `terminate` is retried with up to five attempts and exponential backoff (not bounded by the 600 s teardown timeout). The 600 s timeout bounds the manual pre-teardown drain and each host teardown/status SSH call. A persisted `tearing-down` record is retried by the watchdog on its ticks and by the boot refresh. Never mark the instance gone until Massed confirms it; billing stops only on confirmed termination.
 
 ## 9. Security notes
 
-- The Massed API token and SSH private key live only on the control plane. They are supplied by an admin through the UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`; they are read at use-time, never persisted to the database, never logged, and never returned by any API.
+- The Massed API token and SSH private key live only on the control plane. They are supplied by an admin through the UI and stored as mode-`0600` files under the fixed `/secrets` directory; they are read at use-time, never persisted to the database, never logged, and never returned by any API.
 - `MassedInstance.password` is returned by `GET /instance/{uuid}`. It is redacted before logging, SSE emission, and API responses; SSH key auth is preferred.
 - The instance is never publicly exposed: the control plane keeps the only SSH and reverse-tunnel connections, and all user traffic is proxied.
 - Error bodies from Massed are redacted of credential-shaped fields before they reach logs or the UI.
@@ -291,13 +294,16 @@ error        -> terminated     instance confirmed gone
 
 ## 10. Config keys
 
-The config schema is single-sourced in `architecture.md` §10, and the control-plane env-var table in `architecture.md` §5.
-The relevant blocks are `massed`, `provision`, `watchdog`, `storage`, and `ssh`:
-
-- `massed.regionName`, `massed.productName`, `massed.imageId` / `imageName`, `massed.volumeName`, `massed.instanceNamePrefix`, `massed.sshKeyName`, `massed.inventoryPollSec`, `massed.launchTimeoutSec`.
-- `provision.bootTimeoutSec`, `provision.sshTimeoutSec`, `provision.teardownTimeoutSec`.
-- `watchdog.idleMinutes`, `watchdog.reminderMinutes`, `watchdog.pollIntervalSec`, `watchdog.activityDebounceSec`.
-- `ssh.tunnels.comfyui` -- the only tunnel port.
-
-These keys are runtime-editable through the admin settings API; the provisioner reads them at launch time.
+The config schema is single-sourced in `architecture.md` §10.
+Only four runtime settings are operator-editable: `web.publicOrigin`, `massed.imageId`, `massed.imageName`, and `massed.sshKeyName`.
 `massed.imageName` / `massed.imageId` have no default because the control plane must not guess an image.
+
+Everything provisioning needs is a fixed code constant:
+
+- Massed: base URL `https://vm.massedcompute.com/api/v1`, region `any`, product `gpu_1x_h200_nvl`, volume `comfy-artifacts`, instance name prefix `comfy-control`, launch timeout 300 s.
+- Provisioning: boot timeout 240 s, SSH timeout 300 s, teardown timeout 600 s.
+- Watchdog: idle 20 minutes, reminders `[15, 10, 5]`, poll 30 s.
+- Storage: persistent mount parent `/persistent`.
+- SSH: user `root`, port 22, no known-hosts file, connect timeout 20 s, keepalive 15 s, `comfyui` tunnel port 8188.
+- Host: payload directory `/opt/massed`, with the bootstrap, up, teardown, and status script names.
+- Security: 5 login attempts and a 15-minute lockout.

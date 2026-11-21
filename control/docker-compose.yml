@@ -7,15 +7,7 @@ services:
       - control-data:/data
       - control-secrets:/secrets
     environment:
-      CONTROL_ROOT: /app
-      CONTROL_DB_PATH: /data/control.sqlite
-      CONTROL_SECRETS_DIR: /secrets
-      CONTROL_OUTPUTS_DIR: /data/outputs
-      CONTROL_LOGS_DIR: /data/logs
-      CONTROL_HOST: 0.0.0.0
-      CONTROL_PORT: "80"
-      CONTROL_LOG_LEVEL: info
-      CONTROL_TRUST_PROXY: "true"
+      CONTROL_LOG_LEVEL: ${CONTROL_LOG_LEVEL:-info}
     # No published port: the reverse proxy joins this attachable overlay network and reaches the service at control:80.
     networks:
       - control
@@ -24,8 +16,7 @@ services:
         - CMD
         - bun
         - -e
-        # $$ escapes Compose interpolation so the container receives a literal ${...} and reads its own CONTROL_PORT; a bare ${...} would be interpolated by Compose at deploy time.
-        - "try { const r = await fetch(`http://127.0.0.1:$${process.env.CONTROL_PORT ?? '80'}/healthz`); process.exit(r.ok ? 0 : 1); } catch { process.exit(1); }"
+        - "try { const r = await fetch('http://127.0.0.1:80/healthz'); process.exit(r.ok ? 0 : 1); } catch { process.exit(1); }"
       interval: 30s
       timeout: 5s
       retries: 3

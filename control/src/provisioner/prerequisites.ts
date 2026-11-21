@@ -1,5 +1,6 @@
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
+import type { ControlConstants } from "../constants.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	MassedClient,
@@ -28,6 +29,7 @@ export class MutablePrerequisiteState implements PrerequisiteState {
 export interface PrerequisiteProbeDeps {
 	massed: MassedClient;
 	settings: Settings;
+	constants: ControlConstants;
 	settingsProvider?: SettingsProvider;
 	clock: () => number;
 }
@@ -51,9 +53,9 @@ export async function runPrerequisiteProbe(
 	items.push(
 		await probe("product", async () => {
 			const inventory = await massed.inventory();
-			const sku = inventory.find((entry) => entry.name === settings.massed.productName);
+			const sku = inventory.find((entry) => entry.name === deps.constants.massed.productName);
 			if (sku === undefined) {
-				return { ok: false, detail: `product not offered: ${settings.massed.productName}` };
+				return { ok: false, detail: `product not offered: ${deps.constants.massed.productName}` };
 			}
 			return {
 				ok: true,

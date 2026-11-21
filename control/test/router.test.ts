@@ -9,7 +9,6 @@ import {
 	json,
 	resolveClientIp,
 	resolveStaticPath,
-	resolveTrustProxy,
 	Router,
 	sessionCookie,
 } from "../src/router.ts";
@@ -244,17 +243,13 @@ describe("static serving", () => {
 });
 
 describe("client ip", () => {
-	test("honours trustProxy and the env override", () => {
+	test("honours trustProxy", () => {
 		const forwarded = request("/api/x", {
 			headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
 		});
 		expect(resolveClientIp(forwarded, "10.0.0.2", false)).toBe("10.0.0.2");
 		expect(resolveClientIp(forwarded, "10.0.0.2", true)).toBe("10.0.0.1");
 		expect(resolveClientIp(request("/api/x"), "10.0.0.2", true)).toBe("10.0.0.2");
-		expect(resolveTrustProxy(false, undefined)).toBe(false);
-		expect(resolveTrustProxy(false, "true")).toBe(true);
-		expect(resolveTrustProxy(true, "0")).toBe(false);
-		expect(resolveTrustProxy(false, "garbage")).toBe(false);
 	});
 
 	test("ignores a spoofed leftmost entry", () => {
@@ -281,22 +276,6 @@ describe("client ip", () => {
 			"10.0.0.5",
 		);
 		expect(await res.json()).toEqual({ ip: "198.51.100.7" });
-
-		const envRouter = new Router(context(MEMBER), {
-			webDir: WEB_DIR,
-			files: new FakeFileAccess(),
-			trustProxy: false,
-			trustProxyEnv: "yes",
-			logError: () => {},
-		});
-		envRouter.add("GET", "/api/ip", (_req, _params, _ctx, info) => json({ ip: info.clientIp }));
-		const envRes = await envRouter.handle(
-			request("/api/ip", {
-				headers: { cookie: `${COOKIE_NAME}=t`, "x-forwarded-for": "198.51.100.7" },
-			}),
-			"10.0.0.5",
-		);
-		expect(await envRes.json()).toEqual({ ip: "198.51.100.7" });
 	});
 });
 

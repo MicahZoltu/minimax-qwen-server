@@ -10,7 +10,6 @@ node_modules/
 /control/logs/
 /control/models/
 /control/outputs/
-/control/config/settings.json
 *.crt
 *.key
 password.hash

@@ -149,10 +149,8 @@ export interface StorageVolumeCreateWire {
 export interface MassedHttpConfig {
 	baseUrl: string;
 	token: string | null;
-	baseUrlProvider?: () => string;
 	tokenProvider?: () => string | null;
 	launchTimeoutMs?: number;
-	launchTimeoutProvider?: () => number;
 }
 
 export type JsonDecoder<T> = (value: unknown) => T;

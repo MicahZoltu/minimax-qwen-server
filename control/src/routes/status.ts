@@ -49,7 +49,7 @@ async function probeHostScript(ssh: SshTransport, command: string): Promise<Exec
 async function readModels(ctx: AppContext): Promise<ModelStatus[]> {
 	const record = ctx.provisioner.current();
 	if (record === null || record.status !== "ready") return [];
-	const script = hostScriptPath(ctx.settings.host.payloadDir, ctx.settings.host.statusScript);
+	const script = hostScriptPath(ctx.constants.host.payloadDir, ctx.constants.host.statusScript);
 	const result = await probeHostScript(ctx.ssh, `${shellQuote(script)} --json`);
 	if (result === null || result.code !== 0) return [];
 	return parseModelStatuses(result.stdout);
@@ -73,7 +73,7 @@ export function registerStatus(router: Router<AppContext>): void {
 			record,
 			running,
 			ctx.now(),
-			ctx.settings.watchdog.reminderMinutes[0] ?? ctx.settings.watchdog.idleMinutes,
+			ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
 		);
 		const snapshot: StatusSnapshot = {
 			instance: toInstanceView(record, derived),

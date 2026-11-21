@@ -35,11 +35,6 @@ HOST_VOLUME_NAME="$VOLUME_NAME"
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
 HOST_VOLUME_SYNCED_AT=""
-HOST_VOLUME_STATE=""
-HOST_VOLUME_POPULATED_AT=""
-HOST_VOLUME_POPULATE_STEP=""
-HOST_VOLUME_POPULATE_INDEX=""
-HOST_VOLUME_POPULATE_TOTAL=""
 HOST_DEGRADED=false
 HOST_BUSY=false
 
@@ -130,26 +125,12 @@ if ! guard_check "$TOTAL_USED_MB" >/dev/null 2>&1; then
 fi
 
 MOUNTED=false
-POPULATED=false
-if command -v mountpoint >/dev/null 2>&1 && [ -n "$PERSISTENT_MOUNT" ] && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
+if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
 	MOUNTED=true
-	if volume_is_populated; then
-		POPULATED=true
-	fi
 fi
 
-VOLUME_STATE="$HOST_VOLUME_STATE"
-if [ -z "$VOLUME_STATE" ]; then
-	if [ "$POPULATED" = true ]; then
-		VOLUME_STATE=populated
-	else
-		VOLUME_STATE=empty
-	fi
-fi
-VOLUME_POPULATED_AT="$HOST_VOLUME_POPULATED_AT"
-if [ -z "$VOLUME_POPULATED_AT" ] && [ "$POPULATED" = true ]; then
-	VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
-fi
+POPULATED="$HOST_VOLUME_POPULATED"
+VOLUME_STATE=empty
 
 DOCKER_AVAILABLE=false
 DOCKER_RUNTIME=""
@@ -203,16 +184,8 @@ if [ -n "$HOST_VOLUME_SYNCED_AT" ]; then
 else
 	SYNCED_JSON=null
 fi
-if [ -n "$VOLUME_POPULATED_AT" ]; then
-	POPULATED_AT_JSON="\"$(json_escape "$VOLUME_POPULATED_AT")\""
-else
-	POPULATED_AT_JSON=null
-fi
-if [ -n "$HOST_VOLUME_POPULATE_STEP" ] && [ -n "$HOST_VOLUME_POPULATE_TOTAL" ]; then
-	PROGRESS_JSON="{ \"step\": \"$(json_escape "$HOST_VOLUME_POPULATE_STEP")\", \"index\": ${HOST_VOLUME_POPULATE_INDEX:-0}, \"total\": ${HOST_VOLUME_POPULATE_TOTAL:-0} }"
-else
-	PROGRESS_JSON=null
-fi
+POPULATED_AT_JSON=null
+PROGRESS_JSON=null
 
 ADMIT=false
 if [ "$HOST_READY" = true ] && [ "$GUARD_OK" = true ]; then

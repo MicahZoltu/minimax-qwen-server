@@ -44,7 +44,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		if (!isRecord(params.graph)) {
 			return badRequest("params.graph must be a ComfyUI API prompt object");
 		}
-		if (ctx.queue.depth() >= ctx.settings.queue.maxDepth) {
+		if (ctx.queue.depth() >= ctx.constants.queue.maxDepth) {
 			return json({ error: "queue is full" }, 429);
 		}
 		const user = requireUser(info);

@@ -5,8 +5,8 @@ The generic engineering rules (type safety, error handling, testing policy, arch
 
 ## Repository layout
 
-- `control/` -- Bun service on the always-on host (`src/{index,config,settings,secrets,db,auth,sse,router,logger}.ts`, plus `src/massed/`, `src/provisioner/`, `src/remote/`, `src/queue/`, `src/models/`, `src/storage/`, `src/routes/`, `src/web/`, `test/`). `src/models/` contains the single ComfyUI adapter (`comfy.ts`) and its shared support code.
-- `host/` -- slim payload copied onto the transient instance (`bootstrap.sh`, `up.sh`, `down.sh`, `teardown.sh`, `status.sh`, `env.sh`). `up.sh comfy` starts the one ComfyUI runtime; there is no separate inference server and no separate model-loading phase.
+- `control/` -- Bun service on the always-on host (`src/{index,config,constants,context,settings,secrets,db,migrations,auth,sse,router,logger,json,launch-secrets,types}.ts`, plus `src/massed/`, `src/provisioner/`, `src/remote/`, `src/queue/`, `src/models/`, `src/storage/`, `src/routes/`, `src/web/`, `test/`). `src/config.ts` is the fixed container contract (root, `/data`, `/secrets`, listen address, trust proxy); `src/settings.ts` holds the four DB-backed runtime settings and their validation; `src/secrets.ts` reads and writes the UI-supplied secret files under `/secrets`. `src/models/` contains the single ComfyUI adapter (`comfy.ts`) and its shared support code.
+- `host/` -- slim payload copied onto the transient instance (`bootstrap.sh`, `up.sh`, `down.sh`, `teardown.sh`, `status.sh`, `env.sh`). `up.sh comfy` starts the one ComfyUI runtime; there is no separate inference server and no separate model-loading step.
 - `tools/comfy/` -- ComfyUI deployment config and image build inputs.
 - `tools/build-comfy-image.sh` -- builds the ComfyUI runtime image from the pinned inputs.
 - `docs/` -- authoritative architecture contracts.
@@ -24,8 +24,8 @@ The runtime is one ComfyUI server on the instance's port `8188`; a job is `{mode
 - **Indentation: tabs.** `.editorconfig` is authoritative: tabs, UTF-8, LF, final newline, no trailing whitespace.
 - **Bash:** every script starts with `#!/usr/bin/env bash` and `set -euo pipefail` (use `set -uo pipefail` only when a non-zero exit is expected and handled). Quote all expansions. Source paths relative to `BASH_SOURCE`, never assume the caller's cwd.
 - **TypeScript (Bun):** strict mode, no `any` unless unavoidable and justified. Prefer `bun:sqlite`, `Bun.spawn`, `Bun.serve`, and the standard library over new npm dependencies. If a dependency is truly needed, pin it.
-- **Never commit secrets.** Secrets, generated certs, the password file, `data/`, `logs/`, `models/`, and `outputs/` are gitignored (including their `control/` counterparts, `control/config/settings.json`, `*.crt`, `*.key`, `password.hash`, and `hf.env`).
-- **No real credentials, tokens, or hostnames in code or docs.** Use env vars.
+- **Never commit secrets.** Secrets, generated certs, the password file, `data/`, `logs/`, `models/`, and `outputs/` are gitignored (including their `control/` counterparts, plus `*.crt`, `*.key`, `password.hash`, and `hf.env`).
+- **No real credentials, tokens, or hostnames in code or docs.** Use obvious placeholders such as `<owner>` and `<token>`.
 
 ## Development environment
 

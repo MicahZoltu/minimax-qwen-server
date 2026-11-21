@@ -38,8 +38,6 @@ write_state() {
 		printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
 		printf 'HOST_READY=%q\n' "$HOST_READY"
 		printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
-		printf 'MODELS_SOURCE=%q\n' "$MODELS_SOURCE"
-		printf 'IMAGE_SOURCE=%q\n' "$IMAGE_SOURCE"
 		printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
 		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
 		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
@@ -104,9 +102,6 @@ if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>
 	MOUNTED=true
 fi
 HOST_VOLUME_MOUNTED="$MOUNTED"
-if [ "$MOUNTED" = true ] && [ -f "$PERSISTENT_MOUNT/manifest.json" ]; then
-	HOST_VOLUME_POPULATED=true
-fi
 
 SESSION="$HOST_SESSION_ID"
 SRC="$OUTPUT_DIR/$SESSION"

@@ -118,7 +118,7 @@ export function registerJobs(router: Router<AppContext>): void {
 		if (job.status !== "interrupted" && job.status !== "failed") {
 			return conflict("only interrupted or failed jobs can be requeued");
 		}
-		const cap = ctx.settings.queue.maxAttempts;
+		const cap = ctx.constants.queue.maxAttempts;
 		const attempt = job.attempt + 1;
 		if (attempt >= cap) {
 			ctx.queue.setStatus(job.id, "failed", {

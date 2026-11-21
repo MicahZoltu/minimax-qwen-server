@@ -29,7 +29,7 @@ The image also installs `gcc` and `libc6-dev` because torch 2.14's native JIT co
 ## Model files
 
 The runtime uses seven full, non-pruned Comfy-Org files fetched by name from two Hugging Face repositories.
-They are INT8 quantizations, not weight-pruned variants; the full BF16 H3 weights cannot co-reside with the Qwen-Image 2.1 set on the 141 GB card.
+The four diffusion and text-encoder files are INT8 quantizations, not weight-pruned variants; the three VAEs are FP16, FP32, and BF16. The full BF16 H3 weights cannot co-reside with the Qwen-Image 2.1 set on the 141 GB card.
 `host/env.sh` owns the repository IDs and the file list, and the layout mirrors the ComfyUI model directories:
 
 | Repository | File |
@@ -42,7 +42,7 @@ They are INT8 quantizations, not weight-pruned variants; the full BF16 H3 weight
 | `Comfy-Org/Qwen-Image-2.1` | `text_encoders/qwen3vl_8b_int8_convrot.safetensors` |
 | `Comfy-Org/Qwen-Image-2.1` | `vae/qwen_image_2.1_vae_bf16.safetensors` |
 
-The model files are inputs to the host, not build inputs: they are downloaded at bootstrap (or copied from a `massed-persistent` volume) and are not baked into the ComfyUI image.
+The model files are inputs to the host, not build inputs: they are downloaded from Hugging Face at bootstrap and are not baked into the ComfyUI image.
 
 The control image has a separate Debian snapshot pin: `20261005T000000Z` from `snapshot.debian.org`, with its own committed digests in `control/Dockerfile`; it is independent of the ComfyUI snapshot above.
 
@@ -50,7 +50,7 @@ The control image has a separate Debian snapshot pin: `20261005T000000Z` from `s
 
 `host/bootstrap.sh` installs Docker, the NVIDIA container toolkit, and the Hugging Face CLI on the freshly booted instance.
 The image builds above install from an immutable, hash-verified apt snapshot because they control their base image; the bootstrap does not, so it pins each installed package to an exact version instead.
-Every pin lives in `host/env.sh`, the single source of truth for host knobs, and `bootstrap.sh` references it; nothing installs a floating `latest`.
+Every pin is a fixed constant in `host/env.sh`, the single source of truth for host values, and `bootstrap.sh` references it; there are no operator overrides, and nothing installs a floating `latest`.
 
 | Variable | Pin | Upstream |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ Every pin lives in `host/env.sh`, the single source of truth for host knobs, and
 
 Docker publishes each package per Ubuntu release, so `bootstrap.sh` appends the release suffix it detects in `/etc/os-release` (`~ubuntu.<VERSION_ID>~<VERSION_CODENAME>`) to the pinned upstream version; the Docker apt repository is added for the same detected codename.
 The NVIDIA container toolkit package is not release-suffixed, so its pin is used as-is.
-`huggingface_hub` is installed into a dedicated virtualenv at `$HF_VENV_DIR` (default `$SCRATCH_DIR/hf-venv`), created with `python3 -m venv` and then `"$HF_VENV_DIR/bin/pip" install "huggingface_hub==<version>"`, because Ubuntu 24.04 marks its system interpreter externally managed (PEP 668) and refuses a system or `--user` install; `bootstrap.sh` points the `hf` invocation at the virtualenv binary. The virtualenv's `pip` does not write outside the venv, so no `--break-system-packages` override is needed. This host install is version-pinned but not hash-pinned, unlike the image's requirements lock, because the host's Python version is not known ahead of time and a lock cannot be resolved in advance. The `hf` console script ships in the base wheel, so no extra is requested (there is no `cli` extra to request).
+`huggingface_hub` is installed into a dedicated virtualenv at `$HF_VENV_DIR` (`/scratch/scratch/hf-venv`), created with `python3 -m venv` and then `"$HF_VENV_DIR/bin/pip" install "huggingface_hub==<version>"`, because Ubuntu 24.04 marks its system interpreter externally managed (PEP 668) and refuses a system or `--user` install; `bootstrap.sh` points the `hf` invocation at the virtualenv binary. The virtualenv's `pip` does not write outside the venv, so no `--break-system-packages` override is needed. This host install is version-pinned but not hash-pinned, unlike the image's requirements lock, because the host's Python version is not known ahead of time and a lock cannot be resolved in advance. The `hf` console script ships in the base wheel, so no extra is requested (there is no `cli` extra to request).
 
 Base-distro helper packages (`ca-certificates`, `curl`, `gnupg`, `jq`, `python3-venv`, `rsync`) are installed unpinned from the distribution archive.
 Ubuntu removes replaced versions from that archive, so an exact pin would break the next time a security update lands; the host bootstrap therefore installs the archive's current version, and this is the documented exception rather than a silent float.
@@ -81,7 +81,7 @@ The values above were read from the Docker Engine release notes (`docs.docker.co
 
 A compromised package mirror or registry cannot change what a self-builder gets, because the mirror is replaced by the snapshot and the fetched metadata is hash-checked.
 A compromised Python index cannot substitute a different artifact, because every dependency is pinned by version and hash.
-A prebuilt image is pinned by digest, so pulling it cannot silently substitute different content.
+A digest-pinned base image cannot silently substitute different content, because the build pulls the exact digest the Dockerfile names.
 A moved or retagged upstream source cannot change a build, because the build fetches a specific commit by SHA.
 
 ## Regenerating the snapshot digests
@@ -132,9 +132,9 @@ The media bundles are still omitted, so template previews that rely on them may 
 
 The torch wheels are pinned by direct URL to the CUDA 13.0 index, and the Debian base carries no CUDA of its own, so the wheels' bundled CUDA runtime is the one the image uses.
 
-Changing these pins does not by itself invalidate an image tarball already saved on the persistent volume, because the POPULATE phase loads a tarball that exists instead of rebuilding it; remove or rename the cached tarball (or bump `COMFY_IMAGE_TARBALL`) when the pins change.
-The image and tarball names carry the ComfyUI version (`comfyui-v044.tar`) so a cached tarball from a retired runtime cannot be adopted under the current image's name.
+Changing these pins does not by itself invalidate an image tarball already staged in the control plane's artifact directory, because the host downloads and loads the tarball the control plane serves; rebuild the tarball (or bump `COMFY_IMAGE_TARBALL`) when the pins change.
+The image and tarball names carry the ComfyUI version (`comfyui-v044.tar`) so a retired runtime cannot be served under the current image's name.
 
 ## How an operator verifies
 
-Pull an image by digest, which is what the pins name, or build the Dockerfiles, which carry the pins and enforce them during the build.
+Build the Dockerfiles, which carry the pins and enforce them during the build, and confirm the resulting image or tarball matches what the control plane serves.

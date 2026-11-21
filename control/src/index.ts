@@ -3,7 +3,15 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { Auth } from "./auth.ts";
-import { hostScriptPath, loadConfig, resolveRoot, type Paths } from "./config.ts";
+import {
+	LISTEN_HOST,
+	LISTEN_PORT,
+	hostScriptPath,
+	loadConfig,
+	resolveRoot,
+	type Paths,
+} from "./config.ts";
+import { controlConstants, type ControlConstants } from "./constants.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store, newId } from "./db.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
@@ -77,6 +85,7 @@ export interface TunnelControllerLike extends Tunnel {
 
 export interface AppDeps {
 	settings: Settings;
+	constants: ControlConstants;
 	settingsStore?: RuntimeSettingsStore;
 	secrets?: SecretsStore;
 	paths: Paths;
@@ -112,7 +121,7 @@ export interface App {
 	tick(): Promise<void>;
 }
 
-// The config loader reports invalid input with a plain Error, so this distinguishes that expected failure from a subclass (for example TypeError) that signals a programming error.
+// The settings validator and the ssh tunnel manager report expected failures with a plain Error, so this distinguishes them from a subclass (for example TypeError) that signals a programming error.
 function isPlainError(error: unknown): error is Error {
 	return error instanceof Error && error.constructor === Error;
 }
@@ -143,6 +152,7 @@ class TunnelController implements TunnelControllerLike {
 
 	constructor(
 		private readonly baseSettings: Settings,
+		private readonly constants: ControlConstants,
 		private readonly logger: Logger,
 		private readonly settingsProvider: SettingsProvider | null = null,
 	) {}
@@ -155,7 +165,7 @@ class TunnelController implements TunnelControllerLike {
 		const key = `${target.host}:${target.user}`;
 		if (this.manager !== null && this.key === key) return this.manager;
 		await this.closeAll();
-		const { ssh } = this.settings;
+		const ssh = this.constants.ssh;
 		this.manager = new TunnelManager({
 			target,
 			security: {
@@ -194,21 +204,16 @@ class TunnelController implements TunnelControllerLike {
 	}
 
 	async sync(record: InstanceRecord | null): Promise<void> {
-		const { ssh } = this.settings;
-		if (
-			record === null ||
-			record.status !== "ready" ||
-			record.ip === null ||
-			ssh.privateKeyPath === null
-		) {
+		const privateKeyPath = this.settings.ssh.privateKeyPath;
+		if (record === null || record.status !== "ready" || record.ip === null || privateKeyPath === null) {
 			await this.closeAll();
 			return;
 		}
 		const target: SshTarget = {
 			host: record.ip,
-			user: record.sshUser ?? ssh.user,
-			port: ssh.port,
-			privateKeyPath: ssh.privateKeyPath,
+			user: record.sshUser ?? this.constants.ssh.user,
+			port: this.constants.ssh.port,
+			privateKeyPath,
 		};
 		// The forwarding failure is surfaced through the logger rather than swallowed; the next sync retries it.
 		try {
@@ -247,16 +252,16 @@ function toOutputRef(output: Output): OutputRef {
 }
 
 function createAdapters(
-	settingsProvider: SettingsProvider,
+	constants: ControlConstants,
 	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
 ): AdapterRegistry {
-	const tunnel = (name: TunnelName): number => settingsProvider.get().ssh.tunnels[name];
+	const tunnelPort = constants.ssh.tunnels.comfyui;
 	const adapters: Record<ModelId, ModelAdapter> = {
 		comfy: new ComfyAdapter({
 			recorder,
-			baseUrl: () => `http://127.0.0.1:${tunnel("comfyui")}`,
-			port: () => tunnel("comfyui"),
+			baseUrl: () => `http://127.0.0.1:${tunnelPort}`,
+			port: () => tunnelPort,
 			fetch: fetchImpl,
 		}),
 	};
@@ -297,7 +302,7 @@ function createFileAccess(): FileAccess {
 }
 
 export async function buildApp(deps: AppDeps): Promise<App> {
-	const { settings, paths } = deps;
+	const { settings, constants, paths } = deps;
 	const logger = deps.logger;
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
@@ -305,15 +310,16 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const auth =
 		deps.auth ??
 		new Auth(store, {
-			settingsProvider: settingsStore,
+			sessionHours: constants.web.sessionHours,
+			maxLoginAttempts: constants.security.maxLoginAttempts,
+			lockoutMinutes: constants.security.lockoutMinutes,
 		});
 	const sse = deps.sse ?? new SseHub();
 	const massedConfig = {
-		baseUrl: settings.massed.baseUrl,
+		baseUrl: constants.massed.baseUrl,
 		token: settings.massed.token,
-		baseUrlProvider: () => settingsStore.get().massed.baseUrl,
 		tokenProvider: () => settingsStore.get().massed.token,
-		launchTimeoutProvider: () => settingsStore.get().massed.launchTimeoutSec * 1000,
+		launchTimeoutMs: constants.massed.launchTimeoutSec * 1000,
 	};
 	const httpDeps = { fetch: deps.fetch, sleep: defaultSleep, random: Math.random };
 	const massed = deps.massed ?? createMassedClient(massedConfig, logger, httpDeps);
@@ -321,19 +327,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const ssh =
 		deps.ssh ??
 		new SshCliTransport({
-			knownHostsPath: settings.ssh.knownHostsPath,
-			connectTimeoutSec: settings.ssh.connectTimeoutSec,
-			keepaliveSec: settings.ssh.keepaliveSec,
+			knownHostsPath: constants.ssh.knownHostsPath,
+			connectTimeoutSec: constants.ssh.connectTimeoutSec,
+			keepaliveSec: constants.ssh.keepaliveSec,
 			runner: new BunCommandRunner(),
 			sleep: defaultSleep,
-			securityProvider: () => {
-				const current = settingsStore.get().ssh;
-				return {
-					knownHostsPath: current.knownHostsPath,
-					connectTimeoutSec: current.connectTimeoutSec,
-					keepaliveSec: current.keepaliveSec,
-				};
-			},
 		});
 	const volumes =
 		deps.volumes ??
@@ -341,15 +339,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			massedConfig,
 			{
 				store,
-				persistentMount: settings.storage.persistentMount,
-				persistentMountProvider: () => settingsStore.get().storage.persistentMount,
+				persistentMount: constants.storage.persistentMount,
 				sleep: defaultSleep,
 				now: deps.now,
 				logger,
 			},
 			httpDeps,
 		);
-	const tunnels = deps.tunnels ?? new TunnelController(settings, logger, settingsStore);
+	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
 	const launchSecrets =
@@ -362,16 +359,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
-		statusScript: () => {
-			const current = settingsStore.get().host;
-			return hostScriptPath(current.payloadDir, current.statusScript);
-		},
+		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.upsertOutput(input)),
 	};
-	const adapters = deps.adapters ?? createAdapters(settingsStore, recorder, deps.fetch);
+	const adapters = deps.adapters ?? createAdapters(constants, recorder, deps.fetch);
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
@@ -381,6 +375,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			ssh,
 			tunnels,
 			settings,
+			constants,
 			settingsProvider: settingsStore,
 			hub: sse,
 			logger,
@@ -397,8 +392,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			activity: storeActivity(store),
 			hub: sse,
 			provisioner,
-			settings,
-			settingsProvider: settingsStore,
+			constants,
 			gate,
 			ssh,
 			logger,
@@ -420,10 +414,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			logger,
 			fetch: deps.fetch,
 			clock: deps.now,
-			settingsProvider: settingsStore,
 			config: {
 				outputsDir: paths.outputs,
 				resumeInterrupted: true,
+				jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
+				maxAttempts: constants.queue.maxAttempts,
 			},
 		});
 
@@ -431,6 +426,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const files = deps.files ?? createFileAccess();
 	const context = createContext({
 		settings,
+		constants,
 		settingsStore,
 		secrets,
 		paths,
@@ -549,31 +545,18 @@ export async function main(): Promise<void> {
 	process.on("unhandledRejection", (reason) => {
 		handleUnhandledRejection(reason, { logger, exit: (code) => process.exit(code) });
 	});
-	let config: ReturnType<typeof loadConfig>;
-	// Configuration is a precondition for every downstream dependency, so a load failure exits non-zero rather than booting a partially configured control plane.
-	try {
-		config = loadConfig(resolveRoot(), {
-			warn: (message, fields) => logger.warn(message, fields),
-		});
-	} catch (error) {
-		if (!isPlainError(error)) throw error;
-		logger.error("configuration failed", { error: error.message });
-		process.exitCode = 1;
-		return;
-	}
+	const config = loadConfig(resolveRoot());
 	const secrets = new FileSecretsStore(config.paths.secrets);
 	const store = Store.open(config.paths.dbPath);
 	let settingsStore: DbSettingsStore;
 	let settings: Settings;
-	// The settings store re-validates the persisted runtime document when it opens, so a stored document that fails validation after a deploy exits non-zero with the same structured log as a configuration failure rather than a raw stack trace.
+	// The settings store re-validates the persisted runtime document when it opens, so a stored document that fails validation after a deploy exits non-zero with a structured log rather than a raw stack trace.
 	try {
 		settingsStore = new DbSettingsStore(
 			store,
-			config.deployment,
 			secrets,
 			config.paths.secrets,
 			config.runtime,
-			(message, fields) => logger.warn(message, fields),
 		);
 		settings = settingsStore.get();
 	} catch (error) {
@@ -588,6 +571,7 @@ export async function main(): Promise<void> {
 	}
 	const app = await buildApp({
 		settings,
+		constants: controlConstants,
 		settingsStore,
 		secrets,
 		paths: config.paths,
@@ -597,8 +581,8 @@ export async function main(): Promise<void> {
 	});
 	app.start();
 	const server = Bun.serve<ComfyWebSocketData>({
-		hostname: config.deployment.host,
-		port: config.deployment.port,
+		hostname: LISTEN_HOST,
+		port: LISTEN_PORT,
 		idleTimeout: 0,
 		websocket: comfyWebSocketHandler,
 		fetch: async (req, srv) => {
@@ -607,7 +591,7 @@ export async function main(): Promise<void> {
 				const authorization = await authorizeComfyWebSocket(req, url, {
 					validate: (token) => app.context.auth.validate(token),
 					publicOrigin: app.context.settings.web.publicOrigin,
-					comfyPort: app.context.settings.ssh.tunnels.comfyui,
+					comfyPort: controlConstants.ssh.tunnels.comfyui,
 				});
 				if (authorization.kind === "reject") return authorization.response;
 				app.context.watchdog.touch(authorization.user.id, "ui");
@@ -622,7 +606,7 @@ export async function main(): Promise<void> {
 		},
 	});
 	logger.info("control plane listening", {
-		host: config.deployment.host,
+		host: LISTEN_HOST,
 		port: server.port,
 	});
 

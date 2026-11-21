@@ -61,15 +61,15 @@ docker run --rm --entrypoint bash \
 A maintainer with build tooling can reproduce the CI image locally:
 
 ```bash
-docker build -f control/Dockerfile -t control-plane:latest .
+docker build -f control/Dockerfile -t control-plane:local .
 ```
 
 The image:
 
-- runs as the non-root `bun` user (uid 1000) from `/app/control`;
-- contains `/app/control`, `/app/host`, `/app/tools`, and `/app/examples` so `CONTROL_ROOT=/app` resolves the host payload, ComfyUI config, and example request payloads;
-- declares `VOLUME /data` and `VOLUME /secrets`, and creates both (plus `/data/outputs` and `/data/logs`) owned by `bun`;
-- exposes `80` and starts with `bun run start` (the image sets `CONTROL_PORT=80`).
+- runs as the non-root `bun` user from `/app/control`;
+- contains `/app/control`, `/app/host`, `/app/tools`, and `/app/examples`; the root is derived from the module location and resolves to `/app`, so the host payload, ComfyUI config, and example request payloads are found without an environment override;
+- declares `VOLUME /data` and `VOLUME /secrets`, and creates `/data/outputs`, `/data/artifacts`, and `/secrets` owned by `bun`;
+- exposes `80` and starts with `bun run start`; it listens on the fixed `0.0.0.0:80`.
 
 ## Building the ComfyUI runtime image
 
@@ -78,9 +78,10 @@ CI publishes the ComfyUI image to `ghcr.io/<owner>/<repo>-comfyui` on the same t
 The image is roughly 7–8 GB on disk, so use a builder with enough free space for the image, its layers, and the build cache; the CI job frees the runner's preinstalled toolchains first and uses the GHA build cache.
 `BUILD_CACHE_REF` points the script at a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) and appends `/comfy:cache`; it requires a buildx builder that supports registry cache export.
 Set `PUSH=1` to push the built image, then pin the pushed image by digest wherever it is deployed.
-The default host artifact source is `control-server`, which downloads the tarball; to pull the published image instead, set `IMAGE_SOURCE=registry` and set `COMFY_IMAGE`/`COMFY_IMAGE_REF` in `host/env.sh` to the GHCR reference before building the control payload, or stage the tarball produced below.
+The host artifact source is fixed: the runtime image is always a `control-server` tarball downloaded from the control plane, never pulled from a registry by the instance.
+`COMFY_IMAGE` and `COMFY_IMAGE_REF` in `host/env.sh` are fixed pins; update them only when the runtime image changes, then rebuild the control payload.
 
-The default image source is `control-server`, so the host downloads the runtime tarball from the control plane rather than building on the instance.
+The host therefore downloads the runtime tarball from the control plane rather than building on the instance.
 Have the build produce that exact tarball by setting `ARTIFACTS_OUT_DIR`:
 
 ```bash
@@ -89,13 +90,13 @@ tools/build-comfy-image.sh
 # -> $ARTIFACTS_OUT_DIR/$COMFY_IMAGE_TARBALL
 ```
 
-The file name (`comfyui-v044.tar` by default) comes from `host/env.sh`; do not rename it.
+The fixed file name (`comfyui-v044.tar`) comes from `host/env.sh`; do not rename it.
 `ARTIFACTS_OUT_DIR` implies `--load` so the image can be saved, and `PUSH=1` still publishes it first; without `ARTIFACTS_OUT_DIR`, `PUSH` and `BUILD_CACHE_REF` behave as before.
-Stage the tarball into the control plane's `storage.artifactsDir`, which defaults to `/data/artifacts` on the `control-data` volume (the same durable volume as SQLite).
+Stage the tarball into the control plane's fixed `/data/artifacts` directory on the `control-data` volume (the same durable volume as SQLite).
 For example, copy it into the running control container or into the volume with a helper container; `GET /artifacts/*` streams it to the host on launch.
 
-Models are not staged: the default model source is `hf-download`, so the instance pulls the seven full non-pruned Comfy-Org INT8 files from `Comfy-Org/MiniMax-H3` and `Comfy-Org/Qwen-Image-2.1` at boot.
-Bootstrap skips the persistent-volume POPULATE phase unless an operator selects a `massed-persistent` source for models or images; with the defaults the volume is used only for best-effort output storage.
+Models are not staged: they are always fetched from Hugging Face (`hf-download`), so the instance pulls the seven full non-pruned Comfy-Org artifacts (INT8 diffusion and text-encoder weights plus FP16/FP32/BF16 VAEs) from `Comfy-Org/MiniMax-H3` and `Comfy-Org/Qwen-Image-2.1` at boot.
+The persistent volume is used only for best-effort output storage; it is not populated with artifacts at boot.
 
 ## Deploy on the Swarm host
 
@@ -127,14 +128,14 @@ The stack file (`control/docker-compose.yml`):
 
 - pulls `${CONTROL_IMAGE}` and never builds; the stack fails fast if `CONTROL_IMAGE` is unset;
 - mounts named volumes `control-data` at `/data` (SQLite) and `control-secrets` at `/secrets` (secret files, mode `0600`);
-- sets `CONTROL_ROOT=/app`, `CONTROL_DB_PATH=/data/control.sqlite`, `CONTROL_SECRETS_DIR=/secrets`, `CONTROL_OUTPUTS_DIR=/data/outputs`, `CONTROL_LOGS_DIR=/data/logs`, `CONTROL_HOST=0.0.0.0`, `CONTROL_PORT=80`, `CONTROL_LOG_LEVEL=info`, and `CONTROL_TRUST_PROXY=true`;
+- sets only `CONTROL_LOG_LEVEL` (default `info`); the root, `/data`, `/data/control.sqlite`, `/data/outputs`, `/data/artifacts`, `/secrets`, the `0.0.0.0:80` listen address, and the always-on trust proxy are fixed in the image;
 - joins the attachable `control` overlay network and does **not** publish a host port;
-- healthchecks the unauthenticated liveness endpoint `GET /healthz` on `CONTROL_PORT` (default `80`).
+- healthchecks the unauthenticated liveness endpoint `GET /healthz` at `http://127.0.0.1:80/healthz`.
 
 On a Swarm-enabled host the same file works with Compose v2 (the overlay network requires Swarm mode):
 
 ```bash
-export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:latest
+export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:sha-<short-sha>
 docker compose -p control -f control/docker-compose.yml up -d
 ```
 
@@ -145,15 +146,15 @@ Compose names the project network `<project>_control`, where the project default
 
 | Mount | Contents | Notes |
 |---|---|---|
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `artifacts/`, `outputs/`, and `logs/` | The only durable control-plane state. Back it up while the service is stopped. |
+| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `artifacts/`, and `outputs/` | The only durable control-plane state. Back it up while the service is stopped. |
 | `/secrets` | `massed.token`, `ssh_key`, `hf_token` (mode `0600`) | Written through the admin UI; never in the image, the stack file, or the database. |
 
-The image pre-creates `/data`, `/data/outputs`, `/data/logs`, and `/secrets` owned by uid 1000 (the non-root `bun` user the service runs as), so a fresh named volume is writable by the service.
-A bind mount instead of a named volume requires the host directory to be owned by uid 1000. `CONTROL_OUTPUTS_DIR` points the adapter output directory at the `/data` volume; without it outputs would default under `/app/control` and be lost when the container is recreated. `CONTROL_LOGS_DIR` overrides the log directory path the same way (the service currently writes structured logs to stdout, so the directory is reserved).
+The image pre-creates `/data`, `/data/outputs`, `/data/artifacts`, and `/secrets` owned by the non-root `bun` user the service runs as, so a fresh named volume is writable by the service.
+A bind mount instead of a named volume requires the host directory to be writable by the same uid.
+The paths are fixed: adapter outputs always live under `/data/outputs`, and the logger writes structured logs to stdout.
 
-`storage.artifactsDir` defaults to the `artifacts/` subdirectory of the database directory, so under the stack layout it is `/data/artifacts` and lives on the `control-data` volume.
-This is the directory served read-only at `GET /artifacts/*` for the `control-server` artifact source; an operator can place artifact files there and they survive container recreation.
-It is not created eagerly (an absent directory simply yields `404`), so create it before populating it.
+The artifact directory is `paths.artifacts` in `control/src/config.ts`, fixed to `/data/artifacts` on the `control-data` volume.
+This is the directory served read-only at `GET /artifacts/*` for the `control-server` runtime-image tarball; an operator can place artifact files there and they survive container recreation.
 
 ## Reverse proxy
 
@@ -198,28 +199,28 @@ networks:
     name: control_control
 ```
 
-To run the proxy directly on the host instead, publish a localhost port on the `control` service in the stack file:
+To run the proxy directly on the host instead, publish a localhost port on the `control` service in the stack file (choose any free host port; the container still listens on `80`):
 
 ```yaml
     ports:
       - target: 80
-        published: "8080"
+        published: "<host-port>"
         host_ip: 127.0.0.1
         protocol: tcp
         mode: host
 ```
 
-Then the host proxy forwards to `http://127.0.0.1:8080`:
+Then the host proxy forwards to `http://127.0.0.1:<host-port>`:
 
 ```caddyfile
 control.example {
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:<host-port>
 }
 ```
 
-Set `web.publicOrigin` to the external HTTPS URL (`https://control.example`) in the admin UI (Settings) or by seeding `control/config/settings.json`.
+Set `web.publicOrigin` to the external HTTPS URL (`https://control.example`) in the admin UI (Settings).
 The service builds the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookies from it, so it must be the exact public origin.
-Leave `CONTROL_TRUST_PROXY=true` (the stack default) so client identity honours `X-Forwarded-For`; if the proxy is not in front, set it to `false`.
+Client identity always honours the rightmost `X-Forwarded-For` entry, because the service is always behind this TLS-terminating proxy.
 
 ## First-run admin
 
@@ -253,15 +254,22 @@ ssh-keygen -t rsa -b 4096 -C "control-plane" -f ~/.ssh/massed_control
 ```
 
 Register the **public** key (`~/.ssh/massed_control.pub`) through the Massed Compute management UI, and set the name you give it there as the runtime `massed.sshKeyName` (Settings -> runtime, or `PUT /api/settings`).
-Paste the contents of the **private** key file (`~/.ssh/massed_control`) into the control plane UI (`PUT /api/settings/secrets/sshPrivateKey`); it is stored at `<CONTROL_SECRETS_DIR>/ssh_key` (mode `0600`) and never leaves the always-on host.
+Paste the contents of the **private** key file (`~/.ssh/massed_control`) into the control plane UI (`PUT /api/settings/secrets/sshPrivateKey`); it is stored at `/secrets/ssh_key` (mode `0600`) and never leaves the always-on host.
 The control plane uses key authentication only: it never uses password auth and never falls back to another account key (docs/provisioning.md §3).
 
 ## Runtime config and secrets
 
-Everything except the listen address is configured through the admin UI, backed by SQLite and the `/secrets` volume:
+Operator-editable configuration is limited to four DB-backed runtime settings, edited through the admin UI (`GET`/`PUT /api/settings`) or API and backed by SQLite:
 
-- Settings -> runtime (`GET`/`PUT /api/settings`) for `web.publicOrigin`, the Massed product/region/volume names, watchdog and queue knobs, the artifact sources, and so on. `control/config/settings.example.json` documents the full runtime document and the seeded defaults (models `hf-download`, images `control-server`). The built-in defaults are written only on first boot, but an upgraded deployment is not stranded on the old document: startup normalizes the raw `settings.json` runtime seed before validating it, and normalizes a persisted `runtime.settings` document before validating it, ignoring the removed `artifacts.cases` block and mapping unsupported source values to the fixed built-in safe defaults for their kind. For either the seed or the persisted document it logs a structured warning naming each changed key with its old and new value but leaves the stored document intact rather than silently rewriting it; the persisted warning repeats each boot until the operator saves a settings update, at which point the normalized document is persisted, while the seed warning repeats until the seed file itself is updated.
+- `web.publicOrigin` -- the exact external HTTPS origin.
+- `massed.imageId` or `massed.imageName` -- the launch image; the two are mutually exclusive.
+- `massed.sshKeyName` -- the name of the SSH key registered with Massed.
+
+Everything else is a fixed code constant in `control/src/constants.ts` and `control/src/config.ts`; `docs/architecture.md` §10 lists the values.
+Model artifacts are always fetched from Hugging Face (`hf-download`) and the runtime image is always served as a control-plane tarball (`control-server`).
+The listen address, container paths, and trust-proxy behavior are fixed, and `CONTROL_LOG_LEVEL` is the only application environment variable.
+
 - Settings -> secrets (`PUT /api/settings/secrets/:name` for `massedToken`, `sshPrivateKey`, `hfToken`) to write the secret files on `/secrets`. Secret values are never returned by the API, written to the database, or logged.
 - Settings -> Prerequisites -> "Re-check prerequisites" (`POST /api/prerequisites`) to re-run the token / product / image / SSH-key probe after changing settings or secrets. The probe is also re-run automatically after any settings or secret write, so the dashboard panel and `GET /api/status` stop showing stale failures without a restart.
 
-Deployment-only knobs (`deployment.host`, `deployment.port`, `deployment.trustProxy`) are set by the `CONTROL_HOST`, `CONTROL_PORT`, and `CONTROL_TRUST_PROXY` environment variables in the stack file.
+Deployment varies only the container mounts, published ports, and volumes through the compose/run invocation; application configuration has no deployment env vars beyond `CONTROL_LOG_LEVEL`.

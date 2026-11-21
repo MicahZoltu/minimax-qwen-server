@@ -47,17 +47,8 @@ RUN <<-EOF
 EOF
 
 # Writable runtime state lives on the two volumes, owned by the non-root user.
-RUN mkdir -p /data/outputs /data/logs /secrets \
+RUN mkdir -p /data/outputs /data/artifacts /secrets \
 	&& chown -R bun:bun /data /secrets
-
-ENV CONTROL_ROOT=/app
-ENV CONTROL_DB_PATH=/data/control.sqlite
-ENV CONTROL_SECRETS_DIR=/secrets
-ENV CONTROL_OUTPUTS_DIR=/data/outputs
-ENV CONTROL_LOGS_DIR=/data/logs
-ENV CONTROL_HOST=0.0.0.0
-ENV CONTROL_PORT=80
-ENV CONTROL_LOG_LEVEL=info
 
 VOLUME /data
 VOLUME /secrets

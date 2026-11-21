@@ -38,7 +38,6 @@ const identityDecoder: JsonDecoder<unknown> = (value) => value;
 export class MassedHttp {
 	private readonly baseUrl: string;
 	private readonly token: string | null;
-	private readonly baseUrlProvider: (() => string) | null;
 	private readonly tokenProvider: (() => string | null) | null;
 	private readonly timeoutMs: number;
 	private readonly maxAttempts: number;
@@ -50,7 +49,6 @@ export class MassedHttp {
 	constructor(config: MassedHttpConfig, deps: MassedHttpDeps) {
 		this.baseUrl = config.baseUrl.replace(/\/+$/, "");
 		this.token = config.token;
-		this.baseUrlProvider = config.baseUrlProvider ?? null;
 		this.tokenProvider = config.tokenProvider ?? null;
 		this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		this.maxAttempts = Math.max(1, deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
@@ -58,11 +56,6 @@ export class MassedHttp {
 		this.sleep = deps.sleep;
 		this.random = deps.random;
 		this.logger = deps.logger;
-	}
-
-	private currentBaseUrl(): string {
-		const value = this.baseUrlProvider !== null ? this.baseUrlProvider() : this.baseUrl;
-		return value.replace(/\/+$/, "");
 	}
 
 	private currentToken(): string | null {
@@ -96,7 +89,7 @@ export class MassedHttp {
 		options: MassedRequestOptions,
 		decode: JsonDecoder<T>,
 	): Promise<T> {
-		const url = `${this.currentBaseUrl()}${path}`;
+		const url = `${this.baseUrl}${path}`;
 		const token = this.currentToken();
 		const headers: Record<string, string> = { accept: "application/json" };
 		if (token !== null && token.length > 0) {

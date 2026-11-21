@@ -3,6 +3,7 @@ import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedNotFoundError } from "../src/massed/types.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
+import type { ControlConstants } from "../src/constants.ts";
 import {
 	IdleWatchdog,
 	storeActivity,
@@ -22,7 +23,6 @@ import type {
 	ModelId,
 	NewJob,
 	QueueStore,
-	Settings,
 	SseEvent,
 	SshTarget,
 	SshTransport,
@@ -204,50 +204,27 @@ function readyRecord(readyAt: string): InstanceRecord {
 	};
 }
 
-function makeSettings(): Settings {
+function makeConstants(): ControlConstants {
 	return {
-		web: {
-			host: "0.0.0.0",
-			port: 8443,
-			sessionHours: 168,
-			publicOrigin: "https://control.example:8443",
-			trustProxy: false,
-		},
+		web: { sessionHours: 168 },
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
-			token: null,
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			imageId: null,
-			imageName: "comfyui-runtime",
 			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
-			sshKeyName: "control",
-			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
-		watchdog: {
-			idleMinutes: 20,
-			reminderMinutes: [15, 10, 5],
-			pollIntervalSec: 30,
-			activityDebounceSec: 30,
-		},
+		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
 		storage: {
-			localRoot: "/scratch",
 			persistentMount: "/persistent",
-			artifactsDir: "/tmp/control-test/artifacts",
 		},
-		artifacts: {
-			models: { source: "massed-persistent" },
-			image: { source: "massed-persistent" },
-		},
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
+		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
 			port: 22,
-			privateKeyPath: "/keys/id_ed25519",
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
@@ -268,7 +245,7 @@ let hub: FakeHub;
 let activity: FakeActivity;
 let provisioner: FakeProvisioner;
 let queue: FakeQueue;
-let settings: Settings;
+let constants: ControlConstants;
 
 function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 	return new IdleWatchdog({
@@ -276,8 +253,7 @@ function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 		activity,
 		hub,
 		provisioner,
-		settings,
-		settingsProvider: null,
+		constants,
 		gate: new TeardownGate(),
 		ssh: ssh ?? null,
 		logger: new Logger("error", () => {}),
@@ -295,7 +271,7 @@ beforeEach(() => {
 	activity.now = clock.clock;
 	provisioner = new FakeProvisioner();
 	queue = new FakeQueue();
-	settings = makeSettings();
+	constants = makeConstants();
 });
 
 afterEach(() => {});
@@ -523,8 +499,7 @@ describe("IdleWatchdog teardown", () => {
 			activity,
 			hub,
 			provisioner,
-			settings,
-			settingsProvider: null,
+			constants,
 			ssh: new FakeTeardownSsh(),
 			gate,
 			logger: new Logger("error", () => {}),
@@ -594,8 +569,7 @@ describe("IdleWatchdog drain semantics", () => {
 			activity,
 			hub,
 			provisioner,
-			settings,
-			settingsProvider: null,
+			constants,
 			gate: new TeardownGate(),
 			ssh,
 			logger: new Logger("error", () => {}),
@@ -632,7 +606,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 	test("force does not tear down a running job that exceeds the drain timeout", async () => {
 		const base = clock.now;
-		settings = { ...settings, provision: { ...settings.provision, teardownTimeoutSec: 3 } };
+		constants = { ...constants, provision: { ...constants.provision, teardownTimeoutSec: 3 } };
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
 		const job = makeJob("comfy", "running", "job-stuck");
@@ -730,8 +704,7 @@ describe("IdleWatchdog drain semantics", () => {
 			activity,
 			hub,
 			provisioner: provisionerWithNotFound,
-			settings,
-			settingsProvider: null,
+			constants,
 			gate: new TeardownGate(),
 			ssh: new FakeTeardownSsh(),
 			logger: new Logger("error", () => {}),

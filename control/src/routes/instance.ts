@@ -11,7 +11,7 @@ function derivedFor(ctx: AppContext): "busy" | "idle" | null {
 		ctx.provisioner.current(),
 		running,
 		ctx.now(),
-		ctx.settings.watchdog.reminderMinutes[0] ?? ctx.settings.watchdog.idleMinutes,
+		ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
 	);
 }
 
@@ -29,7 +29,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		let priceCentsPerHour = record?.priceCentsPerHour ?? null;
 		try {
 			const inventory = await ctx.massed.inventory();
-			const sku = inventory.find((entry) => entry.name === ctx.settings.massed.productName);
+			const sku = inventory.find((entry) => entry.name === ctx.constants.massed.productName);
 			if (sku !== undefined) {
 				capacityAvailable = sku.capacityAvailable;
 				regionsWithCapacityAvailable = [...sku.regionsWithCapacityAvailable];
@@ -41,7 +41,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		}
 		return json({
 			availability: {
-				productName: ctx.settings.massed.productName,
+				productName: ctx.constants.massed.productName,
 				capacityAvailable,
 				regionsWithCapacityAvailable,
 				priceCentsPerHour,
@@ -61,14 +61,14 @@ export function registerInstance(router: Router<AppContext>): void {
 		if (priceCentsPerHour === null) {
 			try {
 				const inventory = await ctx.massed.inventory();
-				const sku = inventory.find((entry) => entry.name === ctx.settings.massed.productName);
+				const sku = inventory.find((entry) => entry.name === ctx.constants.massed.productName);
 				priceCentsPerHour = sku?.priceCentsPerHour ?? null;
 			} catch (error) {
 				if (!isMassedError(error)) throw error;
 				priceCentsPerHour = null;
 			}
 		}
-		return json({ productName: ctx.settings.massed.productName, priceCentsPerHour });
+		return json({ productName: ctx.constants.massed.productName, priceCentsPerHour });
 	});
 
 	router.add(

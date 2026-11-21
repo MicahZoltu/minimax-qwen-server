@@ -150,48 +150,15 @@
 					<button id="refreshSettings" type="button" class="ghost small">Reload</button>
 				</div>
 				<div id="settingsError" class="inline-error" hidden></div>
-				<div class="subhead">Deployment (read-only)</div>
-				<dl id="deploymentInfo" class="kv"></dl>
 
 				<div class="subhead">Runtime</div>
 				<form id="settingsForm" class="form-grid">
 					<label class="wide">Public origin
 						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
 					</label>
-					<label>Session hours <input id="setSessionHours" type="number" min="1"></label>
-					<label class="wide">Massed base URL
-						<input id="setMassedBaseUrl" type="text">
-					</label>
-					<label>Region <input id="setMassedRegion" type="text"></label>
-					<label>Product <input id="setMassedProduct" type="text"></label>
 					<label>Image id <input id="setMassedImageId" type="number" min="1" placeholder="(optional)"></label>
 					<label>Image name <input id="setMassedImageName" type="text" placeholder="(optional)"></label>
-					<label>Volume name <input id="setMassedVolume" type="text"></label>
-					<label>Instance prefix <input id="setMassedInstancePrefix" type="text"></label>
 					<label>Registered SSH key <input id="setMassedSshKeyName" type="text" placeholder="(optional)"></label>
-					<label>Inventory poll (s) <input id="setMassedInventoryPoll" type="number" min="1"></label>
-					<label>Launch timeout (s) <input id="setMassedLaunchTimeout" type="number" min="1"></label>
-					<label>SSH user <input id="setSshUser" type="text"></label>
-					<label>SSH port <input id="setSshPort" type="number" min="1" max="65535"></label>
-					<label class="wide">Known hosts path <input id="setSshKnownHosts" type="text" placeholder="(optional)"></label>
-					<label>Models source
-						<select id="setModelsSource">
-							<option value="hf-download">hf-download</option>
-							<option value="massed-persistent">massed-persistent</option>
-						</select>
-					</label>
-					<label>Image source
-						<select id="setImageSource">
-							<option value="control-server">control-server</option>
-							<option value="registry">registry</option>
-							<option value="massed-persistent">massed-persistent</option>
-						</select>
-					</label>
-					<label>Queue max depth <input id="setQueueMaxDepth" type="number" min="1"></label>
-					<label>Max attempts <input id="setQueueMaxAttempts" type="number" min="1"></label>
-					<label>Idle minutes <input id="setWatchdogIdle" type="number" min="1"></label>
-					<label>Reminder minutes <input id="setWatchdogReminders" type="text" placeholder="15,10,5"></label>
-					<label>Watchdog poll (s) <input id="setWatchdogPoll" type="number" min="1"></label>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
 

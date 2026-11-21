@@ -7,8 +7,6 @@ export const CSRF_HEADER = "x-control-csrf";
 
 const CSRF_VALUE = "1";
 const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
-const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
-const FALSE_VALUES = new Set(["0", "false", "no", "off"]);
 
 export interface AuthGate {
 	validate(token: string | undefined): Promise<AuthUser | null>;
@@ -45,8 +43,7 @@ export type Handler<C extends RouterContext = RouterContext> = (
 export interface RouterOptions {
 	webDir: string;
 	files: FileAccess;
-	trustProxy?: boolean;
-	trustProxyEnv?: string;
+	trustProxy: boolean;
 	logError: (message: string, error: unknown) => void;
 }
 
@@ -126,14 +123,6 @@ export async function body<T = Record<string, unknown>>(
 	const parsed = parseBodyText(await req.text());
 	bodyCache.set(req, parsed);
 	return isRecord(parsed) ? parsed : null;
-}
-
-export function resolveTrustProxy(configured: boolean, env: string | undefined): boolean {
-	if (env === undefined) return configured;
-	const value = env.trim().toLowerCase();
-	if (TRUE_VALUES.has(value)) return true;
-	if (FALSE_VALUES.has(value)) return false;
-	return configured;
 }
 
 // The documented single reverse proxy appends the peer it observed with $proxy_add_x_forwarded_for, so the last entry is the only hop the proxy vouched for; earlier entries are client-supplied and spoofable, and an empty last entry means the proxy did not append a peer.
@@ -217,7 +206,7 @@ export class Router<C extends RouterContext = RouterContext> {
 		this.ctx = ctx;
 		this.webDir = resolve(options.webDir);
 		this.files = options.files;
-		this.trustProxy = resolveTrustProxy(options.trustProxy ?? false, options.trustProxyEnv);
+		this.trustProxy = options.trustProxy;
 		this.logError = options.logError;
 	}
 

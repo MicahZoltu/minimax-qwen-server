@@ -3,7 +3,6 @@ set -euo pipefail
 
 EXIT_USAGE=2
 EXIT_PREFLIGHT=10
-EXIT_VOLUME=20
 EXIT_ARTIFACTS=30
 EXIT_IMAGE=40
 EXIT_CONTAINERS=50
@@ -59,11 +58,6 @@ HOST_VOLUME_NAME="$VOLUME_NAME"
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
 HOST_VOLUME_SYNCED_AT=""
-HOST_VOLUME_STATE=""
-HOST_VOLUME_POPULATED_AT=""
-HOST_VOLUME_POPULATE_STEP=""
-HOST_VOLUME_POPULATE_INDEX=""
-HOST_VOLUME_POPULATE_TOTAL=""
 HOST_DEGRADED=false
 HOST_BUSY=false
 
@@ -74,8 +68,6 @@ write_state() {
 		printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
 		printf 'HOST_READY=%q\n' "$HOST_READY"
 		printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
-		printf 'MODELS_SOURCE=%q\n' "$MODELS_SOURCE"
-		printf 'IMAGE_SOURCE=%q\n' "$IMAGE_SOURCE"
 		printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
 		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
 		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
@@ -84,11 +76,6 @@ write_state() {
 		printf 'HOST_VOLUME_MOUNTED=%q\n' "$HOST_VOLUME_MOUNTED"
 		printf 'HOST_VOLUME_POPULATED=%q\n' "$HOST_VOLUME_POPULATED"
 		printf 'HOST_VOLUME_SYNCED_AT=%q\n' "$HOST_VOLUME_SYNCED_AT"
-		printf 'HOST_VOLUME_STATE=%q\n' "$HOST_VOLUME_STATE"
-		printf 'HOST_VOLUME_POPULATED_AT=%q\n' "$HOST_VOLUME_POPULATED_AT"
-		printf 'HOST_VOLUME_POPULATE_STEP=%q\n' "$HOST_VOLUME_POPULATE_STEP"
-		printf 'HOST_VOLUME_POPULATE_INDEX=%q\n' "$HOST_VOLUME_POPULATE_INDEX"
-		printf 'HOST_VOLUME_POPULATE_TOTAL=%q\n' "$HOST_VOLUME_POPULATE_TOTAL"
 		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
 		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
 	} >"$tmp" 2>/dev/null || {
@@ -135,7 +122,7 @@ fail() {
 }
 
 if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" \
-	"$OUTPUT_DIR" "$LOG_DIR" "$SCRATCH_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"; then
+	"$OUTPUT_DIR" "$SCRATCH_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
@@ -304,17 +291,6 @@ reachable() {
 	return 1
 }
 
-retry() {
-	local n=0
-	until "$@"; do
-		n=$((n + 1))
-		if [ "$n" -ge "$FETCH_RETRIES" ]; then
-			return 1
-		fi
-		sleep "$FETCH_RETRY_SLEEP_SEC"
-	done
-}
-
 free_gb() {
 	df -Pk "$WORK_DIR" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1024 / 1024 }'
 }
@@ -412,7 +388,7 @@ fetch_hf_file() {
 	return 0
 }
 
-fetch_models_hf() {
+fetch_models() {
 	local file
 	ensure_hf_cli || return 1
 	for file in "${COMFY_MODEL_FILES_H3[@]}"; do
@@ -424,274 +400,17 @@ fetch_models_hf() {
 	return 0
 }
 
-fetch_models() {
-	case "$MODELS_SOURCE" in
-	massed-persistent)
-		[ -d "$PERSISTENT_MOUNT/models" ] || return 1
-		retry rsync -a --whole-file "$PERSISTENT_MOUNT/models"/ "$MODEL_DIR"/ || return 1
-		;;
-	hf-download)
-		fetch_models_hf || return 1
-		;;
-	registry)
-		# A registry is image-only; silently reading the volume here would bypass the massed-persistent policy.
-		printf 'bootstrap: models are not available from a registry source\n' >&2
-		return 1
-		;;
-	control-server)
-		printf 'bootstrap: models are not available from a control-server source\n' >&2
-		return 1
-		;;
-	*)
-		return 1
-		;;
-	esac
-	return 0
-}
-
 fetch_comfy_image() {
-	case "$IMAGE_SOURCE" in
-	massed-persistent)
-		if [ ! -f "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" ]; then
-			printf 'bootstrap: ComfyUI image tarball %s is missing from the persistent volume\n' "$COMFY_IMAGE_TARBALL" >&2
-			return 1
-		fi
-		retry rsync -a --whole-file "$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL" "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || return 1
-		;;
-	control-server)
-		[ -n "$ARTIFACT_BASE_URL" ] || return 1
-		local archive_tmp="$IMAGE_DIR/$COMFY_IMAGE_TARBALL.tmp.$$"
-		if ! curl -fsSL --retry 3 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		if ! mv -f "$archive_tmp" "$IMAGE_DIR/$COMFY_IMAGE_TARBALL"; then
-			rm -f "$archive_tmp"
-			return 1
-		fi
-		;;
-	registry)
-		: ;;
-	hf-download)
-		# hf-download supplies model weights only, so the ComfyUI image is built from its Dockerfile.
-		: ;;
-	*)
-		return 1
-		;;
-	esac
-	return 0
-}
-
-volume_progress() {
-	HOST_BOOTSTRAP_STEP=populate-volume
-	HOST_VOLUME_STATE=populating
-	HOST_VOLUME_POPULATE_STEP="$1"
-	HOST_VOLUME_POPULATE_INDEX="$2"
-	HOST_VOLUME_POPULATE_TOTAL="$3"
-	write_state || true
-	signal_status
-}
-
-populate_volume() {
-	HOST_VOLUME_STATE=populating
-	local total=1
-	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		total=$((total + 1))
-	fi
-	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
-		total=$((total + 1))
-	fi
-	local index=1
-	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		volume_progress models "$index" "$total"
-		populate_models || return 1
-		index=$((index + 1))
-	fi
-	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
-		volume_progress images "$index" "$total"
-		populate_images || return 1
-		index=$((index + 1))
-	fi
-	volume_progress manifest "$index" "$total"
-	write_volume_manifest || return 1
-	HOST_VOLUME_POPULATED=true
-	HOST_VOLUME_STATE=populated
-	HOST_VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
-	HOST_VOLUME_POPULATE_STEP=""
-	HOST_VOLUME_POPULATE_INDEX=""
-	HOST_VOLUME_POPULATE_TOTAL=""
-	write_state || true
-	signal_status
-	return 0
-}
-
-write_completion_marker() {
-	local marker="$1" artifact="$2" tmp="$marker.tmp.$$"
-	if ! printf '{"artifact":"%s","completed_at":"%s"}\n' "$artifact" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp" 2>/dev/null; then
-		rm -f "$tmp"
+	[ -n "$ARTIFACT_BASE_URL" ] || return 1
+	local archive_tmp="$IMAGE_DIR/$COMFY_IMAGE_TARBALL.tmp.$$"
+	if ! curl -fsSL --retry "$FETCH_RETRIES" --retry-delay "$FETCH_RETRY_SLEEP_SEC" -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL"; then
+		rm -f "$archive_tmp"
 		return 1
 	fi
-	if ! mv -f "$tmp" "$marker" 2>/dev/null; then
-		rm -f "$tmp"
+	if ! mv -f "$archive_tmp" "$IMAGE_DIR/$COMFY_IMAGE_TARBALL"; then
+		rm -f "$archive_tmp"
 		return 1
 	fi
-	return 0
-}
-
-legacy_artifact_complete() {
-	local path="$1" kind="$2"
-	volume_manifest_valid || return 1
-	case "$kind" in
-	file | image)
-		[ -s "$path" ] || return 1
-		;;
-	*)
-		return 1
-		;;
-	esac
-	return 0
-}
-
-backfill_legacy_completion_markers() {
-	if ! volume_manifest_valid; then
-		return 0
-	fi
-	local models_dir="$PERSISTENT_MOUNT/models"
-	local images_dir="$PERSISTENT_MOUNT/images"
-	local file marker
-	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		for file in "${COMFY_MODEL_FILES_H3[@]}" "${COMFY_MODEL_FILES_QWEN[@]}"; do
-			marker="$models_dir/$file.populate-complete"
-			if [ ! -f "$marker" ] && legacy_artifact_complete "$models_dir/$file" file; then
-				write_completion_marker "$marker" "$(basename "$file")" || return 1
-			fi
-		done
-	fi
-	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
-		marker="$images_dir/$COMFY_IMAGE_TARBALL.populate-complete"
-		if [ ! -f "$marker" ] && legacy_artifact_complete "$images_dir/$COMFY_IMAGE_TARBALL" image; then
-			write_completion_marker "$marker" "$COMFY_IMAGE_TARBALL" || return 1
-		fi
-	fi
-	return 0
-}
-
-populate_hf_file() {
-	local repo="$1" file="$2"
-	local dest="$PERSISTENT_MOUNT/models/$file"
-	local marker="$dest.populate-complete"
-	local tmp="$dest.tmp.$$"
-	if [ -f "$marker" ] && [ -s "$dest" ]; then
-		return 0
-	fi
-	if legacy_artifact_complete "$dest" file; then
-		write_completion_marker "$marker" "$(basename "$dest")" || return 1
-		return 0
-	fi
-	reachable "https://huggingface.co" || return 1
-	ensure_hf_cli || return 1
-	load_launch_secrets
-	fetch_hf_file "$repo" "$file" || return 1
-	mkdir -p "$(dirname "$dest")" || return 1
-	if ! retry rsync -a --whole-file "$MODEL_DIR/$file" "$tmp"; then
-		rm -f "$tmp"
-		return 1
-	fi
-	if ! mv -f "$tmp" "$dest"; then
-		rm -f "$tmp"
-		return 1
-	fi
-	if ! write_completion_marker "$marker" "$(basename "$dest")"; then
-		rm -f "$dest"
-		return 1
-	fi
-	return 0
-}
-
-populate_models() {
-	local file
-	mkdir -p "$PERSISTENT_MOUNT/models" || return 1
-	for file in "${COMFY_MODEL_FILES_H3[@]}"; do
-		populate_hf_file "$COMFY_MODEL_REPO_H3" "$file" || return 1
-	done
-	for file in "${COMFY_MODEL_FILES_QWEN[@]}"; do
-		populate_hf_file "$COMFY_MODEL_REPO_QWEN" "$file" || return 1
-	done
-	return 0
-}
-
-save_image() {
-	local tag="$1" dest="$2" tmp="$2.tmp.$$" marker="$2.populate-complete"
-	rm -f "$marker"
-	docker save -o "$tmp" "$tag" || {
-		rm -f "$tmp"
-		return 1
-	}
-	mv -f "$tmp" "$dest" || {
-		rm -f "$tmp"
-		return 1
-	}
-	write_completion_marker "$marker" "$(basename "$dest")" || return 1
-	return 0
-}
-
-populate_comfy_image() {
-	local dest="$PERSISTENT_MOUNT/images/$COMFY_IMAGE_TARBALL"
-	if [ -f "$dest" ] && [ -f "$dest.populate-complete" ]; then
-		return 0
-	fi
-	if legacy_artifact_complete "$dest" image; then
-		write_completion_marker "$dest.populate-complete" "$COMFY_IMAGE_TARBALL" || return 1
-		return 0
-	fi
-	if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
-		docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || return 1
-	elif [ "$IMAGE_SOURCE" = registry ]; then
-		docker pull "$COMFY_IMAGE" || return 1
-	else
-		docker build --build-arg COMFYUI_REF="$COMFYUI_REF" --build-arg COMFYUI_COMMIT="$COMFYUI_COMMIT" -f "$COMFY_CONFIG_DIR/Dockerfile.debian" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || return 1
-	fi
-	docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || return 1
-	save_image "$COMFY_IMAGE" "$dest" || return 1
-	return 0
-}
-
-populate_images() {
-	mkdir -p "$PERSISTENT_MOUNT/images" || return 1
-	populate_comfy_image || return 1
-	return 0
-}
-
-write_volume_manifest() {
-	local manifest="$PERSISTENT_MOUNT/manifest.json"
-	local tmp="$manifest.tmp.$$"
-	local populated_at models="" images="" file
-	if [ "$MODELS_SOURCE" = massed-persistent ]; then
-		volume_model_files_present || return 1
-		for file in "${COMFY_MODEL_FILES_H3[@]}" "${COMFY_MODEL_FILES_QWEN[@]}"; do
-			models="${models}${models:+, }\"$file\""
-		done
-	fi
-	if [ "$IMAGE_SOURCE" = massed-persistent ]; then
-		volume_image_tarballs_present || return 1
-		images="\"$COMFY_IMAGE_TARBALL\""
-	fi
-	populated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-	{
-		printf '{\n'
-		printf '\t"version": 1,\n'
-		printf '\t"populated_at": "%s",\n' "$populated_at"
-		printf '\t"models": [%s],\n' "$models"
-		printf '\t"images": [%s]\n' "$images"
-		printf '}\n'
-	} >"$tmp" || {
-		rm -f "$tmp"
-		return 1
-	}
-	mv -f "$tmp" "$manifest" || {
-		rm -f "$tmp"
-		return 1
-	}
 	return 0
 }
 
@@ -708,6 +427,13 @@ wait_healthy() {
 }
 
 step preflight
+
+if [ -z "$HOST_SESSION_ID" ] || [ "$HOST_SESSION_ID" = unknown ]; then
+	fail "$EXIT_PREFLIGHT" preflight "HOST_SESSION_ID is not set"
+fi
+if [ -z "$HOST_LAUNCH_TOKEN" ]; then
+	fail "$EXIT_PREFLIGHT" preflight "HOST_LAUNCH_TOKEN is not set"
+fi
 
 if ! command -v nvidia-smi >/dev/null 2>&1; then
 	fail "$EXIT_PREFLIGHT" preflight "nvidia-smi not found"
@@ -747,64 +473,26 @@ fi
 check_disk "$EXIT_PREFLIGHT" preflight
 
 reachable "$MASSED_CP_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${MASSED_CP_URL:-<unset>}"
-if [ "$IMAGE_SOURCE" = control-server ]; then
-	reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
-fi
-if [ "$MODELS_SOURCE" = hf-download ]; then
-	reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
-fi
+reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
+reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
 
 step harden-ssh
 harden_ssh || printf 'bootstrap: SSH password-auth hardening did not apply\n' >&2
 
 step verify-volume
 
-ANY_PERSISTENT=false
-for source in "$MODELS_SOURCE" "$IMAGE_SOURCE"; do
-	if [ "$source" = massed-persistent ]; then
-		ANY_PERSISTENT=true
-	fi
-done
-
-if [ "$PERSISTENT_MOUNT" != "/persistent/$VOLUME_NAME" ]; then
-	fail "$EXIT_VOLUME" verify-volume "PERSISTENT_MOUNT ($PERSISTENT_MOUNT) must equal /persistent/$VOLUME_NAME"
-fi
-
 HOST_VOLUME_MOUNTED=false
 HOST_VOLUME_POPULATED=false
-HOST_VOLUME_STATE=empty
-HOST_VOLUME_POPULATED_AT=""
 if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
 	HOST_VOLUME_MOUNTED=true
-	if [ "$ANY_PERSISTENT" = true ] && ! backfill_legacy_completion_markers; then
-		fail "$EXIT_VOLUME" verify-volume "could not write legacy volume completion markers"
-	fi
-	if volume_is_populated; then
-		HOST_VOLUME_POPULATED=true
-		HOST_VOLUME_STATE=populated
-		HOST_VOLUME_POPULATED_AT="$(read_manifest_populated_at)"
-	fi
 fi
 write_state || true
 
 if [ "$HOST_VOLUME_MOUNTED" != true ]; then
-	if [ "$ANY_PERSISTENT" = true ]; then
-		fail "$EXIT_VOLUME" verify-volume "persistent volume not mounted at $PERSISTENT_MOUNT"
-	fi
 	HOST_DEGRADED=true
 	HOST_PHASE=degraded
 	write_state || true
 	signal_status
-else
-	if [ "$ANY_PERSISTENT" = true ] && [ "$HOST_VOLUME_POPULATED" != true ]; then
-		step populate-volume
-		if ! populate_volume; then
-			HOST_VOLUME_STATE=error
-			write_state || true
-			signal_status
-			fail "$EXIT_VOLUME" populate-volume "persistent volume population failed"
-		fi
-	fi
 fi
 
 step fetch-artifacts
@@ -819,14 +507,8 @@ step load-image
 
 check_disk "$EXIT_IMAGE" load-image
 
-if [ -f "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" ]; then
-	docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "comfy docker load failed"
-elif [ "$IMAGE_SOURCE" = registry ]; then
-	docker pull "$COMFY_IMAGE" || fail "$EXIT_IMAGE" load-image "comfy docker pull failed"
-else
-	docker build --build-arg COMFYUI_REF="$COMFYUI_REF" --build-arg COMFYUI_COMMIT="$COMFYUI_COMMIT" -f "$COMFY_CONFIG_DIR/Dockerfile.debian" -t "$COMFY_IMAGE" "$COMFY_CONFIG_DIR" || fail "$EXIT_IMAGE" load-image "comfy docker build failed"
-fi
-docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $COMFY_IMAGE not present after load/build"
+docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "comfy docker load failed"
+docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $COMFY_IMAGE not present after load"
 
 check_disk "$EXIT_IMAGE" load-image
 

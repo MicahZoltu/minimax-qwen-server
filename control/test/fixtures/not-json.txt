@@ -1,1 +1,0 @@
-This fixture is deliberately not valid JSON.

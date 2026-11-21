@@ -15,7 +15,6 @@
 /control/logs
 /control/secrets
 /control/artifacts
-/control/config/settings.json
 
 # Local databases, archives, and credential or certificate files never belong in the image.
 **/*.db

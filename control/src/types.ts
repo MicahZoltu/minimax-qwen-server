@@ -553,122 +553,35 @@ export type SseEvent =
 
 export interface WebRuntimeSettings {
 	publicOrigin: string;
-	sessionHours: number;
 }
 
-export interface WebSettings extends WebRuntimeSettings {
-	host: string;
-	port: number;
-	trustProxy: boolean;
-}
+export type WebSettings = WebRuntimeSettings;
 
 export interface MassedRuntimeSettings {
-	baseUrl: string;
-	regionName: string;
-	productName: string;
 	imageId: number | null;
 	imageName: string | null;
-	volumeName: string;
-	instanceNamePrefix: string;
 	sshKeyName: string | null;
-	inventoryPollSec: number;
-	launchTimeoutSec: number;
 }
 
 export interface MassedSettings extends MassedRuntimeSettings {
 	token: string | null;
 }
 
-export interface ProvisionSettings {
-	bootTimeoutSec: number;
-	sshTimeoutSec: number;
-	teardownTimeoutSec: number;
-}
-
-export interface WatchdogSettings {
-	idleMinutes: number;
-	reminderMinutes: number[];
-	pollIntervalSec: number;
-	activityDebounceSec: number;
-}
-
-export interface StorageSettings {
-	localRoot: string;
-	persistentMount: string;
-	artifactsDir: string;
-}
-
-export interface ArtifactConfig {
-	source: ArtifactSourceName;
-}
-
-export type ArtifactsSettings = Record<ArtifactKind, ArtifactConfig>;
-
-export interface QueueSettings {
-	concurrency: number;
-	maxDepth: number;
-	defaultTimeoutSec: number;
-	maxAttempts: number;
-}
-
-export interface SecuritySettings {
-	maxLoginAttempts: number;
-	lockoutMinutes: number;
-}
-
 export interface SshTunnels {
 	comfyui: number;
 }
 
-export interface SshRuntimeSettings {
-	user: string;
-	port: number;
-	knownHostsPath: string | null;
-	connectTimeoutSec: number;
-	keepaliveSec: number;
-	tunnels: SshTunnels;
-}
-
-export interface SshSettings extends SshRuntimeSettings {
+export interface SshSettings {
 	privateKeyPath: string | null;
-}
-
-export interface HostSettings {
-	payloadDir: string;
-	bootstrapScript: string;
-	upScript: string;
-	teardownScript: string;
-	statusScript: string;
-}
-
-export interface DeploymentSettings {
-	host: string;
-	port: number;
-	trustProxy: boolean;
 }
 
 export interface RuntimeSettings {
 	web: WebRuntimeSettings;
 	massed: MassedRuntimeSettings;
-	provision: ProvisionSettings;
-	watchdog: WatchdogSettings;
-	storage: StorageSettings;
-	artifacts: ArtifactsSettings;
-	queue: QueueSettings;
-	security: SecuritySettings;
-	ssh: SshRuntimeSettings;
-	host: HostSettings;
 }
 
 export interface Settings {
 	web: WebSettings;
 	massed: MassedSettings;
-	provision: ProvisionSettings;
-	watchdog: WatchdogSettings;
-	storage: StorageSettings;
-	artifacts: ArtifactsSettings;
-	queue: QueueSettings;
-	security: SecuritySettings;
 	ssh: SshSettings;
-	host: HostSettings;
 }

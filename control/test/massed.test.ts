@@ -266,17 +266,6 @@ describe("MassedClient launch, restart, terminate", () => {
 		expect(result).toEqual({ uuid: "instance-uuid-1" });
 	});
 
-	test("reads the launch timeout from a provider", async () => {
-		mock.always("POST", "/instance/launch", {
-			delayMs: 60,
-			status: 202,
-			body: { response: "instance-uuid-1" },
-		});
-		const client = makeClient({ timeoutMs: 20 }, { launchTimeoutProvider: () => 5_000 });
-		const result = await client.launch({ imageId: 7, productName: "p", regionName: "any" });
-		expect(result).toEqual({ uuid: "instance-uuid-1" });
-	});
-
 	test("restart posts the uuid set", async () => {
 		const client = makeClient();
 		await client.restart(["a", "b"]);

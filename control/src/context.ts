@@ -1,5 +1,6 @@
 import type { Auth } from "./auth.ts";
-import type { Paths } from "./config.ts";
+import { TRUST_PROXY, type Paths } from "./config.ts";
+import type { ControlConstants } from "./constants.ts";
 import type { Store } from "./db.ts";
 import type { Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
@@ -31,6 +32,7 @@ export interface DispatcherHandle extends Dispatcher {
 
 export interface AppContext extends RouterContext {
 	settings: Settings;
+	constants: ControlConstants;
 	settingsStore: RuntimeSettingsStore;
 	secrets: SecretsStore;
 	paths: Paths;
@@ -61,6 +63,7 @@ export interface AppContext extends RouterContext {
 
 export interface AppContextDeps {
 	settings: Settings;
+	constants: ControlConstants;
 	settingsStore?: RuntimeSettingsStore;
 	secrets?: SecretsStore;
 	paths: Paths;
@@ -106,6 +109,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 			const report = await runPrerequisiteProbe({
 				massed: deps.massed,
 				settings: deps.settings,
+				constants: deps.constants,
 				settingsProvider: settingsStore,
 				clock: deps.now,
 			});
@@ -118,7 +122,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 	router = new Router<AppContext>(context, {
 		webDir: deps.webDir,
 		files: deps.files,
-		trustProxy: deps.settings.web.trustProxy,
+		trustProxy: TRUST_PROXY,
 		logError: (message, error) =>
 			deps.logger.error(message, {
 				error: error instanceof Error ? error.message : String(error),

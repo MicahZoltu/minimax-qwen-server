@@ -1,9 +1,0 @@
-{
-	"runtime": {
-		"artifacts": {
-			"models": { "source": "control-server" },
-			"image": { "source": "hf-download" },
-			"cases": { "source": "massed-persistent" }
-		}
-	}
-}

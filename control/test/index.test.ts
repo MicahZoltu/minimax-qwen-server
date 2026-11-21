@@ -21,6 +21,7 @@ import {
 	FakeVolumes,
 	FakeWatchdog,
 	grantSession,
+	makeConstants,
 	makeInstanceRecord,
 	makePaths,
 	makeSettings,
@@ -48,6 +49,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const fetch = new FakeFetch();
 	const deps: AppDeps = {
 		settings: makeSettings(),
+		constants: makeConstants(),
 		paths: makePaths("/control-test"),
 		webDir: WEB_DIR,
 		logger: new Logger("error", () => {}),

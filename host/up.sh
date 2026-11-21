@@ -18,7 +18,7 @@ comfy) ;;
 *) usage ;;
 esac
 
-mkdir -p "$MODEL_DIR" "$OUTPUT_DIR" "$LOG_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"
+mkdir -p "$MODEL_DIR" "$OUTPUT_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"
 
 assert_running() {
 	local ctr="$1"

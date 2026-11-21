@@ -415,7 +415,7 @@ describe("queue routes", () => {
 		);
 		expect(badParams.status).toBe(400);
 
-		context.settings.queue.maxDepth = 1;
+		context.constants.queue.maxDepth = 1;
 		await context.router.handle(mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: { graph: {} } }));
 		const full = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "x", params: { graph: {} } }),
@@ -500,7 +500,7 @@ describe("job routes", () => {
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "comfy", kind: "t2va", params: { graph: {} } }),
 		);
 		const id = await createdJobId(created);
-		context.queue.setStatus(id, "interrupted", { attempt: context.settings.queue.maxAttempts - 1 });
+		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
 
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
@@ -802,12 +802,12 @@ describe("host payload routes", () => {
 
 describe("artifact routes", () => {
 	test("requires a launch token", async () => {
-		context.settings.storage.artifactsDir = context.paths.root;
+		context.paths.artifacts = context.paths.root;
 		expect((await context.router.handle(request("/artifacts/README.md"))).status).toBe(401);
 	});
 
 	test("serves a configured artifact over HTTP", async () => {
-		context.settings.storage.artifactsDir = context.paths.root;
+		context.paths.artifacts = context.paths.root;
 		const res = await context.router.handle(hostRequest("/artifacts/README.md"));
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toBe("application/octet-stream");
@@ -815,7 +815,7 @@ describe("artifact routes", () => {
 	});
 
 	test("serves a kind-prefixed artifact path", async () => {
-		context.settings.storage.artifactsDir = context.paths.root;
+		context.paths.artifacts = context.paths.root;
 		const res = await context.router.handle(hostRequest("/artifacts/examples/comfy-qwen-t2i.json"));
 		expect(res.status).toBe(200);
 		const example = requireRecord(JSON.parse(await res.text()), "example artifact");
@@ -824,7 +824,7 @@ describe("artifact routes", () => {
 	});
 
 	test("streams a large image tarball with the tarball content type and content length", async () => {
-		context.settings.storage.artifactsDir = ARTIFACTS_DIR;
+		context.paths.artifacts = ARTIFACTS_DIR;
 		const artifactPath = join(ARTIFACTS_DIR, "comfyui-runtime-qwen.tar");
 		const bytes = new Uint8Array(8 * 1024 * 1024);
 		bytes[0] = 0x42;
@@ -848,7 +848,7 @@ describe("artifact routes", () => {
 	});
 
 	test("rejects traversal outside the artifacts directory", async () => {
-		context.settings.storage.artifactsDir = context.paths.root;
+		context.paths.artifacts = context.paths.root;
 		const res = await context.router.handle(hostRequest("/artifacts/%2e%2e%2fsettings.json"));
 		expect(res.status).toBe(404);
 	});
@@ -1137,11 +1137,9 @@ describe("settings and secrets routes", () => {
 		secrets = new MemorySecretsStore();
 		settingsStore = new DbSettingsStore(
 			store,
-			{ host: "127.0.0.1", port: 8080, trustProxy: false },
 			secrets,
 			SECRETS_DIR,
-			defaultRuntimeSettings(ARTIFACTS_DIR),
-			() => {},
+			defaultRuntimeSettings(),
 		);
 		local = makeContext(store, { settingsStore, secrets });
 		registerRoutes(local.context.router);
@@ -1149,32 +1147,31 @@ describe("settings and secrets routes", () => {
 		grantSession(store, admin.id, SETTINGS_ADMIN);
 	});
 
-	test("returns deployment and runtime settings for admins", async () => {
+	test("returns the four runtime settings for admins", async () => {
 		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings"));
 		expect(res.status).toBe(200);
 		const data = await jsonRecord(res);
-		expect(requireRecord(data.deployment, "deployment")).toEqual({
-			host: "127.0.0.1",
-			port: 8080,
-			trustProxy: false,
+		expect(requireRecord(data.runtime, "runtime")).toEqual({
+			web: { publicOrigin: "http://localhost" },
+			massed: { imageId: null, imageName: null, sshKeyName: null },
 		});
-		const massed = requireRecord(requireRecord(data.runtime, "runtime").massed, "massed");
-		expect(requireString(massed.volumeName, "volumeName")).toBe("comfy-artifacts");
 	});
 
 	test("updates runtime settings and rejects invalid patches", async () => {
 		const ok = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
-				massed: { productName: "gpu_1x_h200_nvl" },
-				queue: { maxDepth: 10 },
+				web: { publicOrigin: "https://control.example" },
+				massed: { imageId: 7 },
 			}),
 		);
 		expect(ok.status).toBe(200);
-		expect(settingsStore.runtime().massed.productName).toBe("gpu_1x_h200_nvl");
-		expect(settingsStore.runtime().queue.maxDepth).toBe(10);
+		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
+		expect(settingsStore.runtime().massed.imageId).toBe(7);
 
 		const bad = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { queue: { concurrency: 2 } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "not-an-origin" },
+			}),
 		);
 		expect(bad.status).toBe(400);
 	});
@@ -1259,7 +1256,7 @@ describe("settings and secrets routes", () => {
 	test("re-probes automatically after settings and secrets are written", async () => {
 		const beforeSettings = local.massed.validateTokenCalls;
 		const settingsRes = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { queue: { maxDepth: 7 } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { imageName: "runtime" } }),
 		);
 		expect(settingsRes.status).toBe(200);
 		await waitFor(() => local.context.prerequisites.current() !== null);

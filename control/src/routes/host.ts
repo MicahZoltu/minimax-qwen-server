@@ -52,7 +52,7 @@ function artifactContentType(path: string): string {
 
 function serveArtifact(ctx: AppContext, rel: string): Response {
 	if (rel.length === 0) return errorResponse("artifact not found", 404);
-	const target = resolveStaticPath(ctx.settings.storage.artifactsDir, `/${rel}`);
+	const target = resolveStaticPath(ctx.paths.artifacts, `/${rel}`);
 	if (target === null) return errorResponse("artifact not found", 404);
 	if (!ctx.files.exists(target)) return errorResponse("artifact not found", 404);
 	const file = ctx.files.streamFile(target);

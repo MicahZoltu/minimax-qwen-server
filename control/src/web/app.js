@@ -688,82 +688,23 @@ function onChangePassword(event) {
 	});
 }
 
-function renderDeployment(deployment) {
-	const dl = $("deploymentInfo");
-	clear(dl);
-	dl.appendChild(make("dt", null, "Listen host"));
-	dl.appendChild(make("dd", "mono", deployment.host));
-	dl.appendChild(make("dt", null, "Listen port"));
-	dl.appendChild(make("dd", "mono", deployment.port));
-	dl.appendChild(make("dt", null, "Trust proxy"));
-	dl.appendChild(make("dd", null, deployment.trustProxy ? "yes" : "no"));
-}
-
 function renderSettings(settings) {
 	$("setPublicOrigin").value = settings.web.publicOrigin;
-	$("setSessionHours").value = settings.web.sessionHours;
-	$("setMassedBaseUrl").value = settings.massed.baseUrl;
-	$("setMassedRegion").value = settings.massed.regionName;
-	$("setMassedProduct").value = settings.massed.productName;
 	$("setMassedImageId").value = settings.massed.imageId === null || settings.massed.imageId === undefined ? "" : settings.massed.imageId;
 	$("setMassedImageName").value = settings.massed.imageName || "";
-	$("setMassedVolume").value = settings.massed.volumeName;
-	$("setMassedInstancePrefix").value = settings.massed.instanceNamePrefix;
 	$("setMassedSshKeyName").value = settings.massed.sshKeyName || "";
-	$("setMassedInventoryPoll").value = settings.massed.inventoryPollSec;
-	$("setMassedLaunchTimeout").value = settings.massed.launchTimeoutSec;
-	$("setSshUser").value = settings.ssh.user;
-	$("setSshPort").value = settings.ssh.port;
-	$("setSshKnownHosts").value = settings.ssh.knownHostsPath || "";
-	$("setModelsSource").value = settings.artifacts.models.source;
-	$("setImageSource").value = settings.artifacts.image.source;
-	$("setQueueMaxDepth").value = settings.queue.maxDepth;
-	$("setQueueMaxAttempts").value = settings.queue.maxAttempts;
-	$("setWatchdogIdle").value = settings.watchdog.idleMinutes;
-	$("setWatchdogReminders").value = (settings.watchdog.reminderMinutes || []).join(",");
-	$("setWatchdogPoll").value = settings.watchdog.pollIntervalSec;
 }
 
 function collectSettings() {
-	const reminders = $("setWatchdogReminders").value
-		.split(",")
-		.map(function (value) { return parseInt(value.trim(), 10); })
-		.filter(function (value) { return !Number.isNaN(value); });
 	const imageId = $("setMassedImageId").value.trim();
 	return {
 		web: {
-			publicOrigin: $("setPublicOrigin").value.trim(),
-			sessionHours: Number($("setSessionHours").value)
+			publicOrigin: $("setPublicOrigin").value.trim()
 		},
 		massed: {
-			baseUrl: $("setMassedBaseUrl").value.trim(),
-			regionName: $("setMassedRegion").value.trim(),
-			productName: $("setMassedProduct").value.trim(),
 			imageId: imageId === "" ? null : Number(imageId),
 			imageName: $("setMassedImageName").value.trim() || null,
-			volumeName: $("setMassedVolume").value.trim(),
-			instanceNamePrefix: $("setMassedInstancePrefix").value.trim(),
-			sshKeyName: $("setMassedSshKeyName").value.trim() || null,
-			inventoryPollSec: Number($("setMassedInventoryPoll").value),
-			launchTimeoutSec: Number($("setMassedLaunchTimeout").value)
-		},
-		ssh: {
-			user: $("setSshUser").value.trim(),
-			port: Number($("setSshPort").value),
-			knownHostsPath: $("setSshKnownHosts").value.trim() || null
-		},
-		artifacts: {
-			models: { source: $("setModelsSource").value },
-			image: { source: $("setImageSource").value }
-		},
-		queue: {
-			maxDepth: Number($("setQueueMaxDepth").value),
-			maxAttempts: Number($("setQueueMaxAttempts").value)
-		},
-		watchdog: {
-			idleMinutes: Number($("setWatchdogIdle").value),
-			reminderMinutes: reminders,
-			pollIntervalSec: Number($("setWatchdogPoll").value)
+			sshKeyName: $("setMassedSshKeyName").value.trim() || null
 		}
 	};
 }
@@ -783,7 +724,6 @@ function loadSecrets() {
 function loadSettings() {
 	return api("/api/settings").then(function (data) {
 		setError("settingsError", "");
-		renderDeployment(data.deployment);
 		renderSettings(data.runtime);
 		return loadSecrets();
 	}).catch(function (err) {

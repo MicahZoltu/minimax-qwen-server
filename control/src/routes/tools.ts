@@ -118,7 +118,7 @@ export async function handleComfyProxy(req: Request, ctx: AppContext): Promise<R
 		return errorResponse(PROMPT_BLOCK_MESSAGE, 403);
 	}
 	ctx.watchdog.touch(session.user.id, "ui");
-	const target = comfyHttpTarget(url, ctx.settings.ssh.tunnels.comfyui);
+	const target = comfyHttpTarget(url, ctx.constants.ssh.tunnels.comfyui);
 	const headers = new Headers();
 	for (const [key, value] of req.headers) {
 		if (STRIPPED_HEADERS.has(key.toLowerCase())) continue;

@@ -4,28 +4,29 @@ ComfyUI runs as the `comfy` container on the transient GPU instance and is the o
 The control plane never exposes it publicly; it is reached through the reverse tunnel on `127.0.0.1:8188`.
 
 This directory is the deployment config.
-`host/up.sh comfy` is the runtime launcher, and its values come from `host/env.sh` (the single source of truth).
+`host/up.sh comfy` is the runtime launcher, and its values are fixed constants in `host/env.sh` (the single source of truth).
+There are no environment-variable overrides for these values.
 
 ## Container
 
 | Setting | Value |
 | --- | --- |
 | container name | `comfy` (`COMFY_CONTAINER`) |
-| image | `massed/comfyui:v044` (`COMFY_IMAGE`) |
+| image | `massed/comfyui:v044` (`COMFY_IMAGE`), loaded from `comfyui-v044.tar` (`COMFY_IMAGE_TARBALL`) |
 | port | `127.0.0.1:8188:8188` (`COMFY_PORT`) |
 | GPU | `device=0` (`GPU_ID`) |
 
 ## Mounts
 
-| Host path (`host/env.sh`) | Container path | Mode |
-| --- | --- | --- |
-| `$MODEL_DIR` | `/opt/ComfyUI/models` | read-only |
-| `$COMFY_INPUT_DIR` | `/opt/ComfyUI/input` | read-write |
-| `$OUTPUT_DIR` | `/outputs` | read-write |
-| `$COMFY_WORK_DIR` | `/opt/ComfyUI/user` | read-write |
-| `$COMFY_CONFIG_DIR` (this directory) | `/comfy-config` | read-only |
+| Host path (`host/env.sh`) | Resolved path | Container path | Mode |
+| --- | --- | --- | --- |
+| `$MODEL_DIR` | `/scratch/models` | `/opt/ComfyUI/models` | read-only |
+| `$COMFY_INPUT_DIR` | `/scratch/comfy/input` | `/opt/ComfyUI/input` | read-write |
+| `$OUTPUT_DIR` | `/scratch/outputs` | `/outputs` | read-write |
+| `$COMFY_WORK_DIR` | `/scratch/comfy` | `/opt/ComfyUI/user` | read-write |
+| `$COMFY_CONFIG_DIR` (this directory) | `tools/comfy` in the host payload | `/comfy-config` | read-only |
 
-Model weights are bind-mounted read-only from local NVMe; the persistent volume is never mounted into a container (`docs/storage.md` §6).
+Model weights are downloaded from Hugging Face into local NVMe and bind-mounted read-only; the persistent volume is never mounted into a container (`docs/storage.md` §6).
 The input mount keeps uploaded reference images reachable after the container is recreated during recovery.
 
 ## Startup command

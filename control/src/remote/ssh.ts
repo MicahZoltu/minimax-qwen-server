@@ -29,7 +29,6 @@ export interface SshTransportOptions extends SshSecurityOptions {
 	failureThreshold?: number;
 	runner: CommandRunner;
 	sleep: Sleep;
-	securityProvider?: () => SshSecurityOptions;
 }
 
 const DEFAULT_FAILURE_THRESHOLD = 3;
@@ -152,7 +151,6 @@ export class SshCliTransport implements SshTransport {
 	private readonly runner: CommandRunner;
 	private readonly sleep: Sleep;
 	private readonly failureThreshold: number;
-	private readonly securityProvider: (() => SshSecurityOptions) | null;
 	private target: SshTarget | null = null;
 	private closed = true;
 	private consecutiveFailures = 0;
@@ -163,11 +161,6 @@ export class SshCliTransport implements SshTransport {
 		this.runner = options.runner;
 		this.sleep = options.sleep;
 		this.failureThreshold = options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
-		this.securityProvider = options.securityProvider ?? null;
-	}
-
-	private security(): SshSecurityOptions {
-		return this.securityProvider !== null ? this.securityProvider() : this.options;
 	}
 
 	async connect(target: SshTarget): Promise<void> {
@@ -202,7 +195,7 @@ export class SshCliTransport implements SshTransport {
 		return [
 			"ssh",
 			"-T",
-			...sshSecurityArgs(this.security()),
+			...sshSecurityArgs(this.options),
 			"-i",
 			target.privateKeyPath,
 			"-p",
@@ -264,7 +257,7 @@ export class SshCliTransport implements SshTransport {
 			"scp",
 			"-r",
 			"-p",
-			...sshSecurityArgs(this.security()),
+			...sshSecurityArgs(this.options),
 			"-i",
 			target.privateKeyPath,
 			"-P",
@@ -289,7 +282,7 @@ export class SshCliTransport implements SshTransport {
 		return [
 			"scp",
 			"-p",
-			...sshSecurityArgs(this.security()),
+			...sshSecurityArgs(this.options),
 			"-i",
 			target.privateKeyPath,
 			"-P",

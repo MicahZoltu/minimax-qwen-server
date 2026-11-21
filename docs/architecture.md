@@ -6,7 +6,7 @@ Focused documents elaborate a single domain and defer to this file for system-wi
 
 - `docs/provisioning.md` -- Massed Compute lifecycle, launch, ready-gating, teardown.
 - `docs/queue.md` -- queue semantics, admission, and the ComfyUI adapter.
-- `docs/storage.md` -- artifact sources, volume layout, output copying.
+- `docs/storage.md` -- artifact handling, volume layout, output copying.
 - `docs/bootstrap.md` -- host payload, image build, ComfyUI bring-up.
 
 Code lives under `control/`, `host/`, and `tools/`; the GPU-free test suite (`control/test/`) is the executable form of the contracts in this document.
@@ -32,7 +32,7 @@ A control plane on an always-on host provisions a single transient H200 NVL (141
 ```
                         HTTPS (TLS terminated at reverse proxy)
    +----------------+                                      +--------------------------------------------------+
-   |  User browser  | <----------------------------------> |  CONTROL PLANE  (always-on host, Bun + systemd)   |
+   |  User browser  | <----------------------------------> |  CONTROL PLANE  (always-on host, Bun in Docker)   |
    | (trusted users)|   UI, ComfyUI proxy                  |                                                  |
    +----------------+                                      |  +-----------+  +-----------+  +--------------+  |
                                                            |  | routes/*  |  |  SPA      |  | auth,        |  |
@@ -56,8 +56,8 @@ A control plane on an always-on host provisions a single transient H200 NVL (141
                                                            |        |                     |          |     |    |
                                                            |  +-----v----------+  +-------v-------+  |     |    |
                                                            |  | storage/       |  | SQLite DB     |  |     |    |
-                                                           |  | artifacts,     |  | users,        |  |     |    |
-                                                           |  | volumes        |  | sessions,     |  |     |    |
+                                                           |  | volumes        |  | users,        |  |     |    |
+                                                           |  |                |  | sessions,     |  |     |    |
                                                            |  +-----+----------+  | instances,    |  |     |    |
                                                            |        |             | jobs(queue),  |  |     |    |
                                                            |        |             | outputs,      |  |     |    |
@@ -94,9 +94,9 @@ Control plane (`control/`, Bun service on the always-on host):
 
 | Module | Responsibility |
 |---|---|
-| `src/index.ts` | Process entry: load deployment config, open DB, build the settings store, build clients, start the plain-HTTP server, wire shutdown. |
-| `src/config.ts` | Load deployment settings and the seeded runtime settings from `control/config/settings.json` (JSONC) plus deployment env overrides. |
-| `src/settings.ts` | Built-in runtime defaults, validation, `DbSettingsStore` (persisted in `kv`), and the `SettingsProvider` modules read at use-time. |
+| `src/index.ts` | Process entry: resolve the fixed container paths, open DB, build the settings store, build clients, start the plain-HTTP server, wire shutdown. |
+| `src/config.ts` | Fixed container contract: root derived from the module location, `/data`, `/data/control.sqlite`, `/data/outputs`, `/data/artifacts`, `/secrets`, listen `0.0.0.0:80`, and constant trust-proxy. |
+| `src/settings.ts` | The four DB-backed runtime settings, their defaults and validation, `DbSettingsStore` (persisted in `kv`), and the `SettingsProvider` modules read at use-time. |
 | `src/secrets.ts` | `SecretsStore`: read/write the UI-supplied secrets (`massed.token`, `ssh_key`, `hf_token`) as mode-`0600` files. |
 | `src/db.ts` | Open `bun:sqlite`, apply migrations, expose typed row accessors. |
 | `src/auth.ts` | Password hashing (scrypt), session issue/validate/revoke, login lockout, first-boot admin bootstrap, forced password change. |
@@ -135,12 +135,12 @@ Host payload (`host/`, pushed to the transient instance):
 
 | Script | Responsibility |
 |---|---|
-| `bootstrap.sh` | One-shot entry invoked as the Massed launch `command`: install Docker if needed, verify/populate the persistent volume, materialize artifacts, start the stack, and report ready. |
+| `bootstrap.sh` | One-shot entry invoked as the Massed launch `command`: install Docker if needed, check the persistent mount, download the models and runtime image, start the stack, and report ready. |
 | `up.sh` | Start a container by name; `up.sh comfy` starts the ComfyUI runtime on the single GPU. |
 | `down.sh` | Stop the container only (no output copy, no sync). |
 | `teardown.sh` | Full teardown: drain, stop the container, copy outputs, `sync /persistent/<name>`, write the completion marker. |
 | `status.sh` | Emit the single status JSON object; `--guard` exits non-zero when VRAM is hot. |
-| `env.sh` | Ports, GPU ids, mount paths; sourced by every host script. |
+| `env.sh` | Fixed host constants (paths, ports, GPU id, image and model pins, timeouts); sourced by every host script. |
 
 Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/` holds ComfyUI API prompt JobSubmit examples; `docs/` holds the focused documents.
 
@@ -148,7 +148,7 @@ Other directories: `tools/comfy/` holds ComfyUI deployment config; `examples/` h
 
 One H200 NVL runs one ComfyUI server on port `8188`.
 The ComfyUI server loads the model files a workflow references from `MODEL_DIR/{diffusion_models,text_encoders,vae}`.
-The weights are the full, non-pruned Comfy-Org INT8 artifacts; the control plane does not fetch or manage them.
+The weights are the seven full, non-pruned Comfy-Org artifacts (INT8 diffusion and text-encoder weights plus FP16/FP32/BF16 VAEs); the control plane does not fetch or manage them.
 
 The central invariant is **global concurrency is 1**.
 The queue never runs two workflows at once.
@@ -156,90 +156,64 @@ This keeps activation peaks from overlapping and makes memory use predictable wh
 The scheduler refuses work when VRAM is hot; it never stops the ComfyUI container to free memory.
 
 Admission consults the remote `status.sh --guard` before dispatch and requires the one `comfy` health row to be `ok`.
-The concurrency-1 rule is fixed in settings (`queue.concurrency = 1`) and is not a runtime policy knob.
+The concurrency-1 rule is fixed in the dispatcher and is not a runtime setting.
 
 ## 5. Deployment
 
-The control plane runs on an always-on host under systemd, executing Bun directly.
-A container is optional and not the default.
+The control plane always runs in Docker.
+CI builds the image (`.github/workflows/build-control-image.yml`) and pushes it to GitHub Container Registry; the Swarm host pulls it and never builds.
+Docker is the only documented deployment; there is no non-container install path.
+The operator varies ports, host interfaces, and mounts only through the compose/run invocation; the application contract inside the container is fixed.
 
-**Systemd unit** (`/etc/systemd/system/control.service`):
+**Container contract.**
 
-```ini
-[Unit]
-Description=Control plane (Bun)
-After=network-online.target
-Wants=network-online.target
+| Item | Fixed value |
+|---|---|
+| Root | Derived from the module location; inside the image this resolves to `/app`. |
+| Data directory | `/data` |
+| SQLite database | `/data/control.sqlite` |
+| Outputs | `/data/outputs` |
+| Artifacts | `/data/artifacts` |
+| Secrets | `/secrets`, app-managed and writable |
+| Listen | `0.0.0.0:80` |
+| Trust proxy | Always on; the service is always behind the required TLS proxy. |
+| Logs | Structured logs to stdout. |
 
-[Service]
-Type=simple
-User=control
-WorkingDirectory=/opt/control
-EnvironmentFile=/etc/control/control.env
-Environment=CONTROL_DB_PATH=/var/lib/control/control.sqlite
-Environment=CONTROL_SECRETS_DIR=/var/lib/control/secrets
-ExecStart=/usr/local/bin/bun run /opt/control/src/index.ts
-Restart=on-failure
-RestartSec=3
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/control
-[Install]
-WantedBy=multi-user.target
-```
-
-The two `Environment=` lines pin the writable state under the single `ReadWritePaths` entry.
-`storage.artifactsDir` defaults to `<data dir>/artifacts` (here `/var/lib/control/artifacts`), so it is covered too.
+The image runs as the non-root `bun` user, declares `VOLUME /data` and `VOLUME /secrets`, and creates `/data/outputs`, `/data/artifacts`, and `/secrets` owned by that user.
 
 **Reverse proxy.**
-The control plane speaks plain HTTP and never terminates TLS itself.
-It binds a private interface (default `127.0.0.1:8080`) and sits behind a TLS-terminating reverse proxy.
-`web.publicOrigin` is the external HTTPS URL; the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) is built from it.
+The control plane speaks plain HTTP on `0.0.0.0:80` and never terminates TLS itself.
+The Docker stack publishes no host port; a TLS-terminating reverse proxy joins the stack network and reaches the service at `control:80`.
+`web.publicOrigin` is the external HTTPS URL; the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and the `Secure` session cookie are built from it.
 TLS, certificates, and trust are the proxy's job.
 
 **Proxy trust.**
-`deployment.trustProxy` (env `CONTROL_TRUST_PROXY`) is `true` behind the documented TLS-terminating proxy that sets `X-Forwarded-For`, and `false` when reached directly.
-When trusted, only the rightmost `X-Forwarded-For` entry is used, because the documented proxy appends the peer it observed.
-The built-in default and `settings.example.json` are `false`; the Docker stack sets `CONTROL_TRUST_PROXY=true`.
+The service always trusts the documented TLS proxy that sets `X-Forwarded-For`.
+Only the rightmost `X-Forwarded-For` entry is used, because the documented proxy appends the peer it observed.
 
-**Config file.** `control/config/settings.json` (JSONC) is optional.
-It holds only deployment settings (`deployment.host`, `deployment.port`, `deployment.trustProxy`) and a `runtime` block that seeds the DB-backed runtime settings on first boot (§10).
-When the file is absent the app starts with built-in defaults and the prerequisite probe reports what is still missing.
-
-**Deployment env vars** (`/etc/control/control.env`, mode `0600`, never in the repo).
-Names only; values are supplied by the operator.
-This is the only control-plane env-var table; other documents point here.
-
-| Variable | Purpose |
-|---|---|
-| `CONTROL_ROOT` | Repository root. Defaults to the repository root derived from the module location. |
-| `CONTROL_CONFIG` | Path to `settings.json` when not the default. |
-| `CONTROL_DB_PATH` | SQLite database path. |
-| `CONTROL_SECRETS_DIR` | Directory for UI-supplied secrets (default `<CONTROL_ROOT>/control/secrets`). |
-| `CONTROL_OUTPUTS_DIR` | Directory for adapter job outputs (default `<CONTROL_ROOT>/control/outputs`). |
-| `CONTROL_LOGS_DIR` | Directory for log files (default `<CONTROL_ROOT>/control/logs`). |
-| `CONTROL_HOST` / `CONTROL_PORT` | Listen host/port for the plain-HTTP server (default `127.0.0.1:8080`). |
-| `CONTROL_LOG_LEVEL` | `debug` \| `info` \| `warn` \| `error`. |
-| `CONTROL_TRUST_PROXY` | Whether to honour `X-Forwarded-For` for client identity. |
+**Environment.**
+`CONTROL_LOG_LEVEL` is the only application environment variable.
+It accepts `debug` | `info` | `warn` | `error` and defaults to `info`.
+`CONTROL_IMAGE` is a compose interpolation for the image reference, not an application setting.
 
 **Secrets.**
-The Massed API token, the SSH private key, and the Hugging Face token are supplied only through the admin UI and stored as mode-`0600` files under `CONTROL_SECRETS_DIR`.
-They are read at use-time, never written to `settings.json`, the database, logs, or any API response.
+The Massed API token, the SSH private key, and the Hugging Face token are supplied only through the admin UI and stored as mode-`0600` files under `/secrets`.
+They are read at use-time, never written to the database, logs, or any API response.
 
 **Bootstrapping the control plane.**
-Install Bun and the pinned dependencies, place `control/` at `/opt/control`, write `/etc/control/control.env`, run the DB migration on first start, then `systemctl enable --now control`.
+Run the published image with the `control-data` volume at `/data` and the `control-secrets` volume at `/secrets`.
+The image entrypoint applies the DB migration on start and serves on port `80`.
 On first boot, while the `users` table is empty, the service creates the hardcoded `admin` user with a randomly generated password, prints it once as a structured log, and marks the account `mustChangePassword`.
-On restart the service reconnects to any live instance and resumes the queue (§12).
+On restart the service re-reads a recorded live instance from Massed (`provisioner.refresh()`) and resumes the queue; tunnel reconciliation runs on the periodic tick, and the SSH transport is not reconnected on boot in this build (§12).
 
 ## 6. Security model
 
 - **Accounts.** Multi-user, admin-managed. Passwords are hashed with scrypt. No self-service signup. Admin-only routes are marked in §7.
 - **Sessions.** Opaque random tokens; only a SHA-256 hash is stored in SQLite. The cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` when `web.publicOrigin` is https.
 - **CSRF.** Every mutating request on an authenticated route must carry `x-control-csrf: 1`, except the same-origin ComfyUI upload paths (`/comfy/upload/image`, `/comfy/api/upload/image`, `/comfy/upload/mask`, and `/comfy/api/upload/mask`). `SameSite=Strict` is the primary defence; the header is defence in depth.
-- **Login lockout.** Repeated failures for a client key increment a counter and lock the key for a configurable window.
+- **Login lockout.** Repeated failures for a client key increment a counter and lock the key for 15 minutes after 5 failures.
 - **Forced password change.** The first-boot admin is created with `mustChangePassword`; while set, every authenticated route except change-password, logout, and session is rejected with `403 { error: "password change required" }`.
-- **Secret custody.** The control plane is the sole holder of the Massed API token, SSH private key, and Hugging Face token. They are never returned by any API, written to `settings.json`, written to the database, or logged.
+- **Secret custody.** The control plane is the sole holder of the Massed API token, SSH private key, and Hugging Face token. They are never returned by any API, written to the database, or logged.
 - **No public GPU exposure.** The instance has no user-facing inbound port. All user traffic to ComfyUI is proxied through the control-plane origin over the reverse tunnel that the control plane initiates.
 - **Redaction.** Logger and error paths scrub tokens, passwords, and keys. Responses never echo request credentials.
 - **Trust boundary.** All users are trusted peers. Cross-user visibility of outputs and queue reordering is intentional.
@@ -257,7 +231,7 @@ Errors are JSON `{ "error": string }` with the matching status code.
 | POST | `/api/auth/logout` | auth | -- | `{ok:true}` | Clears session. |
 | GET | `/api/auth/session` | auth | -- | `{user}` | Current identity. |
 | POST | `/api/auth/change-password` | auth | `{currentPassword,newPassword}` | `{user}` | Allowed while `mustChangePassword`. |
-| GET | `/api/settings` | admin | -- | `{deployment,runtime}` | Deployment is read-only. |
+| GET | `/api/settings` | admin | -- | `{runtime}` | The DB-backed runtime settings. |
 | PUT | `/api/settings` | admin | partial runtime settings | `{runtime}` | Deep-merges and validates; `400` on invalid fields. |
 | GET | `/api/settings/secrets` | admin | -- | `{secrets:{massedToken,sshPrivateKey,hfToken}:boolean}` | Presence only. |
 | PUT | `/api/settings/secrets/:name` | admin | `{value}` | `{ok:true}` | `name` is one of the three secrets. |
@@ -284,7 +258,7 @@ Errors are JSON `{ "error": string }` with the matching status code.
 | GET | `/api/jobs/:id/log` | auth | -- | `{jobId,lines}` | Structured lifecycle lines. |
 | POST | `/api/jobs/:id/cancel` | auth | -- | `{job}` | Owner or admin. |
 | POST | `/api/jobs/:id/requeue` | auth | -- | `{job}` | Owner or admin; under the attempt cap. |
-| GET | `/api/outputs` | auth | `?user=&model=&status=` | `{outputs:OutputView[]}` | Cross-user visible. |
+| GET | `/api/outputs` | auth | `?user=&model=&status=` | `{outputs:OutputView[], items:OutputView[]}` | Cross-user visible; `user` accepts an id or username. |
 | GET | `/api/outputs/:id` | auth | -- | `OutputView` | Metadata only. |
 | GET | `/api/outputs/:id/content` | auth | -- | binary stream | Download; `410` for `copying` or `lost`; a missing local file is marked `lost`. |
 | DELETE | `/api/outputs/:id` | auth | -- | `{ok:true}` | Owner or admin. |
@@ -295,7 +269,7 @@ Errors are JSON `{ "error": string }` with the matching status code.
 | GET | `/host/payload.tar.gz` | token | `Authorization: Bearer <launch token>` | gzip tarball | Host payload (`host/`, `tools/comfy/`, `examples/`). |
 | GET | `/host/bootstrap.sh` | token | `Authorization: Bearer <launch token>` | shell script | Convenience direct fetch. |
 | GET | `/host/secrets` | token | `Authorization: Bearer <launch token>` | `{...secrets}` | Short-lived per-launch token; returns `HF_TOKEN`. |
-| GET | `/artifacts/*` | token | `Authorization: Bearer <launch token>` | binary stream | Read-only files from `storage.artifactsDir`; traversal rejected. |
+| GET | `/artifacts/*` | token | `Authorization: Bearer <launch token>` | binary stream | Read-only files from `/data/artifacts`; traversal rejected. |
 | GET | `/healthz` | public | -- | `{ok:true}` | Unauthenticated liveness probe. |
 
 `JobSubmit` carries `{model, kind, params}` where `model` is exactly `"comfy"`, `kind` is a non-empty user label, and `params` is an object whose `graph` field is a ComfyUI API prompt object (the `class_type`/`inputs` format, not the UI workflow).
@@ -318,6 +292,11 @@ Errors are JSON `{ "error": string }` with the matching status code.
 ```
 
 Admission checks that single row plus `host.ready`, `host.queue.guard_ok`, and `host.queue.admit`.
+
+**Volume state.**
+`GET /api/status` also carries the host `volume` block parsed from `status.sh`: `{name, mounted, populated, state, populated_at, synced_at, progress}`.
+The persistent volume holds only best-effort output copies, so the artifact-cache fields are inert: `populated` is always `false`, `state` is always `"empty"`, and `populated_at` and `progress` are always `null`.
+`synced_at` is set by `host/teardown.sh` when the persistent mount is present and `sync` succeeds, so it is the teardown-verification signal.
 
 **SSE event types** (`GET /api/events`):
 
@@ -346,8 +325,8 @@ Progress can come from the proxied WebSocket subscription, while the queue adapt
 
 **Host payload and artifacts.**
 The instance fetches the bootstrap payload before any session exists, so the host routes are session-free but gated by the short-lived per-launch token carried in the launch command.
-The tarball contains the repository `host/` directory at `host/`, the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it is extracted into `host.payloadDir` (default `/opt/massed`).
-`GET /artifacts/*` streams read-only files from `storage.artifactsDir` (path traversal rejected) for the `control-server` artifact source.
+The tarball contains the repository `host/` directory at `host/`, the ComfyUI config at `tools/comfy/`, and the example payloads at `examples/`; it is extracted into the fixed `host.payloadDir` (`/opt/massed`).
+`GET /artifacts/*` streams read-only files from the fixed `/data/artifacts` directory (path traversal rejected) for the `control-server` runtime-image tarball.
 `ARTIFACT_BASE_URL` is `<publicOrigin>/artifacts`.
 Every other route is gated by a session.
 
@@ -398,6 +377,7 @@ CREATE UNIQUE INDEX idx_outputs_job_filename ON outputs (job_id, filename) WHERE
 The migrations are immutable: migration 3 retains its historical three-value model CHECK so an existing database upgrades exactly as it did before. Migration 6 performs the one-way mapping: it adds `legacy_model` to `jobs` and `outputs`, copies the original model into it for every row whose model is not `comfy`, sets that row's `model` to `comfy`, then rebuilds both tables with `CHECK (model IN ('comfy'))` while preserving every row, every other column, the indexes, and the `legacy_model` values. New rows always use `model = 'comfy'`; `legacy_model` is historical metadata and is `NULL` for rows created by this build.
 
 Other tables are `users`, `sessions`, `login_attempts`, `instances`, `activity`, `artifacts`, `artifacts_legacy`, `volumes`, and `kv`.
+`artifacts` and `artifacts_legacy` are historical tables retained by the immutable migrations; this build writes no artifact rows.
 The `kv` table stores the single runtime-settings document under the key `runtime.settings`.
 
 **Status enums.**
@@ -407,8 +387,8 @@ The `kv` table stores the single runtime-settings document under the key `runtim
 | `instances.status` | `launching`, `booting`, `ready`, `tearing-down`, `terminated`, `error` |
 | `jobs.status` | `queued`, `running`, `completed`, `failed`, `cancelled`, `interrupted` |
 | `outputs.state` | `copying`, `available`, `lost` |
-| `artifacts.kind` | `models`, `image` |
-| `artifacts.strategy` | `massed-persistent`, `control-server`, `registry`, `hf-download` |
+| `artifacts.kind` (historical) | `models`, `image` |
+| `artifacts.strategy` (historical) | `massed-persistent`, `control-server`, `registry`, `hf-download` |
 | `volumes.state` | `creating`, `active`, `deleting`, `error` |
 | `activity.kind` | `login`, `ui`, `submit`, `job-start`, `job-end`, `output-view`, `queue-reorder`, `instance-op` |
 
@@ -417,7 +397,7 @@ The `kv` table stores the single runtime-settings document under the key `runtim
 `jobs.position` is the global queue order; reordering rewrites positions transactionally.
 There is no priority column: "priority"/"bump" is expressed only by rewriting positions.
 `jobs.remote_id` is the ComfyUI `prompt_id`.
-`outputs.local_path` is the authoritative control-plane file path under `CONTROL_OUTPUTS_DIR`.
+`outputs.local_path` is the authoritative control-plane file path under `/data/outputs`.
 The row is created in `copying`, the file is written under a temporary name, renamed into place, and the directory is fsynced, and only then is the row set to `available`; a failure sets it to `lost`.
 `outputs.persistent_path` remains `null` unless a durable volume copy actually happened and was verified; the control plane makes no such copy.
 
@@ -491,101 +471,84 @@ export interface ModelStatus {
 
 ## 10. Config and the settings store
 
-Configuration is split into two layers.
+Configuration is split into two layers: fixed code constants and the DB-backed runtime settings.
+The fixed container paths, listen address, and trust-proxy value are described in §5.
 
-**Deployment settings** are fixed at process start and are not editable from the UI:
+**Code constants.**
+These values are fixed at build time and are not operator configuration.
+The control-plane values live in `control/src/constants.ts`; the fixed container paths live in `control/src/config.ts`.
+The host-payload values live in `host/env.sh`.
 
-- `deployment.host` / `deployment.port` (env `CONTROL_HOST` / `CONTROL_PORT`, default `127.0.0.1:8080`).
-- `deployment.trustProxy` (env `CONTROL_TRUST_PROXY`).
-- `CONTROL_ROOT`, `CONTROL_CONFIG`, `CONTROL_DB_PATH`, `CONTROL_SECRETS_DIR`, `CONTROL_OUTPUTS_DIR`, `CONTROL_LOGS_DIR`, `CONTROL_LOG_LEVEL`.
-
-`control/config/settings.json` is optional and holds `deployment` and a `runtime` seed block:
-
-```jsonc
-{
-  "deployment": { "host": "127.0.0.1", "port": 8080, "trustProxy": false },
-  "runtime": {
-    "web": { "publicOrigin": "https://CONTROL_HOST", "sessionHours": 168 },
-    "massed": {
-      "baseUrl": "https://vm.massedcompute.com/api/v1",
-      "regionName": "any",
-      "productName": "gpu_1x_h200_nvl",
-      "imageId": null,
-      "imageName": null,
-      "volumeName": "comfy-artifacts",
-      "instanceNamePrefix": "comfy-control",
-      "sshKeyName": null,
-      "inventoryPollSec": 60,
-      "launchTimeoutSec": 300
-    },
-    "provision": { "bootTimeoutSec": 240, "sshTimeoutSec": 300, "teardownTimeoutSec": 600 },
-    "watchdog": {
-      "idleMinutes": 20,
-      "reminderMinutes": [15, 10, 5],
-      "pollIntervalSec": 30,
-      "activityDebounceSec": 30
-    },
-    "storage": {
-      "localRoot": "/scratch",
-      "persistentMount": "/persistent",
-      "artifactsDir": "/data/artifacts"
-    },
-    "artifacts": {
-      "models": { "source": "hf-download" },
-      "image": { "source": "control-server" }
-    },
-    "queue": { "concurrency": 1, "maxDepth": 1000, "defaultTimeoutSec": 3600, "maxAttempts": 5 },
-    "security": { "maxLoginAttempts": 5, "lockoutMinutes": 15 },
-    "ssh": {
-      "user": "root",
-      "port": 22,
-      "knownHostsPath": null,
-      "connectTimeoutSec": 20,
-      "keepaliveSec": 15,
-      "tunnels": { "comfyui": 8188 }
-    },
-    "host": {
-      "payloadDir": "/opt/massed",
-      "bootstrapScript": "host/bootstrap.sh",
-      "upScript": "host/up.sh",
-      "teardownScript": "host/teardown.sh",
-      "statusScript": "host/status.sh"
-    }
-  }
-}
-```
+| Constant | Value |
+|---|---|
+| `web.sessionHours` | `168` |
+| `massed.baseUrl` | `https://vm.massedcompute.com/api/v1` |
+| `massed.regionName` | `any` |
+| `massed.productName` | `gpu_1x_h200_nvl` |
+| `massed.volumeName` | `comfy-artifacts` |
+| `massed.instanceNamePrefix` | `comfy-control` |
+| `massed.launchTimeoutSec` | `300` |
+| `provision.bootTimeoutSec` | `240` |
+| `provision.sshTimeoutSec` | `300` |
+| `provision.teardownTimeoutSec` | `600` |
+| `watchdog.idleMinutes` | `20` |
+| `watchdog.reminderMinutes` | `[15, 10, 5]` |
+| `watchdog.pollIntervalSec` | `30` |
+| `storage.persistentMount` | `/persistent` (the host mounts it at `/persistent/comfy-artifacts`) |
+| `queue.maxDepth` | `1000` |
+| `queue.defaultTimeoutSec` | `3600` |
+| `queue.maxAttempts` | `5` |
+| `security.maxLoginAttempts` | `5` |
+| `security.lockoutMinutes` | `15` |
+| `ssh.user` | `root` |
+| `ssh.port` | `22` |
+| `ssh.knownHostsPath` | `null` |
+| `ssh.connectTimeoutSec` | `20` |
+| `ssh.keepaliveSec` | `15` |
+| `ssh.tunnels.comfyui` | `8188` |
+| `host.payloadDir` | `/opt/massed` |
+| `host.bootstrapScript` | `host/bootstrap.sh` |
+| `host.upScript` | `host/up.sh` |
+| `host.teardownScript` | `host/teardown.sh` |
+| `host.statusScript` | `host/status.sh` |
 
 `host.payloadDir` is the remote install root the payload tarball extracts into; the control plane invokes every host script by its absolute remote path.
+The host work root is `WORK_DIR=/scratch` in `host/env.sh`, and its derived paths (including `HF_VENV_DIR=/scratch/scratch/hf-venv`) are fixed there.
+The container artifact directory `/data/artifacts` is `paths.artifacts` in `control/src/config.ts`, not a control constant.
+Model artifacts are always fetched from Hugging Face (`hf-download`) and the runtime image is always fetched as a control-plane tarball (`control-server`); those sources are fixed.
+
+**Runtime settings.**
+Exactly four values are editable through the admin UI/API and persisted in SQLite:
+
+| Setting | Type | Meaning |
+|---|---|---|
+| `web.publicOrigin` | string | Exact external origin used for host fetch URLs, artifact URLs, and `Secure` cookies. Default `http://localhost`; production sets the HTTPS public origin. |
+| `massed.imageId` | integer or null | Launch image id; mutually exclusive with `massed.imageName`. |
+| `massed.imageName` | string or null | Launch image name resolved against the Massed image list; mutually exclusive with `massed.imageId`. |
+| `massed.sshKeyName` | string or null | Name of the SSH key registered with Massed. |
+
+The three secrets (`massedToken`, `sshPrivateKey`, `hfToken`) are not part of the settings document; they live in the `/secrets` files.
 
 **Runtime settings store.**
-On first boot, `src/settings.ts` merges the built-in defaults with the `runtime` seed and writes the result to the `kv` table under `runtime.settings`.
-After that the DB document is authoritative and the file's `runtime` block is only a seed.
-The artifact defaults (`models` from `hf-download`, `image` from `control-server`) therefore apply only on first boot.
-Startup applies a pure normalization step to the raw seed and to a persisted document before validation: it drops a removed `artifacts.cases` block and maps now-unsupported source values to the built-in safe defaults.
-Normalization is applied only in memory, so the operator's original values are not silently rewritten.
-Reads go through a `SettingsProvider`: `get()` returns the effective `Settings`, `runtime()` returns the editable document, and `update(patch)` deep-merges, validates, and persists.
-Models accept `hf-download` or `massed-persistent`; images accept `control-server`, `registry`, or `massed-persistent`.
-`ssh.tunnels` has exactly one key, `comfyui`, validated as a port.
-Unknown keys are dropped, so a runtime patch can never change deployment settings or reintroduce a removed artifact kind.
+On first boot, `src/settings.ts` writes the built-in defaults to the `kv` table under `runtime.settings`.
+After that the DB document is authoritative; there is no file seed.
+Reads go through a `SettingsProvider`: `get()` returns the effective `Settings` (runtime settings plus secret-derived values), `runtime()` returns the editable document, and `update(patch)` deep-merges, validates, and persists.
+Unknown or removed keys are dropped from the in-memory result and are not written back until the operator saves a settings update, so a stored document with old keys is ignored without destroying other data.
+A fresh install boots healthy with the defaults and logs advisory warnings until `web.publicOrigin` is an HTTPS origin, an image is selected, and `massed.sshKeyName` is set.
 
 **Live application.**
-Modules read settings at use-time rather than capturing frozen values, so an admin edit takes effect without a restart:
+Modules read the runtime settings and secrets at use-time rather than capturing frozen values, so an admin edit takes effect without a restart:
 
 - **Routes** read `ctx.settings`, a getter backed by the provider.
-- **Massed client / billing** read `massed.baseUrl`, the UI-supplied token, and `massed.launchTimeoutSec` per request.
-- **`VolumeStore`** reads `massed.baseUrl`, `massed.token`, and `storage.persistentMount` per call.
-- **SSH transport** reads security settings per command; **tunnel controller** reads `ssh.tunnels` each time it syncs.
-- **Adapters** compute their base URL and port from the provider on every call.
-- **Provisioner**, **watchdog**, **auth**, **dispatcher**, and the **prerequisite probe** read their settings each time they act.
-
-The only restart-only setting is `watchdog.pollIntervalSec`, because the timer is fixed when `watchdog.start()` runs.
+- **Massed client / billing** read the UI-supplied token per request.
+- **`VolumeStore`** reads `massed.token` per call.
+- **Provisioner** reads the launch image, SSH key name, and `web.publicOrigin` each time it acts; the **tunnel controller** reads the secret private-key path when it syncs.
+- **Watchdog**, **auth**, and **dispatcher** use their fixed timing and limit constants.
 
 **Derived values.**
 `massed.token` and `ssh.privateKeyPath` are derived at read time from the secrets store.
-`massed.imageId` and `massed.imageName` remain mutually exclusive at launch.
-The canonical default names are volume `comfy-artifacts` and instance-name prefix `comfy-control`.
-`ssh.tunnels.comfyui` defaults to `8188`, matching the ComfyUI container.
-`watchdog.reminderMinutes` must be a non-empty, strictly descending list of positive integers, each strictly less than `watchdog.idleMinutes`.
+`massed.imageId` and `massed.imageName` are mutually exclusive at launch.
+The volume name (`comfy-artifacts`), instance-name prefix (`comfy-control`), and ComfyUI tunnel port (`8188`) are fixed constants, matching the container.
 
 ## 11. Testing strategy
 
@@ -609,11 +572,12 @@ bash -n host/bootstrap.sh && for f in host/*.sh; do bash -n "$f"; done
 
 ## 12. Resumability and failure modes
 
-State lives in SQLite plus the Massed volume, so killing and restarting the control plane must not corrupt state or lose completed runs.
+State lives in SQLite on the `/data` container volume; the Massed persistent volume holds only best-effort output copies.
+Killing and restarting the control plane must not corrupt state or lose completed runs.
 
-- **Control-plane restart.** On boot: migrate DB, reconcile output rows (recover a `copying` row whose file exists as `available`; mark a `copying` or `available` row whose file is absent as `lost`, reopening an affected `completed` job as `interrupted`), mark any `running` jobs `interrupted`, reconnect SSH and the `comfyui` tunnel to a live instance if one exists, re-read instance state from Massed, and resume the dispatcher. Queue order is preserved.
+- **Control-plane restart.** On boot: migrate DB, reconcile output rows (recover a `copying` row whose file exists as `available`; mark a `copying` or `available` row whose file is absent as `lost`, reopening an affected `completed` job as `interrupted`), mark any `running` jobs `interrupted`, re-read any recorded instance state from Massed (`provisioner.refresh()`), start the periodic `comfyui` tunnel reconciliation, and resume the dispatcher. The SSH transport is connected during launch-time readiness probing, not on boot in this build. Queue order is preserved.
 - **Instance dies unexpectedly.** The `SshTransport` `close` event and polling `GET /instance` both signal loss. In-flight work becomes `failed` or `interrupted`; the instance record becomes `terminated` or `error`; the next submission triggers a fresh launch. Outputs already collected are durable on the control plane; anything that existed only on the lost instance is surfaced as an incomplete or lost output rather than assumed present.
-- **Launch warning (volume failed to attach).** If any configured `ArtifactSource` is `massed-persistent` and the volume did not mount, `bootstrap.sh` stops with exit `20`, the control plane marks the instance `error`, and the idle watchdog tears it down. There is no auto-relaunch loop. Only when all configured sources are non-persistent does the launch continue degraded with `instances.degraded = 1`.
+- **Volume failed to attach or mount.** The persistent volume stores only best-effort output copies, so a failed attach or a missing mount does not abort the launch: the control plane logs a warning and continues, and `bootstrap.sh` marks its host state degraded when the mount is absent. Outputs are still collected over SSH; at teardown an unpersisted output set fails the teardown, and a teardown that completes without a recorded sync emits an `instance.teardown` event with `synced: false`.
 - **SSH loss.** The tunnel drops and is re-established on the next sync with backoff. Jobs whose remote handles cannot be polled are marked `interrupted` and may be requeued.
 - **ComfyUI job interruption.** A persisted `prompt_id` lets the adapter reattach after a control-plane restart while history still has the prompt. If the prompt id is gone, the job cannot complete and surfaces as interrupted/failed rather than as a successful empty result.
-- **Teardown failure.** The on-host sequence is `host/teardown.sh`; the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries, and if it still fails it surfaces a partial-sync `instance.teardown` event rather than silently terminating. If terminate itself fails, the record stays `tearing-down` and is retried until the instance is confirmed gone.
+- **Teardown failure.** The on-host sequence is `host/teardown.sh`; the control-plane trigger and retry policy are in `provisioning.md` §7.3 and §8. If copy or sync fails, `teardown.sh` exits non-zero; the watchdog retries up to its limit and then fails the teardown rather than silently terminating. When teardown succeeds but the status check finds no recorded sync, it emits a partial-sync `instance.teardown` event before terminating. If terminate itself fails, the record stays `tearing-down` and is retried until the instance is confirmed gone.

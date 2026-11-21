@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Auth, hashToken, Semaphore } from "../src/auth.ts";
 import type { AuthConfig } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
-import type { SettingsProvider } from "../src/settings.ts";
-import { immediateSleep, makeSettings } from "./fakes.ts";
+import { immediateSleep } from "./fakes.ts";
 
 let store: Store;
 
@@ -151,34 +150,6 @@ describe("verifyLogin", () => {
 		now += 2 * 3_600_000;
 		expect(await auth.validate(result.token)).toBeNull();
 		expect(auth.expiry(result.token)).toBeNull();
-	});
-
-	test("reads session lifetime and lockout live from the settings provider", async () => {
-		let sessionHours = 1;
-		let maxLoginAttempts = 5;
-		const base = makeSettings();
-		const settingsProvider: SettingsProvider = {
-			get: () =>
-				makeSettings({
-					web: { ...base.web, sessionHours },
-					security: { maxLoginAttempts, lockoutMinutes: 15 },
-				}),
-		};
-		const auth = new Auth(store, { settingsProvider });
-		await auth.createUser("alice", "secret");
-
-		const first = await auth.verifyLogin("alice", "secret", "1.1.1.1");
-		if (!("token" in first)) throw new Error("expected a token");
-		const firstExpiry = Date.parse(first.expiresAt);
-
-		sessionHours = 2;
-		const second = await auth.verifyLogin("alice", "secret", "2.2.2.2");
-		if (!("token" in second)) throw new Error("expected a token");
-		expect(Date.parse(second.expiresAt)).toBeGreaterThan(firstExpiry);
-
-		maxLoginAttempts = 1;
-		expect(await auth.verifyLogin("alice", "wrong", "3.3.3.3")).toEqual({ error: "invalid" });
-		expect(await auth.verifyLogin("alice", "secret", "3.3.3.3")).toEqual({ error: "locked" });
 	});
 });
 

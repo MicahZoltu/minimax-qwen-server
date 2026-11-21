@@ -10,6 +10,7 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { HostStatusProvider } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
+import type { ControlConstants } from "../src/constants.ts";
 import type { FileAccess } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
@@ -55,63 +56,51 @@ export function makePaths(tmp: string): Paths {
 	return {
 		root: join(CONTROL_DIR, ".."),
 		control: CONTROL_DIR,
-		config: join(CONTROL_DIR, "config"),
 		data: join(tmp, "data"),
-		logs: join(tmp, "logs"),
+		artifacts: join(tmp, "artifacts"),
 		secrets: join(tmp, "secrets"),
-		models: join(tmp, "models"),
 		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
 		tools: join(CONTROL_DIR, "..", "tools"),
 		dbPath: join(tmp, "control.sqlite"),
-		settingsPath: join(tmp, "settings.json"),
 	};
 }
 
 export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 	const base: Settings = {
-		web: {
-			host: "127.0.0.1",
-			port: 8443,
-			sessionHours: 1,
-			publicOrigin: "https://control.example:8443",
-			trustProxy: false,
-		},
+		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
-			baseUrl: "https://vm.example/api/v1",
 			token: null,
-			regionName: "any",
-			productName: "gpu_1x_h200_nvl",
 			imageId: null,
 			imageName: "comfyui-runtime",
+			sshKeyName: "control",
+		},
+		ssh: { privateKeyPath: "/keys/id_ed25519" },
+	};
+	return { ...base, ...overrides };
+}
+
+export function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConstants {
+	const base: ControlConstants = {
+		web: { sessionHours: 1 },
+		massed: {
+			baseUrl: "https://vm.example/api/v1",
+			regionName: "any",
+			productName: "gpu_1x_h200_nvl",
 			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
-			sshKeyName: "control",
-			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
-		watchdog: {
-			idleMinutes: 20,
-			reminderMinutes: [15, 10, 5],
-			pollIntervalSec: 30,
-			activityDebounceSec: 30,
-		},
+		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
 		storage: {
-			localRoot: "/scratch",
 			persistentMount: "/persistent",
-			artifactsDir: "/tmp/control-test/artifacts",
 		},
-		artifacts: {
-			models: { source: "massed-persistent" },
-			image: { source: "massed-persistent" },
-		},
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
+		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
 			port: 22,
-			privateKeyPath: "/keys/id_ed25519",
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
@@ -577,6 +566,7 @@ export function makeContext(
 	const sse = new SseHubImpl();
 	const context = createContext({
 		settings: makeSettings(),
+		constants: makeConstants(),
 		paths: makePaths("/tmp/control-test"),
 		webDir: WEB_DIR,
 		files,

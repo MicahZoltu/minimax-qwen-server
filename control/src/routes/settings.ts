@@ -39,13 +39,7 @@ export function registerSettings(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/api/settings",
-		(_req, _params, ctx) => {
-			const { host, port, trustProxy } = ctx.settings.web;
-			return json({
-				deployment: { host, port, trustProxy },
-				runtime: ctx.settingsStore.runtime(),
-			});
-		},
+		(_req, _params, ctx) => json({ runtime: ctx.settingsStore.runtime() }),
 		{ admin: true },
 	);
 

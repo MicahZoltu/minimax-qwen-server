@@ -117,14 +117,11 @@ describe("VolumeStore list and mapping", () => {
 		expect(volume?.hiddenAttachedCount).toBe(0);
 	});
 
-	test("derives mountPath from the live persistent mount provider", async () => {
+	test("derives mountPath from the configured persistent mount", async () => {
 		mock.override("GET", "/storage-volumes", () => ({
 			body: { storageVolumes: [{ id: "vol-9", name: "vol-nine" }] },
 		}));
-		let mount = "/persistent";
-		const store = makeVolumeStore({ persistentMountProvider: () => mount });
-		expect((await store.list())[0]?.mountPath).toBe("/persistent/vol-nine");
-		mount = "/mnt/volumes";
+		const store = makeVolumeStore({ persistentMount: "/mnt/volumes" });
 		expect((await store.list())[0]?.mountPath).toBe("/mnt/volumes/vol-nine");
 	});
 });

@@ -1,4 +1,5 @@
 import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
+import type { ControlConstants } from "../constants.ts";
 import { newId } from "../db.ts";
 import type { Store } from "../db.ts";
 import { parseJsonText } from "../json.ts";
@@ -19,7 +20,6 @@ import {
 import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
-	ArtifactsSettings,
 	GpuSku,
 	HostModelState,
 	HostState,
@@ -88,6 +88,7 @@ export interface ProvisionerDeps {
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	settings: Settings;
+	constants: ControlConstants;
 	settingsProvider: SettingsProvider | null;
 	hub: InstanceEventSink | null;
 	logger: Logger;
@@ -109,8 +110,6 @@ const MAX_BACKOFF_MS = 60_000;
 const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
-
-const ARTIFACT_KINDS = ["models", "image"] as const;
 
 export interface LaunchCommandOptions {
 	payloadDir: string;
@@ -204,10 +203,6 @@ function parseHostVolume(value: unknown): HostVolumeState | null {
 		syncedAt: isoOrNull(value.synced_at),
 		progress: parseHostVolumeProgress(value.progress),
 	};
-}
-
-export function hasPersistentSource(artifacts: ArtifactsSettings): boolean {
-	return ARTIFACT_KINDS.some((kind) => artifacts[kind].source === "massed-persistent");
 }
 
 export function toInstanceView(
@@ -306,6 +301,7 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly ssh: SshTransport;
 	private readonly tunnels: Tunnel;
 	private readonly baseSettings: Settings;
+	private readonly constants: ControlConstants;
 	private readonly settingsProvider: SettingsProvider | null;
 	private readonly hub: InstanceEventSink | null;
 	private readonly log: Logger;
@@ -331,6 +327,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.ssh = deps.ssh;
 		this.tunnels = deps.tunnels;
 		this.baseSettings = deps.settings;
+		this.constants = deps.constants;
 		this.settingsProvider = deps.settingsProvider;
 		this.hub = deps.hub;
 		this.log = deps.logger;
@@ -494,7 +491,7 @@ export class InstanceProvisioner implements Provisioner {
 		const previous = this.record ?? this.store.latestInstance();
 		const allowInstance =
 			previous !== null && previous.uuid.length > 0 ? previous.uuid : undefined;
-		const regionName = this.regionOverride ?? this.settings.massed.regionName;
+		const regionName = this.regionOverride ?? this.constants.massed.regionName;
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
 
@@ -526,14 +523,11 @@ export class InstanceProvisioner implements Provisioner {
 		let volumeId: string | null = null;
 		try {
 			volumeId = await this.volumes.attachForLaunch(
-				this.settings.massed.volumeName,
+				this.constants.massed.volumeName,
 				allowInstance,
 			);
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
-			if (hasPersistentSource(this.settings.artifacts)) {
-				return this.failRecord(`volume unavailable: ${errorMessage(error)}`);
-			}
 			this.log.warn("launching degraded without persistent volume", {
 				error: errorMessage(error),
 			});
@@ -552,12 +546,12 @@ export class InstanceProvisioner implements Provisioner {
 		const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
 		const spec: LaunchSpec = {
 			imageId,
-			productName: this.settings.massed.productName,
+			productName: this.constants.massed.productName,
 			regionName,
 			instanceName,
 			command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
-				payloadDir: this.settings.host.payloadDir,
-				bootstrapScript: this.settings.host.bootstrapScript,
+				payloadDir: this.constants.host.payloadDir,
+				bootstrapScript: this.constants.host.bootstrapScript,
 				env: this.launchEnv(),
 				launchToken,
 			}),
@@ -587,9 +581,6 @@ export class InstanceProvisioner implements Provisioner {
 		});
 
 		if (result.warning !== undefined) {
-			if (hasPersistentSource(this.settings.artifacts)) {
-				return this.failRecord(`volume failed to attach: ${result.warning}`);
-			}
 			this.persist({ degraded: true });
 		}
 
@@ -607,9 +598,9 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-		const sku = inventory.find((entry) => entry.name === this.settings.massed.productName);
+		const sku = inventory.find((entry) => entry.name === this.constants.massed.productName);
 		if (sku === undefined) {
-			throw new ProvisionError("product", `product not offered: ${this.settings.massed.productName}`);
+			throw new ProvisionError("product", `product not offered: ${this.constants.massed.productName}`);
 		}
 		const imageId = await this.resolveImageId();
 		return { sku, imageId };
@@ -686,7 +677,7 @@ export class InstanceProvisioner implements Provisioner {
 	private async adoptExisting(): Promise<string | null> {
 		try {
 			const instances = await this.massed.listInstances();
-			const prefix = this.settings.massed.instanceNamePrefix;
+			const prefix = this.constants.massed.instanceNamePrefix;
 			const owned = instances.find((instance) => instance.name.startsWith(prefix));
 			return owned?.uuid ?? null;
 		} catch (error) {
@@ -732,7 +723,7 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async pollBoot(): Promise<"booted" | "timeout" | "gone"> {
 		const uuid = this.requireUuid();
-		const deadline = this.clock() + this.settings.provision.bootTimeoutSec * 1000;
+		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
 		for (;;) {
 			let instance: MassedInstance | null;
 			try {
@@ -761,7 +752,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async pollSshOnce(): Promise<boolean> {
-		const deadline = this.clock() + this.settings.provision.sshTimeoutSec * 1000;
+		const deadline = this.clock() + this.constants.provision.sshTimeoutSec * 1000;
 		for (;;) {
 			try {
 				await this.ssh.connect(this.sshTarget());
@@ -777,7 +768,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async waitForHealth(): Promise<InstanceRecord> {
-		const deadline = this.clock() + this.settings.provision.bootTimeoutSec * 1000;
+		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
 		for (;;) {
 			let status: HostState | null = null;
 			try {
@@ -809,7 +800,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async readHostState(): Promise<HostState> {
-		const script = hostScriptPath(this.settings.host.payloadDir, this.settings.host.statusScript);
+		const script = hostScriptPath(this.constants.host.payloadDir, this.constants.host.statusScript);
 		const result = await this.ssh.exec(`${shellQuote(script)} --json`, {
 			timeoutMs: STATUS_TIMEOUT_MS,
 		});
@@ -822,15 +813,9 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private launchEnv(): Record<string, string> {
-		const { massed, storage, artifacts, web } = this.settings;
-		const env: Record<string, string> = {
-			VOLUME_NAME: massed.volumeName,
-			WORK_DIR: storage.localRoot,
-			MODELS_SOURCE: artifacts.models.source,
-			IMAGE_SOURCE: artifacts.image.source,
-			ARTIFACT_BASE_URL: artifactsBaseUrl(web.publicOrigin),
+		return {
+			ARTIFACT_BASE_URL: artifactsBaseUrl(this.settings.web.publicOrigin),
 		};
-		return env;
 	}
 
 	private async recoverContainers(status: HostState): Promise<void> {
@@ -843,8 +828,8 @@ export class InstanceProvisioner implements Provisioner {
 			this.recovered.add(model.name);
 			try {
 				const upScript = hostScriptPath(
-					this.settings.host.payloadDir,
-					this.settings.host.upScript,
+					this.constants.host.payloadDir,
+					this.constants.host.upScript,
 				);
 				await this.ssh.exec(
 					`${shellQuote(upScript)} ${shellQuote(model.name)}`,
@@ -907,8 +892,8 @@ export class InstanceProvisioner implements Provisioner {
 		}
 		return {
 			host: record.ip,
-			user: this.settings.ssh.user,
-			port: this.settings.ssh.port,
+			user: this.constants.ssh.user,
+			port: this.constants.ssh.port,
 			privateKeyPath,
 		};
 	}
@@ -956,7 +941,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private deriveInstanceName(): string {
-		return `${this.settings.massed.instanceNamePrefix}-${newId().slice(0, 8).toLowerCase()}`;
+		return `${this.constants.massed.instanceNamePrefix}-${newId().slice(0, 8).toLowerCase()}`;
 	}
 
 	private backoff(attempt: number): number {

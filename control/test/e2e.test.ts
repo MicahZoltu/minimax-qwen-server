@@ -22,6 +22,7 @@ import { createMassedClient } from "../src/massed/client.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { MassedVolumeStore } from "../src/storage/volumes.ts";
+import type { ControlConstants } from "../src/constants.ts";
 import type { Settings } from "../src/types.ts";
 import {
 	FakeFileAccess,
@@ -29,6 +30,7 @@ import {
 	FakeTunnel,
 	immediateSleep,
 	makePaths,
+	makeConstants,
 	makeSettings,
 	RecordingFetch,
 	requireArray,
@@ -61,6 +63,7 @@ interface E2E {
 	tunnels: FakeTunnel;
 	fetch: RecordingFetch;
 	settings: Settings;
+	constants: ControlConstants;
 	app: App;
 }
 
@@ -100,9 +103,8 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
 	const recordingFetch = new RecordingFetch(comfy.fetch);
-	const base = makeSettings();
-	const settings = makeSettings({
-		massed: { ...base.massed, baseUrl: MASSED_BASE_URL, token: "test-token" },
+	const settings = makeSettings();
+	const constants = makeConstants({
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },
 	});
 	const massedConfig = { baseUrl: MASSED_BASE_URL, token: "test-token" };
@@ -115,7 +117,7 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 		massedConfig,
 		{
 			store,
-			persistentMount: settings.storage.persistentMount,
+			persistentMount: constants.storage.persistentMount,
 			sleep: immediateSleep,
 			now: () => Date.now(),
 		},
@@ -123,6 +125,7 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 	);
 	const app = await buildApp({
 		settings,
+		constants,
 		paths: makePaths("/control-e2e-test"),
 		webDir: WEB_DIR,
 		files: new FakeFileAccess(),
@@ -138,7 +141,7 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 	});
 	const admin = store.getUserByUsername("admin");
 	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
-	return { store, massed, comfy, ssh, tunnels, fetch: recordingFetch, settings, app };
+	return { store, massed, comfy, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
 }
 
 async function teardown(e2e: E2E): Promise<void> {
@@ -361,8 +364,7 @@ describe("e2e: idle teardown", () => {
 			activity: storeActivity(e2e.store),
 			hub: e2e.app.context.sse,
 			provisioner,
-			settings: e2e.settings,
-			settingsProvider: null,
+			constants: e2e.constants,
 			ssh: e2e.ssh,
 			gate: new TeardownGate(),
 			logger: new Logger("error", () => {}),
@@ -373,7 +375,7 @@ describe("e2e: idle teardown", () => {
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
 		const job = queue.enqueue({ ownerUserId: alice, model: "comfy", kind: "t2va", params: {} });
 
-		const past = base + (e2e.settings.watchdog.idleMinutes + 1) * MINUTE;
+		const past = base + (e2e.constants.watchdog.idleMinutes + 1) * MINUTE;
 		let decision = await watchdog.runOnce(past);
 		expect(decision.action).toBe("none");
 		expect(decision.reason).toBe("queue non-empty");

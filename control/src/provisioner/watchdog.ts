@@ -1,15 +1,14 @@
 import { hostScriptPath } from "../config.ts";
+import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { MassedNotFoundError } from "../massed/types.ts";
 import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
-import type { SettingsProvider } from "../settings.ts";
 import type {
 	ActivityKind,
 	ExclusiveGate,
 	InstanceRecord,
 	QueueStore,
-	Settings,
 	SseEvent,
 	SshTransport,
 	TeardownOutcome,
@@ -39,8 +38,7 @@ export interface WatchdogDeps {
 	activity: ActivitySource;
 	hub: WatchdogEventSink;
 	provisioner: WatchdogProvisioner;
-	settings: Settings;
-	settingsProvider: SettingsProvider | null;
+	constants: ControlConstants;
 	gate: ExclusiveGate;
 	ssh: SshTransport | null;
 	logger: Logger;
@@ -100,8 +98,7 @@ export class IdleWatchdog implements Watchdog {
 	private readonly activity: ActivitySource;
 	private readonly hub: WatchdogEventSink;
 	private readonly provisioner: WatchdogProvisioner;
-	private readonly baseSettings: Settings;
-	private readonly settingsProvider: SettingsProvider | null;
+	private readonly constants: ControlConstants;
 	private readonly gate: ExclusiveGate;
 	private readonly ssh: SshTransport | null;
 	private readonly log: Logger;
@@ -121,18 +118,13 @@ export class IdleWatchdog implements Watchdog {
 		this.activity = deps.activity;
 		this.hub = deps.hub;
 		this.provisioner = deps.provisioner;
-		this.baseSettings = deps.settings;
-		this.settingsProvider = deps.settingsProvider;
+		this.constants = deps.constants;
 		this.gate = deps.gate;
 		this.ssh = deps.ssh;
 		this.log = deps.logger;
 		this.clock = deps.clock;
 		this.sleep = deps.sleep;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
-	}
-
-	private get settings(): Settings {
-		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
 	}
 
 	touch(userId: number, kind: ActivityKind): void {
@@ -178,7 +170,7 @@ export class IdleWatchdog implements Watchdog {
 			}
 			return { action: "teardown", idleMs, queueDepth, reason: "error cleanup" };
 		}
-		const idleMinutes = this.settings.watchdog.idleMinutes;
+		const idleMinutes = this.constants.watchdog.idleMinutes;
 		if (idleMs >= idleMinutes * 60_000) {
 			return {
 				action: "teardown",
@@ -187,7 +179,7 @@ export class IdleWatchdog implements Watchdog {
 				reason: `idle ${Math.floor(idleMs / 60_000)}m >= ${idleMinutes}m`,
 			};
 		}
-		const crossed = this.settings.watchdog.reminderMinutes.filter(
+		const crossed = this.constants.watchdog.reminderMinutes.filter(
 			(minutes) => idleMs >= minutes * 60_000,
 		);
 		const unemitted = crossed.filter((minutes) => !this.emitted.has(minutes));
@@ -209,7 +201,7 @@ export class IdleWatchdog implements Watchdog {
 
 	start(): void {
 		if (this.timer !== null) return;
-		const intervalMs = this.settings.watchdog.pollIntervalSec * 1000;
+		const intervalMs = this.constants.watchdog.pollIntervalSec * 1000;
 		this.timer = setInterval(() => {
 			void this.runOnce(this.clock()).catch((error) => {
 				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
@@ -297,7 +289,7 @@ export class IdleWatchdog implements Watchdog {
 				if (!drained) {
 					return {
 						kind: "drain-timeout",
-						detail: `the running job did not finish within ${this.settings.provision.teardownTimeoutSec}s`,
+						detail: `the running job did not finish within ${this.constants.provision.teardownTimeoutSec}s`,
 					};
 				}
 			}
@@ -330,7 +322,7 @@ export class IdleWatchdog implements Watchdog {
 	}
 
 	private async waitForRunningJob(): Promise<boolean> {
-		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		const timeoutMs = this.constants.provision.teardownTimeoutSec * 1000;
 		const deadline = this.clock() + timeoutMs;
 		while (this.hasRunningJob()) {
 			const remainingMs = deadline - this.clock();
@@ -343,10 +335,10 @@ export class IdleWatchdog implements Watchdog {
 	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome | null> {
 		if (this.ssh === null) return { synced: true, detail: "" };
 		const script = hostScriptPath(
-			this.settings.host.payloadDir,
-			this.settings.host.teardownScript,
+			this.constants.host.payloadDir,
+			this.constants.host.teardownScript,
 		);
-		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		const timeoutMs = this.constants.provision.teardownTimeoutSec * 1000;
 		let attempt = 0;
 		for (;;) {
 			// Work is checked only before the first host attempt. Once teardown has begun the containers may already be stopped, so returning busy would leave a non-serving instance billing forever; queued jobs persist and run on the next provision.
@@ -375,10 +367,10 @@ export class IdleWatchdog implements Watchdog {
 	private async verifyTeardown(): Promise<HostTeardownOutcome> {
 		if (this.ssh === null) return { synced: true, detail: "" };
 		const script = hostScriptPath(
-			this.settings.host.payloadDir,
-			this.settings.host.statusScript,
+			this.constants.host.payloadDir,
+			this.constants.host.statusScript,
 		);
-		const timeoutMs = this.settings.provision.teardownTimeoutSec * 1000;
+		const timeoutMs = this.constants.provision.teardownTimeoutSec * 1000;
 		let state: HostState;
 		try {
 			const result = await this.ssh.exec(`${shellQuote(script)} --json`, { timeoutMs });

@@ -18,8 +18,8 @@ import {
 	buildLaunchCommand,
 } from "../src/provisioner/instance.ts";
 import { SshError } from "../src/remote/ssh.ts";
+import type { ControlConstants } from "../src/constants.ts";
 import type {
-	ArtifactsSettings,
 	ExecOptions,
 	ExecResult,
 	GpuSku,
@@ -252,57 +252,41 @@ function readyStatus(): string {
 	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
 }
 
-function artifacts(
-	modelsSource: ArtifactsSettings["models"]["source"],
-	imageSource: ArtifactsSettings["image"]["source"] = modelsSource,
-): ArtifactsSettings {
-	return {
-		models: { source: modelsSource },
-		image: { source: imageSource },
-	};
-}
-
 function makeSettings(overrides: Partial<Settings> = {}): Settings {
 	const base: Settings = {
-		web: {
-			host: "0.0.0.0",
-			port: 8443,
-			sessionHours: 168,
-			publicOrigin: "https://control.example:8443",
-			trustProxy: false,
-		},
+		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
-			baseUrl: "https://vm.example/api/v1",
 			token: null,
-			regionName: "any",
-			productName: "gpu_1x_h200_nvl",
 			imageId: null,
 			imageName: "comfyui-runtime",
+			sshKeyName: "control",
+		},
+		ssh: { privateKeyPath: "/keys/id_ed25519" },
+	};
+	return { ...base, ...overrides };
+}
+
+function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConstants {
+	const base: ControlConstants = {
+		web: { sessionHours: 168 },
+		massed: {
+			baseUrl: "https://vm.example/api/v1",
+			regionName: "any",
+			productName: "gpu_1x_h200_nvl",
 			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
-			sshKeyName: "control",
-			inventoryPollSec: 60,
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
-		watchdog: {
-			idleMinutes: 20,
-			reminderMinutes: [15, 10, 5],
-			pollIntervalSec: 30,
-			activityDebounceSec: 30,
-		},
+		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
 		storage: {
-			localRoot: "/scratch",
 			persistentMount: "/persistent",
-			artifactsDir: "/tmp/control-test/artifacts",
 		},
-		artifacts: artifacts("massed-persistent"),
-		queue: { concurrency: 1, maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
+		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
 			user: "root",
 			port: 22,
-			privateKeyPath: "/keys/id_ed25519",
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
@@ -327,9 +311,11 @@ let ssh: FakeSsh;
 let tunnels: FakeTunnel;
 let hub: FakeHub;
 let settings: Settings;
+let constants: ControlConstants;
 
 function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner {
 	settings = makeSettings(overrides);
+	constants = makeConstants();
 	return new InstanceProvisioner({
 		store: db,
 		massed,
@@ -337,6 +323,7 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 		ssh,
 		tunnels,
 		settings,
+		constants,
 		settingsProvider: null,
 		hub,
 		logger: new Logger("error", () => {}),
@@ -368,19 +355,16 @@ describe("buildLaunchCommand", () => {
 			payloadDir: "/opt/massed",
 			bootstrapScript: "host/bootstrap.sh",
 			env: {
-				VOLUME_NAME: "comfy-artifacts",
-				WORK_DIR: "/scratch",
-				MODELS_SOURCE: "massed-persistent",
-				IMAGE_SOURCE: "control-server",
 				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
 			},
 			launchToken: "launch-token",
 		});
 		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
-		expect(command).toContain("VOLUME_NAME='comfy-artifacts'");
-		expect(command).toContain("WORK_DIR='/scratch'");
-		expect(command).toContain("IMAGE_SOURCE='control-server'");
+		expect(command).not.toContain("VOLUME_NAME");
+		expect(command).not.toContain("WORK_DIR");
+		expect(command).not.toContain("MODELS_SOURCE");
+		expect(command).not.toContain("IMAGE_SOURCE");
 		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(command).not.toContain("CASES_SOURCE");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
@@ -523,9 +507,9 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.sshKeys).toEqual(["control"]);
 		expect(spec.volumeIds).toEqual(["vol-1"]);
 		expect(spec.command).toContain("curl -fsSL");
-		expect(spec.command).toContain("VOLUME_NAME='comfy-artifacts'");
-		expect(spec.command).toContain("WORK_DIR='/scratch'");
-		expect(spec.command).toContain("MODELS_SOURCE='massed-persistent'");
+		expect(spec.command).not.toContain("VOLUME_NAME");
+		expect(spec.command).not.toContain("WORK_DIR");
+		expect(spec.command).not.toContain("MODELS_SOURCE");
 		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(spec.command).not.toContain("HF_TOKEN");
 		expect(spec.instanceName).toBe("comfy-control-test");
@@ -685,44 +669,25 @@ describe("InstanceProvisioner SSH key selection", () => {
 });
 
 describe("InstanceProvisioner volume warning policy", () => {
-	test("errors when a persistent source is configured and the volume fails to attach", async () => {
-		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
-		const provisioner = makeProvisioner();
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("error");
-		expect(record.launchWarning).toBe("volume failed to attach");
-		expect(record.lastError).toContain("volume failed to attach");
-		expect(ssh.connectCalls).toBe(0);
-	});
-
-	test("continues degraded when all sources are non-persistent", async () => {
+	test("continues degraded when the volume fails to attach", async () => {
 		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download", "control-server") });
+		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(record.degraded).toBe(true);
 		expect(record.launchWarning).toBe("volume failed to attach");
 	});
 
-	test("continues degraded when the volume cannot be resolved for non-persistent sources", async () => {
+	test("continues degraded when the volume cannot be resolved", async () => {
 		volumes.error = new MassedTransportError("403 forbidden");
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({ artifacts: artifacts("hf-download", "control-server") });
+		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(record.volumeIds).toEqual([]);
-	});
-
-	test("errors when a persistent source is configured and the volume cannot be resolved", async () => {
-		volumes.error = new MassedTransportError("403 forbidden");
-		const provisioner = makeProvisioner();
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("volume unavailable");
-		expect(massed.launchCalls).toHaveLength(0);
 	});
 });
 

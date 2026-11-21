@@ -19,6 +19,7 @@ import {
 	FakeTunnel,
 	FakeVolumes,
 	FakeWatchdog,
+	makeConstants,
 	makePaths,
 	WEB_DIR,
 } from "./fakes.ts";
@@ -48,18 +49,16 @@ describe("startup smoke test", () => {
 			join(WEB_DIR, "index.html"),
 			new TextEncoder().encode("<html><body>app</body></html>"),
 		);
-		const deployment = { host: "control.test", port: 8080, trustProxy: false };
 		const secrets = new MemorySecretsStore();
 		const settingsStore = new DbSettingsStore(
 			store,
-			deployment,
 			secrets,
 			paths.secrets,
-			defaultRuntimeSettings(join(TEST_ROOT, "artifacts")),
-			() => {},
+			defaultRuntimeSettings(),
 		);
 		const app = await buildApp({
 			settings: settingsStore.get(),
+			constants: makeConstants(),
 			settingsStore,
 			secrets,
 			paths,
