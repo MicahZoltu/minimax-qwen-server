@@ -35,8 +35,6 @@ import type {
 	TunnelHandle,
 	TunnelName,
 	VmImage,
-	Volume,
-	VolumeStore,
 } from "../src/types.ts";
 
 class FakeClock {
@@ -58,33 +56,6 @@ class FakeHub implements InstanceEventSink {
 			if (event.type === "instance.status") out.push(event.status);
 		}
 		return out;
-	}
-}
-
-class FakeVolumes implements VolumeStore {
-	nextId: string | null = "vol-1";
-	error: Error | null = null;
-	attachCalls = 0;
-	allowInstanceArgs: Array<string | undefined> = [];
-	async list(): Promise<Volume[]> {
-		return [];
-	}
-	async create(name: string): Promise<Volume> {
-		return volume(name);
-	}
-	async delete(): Promise<void> {}
-	async resolveByName(name: string): Promise<Volume | undefined> {
-		return volume(name);
-	}
-	async ensureActive(name: string): Promise<Volume> {
-		return volume(name);
-	}
-	async attachForLaunch(_name: string, allowInstance?: string): Promise<string> {
-		this.attachCalls += 1;
-		this.allowInstanceArgs.push(allowInstance);
-		if (this.error !== null) throw this.error;
-		if (this.nextId === null) throw new Error("no volume id");
-		return this.nextId;
 	}
 }
 
@@ -229,19 +200,6 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 	};
 }
 
-function volume(name: string): Volume {
-	return {
-		id: "vol-1",
-		name,
-		status: "active",
-		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: `/persistent/${name}`,
-		canManage: true,
-		attachedTo: [],
-		hiddenAttachedCount: 0,
-	};
-}
-
 function readyStatus(): string {
 	const state: HostState = {
 		phase: "ready",
@@ -273,15 +231,11 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
 		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
-		storage: {
-			persistentMount: "/persistent",
-		},
 		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
@@ -306,7 +260,6 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 let db: Store;
 let clock: FakeClock;
 let massed: FakeMassed;
-let volumes: FakeVolumes;
 let ssh: FakeSsh;
 let tunnels: FakeTunnel;
 let hub: FakeHub;
@@ -319,7 +272,6 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 	return new InstanceProvisioner({
 		store: db,
 		massed,
-		volumes,
 		ssh,
 		tunnels,
 		settings,
@@ -339,7 +291,6 @@ beforeEach(() => {
 	db = Store.open(":memory:");
 	clock = new FakeClock();
 	massed = new FakeMassed();
-	volumes = new FakeVolumes();
 	ssh = new FakeSsh();
 	tunnels = new FakeTunnel();
 	hub = new FakeHub();
@@ -361,7 +312,6 @@ describe("buildLaunchCommand", () => {
 		});
 		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
-		expect(command).not.toContain("VOLUME_NAME");
 		expect(command).not.toContain("WORK_DIR");
 		expect(command).not.toContain("MODELS_SOURCE");
 		expect(command).not.toContain("IMAGE_SOURCE");
@@ -406,72 +356,6 @@ describe("parseHostState", () => {
 		expect(state.models[0]?.health).toBe("ok");
 	});
 
-	test("reads the volume state, populated_at, and progress", () => {
-		const state = parseHostState(
-			JSON.stringify({
-				host: {
-					phase: "bootstrapping",
-					ready: false,
-					error: null,
-					volume: {
-						name: "comfy-artifacts",
-						mounted: true,
-						populated: false,
-						state: "populating",
-						populated_at: null,
-						synced_at: null,
-						progress: { step: "models", index: 1, total: 4 },
-					},
-				},
-				models: [],
-			}),
-		);
-		expect(state.volume?.state).toBe("populating");
-		expect(state.volume?.populated).toBe(false);
-		expect(state.volume?.populatedAt).toBeNull();
-		expect(state.volume?.progress).toEqual({ step: "models", index: 1, total: 4 });
-	});
-
-	test("reads a populated volume with populated_at", () => {
-		const state = parseHostState(
-			JSON.stringify({
-				host: {
-					phase: "ready",
-					ready: true,
-					error: null,
-					volume: {
-						name: "comfy-artifacts",
-						mounted: true,
-						populated: true,
-						state: "populated",
-						populated_at: "2026-01-01T00:01:00Z",
-						synced_at: null,
-						progress: null,
-					},
-				},
-				models: [],
-			}),
-		);
-		expect(state.volume?.state).toBe("populated");
-		expect(state.volume?.populatedAt).toBe("2026-01-01T00:01:00Z");
-		expect(state.volume?.progress).toBeNull();
-	});
-
-	test("derives state from populated when state is absent", () => {
-		const state = parseHostState(
-			JSON.stringify({
-				host: {
-					phase: "ready",
-					ready: true,
-					error: null,
-					volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: null },
-				},
-				models: [],
-			}),
-		);
-		expect(state.volume?.state).toBe("populated");
-	});
-
 	test("throws on malformed JSON instead of silently reading an empty state", () => {
 		expect(() => parseHostState("<not json>")).toThrow(/not valid JSON/);
 	});
@@ -505,9 +389,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.productName).toBe("gpu_1x_h200_nvl");
 		expect(spec.regionName).toBe("any");
 		expect(spec.sshKeys).toEqual(["control"]);
-		expect(spec.volumeIds).toEqual(["vol-1"]);
 		expect(spec.command).toContain("curl -fsSL");
-		expect(spec.command).not.toContain("VOLUME_NAME");
 		expect(spec.command).not.toContain("WORK_DIR");
 		expect(spec.command).not.toContain("MODELS_SOURCE");
 		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
@@ -516,7 +398,6 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		const stored = db.getInstance("uuid-1");
 		expect(stored?.status).toBe("ready");
-		expect(stored?.volumeIds).toEqual(["vol-1"]);
 	});
 
 	test("resolves the image by id without listing images", async () => {
@@ -572,21 +453,6 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.region).toBe("us-west");
 		expect(massed.launchCalls[0]?.regionName).toBe("us-west");
-	});
-
-	test("passes the just-terminated instance to attachForLaunch on relaunch", async () => {
-		massed.instance = massedInstance();
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner();
-		await provisioner.ensureInstance();
-		await provisioner.terminate("done");
-
-		massed.instance = massedInstance({ uuid: "uuid-2" });
-		massed.launchResults.push({ uuid: "uuid-2" });
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		await provisioner.ensureInstance();
-
-		expect(volumes.allowInstanceArgs).toEqual([undefined, "uuid-1"]);
 	});
 
 	test("is idempotent while an instance is ready", async () => {
@@ -668,26 +534,16 @@ describe("InstanceProvisioner SSH key selection", () => {
 	});
 });
 
-describe("InstanceProvisioner volume warning policy", () => {
-	test("continues degraded when the volume fails to attach", async () => {
-		massed.launchResults.push({ uuid: "uuid-1", warning: "volume failed to attach" });
+describe("InstanceProvisioner launch warning policy", () => {
+	test("continues degraded when the launch returns a warning", async () => {
+		massed.launchResults.push({ uuid: "uuid-1", warning: "quota exceeded" });
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(record.degraded).toBe(true);
-		expect(record.launchWarning).toBe("volume failed to attach");
-	});
-
-	test("continues degraded when the volume cannot be resolved", async () => {
-		volumes.error = new MassedTransportError("403 forbidden");
-		massed.instance = massedInstance();
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner();
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("ready");
-		expect(record.volumeIds).toEqual([]);
+		expect(record.launchWarning).toBe("quota exceeded");
 	});
 });
 

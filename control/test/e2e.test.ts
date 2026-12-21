@@ -21,7 +21,6 @@ import { Logger } from "../src/logger.ts";
 import { createMassedClient } from "../src/massed/client.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
-import { MassedVolumeStore } from "../src/storage/volumes.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type { Settings } from "../src/types.ts";
 import {
@@ -67,28 +66,8 @@ interface E2E {
 	app: App;
 }
 
-function activeVolume(): Record<string, unknown> {
-	return {
-		id: "vol-1",
-		name: "comfy-artifacts",
-		status: "active",
-		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: "/persistent/comfy-artifacts",
-		canManage: true,
-		attachedTo: [],
-		hiddenAttachedCount: 0,
-	};
-}
-
 function seedMassed(massed: MockMassed): void {
 	massed.instances = [defaultInstance("instance-uuid-1")];
-	massed.override("GET", "/storage-volumes", () => ({
-		body: { storageVolumes: [activeVolume()] },
-	}));
-	massed.override("POST", "/storage-volumes", () => ({
-		status: 201,
-		body: { storageVolume: activeVolume() },
-	}));
 	massed.override("POST", "/instance/terminate", () => {
 		massed.instances = [];
 		return { status: 202, body: { response: {} } };
@@ -113,16 +92,6 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 		random: () => 1,
 		sleep: immediateSleep,
 	});
-	const volumes = new MassedVolumeStore(
-		massedConfig,
-		{
-			store,
-			persistentMount: constants.storage.persistentMount,
-			sleep: immediateSleep,
-			now: () => Date.now(),
-		},
-		{ fetch: massed.fetch, random: () => 1, sleep: immediateSleep, maxAttempts: 1 },
-	);
 	const app = await buildApp({
 		settings,
 		constants,
@@ -133,7 +102,6 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 		ssh,
 		tunnels,
 		massed: massedClient,
-		volumes,
 		fetch: recordingFetch.fetch,
 		now: () => Date.now(),
 		adminPassword: "secret",
@@ -175,17 +143,14 @@ function stringArray(value: unknown): string[] | null {
 	return out;
 }
 
-function launchBody(value: unknown): { command: string; sshKeys: string[]; volumeIds: string[] } {
+function launchBody(value: unknown): { command: string; sshKeys: string[] } {
 	if (typeof value !== "object" || value === null) throw new Error("launch body is not an object");
 	if (!("command" in value) || typeof value.command !== "string") {
 		throw new Error("launch body has no command");
 	}
 	const sshKeys = "sshKeys" in value ? stringArray(value.sshKeys) : null;
-	const volumeIds = "volumeIds" in value ? stringArray(value.volumeIds) : null;
-	if (sshKeys === null || volumeIds === null) {
-		throw new Error("launch body has malformed sshKeys or volumeIds");
-	}
-	return { command: value.command, sshKeys, volumeIds };
+	if (sshKeys === null) throw new Error("launch body has malformed sshKeys");
+	return { command: value.command, sshKeys };
 }
 
 let e2e: E2E | null = null;
@@ -210,7 +175,6 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(record.status).toBe("ready");
 		expect(record.uuid).toBe("instance-uuid-1");
 		expect(record.ip).toBe("203.0.113.10");
-		expect(record.volumeIds).toEqual(["vol-1"]);
 		expect(record.readyAt).not.toBeNull();
 
 		const launch = e2e.massed.requests.find((entry) => entry.path === "/instance/launch");
@@ -218,7 +182,6 @@ describe("e2e: provisioning lifecycle", () => {
 		if (launch === undefined) throw new Error("launch request was not recorded");
 		const body = launchBody(launch.body);
 		expect(body.sshKeys).toEqual(["control"]);
-		expect(body.volumeIds).toEqual(["vol-1"]);
 		expect(body.command).toContain("MASSED_CP_URL=");
 		expect(body.command).toContain("bootstrap.sh");
 

@@ -216,7 +216,6 @@ describe("MassedClient launch, restart, terminate", () => {
 			instanceName: "comfy-control-1",
 			command: "bash -lc bootstrap",
 			sshKeys: ["control"],
-			volumeIds: ["vol-1"],
 		});
 		expect(result).toEqual({ uuid: "instance-uuid-1" });
 		expect(mock.requests.at(-1)?.body).toEqual({
@@ -226,19 +225,18 @@ describe("MassedClient launch, restart, terminate", () => {
 			instanceName: "comfy-control-1",
 			command: "bash -lc bootstrap",
 			sshKeys: ["control"],
-			volumeIds: ["vol-1"],
 		});
 	});
 
 	test("launch surfaces a warning", async () => {
-		mock.launch.body = { response: "instance-uuid-1", warning: "volume failed to attach" };
+		mock.launch.body = { response: "instance-uuid-1", warning: "quota exceeded" };
 		const client = makeClient();
 		const result = await client.launch({
 			imageId: 7,
 			productName: "gpu_1x_h200_nvl",
 			regionName: "any",
 		});
-		expect(result).toEqual({ uuid: "instance-uuid-1", warning: "volume failed to attach" });
+		expect(result).toEqual({ uuid: "instance-uuid-1", warning: "quota exceeded" });
 	});
 
 	test("does not retry a launch on a retryable status", async () => {

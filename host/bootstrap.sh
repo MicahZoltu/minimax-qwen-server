@@ -18,10 +18,6 @@ if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
 	printf 'usage: WORK_DIR must be an absolute path (got: %s)\n' "$WORK_DIR" >&2
 	exit "$EXIT_USAGE"
 fi
-if [ -z "$PERSISTENT_MOUNT" ] || [ "${PERSISTENT_MOUNT#/}" = "$PERSISTENT_MOUNT" ]; then
-	printf 'usage: PERSISTENT_MOUNT must be an absolute path (got: %s)\n' "$PERSISTENT_MOUNT" >&2
-	exit "$EXIT_USAGE"
-fi
 
 is_plain_filename() {
 	local name="$1"
@@ -54,10 +50,6 @@ HOST_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 HOST_UPDATED_AT="$HOST_STARTED_AT"
 HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
-HOST_VOLUME_NAME="$VOLUME_NAME"
-HOST_VOLUME_MOUNTED=false
-HOST_VOLUME_POPULATED=false
-HOST_VOLUME_SYNCED_AT=""
 HOST_DEGRADED=false
 HOST_BUSY=false
 
@@ -72,10 +64,6 @@ write_state() {
 		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
 		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
 		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
-		printf 'HOST_VOLUME_NAME=%q\n' "$HOST_VOLUME_NAME"
-		printf 'HOST_VOLUME_MOUNTED=%q\n' "$HOST_VOLUME_MOUNTED"
-		printf 'HOST_VOLUME_POPULATED=%q\n' "$HOST_VOLUME_POPULATED"
-		printf 'HOST_VOLUME_SYNCED_AT=%q\n' "$HOST_VOLUME_SYNCED_AT"
 		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
 		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
 	} >"$tmp" 2>/dev/null || {
@@ -127,7 +115,7 @@ if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" \
 	exit "$EXIT_PREFLIGHT"
 fi
 
-# Base-distro helper packages (ca-certificates, curl, gnupg, jq, python3-venv, rsync) are installed unpinned: Ubuntu removes superseded versions from the archive, so an exact pin would break the next time a security update lands (docs/reproducibility.md "Host bootstrap pins").
+# Base-distro helper packages (ca-certificates, curl, gnupg, jq, python3-venv) are installed unpinned: Ubuntu removes superseded versions from the archive, so an exact pin would break the next time a security update lands (docs/reproducibility.md "Host bootstrap pins").
 ensure_pkg() {
 	local pkg="$1" cmd="${2:-$1}"
 	if command -v "$cmd" >/dev/null 2>&1; then
@@ -456,7 +444,6 @@ if [ "${GPU_TOTAL_MB:-0}" -lt 130000 ]; then
 fi
 
 ensure_pkg curl || fail "$EXIT_PREFLIGHT" preflight "curl unavailable"
-ensure_pkg rsync || fail "$EXIT_PREFLIGHT" preflight "rsync unavailable"
 
 if ! command -v docker >/dev/null 2>&1; then
 	install_docker || fail "$EXIT_PREFLIGHT" preflight "docker install failed"
@@ -478,22 +465,6 @@ reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingf
 
 step harden-ssh
 harden_ssh || printf 'bootstrap: SSH password-auth hardening did not apply\n' >&2
-
-step verify-volume
-
-HOST_VOLUME_MOUNTED=false
-HOST_VOLUME_POPULATED=false
-if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
-	HOST_VOLUME_MOUNTED=true
-fi
-write_state || true
-
-if [ "$HOST_VOLUME_MOUNTED" != true ]; then
-	HOST_DEGRADED=true
-	HOST_PHASE=degraded
-	write_state || true
-	signal_status
-fi
 
 step fetch-artifacts
 

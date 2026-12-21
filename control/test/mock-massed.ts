@@ -182,15 +182,6 @@ export class MockMassed {
 					rechargeAmount: 20,
 				},
 			})),
-			route("GET", "/storage-volumes", () => ({ body: { storageVolumes: [] } })),
-			route("POST", "/storage-volumes", () => ({
-				status: 201,
-				body: { storageVolume: { id: "vol-1", name: "comfy-artifacts", status: "creating" } },
-			})),
-			route("DELETE", "/storage-volumes/:id", () => ({
-				status: 200,
-				body: { result: { deleted: true } },
-			})),
 		);
 	}
 

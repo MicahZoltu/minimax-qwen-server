@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { Store, createIdGenerator, newId } from "../src/db.ts";
 import { migrate } from "../src/migrations.ts";
 import type { OutputInput } from "../src/db.ts";
-import type { InstanceRecord, Volume } from "../src/types.ts";
+import type { InstanceRecord } from "../src/types.ts";
 
 let store: Store;
 let userId: number;
@@ -32,7 +32,6 @@ function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 		active: true,
 		degraded: false,
 		priceCentsPerHour: 362,
-		volumeIds: ["vol-1"],
 		launchWarning: null,
 		launchedAt: now,
 		readyAt: null,
@@ -41,20 +40,6 @@ function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 		lastError: null,
 		createdAt: now,
 		updatedAt: now,
-		...overrides,
-	};
-}
-
-function makeVolume(overrides: Partial<Volume> = {}): Volume {
-	return {
-		id: "vol-1",
-		name: "comfy-artifacts",
-		status: "active",
-		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: "/persistent/comfy-artifacts",
-		canManage: true,
-		attachedTo: ["uuid-1"],
-		hiddenAttachedCount: 0,
 		...overrides,
 	};
 }
@@ -211,12 +196,9 @@ describe("instances", () => {
 		expect(store.latestInstance()?.uuid).toBe("uuid-1");
 	});
 
-	test("round-trips volume ids and booleans", () => {
-		store.upsertInstance(
-			makeInstance({ volumeIds: ["a", "b"], degraded: true, osBooted: true, active: false }),
-		);
+	test("round-trips booleans", () => {
+		store.upsertInstance(makeInstance({ degraded: true, osBooted: true, active: false }));
 		const record = store.getInstance("uuid-1");
-		expect(record?.volumeIds).toEqual(["a", "b"]);
 		expect(record?.degraded).toBe(true);
 		expect(record?.osBooted).toBe(true);
 		expect(record?.active).toBe(false);
@@ -468,25 +450,6 @@ describe("activity", () => {
 		expect(last.size).toBe(2);
 		expect(typeof last.get(userId)).toBe("string");
 		expect(typeof last.get(bob.id)).toBe("string");
-	});
-});
-
-describe("volumes", () => {
-	test("upserts, reads, lists and deletes volumes", () => {
-		store.upsertVolume(makeVolume());
-		expect(store.getVolume("vol-1")?.name).toBe("comfy-artifacts");
-		expect(store.getVolumeByName("comfy-artifacts")?.id).toBe("vol-1");
-		expect(store.getVolume("missing")).toBeNull();
-		expect(store.listVolumes()).toHaveLength(1);
-
-		store.upsertVolume(makeVolume({ status: "error", statusMessage: "boom" }));
-		const updated = store.getVolume("vol-1");
-		expect(updated?.status).toBe("error");
-		expect(updated?.statusMessage).toBe("boom");
-
-		expect(store.deleteVolume("vol-1")).toBe(true);
-		expect(store.listVolumes()).toHaveLength(0);
-		expect(store.deleteVolume("vol-1")).toBe(false);
 	});
 });
 
@@ -852,11 +815,10 @@ describe("id generator", () => {
 
 describe("row decoding", () => {
 	test("decodes valid rows into fully typed domain records", () => {
-		store.upsertInstance(makeInstance({ status: "ready", volumeIds: ["a"], degraded: true }));
+		store.upsertInstance(makeInstance({ status: "ready", degraded: true }));
 		const instance = store.getInstance("uuid-1");
 		expect(instance?.status).toBe("ready");
 		expect(instance?.degraded).toBe(true);
-		expect(instance?.volumeIds).toEqual(["a"]);
 
 		const job = store.enqueue({
 			ownerUserId: userId,
@@ -885,51 +847,5 @@ describe("row decoding", () => {
 
 		store.appendActivity(userId, "job-end", null);
 		expect(store.recentActivity()[0]?.kind).toBe("job-end");
-
-		store.upsertVolume(makeVolume({ status: "creating" }));
-		expect(store.getVolume("vol-1")?.status).toBe("creating");
-	});
-
-	test("fails fast with the column name and value when an enum is invalid", () => {
-		store.upsertVolume(makeVolume());
-		const raw = databaseHandle(store);
-		raw.exec("PRAGMA ignore_check_constraints = ON;");
-		raw.exec("UPDATE volumes SET state = 'bogus' WHERE id = 'vol-1'");
-
-		expect(() => store.getVolume("vol-1")).toThrow(
-			/invalid value for column "state" in table "volumes": expected one of creating, active, deleting, error, got "bogus"/,
-		);
-	});
-
-	test("fails fast when a boolean flag is outside 0 and 1", () => {
-		store.upsertVolume(makeVolume());
-		const raw = databaseHandle(store);
-		raw.exec("UPDATE volumes SET can_manage = 5 WHERE id = 'vol-1'");
-
-		expect(() => store.getVolume("vol-1")).toThrow(
-			/invalid value for column "can_manage" in table "volumes": expected 0 or 1, got 5/,
-		);
-	});
-
-	test("enforces enum columns with CHECK constraints at the database layer", () => {
-		store.upsertVolume(makeVolume());
-		const raw = databaseHandle(store);
-		expect(() =>
-			raw
-				.query(
-					"INSERT INTO volumes (id, name, state, mount_path, can_manage, attached_to, hidden_attached_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				)
-				.run(
-					"vol-2",
-					"bad",
-					"bogus",
-					"/m",
-					0,
-					"[]",
-					0,
-					"2026-01-01T00:00:00.000Z",
-					"2026-01-01T00:00:00.000Z",
-				),
-		).toThrow();
 	});
 });

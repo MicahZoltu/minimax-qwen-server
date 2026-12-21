@@ -53,7 +53,6 @@ import { handleComfyProxy } from "./routes/tools.ts";
 import { errorResponse, toJobView } from "./routes/shared.ts";
 import { reconcileOutputs } from "./outputs/reconcile.ts";
 import type { FileAccess } from "./router.ts";
-import { createVolumeStore } from "./storage/volumes.ts";
 import { SseHub } from "./sse.ts";
 import type {
 	Admission,
@@ -75,7 +74,6 @@ import type {
 	TunnelHandle,
 	TunnelName,
 	TunnelSpec,
-	VolumeStore,
 	Watchdog,
 } from "./types.ts";
 
@@ -97,7 +95,6 @@ export interface AppDeps {
 	sse?: SseHub;
 	massed?: MassedClient;
 	billing?: BillingClient;
-	volumes?: VolumeStore;
 	ssh?: SshTransport;
 	tunnels?: TunnelControllerLike;
 	queue?: QueueStore;
@@ -333,19 +330,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			runner: new BunCommandRunner(),
 			sleep: defaultSleep,
 		});
-	const volumes =
-		deps.volumes ??
-		createVolumeStore(
-			massedConfig,
-			{
-				store,
-				persistentMount: constants.storage.persistentMount,
-				sleep: defaultSleep,
-				now: deps.now,
-				logger,
-			},
-			httpDeps,
-		);
 	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
@@ -371,7 +355,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		createProvisioner({
 			store,
 			massed,
-			volumes,
 			ssh,
 			tunnels,
 			settings,
@@ -438,7 +421,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		sse,
 		massed,
 		billing,
-		volumes,
 		ssh,
 		tunnels,
 		queue,

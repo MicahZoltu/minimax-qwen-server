@@ -92,7 +92,6 @@ class FakeProvisioner implements WatchdogProvisioner {
 class FakeTeardownSsh implements SshTransport {
 	execCalls: string[] = [];
 	teardownResults: ExecResult[] = [];
-	statusJson: string | null = null;
 	onExec: (() => void) | null = null;
 
 	async connect(_target: SshTarget): Promise<void> {}
@@ -101,9 +100,6 @@ class FakeTeardownSsh implements SshTransport {
 		const hook = this.onExec;
 		this.onExec = null;
 		hook?.();
-		if (command.includes("status.sh") && this.statusJson !== null) {
-			return { code: 0, stdout: this.statusJson, stderr: "" };
-		}
 		const result = this.teardownResults.shift();
 		return result ?? { code: 0, stdout: "", stderr: "" };
 	}
@@ -192,7 +188,6 @@ function readyRecord(readyAt: string): InstanceRecord {
 		active: true,
 		degraded: false,
 		priceCentsPerHour: 362,
-		volumeIds: ["vol-1"],
 		launchWarning: null,
 		launchedAt: readyAt,
 		readyAt,
@@ -211,15 +206,11 @@ function makeConstants(): ControlConstants {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
 		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
-		storage: {
-			persistentMount: "/persistent",
-		},
 		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
@@ -356,7 +347,6 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
@@ -406,7 +396,6 @@ describe("IdleWatchdog teardown", () => {
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -423,62 +412,6 @@ describe("IdleWatchdog teardown", () => {
 
 		await expect(watchdog.runOnce(base + 21 * MINUTE)).rejects.toThrow(/host teardown failed/);
 		expect(provisioner.terminateCalls).toHaveLength(0);
-	});
-
-	test("verifies the durable sync marker before terminating", async () => {
-		const base = clock.now;
-		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
-		const ssh = new FakeTeardownSsh();
-		ssh.statusJson = JSON.stringify({
-			host: {
-				phase: "torn_down",
-				ready: false,
-				error: null,
-				volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: "2026-01-01T00:20:00Z" },
-			},
-			models: [],
-		});
-		const watchdog = makeWatchdog(ssh);
-
-		await watchdog.runOnce(base + 21 * MINUTE);
-
-		const events = hub.events.filter((event) => event.type === "instance.teardown");
-		expect(events).toHaveLength(1);
-		const event = events[0];
-		if (event === undefined || event.type !== "instance.teardown") {
-			throw new Error("no teardown event");
-		}
-		expect(event.synced).toBe(true);
-		expect(provisioner.terminateCalls).toHaveLength(1);
-	});
-
-	test("surfaces an unsynced teardown but still terminates", async () => {
-		const base = clock.now;
-		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
-		const ssh = new FakeTeardownSsh();
-		ssh.statusJson = JSON.stringify({
-			host: {
-				phase: "torn_down",
-				ready: false,
-				error: null,
-				volume: { name: "comfy-artifacts", mounted: true, populated: true, synced_at: null },
-			},
-			models: [],
-		});
-		const watchdog = makeWatchdog(ssh);
-
-		await watchdog.runOnce(base + 21 * MINUTE);
-
-		const events = hub.events.filter((event) => event.type === "instance.teardown");
-		expect(events).toHaveLength(1);
-		const event = events[0];
-		if (event === undefined || event.type !== "instance.teardown") {
-			throw new Error("no teardown event");
-		}
-		expect(event.synced).toBe(false);
-		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
 	test("does nothing without a ready instance", async () => {
@@ -529,7 +462,6 @@ describe("IdleWatchdog teardown", () => {
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
@@ -547,7 +479,6 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.reason).toBe("error cleanup");
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -599,7 +530,6 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
@@ -638,7 +568,6 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(ssh.execCalls).toEqual([
 			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/status.sh' --json",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});

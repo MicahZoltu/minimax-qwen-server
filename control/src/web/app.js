@@ -599,12 +599,6 @@ function connectEvents() {
 	source.addEventListener("instance.status", function () {
 		loadInstance();
 	});
-	source.addEventListener("instance.teardown", function (event) {
-		const data = JSON.parse(event.data);
-		if (data.synced === false) {
-			notice("Teardown finished without a confirmed volume sync: " + (data.detail || "unknown"));
-		}
-	});
 	source.addEventListener("watchdog.reminder", function (event) {
 		const data = JSON.parse(event.data);
 		notice("Instance will be torn down in about " + data.minutesRemaining + " minute(s).");

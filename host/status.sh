@@ -31,10 +31,6 @@ HOST_STARTED_AT=""
 HOST_UPDATED_AT=""
 HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
-HOST_VOLUME_NAME="$VOLUME_NAME"
-HOST_VOLUME_MOUNTED=false
-HOST_VOLUME_POPULATED=false
-HOST_VOLUME_SYNCED_AT=""
 HOST_DEGRADED=false
 HOST_BUSY=false
 
@@ -124,14 +120,6 @@ if ! guard_check "$TOTAL_USED_MB" >/dev/null 2>&1; then
 	GUARD_OK=false
 fi
 
-MOUNTED=false
-if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$PERSISTENT_MOUNT" 2>/dev/null; then
-	MOUNTED=true
-fi
-
-POPULATED="$HOST_VOLUME_POPULATED"
-VOLUME_STATE=empty
-
 DOCKER_AVAILABLE=false
 DOCKER_RUNTIME=""
 if command -v docker >/dev/null 2>&1; then
@@ -155,17 +143,6 @@ TOTAL_KB="$(df -Pk "${WORK_DIR:-/}" 2>/dev/null | awk 'NR==2 { print $2 }')"
 FREE_GB=$(( ${FREE_KB:-0} / 1024 / 1024 ))
 TOTAL_GB=$(( ${TOTAL_KB:-0} / 1024 / 1024 ))
 
-PENDING=""
-if [ -d "$OUTPUT_DIR" ]; then
-	for dir in "$OUTPUT_DIR"/*/; do
-		[ -d "$dir" ] || continue
-		session="$(basename "$dir")"
-		if [ ! -f "$PERSISTENT_MOUNT/outputs/$session/.complete" ]; then
-			PENDING="${PENDING}${PENDING:+,}\"$(json_escape "$session")\""
-		fi
-	done
-fi
-
 model_json() {
 	local name="$1" ctr="$2" port="$3" running="$4" health="$5"
 	printf '{"name":"%s","container":"%s","port":%s,"running":%s,"health":"%s","vram_used_mb":%s,"vram_used_gb":%s}' \
@@ -179,13 +156,6 @@ if [ -n "$HOST_ERROR" ]; then
 else
 	ERROR_JSON=null
 fi
-if [ -n "$HOST_VOLUME_SYNCED_AT" ]; then
-	SYNCED_JSON="\"$(json_escape "$HOST_VOLUME_SYNCED_AT")\""
-else
-	SYNCED_JSON=null
-fi
-POPULATED_AT_JSON=null
-PROGRESS_JSON=null
 
 ADMIT=false
 if [ "$HOST_READY" = true ] && [ "$GUARD_OK" = true ]; then
@@ -204,7 +174,6 @@ if [ "$MODE" = pretty ]; then
 	printf 'step:       %s\n' "$HOST_BOOTSTRAP_STEP"
 	printf 'guard_ok:   %s\n' "$GUARD_OK"
 	printf 'admit:      %s\n' "$ADMIT"
-	printf 'volume:     %s mounted=%s populated=%s state=%s\n' "$HOST_VOLUME_NAME" "$MOUNTED" "$POPULATED" "$VOLUME_STATE"
 	printf 'disk:       %s GB free / %s GB total\n' "$FREE_GB" "$TOTAL_GB"
 	printf '%-12s %-12s %-6s %-7s %s\n' NAME CONTAINER PORT RUNNING HEALTH
 	printf '%-12s %-12s %-6s %-7s %s\n' comfy "$COMFY_CONTAINER" "$COMFY_PORT" "$COMFY_RUNNING" "$COMFY_HEALTH"
@@ -225,11 +194,9 @@ cat <<EOF
 		"updated_at": "$(json_escape "$HOST_UPDATED_AT")",
 		"bootstrap_step": "$(json_escape "$HOST_BOOTSTRAP_STEP")",
 		"error": $ERROR_JSON,
-		"volume": { "name": "$(json_escape "$HOST_VOLUME_NAME")", "mounted": $MOUNTED, "populated": $POPULATED, "state": "$(json_escape "$VOLUME_STATE")", "populated_at": $POPULATED_AT_JSON, "synced_at": $SYNCED_JSON, "progress": $PROGRESS_JSON },
 		"docker": { "available": $DOCKER_AVAILABLE, "runtime": "$(json_escape "$DOCKER_RUNTIME")", "containers_running": $CONTAINERS_RUNNING },
 		"disk": { "local_free_gb": $FREE_GB, "local_total_gb": $TOTAL_GB },
-		"queue": { "guard_ok": $GUARD_OK, "busy": $HOST_BUSY, "admit": $ADMIT },
-		"outputs": { "pending_sessions": [$PENDING] }
+		"queue": { "guard_ok": $GUARD_OK, "busy": $HOST_BUSY, "admit": $ADMIT }
 	},
 	"gpus": [
 		{ "index": $GPU_ID, "name": "$(json_escape "$GPU_NAME")", "vram_total_mb": $TOTAL_MB, "vram_used_mb": $USED_MB }

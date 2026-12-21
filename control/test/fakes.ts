@@ -41,8 +41,6 @@ import type {
 	TunnelName,
 	TunnelSpec,
 	VmImage,
-	Volume,
-	VolumeStore,
 	Watchdog,
 	WatchdogDecision,
 } from "../src/types.ts";
@@ -87,15 +85,11 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			volumeName: "comfy-artifacts",
 			instanceNamePrefix: "comfy-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
 		watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
-		storage: {
-			persistentMount: "/persistent",
-		},
 		queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 		security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 		ssh: {
@@ -131,7 +125,6 @@ export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): Ins
 		active: true,
 		degraded: false,
 		priceCentsPerHour: 362,
-		volumeIds: ["vol-1"],
 		launchWarning: null,
 		launchedAt: "2026-01-01T00:00:00.000Z",
 		readyAt: "2026-01-01T00:05:00.000Z",
@@ -202,38 +195,6 @@ export class FakeBilling implements BillingClient {
 	async billingConfigured(): Promise<boolean> {
 		return this.billingConfiguredResult;
 	}
-}
-
-export class FakeVolumes implements VolumeStore {
-	async list(): Promise<Volume[]> {
-		return [];
-	}
-	async create(name: string): Promise<Volume> {
-		return volume(name);
-	}
-	async delete(): Promise<void> {}
-	async resolveByName(name: string): Promise<Volume | undefined> {
-		return volume(name);
-	}
-	async ensureActive(name: string): Promise<Volume> {
-		return volume(name);
-	}
-	async attachForLaunch(): Promise<string> {
-		return "vol-1";
-	}
-}
-
-function volume(name: string): Volume {
-	return {
-		id: "vol-1",
-		name,
-		status: "active",
-		createdAt: "2026-01-01T00:00:00.000Z",
-		mountPath: `/persistent/${name}`,
-		canManage: true,
-		attachedTo: [],
-		hiddenAttachedCount: 0,
-	};
 }
 
 export class FakeSsh implements SshTransport {
@@ -351,12 +312,11 @@ export class FakeHostStatus implements HostStatusProvider {
 
 export class FakeProvisioner implements Provisioner {
 	record: InstanceRecord | null = null;
-	hostStateValue: HostState | null = null;
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
 	refreshCalls = 0;
 	hostState(): HostState | null {
-		return this.hostStateValue;
+		return null;
 	}
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
@@ -531,7 +491,6 @@ export interface Harness {
 	context: AppContext;
 	massed: FakeMassed;
 	billing: FakeBilling;
-	volumes: FakeVolumes;
 	ssh: FakeSsh;
 	tunnels: FakeTunnel;
 	admission: FakeAdmission;
@@ -551,7 +510,6 @@ export function makeContext(
 ): Harness {
 	const massed = new FakeMassed();
 	const billing = new FakeBilling();
-	const volumes = new FakeVolumes();
 	const ssh = new FakeSsh();
 	const tunnels = new FakeTunnel();
 	const admission = new FakeAdmission();
@@ -576,7 +534,6 @@ export function makeContext(
 		sse,
 		massed,
 		billing,
-		volumes,
 		ssh,
 		tunnels,
 		queue,
@@ -598,7 +555,6 @@ export function makeContext(
 		context,
 		massed,
 		billing,
-		volumes,
 		ssh,
 		tunnels,
 		admission,

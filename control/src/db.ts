@@ -20,8 +20,6 @@ import type {
 	OutputState,
 	Session,
 	User,
-	Volume,
-	VolumeStatus,
 } from "./types.ts";
 
 type BindValue = string | number | bigint | boolean | null | Uint8Array;
@@ -45,7 +43,6 @@ const INSTANCE_STATUSES: readonly InstanceStatus[] = [
 	"terminated",
 	"error",
 ];
-const VOLUME_STATUSES: readonly VolumeStatus[] = ["creating", "active", "deleting", "error"];
 const OUTPUT_STATES: readonly OutputState[] = ["copying", "available", "lost"];
 const ACTIVITY_KINDS: readonly ActivityKind[] = [
 	"login",
@@ -146,26 +143,8 @@ function requireEnum<const Values extends readonly string[]>(
 	return value;
 }
 
-function isStringArray(value: unknown): value is string[] {
-	if (!Array.isArray(value)) return false;
-	const items: unknown[] = value;
-	for (const item of items) {
-		if (typeof item !== "string") return false;
-	}
-	return true;
-}
-
 function isStringKeyedRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function requireJsonStringArray(row: Row, table: string, column: string): string[] {
-	const text = requireString(row, table, column);
-	const parsed = parseJsonText(text);
-	if (parsed.kind !== "parsed" || !isStringArray(parsed.value)) {
-		throw columnError(table, column, "a JSON array of strings", text);
-	}
-	return parsed.value;
 }
 
 function requireJsonObject(row: Row, table: string, column: string): Record<string, unknown> {
@@ -225,7 +204,6 @@ function decodeInstance(value: unknown): InstanceRecord {
 		active: requireBooleanFlag(row, "instances", "active"),
 		degraded: requireBooleanFlag(row, "instances", "degraded"),
 		priceCentsPerHour: requireNullableInteger(row, "instances", "price_cents_per_hour"),
-		volumeIds: requireJsonStringArray(row, "instances", "volume_ids"),
 		launchWarning: requireNullableString(row, "instances", "launch_warning"),
 		launchedAt: requireNullableString(row, "instances", "launched_at"),
 		readyAt: requireNullableString(row, "instances", "ready_at"),
@@ -284,27 +262,6 @@ function decodeActivity(value: unknown): Activity {
 		detail: requireNullableString(row, "activity", "detail"),
 		ts: requireString(row, "activity", "ts"),
 	};
-}
-
-function decodeVolume(value: unknown): Volume {
-	const row = requireRow(value, "volumes");
-	const volume: Volume = {
-		id: requireString(row, "volumes", "id"),
-		name: requireString(row, "volumes", "name"),
-		status: requireEnum(row, "volumes", "state", VOLUME_STATUSES),
-		createdAt: requireString(row, "volumes", "created_at"),
-		mountPath: requireString(row, "volumes", "mount_path"),
-		canManage: requireBooleanFlag(row, "volumes", "can_manage"),
-		attachedTo: requireJsonStringArray(row, "volumes", "attached_to"),
-		hiddenAttachedCount: requireInteger(row, "volumes", "hidden_attached_count"),
-	};
-	const statusMessage = requireNullableString(row, "volumes", "status_message");
-	if (statusMessage !== null) volume.statusMessage = statusMessage;
-	const instanceGroup = requireNullableString(row, "volumes", "instance_group");
-	if (instanceGroup !== null) volume.instanceGroup = instanceGroup;
-	const instanceGroupName = requireNullableString(row, "volumes", "instance_group_name");
-	if (instanceGroupName !== null) volume.instanceGroupName = instanceGroupName;
-	return volume;
 }
 
 function decodeJobPosition(value: unknown): number {
@@ -593,8 +550,8 @@ export class Store {
 	upsertInstance(record: InstanceRecord): void {
 		this.db
 			.query(
-				`INSERT INTO instances (uuid, name, product_name, region, image_id, ip, ssh_user, status, os_booted, active, degraded, price_cents_per_hour, volume_ids, launch_warning, launched_at, ready_at, idle_since, terminated_at, last_error, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO instances (uuid, name, product_name, region, image_id, ip, ssh_user, status, os_booted, active, degraded, price_cents_per_hour, launch_warning, launched_at, ready_at, idle_since, terminated_at, last_error, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(uuid) DO UPDATE SET
 				   name = excluded.name,
 				   product_name = excluded.product_name,
@@ -607,7 +564,6 @@ export class Store {
 				   active = excluded.active,
 				   degraded = excluded.degraded,
 				   price_cents_per_hour = excluded.price_cents_per_hour,
-				   volume_ids = excluded.volume_ids,
 				   launch_warning = excluded.launch_warning,
 				   launched_at = excluded.launched_at,
 				   ready_at = excluded.ready_at,
@@ -629,7 +585,6 @@ export class Store {
 				record.active ? 1 : 0,
 				record.degraded ? 1 : 0,
 				record.priceCentsPerHour,
-				JSON.stringify(record.volumeIds),
 				record.launchWarning,
 				record.launchedAt,
 				record.readyAt,
@@ -1064,59 +1019,6 @@ export class Store {
 			result.set(entry.userId, entry.ts);
 		}
 		return result;
-	}
-
-	upsertVolume(volume: Volume): void {
-		this.db
-			.query(
-				`INSERT INTO volumes (id, name, state, status_message, mount_path, instance_group, instance_group_name, can_manage, attached_to, hidden_attached_count, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   name = excluded.name,
-				   state = excluded.state,
-				   status_message = excluded.status_message,
-				   mount_path = excluded.mount_path,
-				   instance_group = excluded.instance_group,
-				   instance_group_name = excluded.instance_group_name,
-				   can_manage = excluded.can_manage,
-				   attached_to = excluded.attached_to,
-				   hidden_attached_count = excluded.hidden_attached_count,
-				   updated_at = excluded.updated_at`,
-			)
-			.run(
-				volume.id,
-				volume.name,
-				volume.status,
-				volume.statusMessage ?? null,
-				volume.mountPath,
-				volume.instanceGroup ?? null,
-				volume.instanceGroupName ?? null,
-				volume.canManage ? 1 : 0,
-				JSON.stringify(volume.attachedTo),
-				volume.hiddenAttachedCount,
-				volume.createdAt,
-				nowIso(),
-			);
-	}
-
-	getVolume(id: string): Volume | null {
-		const row = this.db.query("SELECT * FROM volumes WHERE id = ?").get(id);
-		return row === null ? null : decodeVolume(row);
-	}
-
-	getVolumeByName(name: string): Volume | null {
-		const row = this.db.query("SELECT * FROM volumes WHERE name = ?").get(name);
-		return row === null ? null : decodeVolume(row);
-	}
-
-	listVolumes(): Volume[] {
-		const rows = this.db.query("SELECT * FROM volumes ORDER BY name ASC").all();
-		return rows.map(decodeVolume);
-	}
-
-	deleteVolume(id: string): boolean {
-		const result = this.db.query("DELETE FROM volumes WHERE id = ?").run(id);
-		return Number(result.changes) > 0;
 	}
 
 	upsertArtifact(record: ArtifactRecord): void {

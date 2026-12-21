@@ -74,7 +74,6 @@ export interface LaunchSpecWire {
 	coupon?: string;
 	command?: string;
 	sshKeys?: string[];
-	volumeIds?: string[];
 }
 
 export interface LaunchResponseWire {
@@ -115,35 +114,6 @@ export interface BillingInfoWire {
 	rechargeThreshold?: number;
 	rechargeAmountCents?: number;
 	rechargeAmount?: number;
-}
-
-export interface StorageVolumeAttachmentWire {
-	uuid: string;
-	name: string;
-	status: string;
-}
-
-export interface StorageVolumeWire {
-	id: string;
-	name: string;
-	status: string;
-	statusMessage?: string;
-	createdAt: string;
-	mountPath: string;
-	instanceGroup?: string;
-	instanceGroupName?: string;
-	canManage: boolean;
-	attachedTo: StorageVolumeAttachmentWire[];
-	hiddenAttachedCount: number;
-}
-
-export interface StorageVolumeListWire {
-	storageVolumes: StorageVolumeWire[];
-}
-
-export interface StorageVolumeCreateWire {
-	storageVolume: StorageVolumeWire;
-	warning?: string;
 }
 
 export interface MassedHttpConfig {

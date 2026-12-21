@@ -7,8 +7,6 @@ export HOST_PARENT="$(cd "$HOST_ROOT/.." && pwd)"
 
 export WORK_DIR=/scratch
 export HOST_STATE_DIR="$WORK_DIR/state"
-export VOLUME_NAME=comfy-artifacts
-export PERSISTENT_MOUNT="/persistent/$VOLUME_NAME"
 
 export MODEL_DIR="$WORK_DIR/models"
 export IMAGE_DIR="$WORK_DIR/images"

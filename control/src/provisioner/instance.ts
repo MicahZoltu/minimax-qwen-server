@@ -23,8 +23,6 @@ import type {
 	GpuSku,
 	HostModelState,
 	HostState,
-	HostVolumeProgress,
-	HostVolumeState,
 	InstanceRecord,
 	InstanceStatus,
 	InstanceView,
@@ -40,17 +38,15 @@ import type {
 	SshTransport,
 	Tunnel,
 	VmImage,
-	VolumeStore,
 } from "../types.ts";
 
-export type { HostModelState, HostState, HostVolumeProgress, HostVolumeState } from "../types.ts";
+export type { HostModelState, HostState } from "../types.ts";
 
 export type ProvisionFailure =
 	| "billing"
 	| "permission"
 	| "validation"
 	| "conflict"
-	| "volume"
 	| "capacity"
 	| "product"
 	| "image"
@@ -84,7 +80,6 @@ export interface InstanceEventSink {
 export interface ProvisionerDeps {
 	store: Store;
 	massed: MassedClient;
-	volumes: VolumeStore;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	settings: Settings;
@@ -164,44 +159,6 @@ export function parseHostState(text: string): HostState {
 		ready: host.ready === true,
 		error: typeof host.error === "string" ? host.error : null,
 		models,
-		volume: parseHostVolume(host.volume),
-	};
-}
-
-function isoOrNull(value: unknown): string | null {
-	return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function parseHostVolumeProgress(value: unknown): HostVolumeProgress | null {
-	if (!isRecord(value)) return null;
-	if (typeof value.step !== "string" || value.step.length === 0) return null;
-	return {
-		step: value.step,
-		index: typeof value.index === "number" ? value.index : 0,
-		total: typeof value.total === "number" ? value.total : 0,
-	};
-}
-
-function parseHostVolume(value: unknown): HostVolumeState | null {
-	if (!isRecord(value)) return null;
-	const populated = value.populated === true;
-	const state =
-		value.state === "empty" ||
-		value.state === "populating" ||
-		value.state === "populated" ||
-		value.state === "error"
-			? value.state
-			: populated
-				? "populated"
-				: "empty";
-	return {
-		name: typeof value.name === "string" ? value.name : "",
-		mounted: value.mounted === true,
-		populated,
-		state,
-		populatedAt: isoOrNull(value.populated_at),
-		syncedAt: isoOrNull(value.synced_at),
-		progress: parseHostVolumeProgress(value.progress),
 	};
 }
 
@@ -282,7 +239,6 @@ function blankRecord(now: string): InstanceRecord {
 		active: false,
 		degraded: false,
 		priceCentsPerHour: null,
-		volumeIds: [],
 		launchWarning: null,
 		launchedAt: null,
 		readyAt: null,
@@ -297,7 +253,6 @@ function blankRecord(now: string): InstanceRecord {
 export class InstanceProvisioner implements Provisioner {
 	private readonly store: Store;
 	private readonly massed: MassedClient;
-	private readonly volumes: VolumeStore;
 	private readonly ssh: SshTransport;
 	private readonly tunnels: Tunnel;
 	private readonly baseSettings: Settings;
@@ -323,7 +278,6 @@ export class InstanceProvisioner implements Provisioner {
 	constructor(deps: ProvisionerDeps) {
 		this.store = deps.store;
 		this.massed = deps.massed;
-		this.volumes = deps.volumes;
 		this.ssh = deps.ssh;
 		this.tunnels = deps.tunnels;
 		this.baseSettings = deps.settings;
@@ -488,9 +442,6 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async launch(): Promise<InstanceRecord> {
-		const previous = this.record ?? this.store.latestInstance();
-		const allowInstance =
-			previous !== null && previous.uuid.length > 0 ? previous.uuid : undefined;
 		const regionName = this.regionOverride ?? this.constants.massed.regionName;
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
@@ -520,20 +471,6 @@ export class InstanceProvisioner implements Provisioner {
 			});
 		}
 
-		let volumeId: string | null = null;
-		try {
-			volumeId = await this.volumes.attachForLaunch(
-				this.constants.massed.volumeName,
-				allowInstance,
-			);
-		} catch (error) {
-			if (!isMassedError(error)) throw error;
-			this.log.warn("launching degraded without persistent volume", {
-				error: errorMessage(error),
-			});
-		}
-		if (volumeId !== null) this.persist({ volumeIds: [volumeId] });
-
 		let sshKeyName: string;
 		try {
 			sshKeyName = await this.resolveSshKey();
@@ -557,7 +494,6 @@ export class InstanceProvisioner implements Provisioner {
 			}),
 			sshKeys: [sshKeyName],
 		};
-		if (volumeId !== null) spec.volumeIds = [volumeId];
 
 		let result: { uuid: string; warning?: string };
 		try {

@@ -16,8 +16,6 @@ export type InstanceStatus =
 	| "terminated"
 	| "error";
 
-export type VolumeStatus = "creating" | "active" | "deleting" | "error";
-
 export type ArtifactKind = "models" | "image";
 
 export type ArtifactSourceName =
@@ -81,7 +79,6 @@ export interface LaunchSpec {
 	instanceName?: string;
 	command?: string;
 	sshKeys?: string[];
-	volumeIds?: string[];
 }
 
 export interface SshKey {
@@ -112,29 +109,6 @@ export interface BillingClient {
 		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
 	>;
 	billingConfigured(): Promise<boolean>;
-}
-
-export interface Volume {
-	id: string;
-	name: string;
-	status: VolumeStatus;
-	statusMessage?: string;
-	createdAt: string;
-	mountPath: string;
-	instanceGroup?: string;
-	instanceGroupName?: string;
-	canManage: boolean;
-	attachedTo: string[];
-	hiddenAttachedCount: number;
-}
-
-export interface VolumeStore {
-	list(): Promise<Volume[]>;
-	create(name: string): Promise<Volume>;
-	delete(id: string): Promise<void>;
-	resolveByName(name: string): Promise<Volume | undefined>;
-	ensureActive(name: string): Promise<Volume>;
-	attachForLaunch(name: string, allowInstance?: string): Promise<string>;
 }
 
 export interface LaunchOptions {
@@ -247,7 +221,6 @@ export interface InstanceRecord {
 	active: boolean;
 	degraded: boolean;
 	priceCentsPerHour: number | null;
-	volumeIds: string[];
 	launchWarning: string | null;
 	launchedAt: string | null;
 	readyAt: string | null;
@@ -346,28 +319,11 @@ export interface HostModelState {
 	health: "ok" | "starting" | "down";
 }
 
-export interface HostVolumeProgress {
-	step: string;
-	index: number;
-	total: number;
-}
-
-export interface HostVolumeState {
-	name: string;
-	mounted: boolean;
-	populated: boolean;
-	state: "empty" | "populating" | "populated" | "error";
-	populatedAt: string | null;
-	syncedAt: string | null;
-	progress: HostVolumeProgress | null;
-}
-
 export interface HostState {
 	phase: string;
 	ready: boolean;
 	error: string | null;
 	models: HostModelState[];
-	volume?: HostVolumeState | null;
 }
 
 export interface PrerequisiteItem {
@@ -385,7 +341,6 @@ export interface PrerequisiteReport {
 export interface StatusSnapshot {
 	instance: InstanceView;
 	models: ModelStatus[];
-	volume: HostVolumeState | null;
 	queueDepth: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
@@ -548,7 +503,6 @@ export type SseEvent =
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }
-	| { type: "instance.teardown"; synced: boolean; detail: string }
 	| { type: "watchdog.reminder"; minutesRemaining: number; deadline: string };
 
 export interface WebRuntimeSettings {

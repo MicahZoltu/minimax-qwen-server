@@ -15,7 +15,7 @@ import type {
 	Watchdog,
 	WatchdogDecision,
 } from "../types.ts";
-import { parseHostState, ProvisionError, type HostState } from "./instance.ts";
+import { ProvisionError } from "./instance.ts";
 
 export interface WatchdogEventSink {
 	emit(event: SseEvent): void;
@@ -50,11 +50,6 @@ export interface WatchdogDeps {
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TEARDOWN_ATTEMPTS = 5;
 const DRAIN_POLL_INTERVAL_MS = 1000;
-
-interface HostTeardownOutcome {
-	synced: boolean;
-	detail: string;
-}
 
 export class TeardownGate implements ExclusiveGate {
 	private held = false;
@@ -295,24 +290,14 @@ export class IdleWatchdog implements Watchdog {
 			}
 			const record = this.provisioner.current();
 			if (record !== null && record.ip !== null && this.ssh !== null) {
-				const outcome = await this.runHostTeardown(force);
-				if (outcome === null) {
+				const completed = await this.runHostTeardown(force);
+				if (!completed) {
 					return {
 						kind: "busy",
 						reason: "work-admitted",
 						detail: "work was admitted before host teardown",
 					};
 				}
-				if (!outcome.synced) {
-					this.log.warn("host teardown finished without durable sync", {
-						detail: outcome.detail,
-					});
-				}
-				this.hub.emit({
-					type: "instance.teardown",
-					synced: outcome.synced,
-					detail: outcome.detail,
-				});
 			}
 			await this.provisioner.terminate(reason);
 			return { kind: "terminated" };
@@ -332,8 +317,9 @@ export class IdleWatchdog implements Watchdog {
 		return true;
 	}
 
-	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome | null> {
-		if (this.ssh === null) return { synced: true, detail: "" };
+	private async runHostTeardown(force: boolean): Promise<boolean> {
+		const ssh = this.ssh;
+		if (ssh === null) return true;
 		const script = hostScriptPath(
 			this.constants.host.payloadDir,
 			this.constants.host.teardownScript,
@@ -343,12 +329,12 @@ export class IdleWatchdog implements Watchdog {
 		for (;;) {
 			// Work is checked only before the first host attempt. Once teardown has begun the containers may already be stopped, so returning busy would leave a non-serving instance billing forever; queued jobs persist and run on the next provision.
 			if (attempt === 0) {
-				if (this.hasRunningJob()) return null;
-				if (!force && this.hasWork()) return null;
+				if (this.hasRunningJob()) return false;
+				if (!force && this.hasWork()) return false;
 			}
 			try {
-				const result = await this.ssh.exec(shellQuote(script), { timeoutMs });
-				if (result.code === 0) return this.verifyTeardown();
+				const result = await ssh.exec(shellQuote(script), { timeoutMs });
+				if (result.code === 0) return true;
 			} catch (error) {
 				if (!isSshError(error)) throw error;
 				this.log.warn("host teardown attempt failed", {
@@ -362,31 +348,6 @@ export class IdleWatchdog implements Watchdog {
 			}
 			await this.sleep(this.backoff(attempt));
 		}
-	}
-
-	private async verifyTeardown(): Promise<HostTeardownOutcome> {
-		if (this.ssh === null) return { synced: true, detail: "" };
-		const script = hostScriptPath(
-			this.constants.host.payloadDir,
-			this.constants.host.statusScript,
-		);
-		const timeoutMs = this.constants.provision.teardownTimeoutSec * 1000;
-		let state: HostState;
-		try {
-			const result = await this.ssh.exec(`${shellQuote(script)} --json`, { timeoutMs });
-			if (result.code !== 0) {
-				return { synced: false, detail: `status.sh exit ${result.code}` };
-			}
-			state = parseHostState(result.stdout);
-		} catch (error) {
-			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
-			return { synced: false, detail: `could not read host status: ${errorMessage(error)}` };
-		}
-		const volume = state.volume;
-		if (volume === undefined || volume === null) return { synced: true, detail: "" };
-		if (volume.syncedAt !== null) return { synced: true, detail: volume.syncedAt };
-		if (!volume.mounted) return { synced: false, detail: "persistent volume not mounted" };
-		return { synced: false, detail: "volume mounted but sync was not recorded" };
 	}
 
 	private lastActivityAt(record: InstanceRecord): number {

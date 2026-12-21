@@ -531,12 +531,7 @@ describe("output routes", () => {
 	const OUTPUT_LOCAL_PATH = "/control-test/outputs/out.png";
 
 	function seedOutput(): number {
-		harness.files.files.set(
-			OUTPUT_LOCAL_PATH,
-			new TextEncoder().encode(
-				JSON.stringify({ runtime: { massed: { volumeName: "comfy-artifacts" } } }),
-			),
-		);
+		harness.files.files.set(OUTPUT_LOCAL_PATH, new TextEncoder().encode("output-bytes"));
 		const output = store.upsertOutput({
 			jobId: null,
 			ownerUserId: memberId,
@@ -627,9 +622,7 @@ describe("output routes", () => {
 		const content = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
 		expect(content.status).toBe(200);
 		expect(content.headers.get("content-type")).toBe("image/png");
-		const parsed = requireRecord(JSON.parse(await content.text()), "output content");
-		const massed = requireRecord(requireRecord(parsed.runtime, "runtime").massed, "massed");
-		expect(requireString(massed.volumeName, "volumeName")).toBe("comfy-artifacts");
+		expect(await content.text()).toBe("output-bytes");
 
 		const lost = store.upsertOutput({
 			jobId: null,
@@ -713,29 +706,6 @@ describe("tools and status", () => {
 		expect(requireArray(prerequisites.items, "items")).toHaveLength(1);
 	});
 
-	test("surfaces the host volume state for first-run progress", async () => {
-		harness.provisioner.record = makeReady();
-		harness.provisioner.hostStateValue = {
-			phase: "bootstrapping",
-			ready: false,
-			error: null,
-			models: [],
-			volume: {
-				name: "comfy-artifacts",
-				mounted: true,
-				populated: false,
-				state: "populating",
-				populatedAt: null,
-				syncedAt: null,
-				progress: { step: "models", index: 1, total: 4 },
-			},
-		};
-		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status"));
-		const snapshot = await jsonRecord(res);
-		const volume = requireRecord(snapshot.volume, "volume");
-		expect(requireString(volume.state, "state")).toBe("populating");
-		expect(volume.progress).toEqual({ step: "models", index: 1, total: 4 });
-	});
 });
 
 function makeReady(): InstanceRecord {
@@ -752,7 +722,6 @@ function makeReady(): InstanceRecord {
 		active: true,
 		degraded: false,
 		priceCentsPerHour: 362,
-		volumeIds: [],
 		launchWarning: null,
 		launchedAt: "2026-01-01T00:00:00.000Z",
 		readyAt: "2026-01-01T00:05:00.000Z",

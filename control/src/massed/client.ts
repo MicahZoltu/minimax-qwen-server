@@ -84,7 +84,6 @@ export class MassedHttpClient implements MassedClient {
 		if (spec.instanceName !== undefined) body.instanceName = spec.instanceName;
 		if (spec.command !== undefined) body.command = spec.command;
 		if (spec.sshKeys !== undefined) body.sshKeys = spec.sshKeys;
-		if (spec.volumeIds !== undefined) body.volumeIds = spec.volumeIds;
 
 		const options: { retry: false; timeoutMs?: number } = { retry: false };
 		const timeoutMs = this.launchTimeoutMs;

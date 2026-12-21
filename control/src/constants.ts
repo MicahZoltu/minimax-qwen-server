@@ -6,7 +6,6 @@ export interface ControlConstants {
 		baseUrl: string;
 		regionName: string;
 		productName: string;
-		volumeName: string;
 		instanceNamePrefix: string;
 		launchTimeoutSec: number;
 	};
@@ -19,9 +18,6 @@ export interface ControlConstants {
 		idleMinutes: number;
 		reminderMinutes: number[];
 		pollIntervalSec: number;
-	};
-	storage: {
-		persistentMount: string;
 	};
 	queue: {
 		maxDepth: number;
@@ -55,13 +51,11 @@ export const controlConstants: ControlConstants = {
 		baseUrl: "https://vm.massedcompute.com/api/v1",
 		regionName: "any",
 		productName: "gpu_1x_h200_nvl",
-		volumeName: "comfy-artifacts",
 		instanceNamePrefix: "comfy-control",
 		launchTimeoutSec: 300,
 	},
 	provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
 	watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
-	storage: { persistentMount: "/persistent" },
 	queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 	security: { maxLoginAttempts: 5, lockoutMinutes: 15 },
 	ssh: {

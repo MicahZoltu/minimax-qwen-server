@@ -21,7 +21,6 @@ import type {
 	Settings,
 	SshTransport,
 	Tunnel,
-	VolumeStore,
 	Watchdog,
 } from "./types.ts";
 
@@ -45,7 +44,6 @@ export interface AppContext extends RouterContext {
 	router: Router<AppContext>;
 	massed: MassedClient;
 	billing: BillingClient;
-	volumes: VolumeStore;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: QueueStore;
@@ -75,7 +73,6 @@ export interface AppContextDeps {
 	sse: SseHub;
 	massed: MassedClient;
 	billing: BillingClient;
-	volumes: VolumeStore;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: QueueStore;
