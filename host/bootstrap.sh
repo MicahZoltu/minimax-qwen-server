@@ -6,6 +6,7 @@ EXIT_PREFLIGHT=10
 EXIT_ARTIFACTS=30
 EXIT_IMAGE=40
 EXIT_CONTAINERS=50
+EXIT_MODELS=60
 EXIT_READINESS=70
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +38,7 @@ require_plain_filename() {
 	return 0
 }
 
-if ! require_plain_filename "$COMFY_IMAGE_TARBALL" COMFY_IMAGE_TARBALL; then
+if ! require_plain_filename "$TELA_IMAGE_TARBALL" TELA_IMAGE_TARBALL; then
 	exit "$EXIT_USAGE"
 fi
 
@@ -109,8 +110,7 @@ fail() {
 	exit "$code"
 }
 
-if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" \
-	"$OUTPUT_DIR" "$SCRATCH_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"; then
+if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_DIR"; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
@@ -325,28 +325,33 @@ load_launch_secrets() {
 	local resp
 	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$MASSED_CP_URL/host/secrets" 2>/dev/null || true)"
 	[ -n "$resp" ] || return 0
-	local token
+	local token key
 	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 	if [ -n "$token" ]; then
 		HF_TOKEN="$token"
 		export HF_TOKEN
 	fi
+	key="$(printf '%s' "$resp" | sed -n 's/.*"TELA_API_KEY"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+	if [ -n "$key" ]; then
+		TELA_API_KEY="$key"
+		export TELA_API_KEY
+	fi
 	return 0
 }
 
 hf_download_file() {
-	local repo="$1" file="$2" target_dir="$3"
+	local repo="$1" repo_path="$2" target_dir="$3"
 	if [ -n "${HF_TOKEN:-}" ]; then
-		HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$file" --local-dir "$target_dir"
+		HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$repo_path" --local-dir "$target_dir"
 	else
-		hf_cli download "$repo" "$file" --local-dir "$target_dir"
+		hf_cli download "$repo" "$repo_path" --local-dir "$target_dir"
 	fi
 }
 
 fetch_hf_file() {
-	local repo="$1" file="$2"
-	local dest="$MODEL_DIR/$file"
-	local stage="$SCRATCH_DIR/fetch/$(basename "$file").$$"
+	local repo="$1" repo_path="$2" dest_path="$3"
+	local dest="$MODEL_DIR/$dest_path"
+	local stage="$SCRATCH_DIR/fetch/$(basename "$repo_path").$$"
 	local tmp="$dest.tmp.$$"
 	if [ -s "$dest" ]; then
 		return 0
@@ -354,15 +359,15 @@ fetch_hf_file() {
 	mkdir -p "$(dirname "$dest")" || return 1
 	rm -rf "$stage"
 	mkdir -p "$stage" || return 1
-	if ! hf_download_file "$repo" "$file" "$stage"; then
+	if ! hf_download_file "$repo" "$repo_path" "$stage"; then
 		rm -rf "$stage"
 		return 1
 	fi
-	if [ ! -s "$stage/$file" ]; then
+	if [ ! -s "$stage/$repo_path" ]; then
 		rm -rf "$stage"
 		return 1
 	fi
-	if ! mv -f "$stage/$file" "$tmp"; then
+	if ! mv -f "$stage/$repo_path" "$tmp"; then
 		rm -f "$tmp"
 		rm -rf "$stage"
 		return 1
@@ -376,26 +381,31 @@ fetch_hf_file() {
 	return 0
 }
 
-fetch_models() {
-	local file
+fetch_hf_models() {
+	local triple repo repo_path dest_path
 	ensure_hf_cli || return 1
-	for file in "${COMFY_MODEL_FILES_H3[@]}"; do
-		fetch_hf_file "$COMFY_MODEL_REPO_H3" "$file" || return 1
-	done
-	for file in "${COMFY_MODEL_FILES_QWEN[@]}"; do
-		fetch_hf_file "$COMFY_MODEL_REPO_QWEN" "$file" || return 1
+	for triple in "${TELA_HF_DOWNLOADS[@]}"; do
+		IFS='|' read -r repo repo_path dest_path <<<"$triple"
+		if [ -z "$repo" ] || [ -z "$repo_path" ] || [ -z "$dest_path" ]; then
+			return 1
+		fi
+		fetch_hf_file "$repo" "$repo_path" "$dest_path" || return 1
 	done
 	return 0
 }
 
-fetch_comfy_image() {
+pull_tela_models() {
+	docker run --rm -v "$MODEL_DIR:$TELA_MODELS" -e HF_TOKEN "$TELA_IMAGE" pull ref2va --yes
+}
+
+fetch_tela_image() {
 	[ -n "$ARTIFACT_BASE_URL" ] || return 1
-	local archive_tmp="$IMAGE_DIR/$COMFY_IMAGE_TARBALL.tmp.$$"
-	if ! curl -fsSL --retry "$FETCH_RETRIES" --retry-delay "$FETCH_RETRY_SLEEP_SEC" -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$COMFY_IMAGE_TARBALL"; then
+	local archive_tmp="$IMAGE_DIR/$TELA_IMAGE_TARBALL.tmp.$$"
+	if ! curl -fsSL --retry "$FETCH_RETRIES" --retry-delay "$FETCH_RETRY_SLEEP_SEC" -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$TELA_IMAGE_TARBALL"; then
 		rm -f "$archive_tmp"
 		return 1
 	fi
-	if ! mv -f "$archive_tmp" "$IMAGE_DIR/$COMFY_IMAGE_TARBALL"; then
+	if ! mv -f "$archive_tmp" "$IMAGE_DIR/$TELA_IMAGE_TARBALL"; then
 		rm -f "$archive_tmp"
 		return 1
 	fi
@@ -434,12 +444,12 @@ fi
 
 GPU_NAME="$(nvidia-smi --id="$GPU_ID" --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^ *//; s/ *$//')"
 case "$GPU_NAME" in
-*H200*) ;;
+*"PRO 6000"*) ;;
 *) fail "$EXIT_PREFLIGHT" preflight "unexpected GPU: ${GPU_NAME:-none}" ;;
 esac
 
 GPU_TOTAL_MB="$(nvidia-smi --id="$GPU_ID" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')"
-if [ "${GPU_TOTAL_MB:-0}" -lt 130000 ]; then
+if [ "${GPU_TOTAL_MB:-0}" -lt 90000 ]; then
 	fail "$EXIT_PREFLIGHT" preflight "GPU VRAM too small: ${GPU_TOTAL_MB:-0} MiB"
 fi
 
@@ -470,29 +480,38 @@ step fetch-artifacts
 
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 load_launch_secrets
-fetch_models || fail "$EXIT_ARTIFACTS" fetch-artifacts "model artifact fetch failed"
-fetch_comfy_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "comfy image artifact fetch failed"
+if [ -z "$TELA_API_KEY" ]; then
+	fail "$EXIT_ARTIFACTS" fetch-artifacts "launch secrets did not include TELA_API_KEY"
+fi
+fetch_tela_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "tela image artifact fetch failed"
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 
 step load-image
 
 check_disk "$EXIT_IMAGE" load-image
 
-docker load -i "$IMAGE_DIR/$COMFY_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "comfy docker load failed"
-docker image inspect "$COMFY_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $COMFY_IMAGE not present after load"
+docker load -i "$IMAGE_DIR/$TELA_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "tela docker load failed"
+docker image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $TELA_IMAGE not present after load"
 
 check_disk "$EXIT_IMAGE" load-image
 
+step fetch-models
+
+check_disk "$EXIT_MODELS" fetch-models
+pull_tela_models || fail "$EXIT_MODELS" fetch-models "tela model pull failed"
+fetch_hf_models || fail "$EXIT_MODELS" fetch-models "ideogram model fetch failed"
+check_disk "$EXIT_MODELS" fetch-models
+
 step start-containers
 
-if ! bash "$HOST_ROOT/up.sh" comfy; then
+if ! bash "$HOST_ROOT/up.sh" tela; then
 	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
-	fail "$EXIT_CONTAINERS" start-containers "comfy failed to start"
+	fail "$EXIT_CONTAINERS" start-containers "tela failed to start"
 fi
 
 step wait-healthy
 
-wait_healthy "$COMFY_PORT" /system_stats || fail "$EXIT_CONTAINERS" wait-healthy "comfy not healthy within ${HEALTH_TIMEOUT_SEC}s"
+wait_healthy "$TELA_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "tela not healthy within ${HEALTH_TIMEOUT_SEC}s"
 
 step ready
 

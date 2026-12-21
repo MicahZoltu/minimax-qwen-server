@@ -63,12 +63,13 @@ MODEL_RUNNING=false
 MODEL_HEALTH=down
 
 probe_model() {
-	local ctr="$1" path="$2" port="$3"
+	local ctr="$1" path="$2" port="$3" body
 	MODEL_RUNNING=false
 	MODEL_HEALTH=down
 	if container_running "$ctr"; then
 		MODEL_RUNNING=true
-		if curl -sf -m 3 "http://127.0.0.1:${port}${path}" >/dev/null 2>&1; then
+		body="$(curl -s -m 3 "http://127.0.0.1:${port}${path}" 2>/dev/null || true)"
+		if printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
 			MODEL_HEALTH=ok
 		else
 			MODEL_HEALTH=starting
@@ -129,12 +130,12 @@ if command -v docker >/dev/null 2>&1; then
 	fi
 fi
 
-probe_model "$COMFY_CONTAINER" /system_stats "$COMFY_PORT"
-COMFY_RUNNING="$MODEL_RUNNING"
-COMFY_HEALTH="$MODEL_HEALTH"
+probe_model "$TELA_CONTAINER" /health "$TELA_PORT"
+TELA_RUNNING="$MODEL_RUNNING"
+TELA_HEALTH="$MODEL_HEALTH"
 
 CONTAINERS_RUNNING=0
-if [ "$COMFY_RUNNING" = true ]; then
+if [ "$TELA_RUNNING" = true ]; then
 	CONTAINERS_RUNNING=1
 fi
 
@@ -149,7 +150,7 @@ model_json() {
 		"$(json_escape "$name")" "$(json_escape "$ctr")" "$port" "$running" "$(json_escape "$health")" "$USED_MB" "$USED_GB"
 }
 
-COMFY_JSON="$(model_json comfy "$COMFY_CONTAINER" "$COMFY_PORT" "$COMFY_RUNNING" "$COMFY_HEALTH")"
+TELA_JSON="$(model_json tela "$TELA_CONTAINER" "$TELA_PORT" "$TELA_RUNNING" "$TELA_HEALTH")"
 
 if [ -n "$HOST_ERROR" ]; then
 	ERROR_JSON="\"$(json_escape "$HOST_ERROR")\""
@@ -176,7 +177,7 @@ if [ "$MODE" = pretty ]; then
 	printf 'admit:      %s\n' "$ADMIT"
 	printf 'disk:       %s GB free / %s GB total\n' "$FREE_GB" "$TOTAL_GB"
 	printf '%-12s %-12s %-6s %-7s %s\n' NAME CONTAINER PORT RUNNING HEALTH
-	printf '%-12s %-12s %-6s %-7s %s\n' comfy "$COMFY_CONTAINER" "$COMFY_PORT" "$COMFY_RUNNING" "$COMFY_HEALTH"
+	printf '%-12s %-12s %-6s %-7s %s\n' tela "$TELA_CONTAINER" "$TELA_PORT" "$TELA_RUNNING" "$TELA_HEALTH"
 	printf '\nGPU utilisation:\n'
 	nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv 2>/dev/null || true
 	exit 0
@@ -202,7 +203,7 @@ cat <<EOF
 		{ "index": $GPU_ID, "name": "$(json_escape "$GPU_NAME")", "vram_total_mb": $TOTAL_MB, "vram_used_mb": $USED_MB }
 	],
 	"models": [
-		$COMFY_JSON
+		$TELA_JSON
 	]
 }
 EOF

@@ -3,56 +3,42 @@
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export HOST_ROOT
-export HOST_PARENT="$(cd "$HOST_ROOT/.." && pwd)"
 
 export WORK_DIR=/scratch
 export HOST_STATE_DIR="$WORK_DIR/state"
 
 export MODEL_DIR="$WORK_DIR/models"
 export IMAGE_DIR="$WORK_DIR/images"
-export OUTPUT_DIR="$WORK_DIR/outputs"
 export SCRATCH_DIR="$WORK_DIR/scratch"
 export HF_VENV_DIR="$SCRATCH_DIR/hf-venv"
-export COMFY_WORK_DIR="$WORK_DIR/comfy"
-export COMFY_INPUT_DIR="$COMFY_WORK_DIR/input"
-export COMFY_CONFIG_DIR="$HOST_PARENT/tools/comfy"
 
 export GPU_ID=0
 
-export COMFY_PORT=8188
-export COMFY_CONTAINER=comfy
+export TELA_REPO=https://github.com/MicahZoltu/tela
+export TELA_COMMIT=f00096ab81fc06214dbd85c43bbe6fdb9753ed58
+export TELA_IMAGE=tela:f00096a
+export TELA_IMAGE_TARBALL=tela-f00096a.tar
+export TELA_PORT=80
+export TELA_CONTAINER=tela
+export TELA_MODELS=/models
+export TELA_MAX_BODY_MB=300
 
-export COMFY_IMAGE=massed/comfyui:v044
-export COMFY_IMAGE_TARBALL=comfyui-v044.tar
-export COMFY_IMAGE_REF="$COMFY_IMAGE"
-export COMFYUI_REF=v0.44.0
-export COMFYUI_COMMIT=2c75dc1b379a59e0880619d029607af5169a62ef
-
-# The full non-pruned Comfy-Org INT8 weights, split across two repositories.
-# The arrays are relative to MODEL_DIR and mirror the paths ComfyUI reads under its model root.
-export COMFY_MODEL_REPO_H3=Comfy-Org/MiniMax-H3
-export COMFY_MODEL_REPO_QWEN=Comfy-Org/Qwen-Image-2.1
-COMFY_MODEL_FILES_H3=(
-	"diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors"
-	"text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
-	"vae/minimax_h3_video_vae_fp16.safetensors"
-	"vae/minimax_h3_audio_vae_fp32.safetensors"
-)
-COMFY_MODEL_FILES_QWEN=(
-	"diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
-	"text_encoders/qwen3vl_8b_int8_convrot.safetensors"
-	"vae/qwen_image_2.1_vae_bf16.safetensors"
+# repo|repoPath|destPath, destPath relative to TELA_MODELS.
+TELA_HF_DOWNLOADS=(
+	"ideogram-ai/Ideogram-4.6-dev-Comfy|diffusion_models/ideogram_4.6_int8_convrot.safetensors|diffusion_models/ideogram_4.6_int8_convrot.safetensors"
+	"ideogram-ai/Ideogram-4.6-dev-Comfy|text_encoders/qwen3vl_8b_int8_convrot.safetensors|text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+	"ideogram-ai/Ideogram-4.6-dev-Comfy|vae/flux2-vae.safetensors|vae/flux2-vae.safetensors"
 )
 
-# Injected per launch by the control plane; not operator configuration.
-# HF_TOKEN is delivered by the secrets endpoint at bootstrap.
+# Injected by the control plane; not operator configuration.
 export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
 export MASSED_CP_URL="${MASSED_CP_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
+export TELA_API_KEY="${TELA_API_KEY:-}"
 
-export GPU_WARN_MB=120000
+export GPU_WARN_MB=92000
 export MIN_FREE_GB=200
 export HEALTH_TIMEOUT_SEC=1200
 export STOP_TIMEOUT_SEC=60

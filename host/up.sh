@@ -5,7 +5,7 @@ HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HOST_ROOT/env.sh"
 
 usage() {
-	printf 'usage: %s [comfy]\n' "$(basename "$0")" >&2
+	printf 'usage: %s [tela]\n' "$(basename "$0")" >&2
 	exit 2
 }
 
@@ -13,12 +13,12 @@ if [ "$#" -gt 1 ]; then
 	usage
 fi
 
-case "${1:-comfy}" in
-comfy) ;;
+case "${1:-tela}" in
+tela) ;;
 *) usage ;;
 esac
 
-mkdir -p "$MODEL_DIR" "$OUTPUT_DIR" "$COMFY_WORK_DIR" "$COMFY_INPUT_DIR"
+mkdir -p "$MODEL_DIR"
 
 assert_running() {
 	local ctr="$1"
@@ -30,25 +30,19 @@ assert_running() {
 	fi
 }
 
-start_comfy() {
-	local cfg_mount=()
-	if [ -d "$COMFY_CONFIG_DIR" ]; then
-		cfg_mount=(-v "$COMFY_CONFIG_DIR":/comfy-config:ro)
+start_tela() {
+	if [ -z "$TELA_API_KEY" ]; then
+		printf 'ERROR: TELA_API_KEY is not set; refusing to start an unauthenticated engine\n' >&2
+		exit 1
 	fi
-	docker rm -f "$COMFY_CONTAINER" >/dev/null 2>&1 || true
-	docker run -d --name "$COMFY_CONTAINER" \
+	docker rm -f "$TELA_CONTAINER" >/dev/null 2>&1 || true
+	docker run -d --name "$TELA_CONTAINER" \
 		--gpus "device=${GPU_ID}" \
-		--ipc=host --shm-size=16g \
-		-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-		-p "127.0.0.1:${COMFY_PORT}:${COMFY_PORT}" \
-		-v "$MODEL_DIR":/opt/ComfyUI/models:ro \
-		-v "$COMFY_INPUT_DIR":/opt/ComfyUI/input \
-		-v "$OUTPUT_DIR":/outputs \
-		-v "$COMFY_WORK_DIR":/opt/ComfyUI/user \
-		"${cfg_mount[@]}" \
-		"$COMFY_IMAGE" \
-		python3 main.py --listen 0.0.0.0 --port "$COMFY_PORT" --output-directory /outputs --highvram
-	assert_running "$COMFY_CONTAINER"
+		-p "127.0.0.1:${TELA_PORT}:80" \
+		-v "$MODEL_DIR:$TELA_MODELS" \
+		"$TELA_IMAGE" \
+		serve --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB"
+	assert_running "$TELA_CONTAINER"
 }
 
-start_comfy
+start_tela
