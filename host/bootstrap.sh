@@ -120,7 +120,7 @@ if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_
 	exit "$EXIT_PREFLIGHT"
 fi
 
-# Base-distro helper packages (ca-certificates, curl, gnupg, jq, python3-venv) are installed unpinned: Ubuntu removes superseded versions from the archive, so an exact pin would break the next time a security update lands (docs/reproducibility.md "Host bootstrap pins").
+# Base-distro helper packages (ca-certificates, curl, gnupg, jq, python3-venv) are installed unpinned: Ubuntu removes superseded versions from the archive, so an exact pin would break the next time a security update lands.
 ensure_pkg() {
 	local pkg="$1" cmd="${2:-$1}"
 	if command -v "$cmd" >/dev/null 2>&1; then
@@ -152,7 +152,6 @@ ubuntu_apt_suffix() {
 install_docker() {
 	command -v sudo >/dev/null 2>&1 || return 1
 	sudo apt-get update || return 1
-	# ca-certificates/curl/gnupg are base-distro helper packages, deliberately unpinned (docs/reproducibility.md "Host bootstrap pins").
 	sudo apt-get install -y ca-certificates curl gnupg || return 1
 	sudo install -m 0755 -d /etc/apt/keyrings || return 1
 	if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
@@ -305,7 +304,7 @@ ensure_hf_cli() {
 		return 0
 	fi
 	command -v python3 >/dev/null 2>&1 || return 1
-	# python3-venv is a base-distro helper package, deliberately unpinned (docs/reproducibility.md "Host bootstrap pins"); its absence is detected by importing ensurepip, since there is no python3-venv executable to test for.
+	# There is no python3-venv executable to test for, so its absence is detected by importing ensurepip.
 	if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
 		ensure_pkg python3-venv || return 1
 	fi

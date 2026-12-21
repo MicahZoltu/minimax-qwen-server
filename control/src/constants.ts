@@ -54,7 +54,7 @@ export const controlConstants: ControlConstants = {
 		instanceNamePrefix: "tela-control",
 		launchTimeoutSec: 300,
 	},
-	provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
+	provision: { bootTimeoutSec: 2400, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
 	watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
 	queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },
 	security: { maxLoginAttempts: 5, lockoutMinutes: 15 },

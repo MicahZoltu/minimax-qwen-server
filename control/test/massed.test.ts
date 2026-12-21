@@ -55,7 +55,7 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 		active: true,
 		commandStartup: "",
 		image: "tela-runtime",
-		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
+		product: { name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
 	};
 }
@@ -65,7 +65,7 @@ describe("MassedClient inventory and images", () => {
 		const client = makeClient();
 		const skus = await client.inventory();
 		expect(skus).toHaveLength(1);
-		expect(skus[0]?.name).toBe("gpu_1x_h200_nvl");
+		expect(skus[0]?.name).toBe("gpu_1x_pro_6000_blackwell");
 		expect(skus[0]?.priceCentsPerHour).toBe(362);
 		expect(skus[0]?.specs).toEqual({
 			vcpu: 16,
@@ -78,9 +78,9 @@ describe("MassedClient inventory and images", () => {
 
 	test("tolerates bare inventory and missing region/capacity fields", async () => {
 		mock.inventory = {
-			gpu_1x_h200_nvl: {
+			gpu_1x_pro_6000_blackwell: {
 				instance_type: {
-					name: "gpu_1x_h200_nvl",
+					name: "gpu_1x_pro_6000_blackwell",
 					price_cents_per_hour: 362,
 					specs: { vcpu_count: 16, memory_gib: 180, storage_gb: 750 },
 				},
@@ -117,7 +117,7 @@ describe("MassedClient inventory and images", () => {
 
 	test("rejects a malformed inventory payload with a typed error", async () => {
 		mock.always("GET", "/gpu-inventory", {
-			body: { gpu_inventory: { gpu_1x_h200_nvl: "nope" } },
+			body: { gpu_inventory: { gpu_1x_pro_6000_blackwell: "nope" } },
 		});
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.inventory());
@@ -143,7 +143,7 @@ describe("MassedClient instances", () => {
 		const instances = await client.listInstances();
 		expect(instances.map((instance) => instance.uuid)).toEqual(["a", "b"]);
 		const first = instances[0];
-		expect(first?.product).toEqual({ name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 });
+		expect(first?.product).toEqual({ name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 });
 		expect(first?.osBooted).toBe(true);
 		expect(first?.active).toBe(true);
 		expect(first?.image).toBe("tela-runtime");
@@ -211,7 +211,7 @@ describe("MassedClient launch, restart, terminate", () => {
 		const client = makeClient();
 		const result = await client.launch({
 			imageId: 7,
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			regionName: "any",
 			instanceName: "tela-control-1",
 			command: "bash -lc bootstrap",
@@ -220,7 +220,7 @@ describe("MassedClient launch, restart, terminate", () => {
 		expect(result).toEqual({ uuid: "instance-uuid-1" });
 		expect(mock.requests.at(-1)?.body).toEqual({
 			imageId: 7,
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			regionName: "any",
 			instanceName: "tela-control-1",
 			command: "bash -lc bootstrap",
@@ -233,7 +233,7 @@ describe("MassedClient launch, restart, terminate", () => {
 		const client = makeClient();
 		const result = await client.launch({
 			imageId: 7,
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			regionName: "any",
 		});
 		expect(result).toEqual({ uuid: "instance-uuid-1", warning: "quota exceeded" });

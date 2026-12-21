@@ -86,7 +86,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
@@ -117,7 +117,7 @@ export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): Ins
 	return {
 		uuid: "uuid-1",
 		name: "tela-control-test",
-		productName: "gpu_1x_h200_nvl",
+		productName: "gpu_1x_pro_6000_blackwell",
 		region: "any",
 		imageId: 7,
 		ip: "203.0.113.10",
@@ -142,9 +142,9 @@ export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): Ins
 export class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [
 		{
-			name: "gpu_1x_h200_nvl",
+			name: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
-			specs: { gpu: "H200 NVL", vramGb: 141, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+			specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 750 },
 			regionsWithCapacityAvailable: ["any"],
 			capacityAvailable: true,
 		},

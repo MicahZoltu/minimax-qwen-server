@@ -46,10 +46,10 @@ interface Route {
 
 export function defaultInventory(): GpuInventoryWire {
 	return {
-		gpu_1x_h200_nvl: {
+		gpu_1x_pro_6000_blackwell: {
 			instance_type: {
-				name: "gpu_1x_h200_nvl",
-				description: "1x H200 NVL",
+				name: "gpu_1x_pro_6000_blackwell",
+				description: "1x RTX PRO 6000 Blackwell",
 				price_cents_per_hour: 362,
 				specs: {
 					vcpu_count: 16,
@@ -75,7 +75,7 @@ export function defaultInstance(uuid = "instance-uuid-1"): MassedInstanceWire {
 		active: 1,
 		command_startup: "bash -lc bootstrap",
 		image: { id: 7, name: "tela-runtime" },
-		product: { name: "gpu_1x_h200_nvl", price_hr: "3.620000", final_price_hr: "3.620000" },
+		product: { name: "gpu_1x_pro_6000_blackwell", price_hr: "3.620000", final_price_hr: "3.620000" },
 	};
 }
 

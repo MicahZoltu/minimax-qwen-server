@@ -23,7 +23,7 @@ function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	return {
 		uuid: "uuid-1",
 		name: "tela-control-1",
-		productName: "h200-nvl-1x",
+		productName: "pro-6000-1x",
 		region: "any",
 		imageId: 7,
 		ip: "203.0.113.10",

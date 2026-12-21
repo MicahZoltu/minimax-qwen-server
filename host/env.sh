@@ -45,7 +45,6 @@ export STOP_TIMEOUT_SEC=60
 export FETCH_RETRIES=3
 export FETCH_RETRY_SLEEP_SEC=15
 
-# Host bootstrap package pins (docs/reproducibility.md "Host bootstrap pins").
 # The Docker pins are upstream version strings; bootstrap appends the detected Ubuntu release suffix "~ubuntu.<VERSION_ID>~<VERSION_CODENAME>".
 export DOCKER_CE_VERSION=5:29.9.1-1
 export DOCKER_CE_CLI_VERSION=5:29.9.1-1

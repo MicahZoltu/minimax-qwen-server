@@ -111,7 +111,7 @@ class FakeTunnel implements Tunnel {
 }
 
 class FakeMassed implements MassedClient {
-	inventoryResult: GpuSku[] = [h200()];
+	inventoryResult: GpuSku[] = [pro6000()];
 	imagesResult: VmImage[] = [{ id: 7, name: "tela-runtime" }];
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
@@ -174,11 +174,11 @@ class FakeMassed implements MassedClient {
 	}
 }
 
-function h200(overrides: Partial<GpuSku> = {}): GpuSku {
+function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
-		name: "gpu_1x_h200_nvl",
+		name: "gpu_1x_pro_6000_blackwell",
 		priceCentsPerHour: 362,
-		specs: { gpu: "H200 NVL", vramGb: 141, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+		specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 750 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
 		...overrides,
@@ -196,7 +196,7 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 		active: true,
 		commandStartup: "",
 		image: "tela-runtime",
-		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
+		product: { name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
 	};
 }
@@ -231,7 +231,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
@@ -391,7 +391,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		const spec = massed.launchCalls[0];
 		if (spec === undefined) throw new Error("no launch was recorded");
 		expect(spec.imageId).toBe(7);
-		expect(spec.productName).toBe("gpu_1x_h200_nvl");
+		expect(spec.productName).toBe("gpu_1x_pro_6000_blackwell");
 		expect(spec.regionName).toBe("any");
 		expect(spec.sshKeys).toEqual(["control"]);
 		expect(spec.command).toContain("curl -fsSL");
@@ -416,7 +416,7 @@ describe("InstanceProvisioner launch sequence", () => {
 	});
 
 	test("fails when the product is not offered", async () => {
-		massed.inventoryResult = [h200({ name: "other" })];
+		massed.inventoryResult = [pro6000({ name: "other" })];
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("error");
@@ -433,7 +433,7 @@ describe("InstanceProvisioner launch sequence", () => {
 	});
 
 	test("stays launching when capacity is unavailable", async () => {
-		massed.inventoryResult = [h200({ capacityAvailable: false })];
+		massed.inventoryResult = [pro6000({ capacityAvailable: false })];
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("launching");

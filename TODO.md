@@ -1,86 +1,21 @@
 # TODO
 
-Remaining validation and open decisions for the ComfyUI-only control plane, the host payload, the Massed Compute integration, and the runtime image.
-Each item states what to verify and how to verify it.
-This file is not part of the system contract; `docs/` describes the system as it is.
+Unverified behavior of the Tela system; each item says what to check and how.
 
-## Landing state
+## First boot on the RTX PRO 6000
 
-- The runtime is ComfyUI only: one `comfy` container on port 8188, one `comfy` job model, and ComfyUI API prompt graphs submitted through the control queue.
-- The SGLang runtime, its image build, the H3/Qwen model servers, and the H3/Qwen adapters are removed.
-- Jobs carry a ComfyUI API prompt in `params.graph`; `kind` is a label. The public `POST /comfy/prompt` and `/comfy/api/prompt` are blocked so execution stays on the control queue.
-- The control plane proxies the ComfyUI HTTP UI and `/comfy/ws` with session and exact-Origin checks. Reference images upload through the proxied UI without the CSRF header when the request is same-origin, and land in a persistent ComfyUI input directory.
-- Models are the seven full, non-pruned Comfy-Org artifacts (MiniMax H3 Ref2VA and Qwen-Image 2.1: INT8 diffusion and text-encoder weights plus FP16/FP32/BF16 VAEs), fetched from Hugging Face. The ComfyUI image is always served as a `control-server` tarball. The persistent volume is output-only.
-- The ComfyUI Debian image includes the C toolchain needed by torch's native JIT, the pinned template core and JSON packages, and the pinned hash-locked dependencies. The 520 MB template media bundles are intentionally omitted; template previews may be missing.
-- The control-plane hardening remains in force: typed adapter boundaries, rightmost `X-Forwarded-For` trust, output durability with `copying`/`available`/`lost`, collect-upsert, atomic writes, startup reconciliation, manual drain, and terminate retry.
-- Migration 6 maps historical `h3`/`qwen` jobs and outputs to `comfy` and preserves the original value in `legacy_model`.
-- Validated on non-H200 hardware: full Qwen BF16/INT8 generation and edit, full H3 Ref2VA INT8 with MP4 H.264/AAC audio and reference conditioning, the real ComfyUI adapter, the host `up.sh`/`status.sh` path with the model and input mounts, input persistence across container recreation, the WebSocket proxy, the upload proxy, and the prompt block.
-- ComfyUI evicted Qwen when H3 ran on a 94 GB H100 NVL even with `--highvram`; both models were not resident together. Full BF16 H3 is about 123.6 GB of weights and cannot co-reside with Qwen on the 141 GB H200.
+- `provision.bootTimeoutSec` is the provisional `2400` in `control/src/constants.ts`, sized for a cold boot with no persistent volume where every boot re-downloads the model stack (~51.5 GB from `tela pull ref2va --yes` plus ~18 GB of Ideogram 4.6 files). Read the `host.bootstrap_step` transitions and `updated_at` timestamps from `/scratch/state/status.json` through `ready` on a real boot and set the constant from that measurement.
+- Confirm `GPU_WARN_MB=92000` against the peak `nvidia-smi` usage during a generation, and that `HEALTH_TIMEOUT_SEC=1200` covers `tela serve` after the model pull.
+- Confirm the three Ideogram files land under `$MODEL_DIR/{diffusion_models,text_encoders,vae}` and that `TELA_PORT` matches the port the image serves.
 
-## Runtime image
+## First job through the façade
 
-- CI publishes both images to GHCR: the control plane to `ghcr.io/<owner>/<repo>` and ComfyUI to `ghcr.io/<owner>/<repo>-comfyui`, with `latest` on `main` and the exact `v<digits>` tag on version tags. Verify the ComfyUI build on the hosted runner's disk budget (the job frees preinstalled toolchains first) and that GHCR accepts the ~7.36 GB image.
-- `tools/build-comfy-image.sh` remains for off-CI builds and for staging `comfyui-v044.tar` for the fixed `control-server` artifact; use `ARTIFACTS_OUT_DIR` for the tarball and `BUILD_CACHE_REF` for the registry cache.
+- `GET /tela/health` returns `status: "ok"`, a finite `jobs_queued`, and an object `residency` while the instance is ready.
+- `POST /tela/v1/videos` with a data-URI `first_frame` creates a queue job whose `params` holds no base64, yields an mp4 under `/data/outputs`, and `GET /tela/v1/videos/{id}/content` streams it with a `Content-Length`.
+- A content `409` sequence retries at most three times, and a body over 256 MiB is refused with the Tela error envelope.
+- Idle teardown completes with no volume involved, and façade traffic holds the watchdog off during the idle window.
 
-## Running an H200 window
+## First deployment from a foreign origin
 
-`gpu_1x_h200_nvl` is available only rarely, so once it is up, run every H200 item below to completion before terminating; do not stop early.
-
-- The Massed token is at `/dev/shm/massed_token` (underscore); read it only through `/tmp/opencode/massed-api.sh` by setting `MASSED_TOKEN_FILE=/dev/shm/massed_token`, and never print it. The registered test SSH key is `opencode test`, private key `/tmp/opencode/massed_test_key`.
-- Poll for capacity with `bash /tmp/opencode/h200-poll.sh <seconds>`; it writes `/tmp/opencode/h200-found` and appends `GET /gpu-inventory` to `/workspace/availability-log.csv` (a heat map is generated by `/tmp/opencode/gen-heatmap.js`).
-- Launch with a volume: `POST /instance/launch` `{imageId:184, productName:"gpu_1x_h200_nvl", regionName:"us-east-1", sshKeys:["opencode test"], volumeIds:[<id>]}`.
-- Stage the payload: `tar -czf payload.tgz -C /workspace host tools examples`; `scp` it to the instance; `sudo tar -xzf payload.tgz -C /opt/massed`; `sudo mkdir -p /scratch && sudo chown Ubuntu /scratch`; `sudo apt-get install -y python3-venv`; `python3 -m venv /scratch/scratch/hf-venv && /scratch/scratch/hf-venv/bin/pip install huggingface_hub==2.2.0`.
-- The model repos are public, so a dummy `HF_TOKEN` works (`HF_TOKEN=dummy`).
-- Stage the ComfyUI image tarball in the control plane's `/data/artifacts` directory so the `/artifacts/*` route can serve it with a launch token.
-
-### Host bootstrap to `ready`
-
-**What:** the fetch, load-image, model-download, start-ComfyUI, wait-healthy, and host-reports-`ready` path are unverified on the H200 with the ComfyUI-only payload and the seven full Comfy-Org model artifacts.
-**How:** run the real bootstrap on the H200 and let it finish:
-
-```bash
-sudo env ARTIFACT_BASE_URL=https://control.example/artifacts HOST_LAUNCH_TOKEN=<token> \
-  MASSED_CP_URL=https://control.example HOST_SESSION_ID=test HF_TOKEN=dummy \
-  bash /opt/massed/host/bootstrap.sh
-```
-
-Record each `host.bootstrap_step` transition and the `updated_at` timestamps from `/scratch/state/status.json` through `ready`, to choose the fixed `provision.bootTimeoutSec` constant.
-Confirm the seven model files land under `/scratch/models/{diffusion_models,text_encoders,vae}` and that ComfyUI's `/system_stats` is healthy.
-The models are always downloaded from HF; the persistent volume is not populated at boot.
-
-### Production-shape generation and co-residency
-
-**What:** Qwen-Image 2.1 production is 2752x1536/40 steps; MiniMax H3 Ref2VA production is 1344x768, 124 frames (about 5 s), 50 steps. ComfyUI performance and co-residency are unmeasured on the H200.
-**How:** submit the shipped `examples/comfy-qwen-t2i.json` and `examples/comfy-h3-r2v.json` workflows through the control queue (upload the H3 reference images through `/comfy/` first), measure end-to-end time and peak `nvidia-smi` memory, and choose the fixed `GPU_WARN_MB` constant above the observed peak while keeping both models under the card's usable VRAM.
-Verify H3 audio is present and the output is MP4 H.264/AAC.
-Verify whether ComfyUI keeps H3 and Qwen resident together with `--highvram` (plus `--reserve-vram`/`--disable-smart-memory` as needed); if it evicts one, measure the reload cost on alternating jobs.
-
-### ComfyUI on the H200
-
-**What:** the ComfyUI image has been built and generated on A6000/H100 NVL but never started on the H200.
-**How:** `cd /opt/massed/host && sudo bash up.sh comfy`; poll `http://127.0.0.1:8188/system_stats`; then `docker exec comfy python3 -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"`, and run one Qwen image workflow and one H3 video workflow.
-
-### Whole-system end-to-end (dogfood)
-
-**What:** the control plane has been deployed as a container and the real ComfyUI adapter has been exercised, but the full deployment has not provisioned an instance or run a queued workflow.
-**How:** deploy the control image behind a TLS-terminating proxy (`docs/deployment.md`); set `web.publicOrigin`, the Massed token, the SSH key, the HF token, and the Massed launch image (`massed.imageId` or `massed.imageName`) plus `massed.sshKeyName`; launch; submit `examples/comfy-qwen-t2i.json` with `POST /api/queue`; and verify provisioning, the launch `command` payload fetch, bootstrap to `ready`, dispatcher to ComfyUI adapter to output collection, SSE progress, the proxied ComfyUI UI and WebSocket, the blocked prompt path, same-origin image upload, and watchdog teardown.
-
-### Deployment prerequisites not yet exercised
-
-- The control image pulled from GHCR and `docker stack deploy` on the target host.
-- The reverse proxy, TLS, `web.publicOrigin`, `Secure` cookies, and the always-on rightmost `X-Forwarded-For` trust.
-- The first-run admin flow in the container.
-- The ComfyUI UI and `/comfy/ws` through the public TLS origin (not just HTTP on an instance).
-
-### Volume behavior
-
-- Confirm whether the teardown output copy sees ComfyUI's output directory layout; the control plane collects through `/view`, so the volume copy is a best-effort safety net.
-- **Per-account total-GB storage limit:** create volumes and fill them until the API refuses, to find the limit the docs do not state.
-- **Launch-warning volume identity:** force a volume-attach failure and read the launch `warning` to see whether it names the volume.
-- **Output downloads vs the 3x allowance:** confirm from the Massed billing/usage view (or Massed support) whether an instance's reads of the persistent volume are what count against the 3x download allowance, and whether control-plane-served user downloads are metered at all.
-
-## `provision.bootTimeoutSec` measured-boot decision
-
-`provision.bootTimeoutSec` is currently the fixed 240 s constant, a value inherited from an older boot path where a persistent-volume copy-in alone took 10-68 min.
-With the fixed `hf-download`/`control-server` sources there is no volume copy-in, but there is an ~84 GB model download on a cold boot.
-Measure bootstrap-to-`ready` on the H200 and set the constant from that data; do not assume the old volume-copy path applies.
+- The control image pulled from GHCR and deployed with `docker stack deploy`, behind the TLS proxy, with `web.publicOrigin`, `Secure` cookies, and the rightmost `X-Forwarded-For` trust exercised.
+- A browser preflight from a foreign origin succeeds unauthenticated, the bearer link authenticates, no redirect is followed, `progress` parses as an integer, and `/tela/v1/capabilities` is not a 2xx JSON response.

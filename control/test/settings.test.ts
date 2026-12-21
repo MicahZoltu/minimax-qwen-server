@@ -120,7 +120,7 @@ describe("stored legacy settings", () => {
 			web: { publicOrigin: "https://control.example", sessionHours: 168 },
 			massed: {
 				baseUrl: "https://vm.example/api/v1",
-				productName: "gpu_1x_h200_nvl",
+				productName: "gpu_1x_pro_6000_blackwell",
 				imageId: 7,
 				imageName: null,
 				sshKeyName: "control",

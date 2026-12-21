@@ -411,7 +411,7 @@ describe("instance routes", () => {
 			authed(MEMBER_TOKEN, "/api/instance/availability"),
 		);
 		expect(await availability.json()).toMatchObject({
-			availability: { productName: "gpu_1x_h200_nvl", capacityAvailable: true, priceCentsPerHour: 362 },
+			availability: { productName: "gpu_1x_pro_6000_blackwell", capacityAvailable: true, priceCentsPerHour: 362 },
 		});
 
 		const balance = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/balance"));
@@ -419,7 +419,7 @@ describe("instance routes", () => {
 
 		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
 		expect(await price.json()).toMatchObject({
-			productName: "gpu_1x_h200_nvl",
+			productName: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
 		});
 	});
@@ -803,7 +803,7 @@ function makeReady(): InstanceRecord {
 	return {
 		uuid: "uuid-1",
 		name: "tela-control-test",
-		productName: "gpu_1x_h200_nvl",
+		productName: "gpu_1x_pro_6000_blackwell",
 		region: "any",
 		imageId: 7,
 		ip: "203.0.113.10",

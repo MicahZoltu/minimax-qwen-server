@@ -1,167 +1,75 @@
-# Deploying the control plane (Docker)
+# Deploying the control plane
 
-The control plane is a Bun service that speaks plain HTTP and runs behind a TLS-terminating reverse proxy; it must never be exposed directly to the public internet.
-Everything runs in containers: the image carries the control service plus the `host/` payload, the `tools/comfy/` config it ships to the transient GPU instance, and the `examples/` request payloads.
-The image is built by GitHub Actions and pulled from GitHub Container Registry; the Swarm host never builds it.
-SQLite and the UI-supplied secrets live on mounted volumes.
-There is no TLS and no secret baked into the image.
+The control plane is a Bun service that speaks plain HTTP and runs behind a TLS-terminating reverse proxy; never expose it directly to the public internet.
+Everything runs in containers: the image carries the service and the `host/` payload it pushes to the transient GPU instance.
+CI builds the image and the host pulls it from GitHub Container Registry; the host needs no build tooling.
 
-## Required external setup
+## What the operator provides
 
-These are operator responsibilities that live outside the system; the control plane is not usable until each is in place.
-The control plane speaks plain HTTP only and must never be put directly on the public internet; all public traffic must reach it through the TLS-terminating reverse proxy below.
+- A Docker Swarm host, single node is fine, with network access to pull from `ghcr.io`.
+- A TLS-terminating reverse proxy (nginx or Caddy) with a certificate for the public hostname, forwarding to the control service over the stack network.
+- DNS for that hostname.
+- A Massed Compute account with billing configured, a full-access API token, and one registered SSH key whose private key you paste into the control plane.
+- GHCR credentials with `read:packages` so the host can pull the image.
 
-- **A Docker Swarm host** (single node is fine) with Docker Engine and the Compose/Swarm support, and network access to pull from `ghcr.io`. The host needs no build tooling.
-- **A TLS-terminating reverse proxy** (nginx, Caddy, ...) with a certificate for the public hostname, reachable from the internet. It terminates TLS and forwards to the control service over the internal stack network; the control service never terminates TLS itself and is never published publicly.
-- **DNS for the public hostname** pointing at the proxy.
-- **A Massed Compute account** prepared as described in `docs/provisioning.md` §3: billing configured, a full-access API token, the "Manage persistent storage" permission and beta enrollment, and the named SSH key registered with its private key supplied to the control plane.
-- **GHCR access on the host** so it can pull the published control-plane image, built by `.github/workflows/build-control-image.yml`.
+No secret is needed at build or start time: the Massed token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files under `/secrets`.
 
-No secrets are needed at build or start time. The Massed API token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files on the `/secrets` volume.
+## Build and publish the control image
 
-## Build and publish the images (CI)
+`.github/workflows/build-control-image.yml` builds `control/Dockerfile` from the repository root and pushes `ghcr.io/<owner>/<repo>`.
+A push to `main` publishes `sha-<short-sha>` and `latest`; a `v<digits>` tag publishes `sha-<short-sha>` and that exact tag; pull requests and manual runs build without pushing.
+Pin a deploy to a `sha-<short-sha>` tag or a digest rather than `latest`.
+The build is also the validation gate: it runs `bun run typecheck` and `bun test` before the image is accepted.
+The base image is pinned by digest, and the apt packages come from a Debian snapshot whose `InRelease` digests the Dockerfile verifies.
 
-`.github/workflows/build-control-image.yml` builds both images and pushes them to GHCR:
-
-- the control plane from the repository root with `control/Dockerfile`, to `ghcr.io/<owner>/<repo>`;
-- the ComfyUI runtime from `tools/comfy` with `tools/comfy/Dockerfile.debian`, to `ghcr.io/<owner>/<repo>-comfyui`.
-
-It publishes on pushes to `main` and on version tags of the form `v<digits>`; pull requests and manual runs build without pushing, and a tag that is not `v<digits>` (for example `v1.2`) does not publish.
-Published tags are `sha-<short-sha>`, `latest` on `main`, and the exact git tag on `v<digits>` tags. Pin a deploy to a `sha-<short-sha>` tag or an image digest rather than `latest`.
-
-The build is also a validation gate: `control/Dockerfile` runs `bun run typecheck` and `bun test` before the image is accepted.
-The build context is the repository root so `host/`, `tools/`, and `examples/` are available.
-Docker reads only the ignore file at the **build-context root**, so the repo-root `.dockerignore` is the effective one; `control/.dockerignore` is inert.
-The root file keeps `node_modules`, local `data`/`secrets`, and databases out of the image. `control/test/` is deliberately **included** so the gate can run.
-
-The base image is pinned by digest, not by tag, so a rebuild always starts from the same root filesystem:
-
-```text
-oven/bun:1.4.3-debian@sha256:923bedb355f7746666659f71e724998159a5c8c54bd1cb1030e1975a0698415b
-```
-
-The full supply-chain model (base digests, apt snapshots, commit pins, and the pip residual) is documented in `docs/reproducibility.md`.
-That base image bakes in a Debian snapshot: its `/etc/apt/sources.list.d/debian.sources` lists the snapshot URLs commented out directly above the live mirrors.
-The build comments the live `URIs:` lines, re-enables the snapshot URLs, refreshes the lists from the snapshot with `Acquire::Check-Valid-Until=false`, verifies the three snapshot `InRelease` files against known SHA-256 digests, installs the runtime packages (`ca-certificates gzip openssh-client rsync tar`, `--no-install-recommends`), asserts `/etc/ssl/certs/ca-certificates.crt` is non-empty, and drops the apt lists again.
-
-The three `InRelease` digests (and the apt list paths, which embed the snapshot timestamp) pin the base image's Debian snapshot (`20261005T000000Z`, suites `trixie`, `trixie-updates`, `trixie-security`) and are baked into the Dockerfile.
-When the base image digest is bumped, re-extract them from the new image and replace the three lines in the `sha256sum -c` heredoc:
-
-```bash
-docker run --rm --entrypoint bash \
-	<new-base-image> \
-	-c 'sed -i "s|^URIs: |# URIs: |" /etc/apt/sources.list.d/debian.sources; \
-	    sed -i "s|^# http://snapshot|URIs: http://snapshot|" /etc/apt/sources.list.d/debian.sources; \
-	    apt-get update -o Acquire::Check-Valid-Until=false >/dev/null; \
-	    sha256sum /var/lib/apt/lists/*_dists_trixie_InRelease \
-	              /var/lib/apt/lists/*_dists_trixie-updates_InRelease \
-	              /var/lib/apt/lists/*_dists_trixie-security_InRelease'
-```
-
-A maintainer with build tooling can reproduce the CI image locally:
+To reproduce the CI image locally:
 
 ```bash
 docker build -f control/Dockerfile -t control-plane:local .
 ```
 
-The image:
+## Build and stage the Tela image
 
-- runs as the non-root `bun` user from `/app/control`;
-- contains `/app/control`, `/app/host`, `/app/tools`, and `/app/examples`; the root is derived from the module location and resolves to `/app`, so the host payload, ComfyUI config, and example request payloads are found without an environment override;
-- declares `VOLUME /data` and `VOLUME /secrets`, and creates `/data/outputs`, `/data/artifacts`, and `/secrets` owned by `bun`;
-- exposes `80` and starts with `bun run start`; it listens on the fixed `0.0.0.0:80`.
-
-## Building the ComfyUI runtime image
-
-CI publishes the ComfyUI image to `ghcr.io/<owner>/<repo>-comfyui` on the same triggers and tags as the control image.
-`tools/build-comfy-image.sh` remains for building the image outside CI, for producing the `control-server` tarball, and for a builder that needs more disk than a hosted runner.
-The image is roughly 7–8 GB on disk, so use a builder with enough free space for the image, its layers, and the build cache; the CI job frees the runner's preinstalled toolchains first and uses the GHA build cache.
-`BUILD_CACHE_REF` points the script at a tagless registry repository (for example `ghcr.io/<owner>/<repo>`) and appends `/comfy:cache`; it requires a buildx builder that supports registry cache export.
-Set `PUSH=1` to push the built image, then pin the pushed image by digest wherever it is deployed.
-The host artifact source is fixed: the runtime image is always a `control-server` tarball downloaded from the control plane, never pulled from a registry by the instance.
-`COMFY_IMAGE` and `COMFY_IMAGE_REF` in `host/env.sh` are fixed pins; update them only when the runtime image changes, then rebuild the control payload.
-
-The host therefore downloads the runtime tarball from the control plane rather than building on the instance.
-Have the build produce that exact tarball by setting `ARTIFACTS_OUT_DIR`:
+CI does not build the engine image and this repository does not vendor it: it is built from the operator's fork of Tela at the commit pinned in `host/env.sh`, which also carries the image and tarball names.
 
 ```bash
-export ARTIFACTS_OUT_DIR=/srv/control-artifacts
-tools/build-comfy-image.sh
-# -> $ARTIFACTS_OUT_DIR/$COMFY_IMAGE_TARBALL
+source host/env.sh
+git clone "$TELA_REPO" /tmp/tela && git -C /tmp/tela checkout "$TELA_COMMIT"
+docker build -t "$TELA_IMAGE" /tmp/tela
+docker save -o "$TELA_IMAGE_TARBALL" "$TELA_IMAGE"
 ```
 
-The fixed file name (`comfyui-v044.tar`) comes from `host/env.sh`; do not rename it.
-`ARTIFACTS_OUT_DIR` implies `--load` so the image can be saved, and `PUSH=1` still publishes it first; without `ARTIFACTS_OUT_DIR`, `PUSH` and `BUILD_CACHE_REF` behave as before.
-Stage the tarball into the control plane's fixed `/data/artifacts` directory on the `control-data` volume (the same durable volume as SQLite).
-For example, copy it into the running control container or into the volume with a helper container; `GET /artifacts/*` streams it to the host on launch.
+Confirm the built image's Tela commit equals `$TELA_COMMIT`, then stage the tarball in the control plane's artifact directory `paths.artifacts`, which is `/data/artifacts` on the `control-data` volume; a helper container is the simplest way to write it into the volume.
+`GET /artifacts/<name>` serves the file to the instance on launch and `host/bootstrap.sh` runs `docker load` on it.
+To change the engine version, bump `TELA_COMMIT`, `TELA_IMAGE`, and `TELA_IMAGE_TARBALL` in `host/env.sh` together, rebuild the control image so the new payload carries them, and stage the new tarball.
 
-Models are not staged: they are always fetched from Hugging Face (`hf-download`), so the instance pulls the seven full non-pruned Comfy-Org artifacts (INT8 diffusion and text-encoder weights plus FP16/FP32/BF16 VAEs) from `Comfy-Org/MiniMax-H3` and `Comfy-Org/Qwen-Image-2.1` at boot.
-The persistent volume is used only for best-effort output storage; it is not populated with artifacts at boot.
+## Runtime images and models
+
+The instance downloads its own model weights on every boot because there is no persistent volume: `tela pull ref2va --yes` fills `$MODEL_DIR` with the reference-to-video stack (~51.5 GB) and three Ideogram 4.6 files (~18 GB) come from Hugging Face using the `hfToken` secret.
+`host/env.sh` owns the repository, file, and commit pins; change them there, not in a doc.
 
 ## Deploy on the Swarm host
 
-Authenticate to GitHub Container Registry on the host with a GitHub username and a personal access token (classic) that has `read:packages`:
-
 ```bash
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-username> --password-stdin
-```
-
-The stack file pins each named volume to an exact name with the `name:` field (`control-data` and `control-secrets`), so `docker stack deploy` creates them under those names and does not prefix them with the stack name.
-Pre-creating them is optional; if you do, use the same exact names:
-
-```bash
-docker volume create control-data
-docker volume create control-secrets
-```
-
-The stack file creates the overlay network; deploy the stack with `CONTROL_IMAGE` pointing at the published tag or digest:
-
-```bash
 export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:sha-<short-sha>
 docker stack deploy --with-registry-auth -c control/docker-compose.yml control
 ```
 
-`--with-registry-auth` propagates the GHCR login to every node; on a multi-node swarm this (or logging in to GHCR on each node) is required so each node can pull the private image.
-`docker stack deploy` names the network `<stack>_control`, here `control_control`; a reverse-proxy stack joins it as an external network (see below).
+The stack file pins the named volumes `control-data` and `control-secrets` with `name:` so Swarm does not prefix them with the stack name, mounts them at `/data` and `/secrets`, joins the attachable `control` overlay network without publishing a host port, and healthchecks `GET /healthz`.
+`CONTROL_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`) is the only application environment variable.
+The container contract is fixed in the image: non-root `bun` user, listen `0.0.0.0:80`, SQLite at `/data/control.sqlite`, staged inputs at `/data/inputs`, collected media at `/data/outputs`, artifacts at `/data/artifacts`, secrets at `/secrets`.
 
-The stack file (`control/docker-compose.yml`):
+| Mount | Contents |
+| --- | --- |
+| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `inputs/`, `outputs/`, `artifacts/` |
+| `/secrets` | `massed.token`, `ssh_key`, `hf_token`, mode `0600` |
 
-- pulls `${CONTROL_IMAGE}` and never builds; the stack fails fast if `CONTROL_IMAGE` is unset;
-- mounts named volumes `control-data` at `/data` (SQLite) and `control-secrets` at `/secrets` (secret files, mode `0600`);
-- sets only `CONTROL_LOG_LEVEL` (default `info`); the root, `/data`, `/data/control.sqlite`, `/data/outputs`, `/data/artifacts`, `/secrets`, the `0.0.0.0:80` listen address, and the always-on trust proxy are fixed in the image;
-- joins the attachable `control` overlay network and does **not** publish a host port;
-- healthchecks the unauthenticated liveness endpoint `GET /healthz` at `http://127.0.0.1:80/healthz`.
-
-On a Swarm-enabled host the same file works with Compose v2 (the overlay network requires Swarm mode):
-
-```bash
-export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:sha-<short-sha>
-docker compose -p control -f control/docker-compose.yml up -d
-```
-
-Compose creates the named volumes itself, under the same exact names (`control-data`, `control-secrets`). `deploy.restart_policy` governs restarts in both Swarm and Compose v2, so the file has no top-level `restart:` key.
-Compose names the project network `<project>_control`, where the project defaults to the working-directory basename; pass `-p control` (as above) so the network is `control_control` and matches the external-network name a reverse-proxy stack references below.
-
-## Volumes
-
-| Mount | Contents | Notes |
-|---|---|---|
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `artifacts/`, and `outputs/` | The only durable control-plane state. Back it up while the service is stopped. |
-| `/secrets` | `massed.token`, `ssh_key`, `hf_token` (mode `0600`) | Written through the admin UI; never in the image, the stack file, or the database. |
-
-The image pre-creates `/data`, `/data/outputs`, `/data/artifacts`, and `/secrets` owned by the non-root `bun` user the service runs as, so a fresh named volume is writable by the service.
-A bind mount instead of a named volume requires the host directory to be writable by the same uid.
-The paths are fixed: adapter outputs always live under `/data/outputs`, and the logger writes structured logs to stdout.
-
-The artifact directory is `paths.artifacts` in `control/src/config.ts`, fixed to `/data/artifacts` on the `control-data` volume.
-This is the directory served read-only at `GET /artifacts/*` for the `control-server` runtime-image tarball; an operator can place artifact files there and they survive container recreation.
+`/data` is the only durable control-plane state; back up `control.sqlite` while the service is stopped.
 
 ## Reverse proxy
 
-Terminate TLS at the proxy and forward to the control service over the stack network.
-A proxy container attached to the `control` network reaches the service at `http://control:80`; the host port is not involved because none is published.
-
-nginx (proxy container on the stack network):
+nginx on the stack network:
 
 ```nginx
 server {
@@ -183,7 +91,8 @@ server {
 }
 ```
 
-Caddy (proxy container on the stack network):
+`client_max_body_size 256m` is required: a `POST /tela/v1/videos` body carries base64 reference frames and the service accepts up to 256 MiB.
+Caddy needs no equivalent setting:
 
 ```caddyfile
 control.example {
@@ -191,86 +100,52 @@ control.example {
 }
 ```
 
-A proxy container in a separate stack joins the network by declaring it external under the name `docker stack deploy` gave it:
+A proxy in its own stack joins the network as an external network named `control_control`, which is what `docker stack deploy` names `<stack>_control`.
+Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
 
-```yaml
-networks:
-  control:
-    external: true
-    name: control_control
-```
+## First-run admin and users
 
-To run the proxy directly on the host instead, publish a localhost port on the `control` service in the stack file (choose any free host port; the container still listens on `80`):
-
-```yaml
-    ports:
-      - target: 80
-        published: "<host-port>"
-        host_ip: 127.0.0.1
-        protocol: tcp
-        mode: host
-```
-
-Then the host proxy forwards to `http://127.0.0.1:<host-port>`:
-
-```caddyfile
-control.example {
-	reverse_proxy 127.0.0.1:<host-port>
-}
-```
-
-Set `web.publicOrigin` to the external HTTPS URL (`https://control.example`) in the admin UI (Settings).
-The service builds the host fetch base URL (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookies from it, so it must be the exact public origin.
-Client identity always honours the rightmost `X-Forwarded-For` entry, because the service is always behind this TLS-terminating proxy.
-
-## First-run admin
-
-On first boot, while the `users` table is empty, the service creates the hardcoded `admin` user with a randomly generated password and prints it once as a structured log.
-Read it from the service logs (the command is independent of the listen port):
+While the `users` table is empty the service creates the `admin` user with a random password and logs it once:
 
 ```bash
 docker service logs control_control | grep "initial admin password"
 ```
 
-With Compose v2:
+Log in as `admin`; the account is flagged `mustChangePassword`, so every authenticated route is rejected until you change the password.
+There is no user form in the UI: create further accounts with `POST /api/users` as `{username, password, isAdmin}`, and disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
 
-```bash
-docker compose -p control -f control/docker-compose.yml logs control | grep "initial admin password"
-```
+## Massed key, runtime settings, and secrets
 
-Log in as `admin` with that password; the account is flagged `mustChangePassword`, so every authenticated route is rejected until the password is changed (the UI forces the change screen).
-
-## Create the SSH key for Massed Compute
-
-Generate a dedicated key pair for the control plane; ed25519 is preferred:
+Generate a dedicated key pair, register the public half in the Massed console, and paste the private half into the control plane:
 
 ```bash
 ssh-keygen -t ed25519 -a 100 -C "control-plane" -f ~/.ssh/massed_control
 ```
 
-RSA 4096 is the alternative if ed25519 is unavailable:
+The admin Settings tab edits the four runtime settings, which live in SQLite:
 
-```bash
-ssh-keygen -t rsa -b 4096 -C "control-plane" -f ~/.ssh/massed_control
-```
+| Setting | Meaning |
+| --- | --- |
+| `web.publicOrigin` | The exact external HTTPS origin. |
+| `massed.imageId` or `massed.imageName` | The Massed launch image; the two are mutually exclusive and neither has a default. |
+| `massed.sshKeyName` | The name you gave the key above in the Massed console. |
 
-Register the **public** key (`~/.ssh/massed_control.pub`) through the Massed Compute management UI, and set the name you give it there as the runtime `massed.sshKeyName` (Settings -> runtime, or `PUT /api/settings`).
-Paste the contents of the **private** key file (`~/.ssh/massed_control`) into the control plane UI (`PUT /api/settings/secrets/sshPrivateKey`); it is stored at `/secrets/ssh_key` (mode `0600`) and never leaves the always-on host.
-The control plane uses key authentication only: it never uses password auth and never falls back to another account key (docs/provisioning.md §3).
+The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/<name>`), stored as mode-`0600` files under `/secrets`.
+The service reads them at use time and never writes them to the database, logs, or any API response.
+`POST /api/prerequisites` (Settings -> "Re-check prerequisites") re-runs the token, product, image, and SSH-key probe; the probe also re-runs automatically after any settings or secret write.
 
-## Runtime config and secrets
+## Tela links
 
-Operator-editable configuration is limited to four DB-backed runtime settings, edited through the admin UI (`GET`/`PUT /api/settings`) or API and backed by SQLite:
+A Tela link is one user's credential for the façade: `https://<secret>@<host>/tela`, and the same secret is the `Authorization: Bearer` token for `/tela/*`.
+Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be recovered after the response that created it.
 
-- `web.publicOrigin` -- the exact external HTTPS origin.
-- `massed.imageId` or `massed.imageName` -- the launch image; the two are mutually exclusive.
-- `massed.sshKeyName` -- the name of the SSH key registered with Massed.
+- An admin creates or rotates another user's link in Settings -> Tela links, or with `POST /api/users/{id}/tela-secret`, which returns `201` with the link.
+- A user manages their own link with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`; an admin revokes with `DELETE /api/users/{id}/tela-secret`.
+- Rotating or revoking invalidates the previous secret at once, and a disabled user's secret stops resolving.
 
-Everything else is a fixed code constant in `control/src/constants.ts` and `control/src/config.ts`; `docs/architecture.md` §10 lists the values.
-Model artifacts are always fetched from Hugging Face (`hf-download`) and the runtime image is always served as a control-plane tarball (`control-server`).
-The listen address, container paths, and trust-proxy behavior are fixed, and `CONTROL_LOG_LEVEL` is the only application environment variable.
+## Irreversible steps
 
-- Settings -> secrets (`PUT /api/settings/secrets/:name` for `massedToken`, `sshPrivateKey`, `hfToken`) to write the secret files on `/secrets`. Secret values are never returned by the API, written to the database, or logged.
-- Settings -> Prerequisites -> "Re-check prerequisites" (`POST /api/prerequisites`) to re-run the token / product / image / SSH-key probe after changing settings or secrets. The probe is also re-run automatically after any settings or secret write, so the dashboard panel and `GET /api/status` stop showing stale failures without a restart.
-
-Deployment varies only the container mounts, published ports, and volumes through the compose/run invocation; application configuration has no deployment env vars beyond `CONTROL_LOG_LEVEL`.
+- **A migration runs on start.** A new image migrates `control.sqlite` in place, migrations are immutable, and there is no down migration; back up the database before deploying if you may need the old one.
+- **Terminating the instance destroys everything on it.** `POST /api/instance/terminate` waits for the in-flight job, tears the host down, and terminates; queued jobs stay queued for the next instance, media already collected under `/data/outputs` survives, and anything uncollected does not.
+- **Revoking a Tela secret cannot be undone.** Issue a new link instead.
+- **Booting an instance re-downloads ~70 GB of weights.** The engine is unavailable until that finishes, and the launch fails as a boot timeout if it outlasts `provision.bootTimeoutSec` in `control/src/constants.ts`.
