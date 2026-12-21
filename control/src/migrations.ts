@@ -417,6 +417,12 @@ CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
 `;
 
+const MIGRATION_V8 = `
+ALTER TABLE users ADD COLUMN tela_secret_hash TEXT;
+ALTER TABLE users ADD COLUMN tela_secret_created_at TEXT;
+CREATE INDEX IF NOT EXISTS idx_users_tela_secret_hash ON users (tela_secret_hash);
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -430,6 +436,7 @@ const MIGRATIONS: readonly Migration[] = [
 	{ version: 5, sql: MIGRATION_V5 },
 	{ version: 6, sql: MIGRATION_V6 },
 	{ version: 7, sql: MIGRATION_V7 },
+	{ version: 8, sql: MIGRATION_V8 },
 ];
 
 export function migrate(db: Database): void {

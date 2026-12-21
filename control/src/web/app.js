@@ -8,6 +8,7 @@ const state = {
 	queue: [],
 	outputs: [],
 	jobs: [],
+	telaUsers: [],
 	instance: null,
 	noticeTimer: null,
 	lastFocused: null
@@ -642,11 +643,105 @@ function loadSecrets() {
 	});
 }
 
+function hideTelaLink() {
+	$("telaLinkValue").value = "";
+	$("telaLinkResult").hidden = true;
+}
+
+function showTelaLink(link) {
+	$("telaLinkValue").value = link;
+	$("telaLinkResult").hidden = false;
+}
+
+function loadTelaLinks() {
+	return api("/api/users").then(function (data) {
+		setError("telaLinksError", "");
+		state.telaUsers = itemsOf(data, "users");
+		renderTelaLinks();
+	}).catch(function (err) {
+		setError("telaLinksError", err.message);
+	});
+}
+
+function renderTelaLinks() {
+	const body = $("telaLinksBody");
+	clear(body);
+	if (!state.telaUsers.length) {
+		const tr = make("tr");
+		const td = make("td", "muted", "No users.");
+		td.colSpan = 3;
+		tr.appendChild(td);
+		body.appendChild(tr);
+		return;
+	}
+	state.telaUsers.forEach(function (user) {
+		const tr = make("tr");
+		tr.appendChild(make("td", null, user.username));
+		const hasLink = Boolean(user.telaSecretCreatedAt);
+		tr.appendChild(make("td", hasLink ? "ok" : "muted", hasLink ? "set" : "none"));
+		const actions = make("td");
+		const rotate = make("button", "small", hasLink ? "Rotate" : "Create");
+		rotate.type = "button";
+		rotate.addEventListener("click", function () { rotateTelaSecret(user.id); });
+		actions.appendChild(rotate);
+		if (hasLink) {
+			actions.appendChild(document.createTextNode(" "));
+			const revoke = make("button", "ghost small danger", "Revoke");
+			revoke.type = "button";
+			revoke.addEventListener("click", function () { revokeTelaSecret(user.id); });
+			actions.appendChild(revoke);
+		}
+		tr.appendChild(actions);
+		body.appendChild(tr);
+	});
+}
+
+function rotateTelaSecret(id) {
+	return api("/api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
+		.then(function (data) {
+			showTelaLink(data.link);
+			notice("Link created; copy it now, it will not be shown again.");
+			return loadTelaLinks();
+		})
+		.catch(function (err) {
+			setError("telaLinksError", err.message);
+		});
+}
+
+function revokeTelaSecret(id) {
+	return api("/api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
+		.then(function () {
+			hideTelaLink();
+			notice("Link revoked.");
+			return loadTelaLinks();
+		})
+		.catch(function (err) {
+			setError("telaLinksError", err.message);
+		});
+}
+
+function copyTelaLink() {
+	const input = $("telaLinkValue");
+	if (!input.value) return Promise.resolve();
+	if (!navigator.clipboard) {
+		input.select();
+		notice("Select the link and copy it manually.");
+		return Promise.resolve();
+	}
+	return navigator.clipboard.writeText(input.value)
+		.then(function () { notice("Link copied."); })
+		.catch(function () {
+			input.select();
+			notice("Select the link and copy it manually.");
+		});
+}
+
 function loadSettings() {
+	hideTelaLink();
 	return api("/api/settings").then(function (data) {
 		setError("settingsError", "");
 		renderSettings(data.runtime);
-		return loadSecrets();
+		return Promise.all([loadSecrets(), loadTelaLinks()]);
 	}).catch(function (err) {
 		setError("settingsError", err.message);
 	});
@@ -740,6 +835,7 @@ function wire() {
 			deleteSecret(button.dataset.secretDelete);
 		});
 	});
+	$("copyTelaLink").addEventListener("click", copyTelaLink);
 	$("logoutBtn").addEventListener("click", logout);
 	$("tabs").addEventListener("click", function (event) {
 		const tab = event.target.closest(".tab");

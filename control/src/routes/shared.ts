@@ -70,13 +70,14 @@ export function toJobView(store: Store, job: Job): JobView {
 	};
 }
 
-export function userView(user: User): Omit<User, "passwordHash"> {
+export function userView(user: User): Omit<User, "passwordHash" | "telaSecretHash"> {
 	return {
 		id: user.id,
 		username: user.username,
 		isAdmin: user.isAdmin,
 		disabled: user.disabled,
 		mustChangePassword: user.mustChangePassword,
+		telaSecretCreatedAt: user.telaSecretCreatedAt,
 		createdAt: user.createdAt,
 		updatedAt: user.updatedAt,
 	};

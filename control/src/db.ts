@@ -162,6 +162,8 @@ function decodeUser(value: unknown): User {
 		id: requireInteger(row, "users", "id"),
 		username: requireString(row, "users", "username"),
 		passwordHash: requireString(row, "users", "password_hash"),
+		telaSecretHash: requireNullableString(row, "users", "tela_secret_hash"),
+		telaSecretCreatedAt: requireNullableString(row, "users", "tela_secret_created_at"),
 		isAdmin: requireBooleanFlag(row, "users", "is_admin"),
 		disabled: requireBooleanFlag(row, "users", "disabled"),
 		mustChangePassword: requireBooleanFlag(row, "users", "must_change_password"),
@@ -486,6 +488,33 @@ export class Store {
 			return true;
 		});
 		return tx();
+	}
+
+	setTelaSecret(userId: number, secretHash: string): User | null {
+		const now = nowIso();
+		const result = this.db
+			.query(
+				"UPDATE users SET tela_secret_hash = ?, tela_secret_created_at = ?, updated_at = ? WHERE id = ? AND disabled = 0",
+			)
+			.run(secretHash, now, now, userId);
+		if (Number(result.changes) === 0) return null;
+		return this.getUser(userId);
+	}
+
+	clearTelaSecret(userId: number): boolean {
+		const result = this.db
+			.query(
+				"UPDATE users SET tela_secret_hash = NULL, tela_secret_created_at = NULL, updated_at = ? WHERE id = ?",
+			)
+			.run(nowIso(), userId);
+		return Number(result.changes) > 0;
+	}
+
+	findUserByTelaSecretHash(secretHash: string): User | null {
+		const row = this.db
+			.query("SELECT * FROM users WHERE tela_secret_hash = ? AND disabled = 0")
+			.get(secretHash);
+		return row === null ? null : decodeUser(row);
 	}
 
 	createSession(tokenHash: string, userId: number, expiresAt: string): Session {

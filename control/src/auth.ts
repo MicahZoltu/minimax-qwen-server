@@ -29,7 +29,10 @@ const TOKEN_BYTES = 32;
 
 export const MAX_CONCURRENT_HASHES = 4;
 
-export type AuthUser = Omit<User, "passwordHash" | "createdAt" | "updatedAt">;
+export type AuthUser = Omit<
+	User,
+	"passwordHash" | "telaSecretHash" | "telaSecretCreatedAt" | "createdAt" | "updatedAt"
+>;
 
 export type LoginFailure = "invalid" | "locked";
 

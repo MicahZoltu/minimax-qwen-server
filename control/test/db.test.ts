@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { hashToken } from "../src/auth.ts";
 import { Store, createIdGenerator, newId } from "../src/db.ts";
 import { migrate } from "../src/migrations.ts";
 import type { OutputInput } from "../src/db.ts";
@@ -113,6 +114,41 @@ describe("users", () => {
 
 	test("rejects a duplicate username", () => {
 		expect(() => store.createUser({ username: "alice", passwordHash: "x" })).toThrow();
+	});
+
+	test("stores, resolves, rotates and clears a tela secret hash without plaintext", () => {
+		const secret = "plain-tela-secret";
+		const secretHash = hashToken(secret);
+		const updated = store.setTelaSecret(userId, secretHash);
+		expect(updated?.telaSecretHash).toBe(secretHash);
+		expect(updated?.telaSecretCreatedAt).not.toBeNull();
+		expect(store.findUserByTelaSecretHash(secretHash)?.id).toBe(userId);
+		expect(store.findUserByTelaSecretHash(hashToken("other"))).toBeNull();
+
+		const raw = databaseHandle(store);
+		expect(raw.query("SELECT tela_secret_hash FROM users WHERE id = ?").get(userId)).toEqual({
+			tela_secret_hash: secretHash,
+		});
+		expect(JSON.stringify(raw.query("SELECT * FROM users").all())).not.toContain(secret);
+
+		const nextHash = hashToken("second-secret");
+		expect(store.setTelaSecret(userId, nextHash)?.telaSecretHash).toBe(nextHash);
+		expect(store.findUserByTelaSecretHash(secretHash)).toBeNull();
+		expect(store.findUserByTelaSecretHash(nextHash)?.id).toBe(userId);
+
+		expect(store.clearTelaSecret(userId)).toBe(true);
+		expect(store.findUserByTelaSecretHash(nextHash)).toBeNull();
+		expect(store.getUser(userId)?.telaSecretHash).toBeNull();
+		expect(store.getUser(userId)?.telaSecretCreatedAt).toBeNull();
+		expect(store.clearTelaSecret(999)).toBe(false);
+	});
+
+	test("rejects a tela secret for a disabled user", () => {
+		const secretHash = hashToken("secret-a");
+		store.setTelaSecret(userId, secretHash);
+		store.updateUser(userId, { disabled: true });
+		expect(store.findUserByTelaSecretHash(secretHash)).toBeNull();
+		expect(store.setTelaSecret(userId, hashToken("secret-b"))).toBeNull();
 	});
 });
 
@@ -471,6 +507,7 @@ describe("migrations", () => {
 			{ version: 5 },
 			{ version: 6 },
 			{ version: 7 },
+			{ version: 8 },
 		]);
 	});
 
@@ -480,7 +517,7 @@ describe("migrations", () => {
 			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
 		);
 		raw.exec(
-			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z'), (7, '2026-01-01T00:00:00.000Z');",
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z'), (7, '2026-01-01T00:00:00.000Z'), (8, '2026-01-01T00:00:00.000Z');",
 		);
 		raw.exec(
 			`CREATE TABLE artifacts (
@@ -514,6 +551,7 @@ describe("migrations", () => {
 			{ version: 5 },
 			{ version: 6 },
 			{ version: 7 },
+			{ version: 8 },
 		]);
 		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts ORDER BY id").all()).toEqual([
 			{
@@ -560,6 +598,7 @@ describe("migrations", () => {
 			{ version: 5 },
 			{ version: 6 },
 			{ version: 7 },
+			{ version: 8 },
 		]);
 		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts").get()).toEqual({ count: 2 });
 		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts_legacy").get()).toEqual({ count: 1 });
@@ -573,7 +612,7 @@ describe("migrations", () => {
 			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
 		);
 		raw.exec(
-			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z'), (7, '2026-01-01T00:00:00.000Z');",
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z'), (2, '2026-01-01T00:00:00.000Z'), (3, '2026-01-01T00:00:00.000Z'), (4, '2026-01-01T00:00:00.000Z'), (6, '2026-01-01T00:00:00.000Z'), (7, '2026-01-01T00:00:00.000Z'), (8, '2026-01-01T00:00:00.000Z');",
 		);
 		raw.exec(
 			"CREATE TABLE outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, filename TEXT NOT NULL);",
@@ -675,6 +714,7 @@ describe("migrations", () => {
 			{ version: 5 },
 			{ version: 6 },
 			{ version: 7 },
+			{ version: 8 },
 		]);
 		expect(
 			raw.query("SELECT id, model, legacy_model, kind, status, remote_id FROM jobs ORDER BY id").all(),

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
+import { hashToken } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
@@ -64,6 +65,10 @@ function jsonSend(token: string, method: string, path: string, body: unknown): R
 		headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
 		body: JSON.stringify(body),
 	});
+}
+
+function linkSecret(link: string): string {
+	return new URL(link).username;
 }
 
 async function createdJobId(response: Response): Promise<string> {
@@ -270,6 +275,107 @@ describe("user management", () => {
 			}),
 		);
 		expect(missing.status).toBe(404);
+	});
+});
+
+describe("tela links", () => {
+	test("admin creates, rotates, and revokes a user link", async () => {
+		const created = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(created.status).toBe(201);
+		const link = requireString((await jsonRecord(created)).link, "link");
+		const first = linkSecret(link);
+		expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(link).toBe(`https://${first}@control.example:8443/tela`);
+		expect(store.findUserByTelaSecretHash(hashToken(first))?.id).toBe(memberId);
+
+		const rotated = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(rotated.status).toBe(201);
+		const second = linkSecret(requireString((await jsonRecord(rotated)).link, "link"));
+		expect(second).not.toBe(first);
+		expect(store.findUserByTelaSecretHash(hashToken(first))).toBeNull();
+		expect(store.findUserByTelaSecretHash(hashToken(second))?.id).toBe(memberId);
+
+		const revoked = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(revoked.status).toBe(200);
+		expect(store.findUserByTelaSecretHash(hashToken(second))).toBeNull();
+		expect(store.getUser(memberId)?.telaSecretHash).toBeNull();
+	});
+
+	test("a user rotates and revokes their own link", async () => {
+		const created = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(created.status).toBe(201);
+		const secret = linkSecret(requireString((await jsonRecord(created)).link, "link"));
+		expect(store.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
+
+		const revoked = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(revoked.status).toBe(200);
+		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
+	});
+
+	test("lists only link existence and forbids non-admins from managing other users", async () => {
+		const forbidden = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/users/${adminId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(forbidden.status).toBe(403);
+
+		const created = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		const secret = linkSecret(requireString((await jsonRecord(created)).link, "link"));
+
+		const listed = await context.router.handle(authed(ADMIN_TOKEN, "/api/users"));
+		const text = await listed.text();
+		expect(text).not.toContain(secret);
+		expect(text).not.toContain(hashToken(secret));
+		const users = requireArray(requireRecord(JSON.parse(text), "body").users, "users");
+		const member = requireRecord(
+			users.find((candidate) => requireRecord(candidate, "user").username === "member"),
+			"member",
+		);
+		expect(typeof member.telaSecretCreatedAt).toBe("string");
+		expect("telaSecretHash" in member).toBe(false);
+	});
+
+	test("rejects a link for a disabled user", async () => {
+		store.updateUser(memberId, { disabled: true });
+		const res = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(409);
 	});
 });
 

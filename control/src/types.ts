@@ -408,6 +408,8 @@ export interface User {
 	id: number;
 	username: string;
 	passwordHash: string;
+	telaSecretHash: string | null;
+	telaSecretCreatedAt: string | null;
 	isAdmin: boolean;
 	disabled: boolean;
 	mustChangePassword: boolean;

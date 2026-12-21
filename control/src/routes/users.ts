@@ -1,8 +1,16 @@
-import { hashPassword } from "../auth.ts";
+import { randomBytes } from "node:crypto";
+import { hashPassword, hashToken } from "../auth.ts";
 import type { AppContext } from "../context.ts";
 import type { UserPatch } from "../db.ts";
 import { body, json, type Router } from "../router.ts";
-import { badRequest, conflict, notFound, userView } from "./shared.ts";
+import { badRequest, conflict, notFound, requireUser, userView } from "./shared.ts";
+
+function mintTelaLink(ctx: AppContext, userId: number): string | null {
+	const secret = randomBytes(32).toString("base64url");
+	if (ctx.store.setTelaSecret(userId, hashToken(secret)) === null) return null;
+	const host = new URL(ctx.settings.web.publicOrigin).host;
+	return `https://${secret}@${host}/tela`;
+}
 
 export function registerUsers(router: Router<AppContext>): void {
 	router.add(
@@ -33,6 +41,27 @@ export function registerUsers(router: Router<AppContext>): void {
 			return json({ user }, 201);
 		},
 		{ admin: true },
+	);
+
+	router.add(
+		"POST",
+		"/api/users/me/tela-secret",
+		(_req, _params, ctx, info) => {
+			const user = requireUser(info);
+			const link = mintTelaLink(ctx, user.id);
+			if (link === null) return notFound("user not found");
+			return json({ link }, 201);
+		},
+	);
+
+	router.add(
+		"DELETE",
+		"/api/users/me/tela-secret",
+		(_req, _params, ctx, info) => {
+			const user = requireUser(info);
+			ctx.store.clearTelaSecret(user.id);
+			return json({ ok: true });
+		},
 	);
 
 	router.add(
@@ -72,6 +101,35 @@ export function registerUsers(router: Router<AppContext>): void {
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			if (password.length === 0) return badRequest("password is required");
 			ctx.store.updateUser(id, { passwordHash: await hashPassword(password) });
+			return json({ ok: true });
+		},
+		{ admin: true },
+	);
+
+	router.add(
+		"POST",
+		"/api/users/:id/tela-secret",
+		(_req, params, ctx) => {
+			const id = Number(params.id);
+			if (!Number.isInteger(id)) return badRequest("invalid user id");
+			const user = ctx.store.getUser(id);
+			if (user === null) return notFound("user not found");
+			if (user.disabled) return conflict("user is disabled");
+			const link = mintTelaLink(ctx, id);
+			if (link === null) return notFound("user not found");
+			return json({ link }, 201);
+		},
+		{ admin: true },
+	);
+
+	router.add(
+		"DELETE",
+		"/api/users/:id/tela-secret",
+		(_req, params, ctx) => {
+			const id = Number(params.id);
+			if (!Number.isInteger(id)) return badRequest("invalid user id");
+			if (ctx.store.getUser(id) === null) return notFound("user not found");
+			ctx.store.clearTelaSecret(id);
 			return json({ ok: true });
 		},
 		{ admin: true },
