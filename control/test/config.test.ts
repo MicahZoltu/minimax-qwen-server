@@ -29,8 +29,7 @@ describe("resolvePaths", () => {
 		expect(paths.secrets).toBe("/secrets");
 		expect(paths.outputs).toBe("/data/outputs");
 		expect(paths.host).toBe("/control-test/host");
-		expect(paths.tools).toBe("/control-test/tools");
-		expect(paths.dbPath).toBe("/data/control.sqlite");
+			expect(paths.dbPath).toBe("/data/control.sqlite");
 	});
 });
 

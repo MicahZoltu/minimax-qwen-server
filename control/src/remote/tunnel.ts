@@ -57,7 +57,7 @@ interface TunnelEntry {
 	alive: boolean;
 }
 
-const NAMES: readonly TunnelName[] = ["comfyui"];
+const NAMES: readonly TunnelName[] = ["tela"];
 
 export class TunnelManager {
 	private readonly target: SshTarget;

@@ -4,6 +4,12 @@ set -euo pipefail
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HOST_ROOT/env.sh"
 
+STATE_FILE="$HOST_STATE_DIR/host.env"
+if [ -z "$TELA_API_KEY" ] && [ -f "$STATE_FILE" ]; then
+	# shellcheck disable=SC1090
+	. "$STATE_FILE"
+fi
+
 usage() {
 	printf 'usage: %s [tela]\n' "$(basename "$0")" >&2
 	exit 2

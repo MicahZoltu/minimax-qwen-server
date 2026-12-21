@@ -115,7 +115,6 @@ class ScriptedAdapter implements ModelAdapter {
 				sizeBytes: 1,
 				state: "available",
 				localPath: null,
-				persistentPath: null,
 				createdAt: "2026-01-01T00:00:00.000Z",
 			},
 		];
@@ -241,10 +240,10 @@ afterEach(() => {
 describe("dispatcher state machine", () => {
 	test("runs queued jobs in order with global concurrency 1", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
-		const b = enqueue("comfy");
+		const a = enqueue("tela");
+		const b = enqueue("tela");
 		plan.set(a, ["running", "completed"]);
 		plan.set(b, ["completed"]);
 
@@ -253,13 +252,13 @@ describe("dispatcher state machine", () => {
 		expect(store.get(b)?.status).toBe("completed");
 		expect(tracker.maxActive).toBe(1);
 		expect(tracker.events).toEqual([`submit:${a}`, `collect:${a}`, `submit:${b}`, `collect:${b}`]);
-		expect(tracker.preflights).toEqual(["comfy"]);
+		expect(tracker.preflights).toEqual(["tela"]);
 	});
 
 	test("leaves a job queued and backs off when admission refuses", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		admission.result = { ok: false, reason: "vram", detail: "GPU hot" };
 
 		await dispatcher.pump();
@@ -275,9 +274,9 @@ describe("dispatcher state machine", () => {
 	});
 
 	test("does not claim a job when the exclusive gate is acquired during admission", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		admission.onAdmit = () => {
 			instance.exclusiveFlag = true;
 		};
@@ -291,12 +290,12 @@ describe("dispatcher state machine", () => {
 
 	test("grows the admission backoff exponentially and re-admits after it elapses", async () => {
 		let now = 1_000_000;
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000 } },
 		);
-		enqueue("comfy");
+		enqueue("tela");
 		admission.result = { ok: false, reason: "vram", detail: "hot" };
 
 		await dispatcher.pump();
@@ -320,9 +319,9 @@ describe("dispatcher state machine", () => {
 	});
 
 	test("requests provisioning when admission reports instance-down", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		enqueue("comfy");
+		enqueue("tela");
 		admission.result = { ok: false, reason: "instance-down", detail: "gone" };
 		await dispatcher.pump();
 		expect(instance.provisionCalls).toBe(1);
@@ -330,9 +329,9 @@ describe("dispatcher state machine", () => {
 	});
 
 	test("does not dispatch until the instance is ready", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		enqueue("comfy");
+		enqueue("tela");
 		instance.value = "booting";
 		await dispatcher.pump();
 		expect(tracker.events).toEqual([]);
@@ -345,9 +344,9 @@ describe("dispatcher state machine", () => {
 	});
 
 	test("pauses admission while an exclusive lifecycle op runs", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		enqueue("comfy");
+		enqueue("tela");
 		instance.exclusiveFlag = true;
 		await dispatcher.pump();
 		expect(admission.calls).toBe(0);
@@ -356,9 +355,9 @@ describe("dispatcher state machine", () => {
 
 	test("cancel cooperatively aborts the in-flight job", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		plan.set(a, ["running", "running", "running"]);
 		await dispatcher.pump();
 		expect(dispatcher.isBusy()).toBe(true);
@@ -369,9 +368,9 @@ describe("dispatcher state machine", () => {
 	});
 
 	test("emits queue and job events through the hub", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		enqueue("comfy");
+		enqueue("tela");
 		await drain(dispatcher);
 		expect(hub.types()).toContain("admission");
 		expect(hub.types()).toContain("job.updated");
@@ -382,9 +381,9 @@ describe("dispatcher state machine", () => {
 
 describe("dispatcher resumability", () => {
 	test("does not auto-retry interrupted jobs unless configured", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		store.setStatus(a, "running");
 		db.markRunningJobsInterrupted();
 		instance.value = "booting";
@@ -396,12 +395,12 @@ describe("dispatcher resumability", () => {
 	});
 
 	test("leaves interrupted jobs alone when the instance is not ready", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ config: { resumeInterrupted: true } },
 		);
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
 		db.markRunningJobsInterrupted();
 		instance.value = "booting";
@@ -414,12 +413,12 @@ describe("dispatcher resumability", () => {
 
 	test("re-enters await for a live remote handle on a ready instance", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ config: { resumeInterrupted: true } },
 		);
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
 		db.markRunningJobsInterrupted();
 		plan.set(a, ["completed"]);
@@ -431,12 +430,12 @@ describe("dispatcher resumability", () => {
 	});
 
 	test("requeues an interrupted job with no remote handle on a ready instance", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ config: { resumeInterrupted: true } },
 		);
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		store.setStatus(a, "running");
 		db.markRunningJobsInterrupted();
 
@@ -449,14 +448,14 @@ describe("dispatcher resumability", () => {
 describe("dispatcher retry classification", () => {
 	test("returns a retryable submit failure to queued with attempt and backoff", async () => {
 		let now = 1_000_000;
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: adapterError("service unavailable", 503),
 		});
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000 } },
 		);
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("queued");
@@ -480,14 +479,14 @@ describe("dispatcher retry classification", () => {
 
 	test("fails a job at the attempt cap instead of retrying forever", async () => {
 		let now = 1_000_000;
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: adapterError("service unavailable", 503),
 		});
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 2 } },
 		);
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("queued");
@@ -501,11 +500,11 @@ describe("dispatcher retry classification", () => {
 	});
 
 	test("fails a terminal submit failure", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: new AdapterError("bad parameters", { status: 422, retryable: false }),
 		});
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("failed");
@@ -514,10 +513,10 @@ describe("dispatcher retry classification", () => {
 
 	test("finalizes and propagates a non-adapter programming error from preflight", async () => {
 		const options: ScriptedOptions = { preflightError: new TypeError("preflight bug") };
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), options);
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), options);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const failed = enqueue("comfy");
-		const next = enqueue("comfy");
+		const failed = enqueue("tela");
+		const next = enqueue("tela");
 
 		await expect(dispatcher.pump()).rejects.toThrow("preflight bug");
 		expect(store.get(failed)?.status).toBe("failed");
@@ -533,11 +532,11 @@ describe("dispatcher retry classification", () => {
 	});
 
 	test("finalizes and propagates a non-adapter programming error from submit", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: new TypeError("submit bug"),
 		});
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		await expect(dispatcher.pump()).rejects.toThrow("submit bug");
 		expect(store.get(a)?.status).toBe("failed");
@@ -547,11 +546,11 @@ describe("dispatcher retry classification", () => {
 	});
 
 	test("finalizes and propagates a non-adapter programming error from poll", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map(), {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			pollError: new TypeError("poll bug"),
 		});
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		await expect(dispatcher.pump()).rejects.toThrow("poll bug");
 		expect(store.get(a)?.status).toBe("failed");
@@ -562,11 +561,11 @@ describe("dispatcher retry classification", () => {
 
 	test("finalizes and propagates a non-adapter programming error from collect", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan, {
+		const adapter = new ScriptedAdapter("tela", tracker, plan, {
 			collectError: new TypeError("collect bug"),
 		});
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		plan.set(a, ["completed"]);
 
 		await expect(dispatcher.pump()).rejects.toThrow("collect bug");
@@ -579,10 +578,10 @@ describe("dispatcher retry classification", () => {
 	test("can continue with the next job after an unexpected adapter error", async () => {
 		const plan = new Map<string, JobStatus[]>();
 		const options: ScriptedOptions = { pollError: new TypeError("poll bug") };
-		const adapter = new ScriptedAdapter("comfy", tracker, plan, options);
+		const adapter = new ScriptedAdapter("tela", tracker, plan, options);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const failed = enqueue("comfy");
-		const next = enqueue("comfy");
+		const failed = enqueue("tela");
+		const next = enqueue("tela");
 		plan.set(next, ["completed"]);
 
 		await expect(dispatcher.pump()).rejects.toThrow("poll bug");
@@ -604,9 +603,9 @@ describe("dispatcher retry classification", () => {
 			}
 		}
 		const counting = new CountingStore(db);
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter }, { store: counting });
-		enqueue("comfy");
+		enqueue("tela");
 
 		await drain(dispatcher);
 		expect(counting.claims).toBe(1);
@@ -616,12 +615,12 @@ describe("dispatcher retry classification", () => {
 describe("dispatcher failure backoff and cleanup", () => {
 	test("backs off on a terminal provisioning failure instead of polling the API", async () => {
 		let now = 1_000_000;
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000 } },
 		);
-		enqueue("comfy");
+		enqueue("tela");
 		instance.value = "absent";
 		instance.ensureError = new ProvisionError("transport", "payment required", {
 			retryable: false,
@@ -641,9 +640,9 @@ describe("dispatcher failure backoff and cleanup", () => {
 	});
 
 	test("rethrows a non-provision programming error from ensureInstance", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		enqueue("comfy");
+		enqueue("tela");
 		instance.value = "absent";
 		instance.ensureError = new Error("unexpected bug");
 
@@ -651,12 +650,12 @@ describe("dispatcher failure backoff and cleanup", () => {
 	});
 
 	test("backs off when provisioning returns an error record", async () => {
-		const adapter = new ScriptedAdapter("comfy", tracker, new Map());
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{ config: { backoffBaseMs: 1000, backoffMaxMs: 8000 } },
 		);
-		enqueue("comfy");
+		enqueue("tela");
 		instance.value = "absent";
 		instance.ensureStatus = "error";
 
@@ -670,9 +669,9 @@ describe("dispatcher failure backoff and cleanup", () => {
 
 	test("releases the adapter session after a terminal state", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		plan.set(a, ["completed"]);
 
 		await drain(dispatcher);
@@ -681,27 +680,27 @@ describe("dispatcher failure backoff and cleanup", () => {
 
 	test("clears preflight state on instance relaunch", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		plan.set(a, ["completed"]);
 		await drain(dispatcher);
-		expect(tracker.preflights).toEqual(["comfy"]);
+		expect(tracker.preflights).toEqual(["tela"]);
 
 		instance.value = "absent";
 		await dispatcher.pump();
 		instance.value = "ready";
-		const b = enqueue("comfy");
+		const b = enqueue("tela");
 		plan.set(b, ["completed"]);
 		await drain(dispatcher);
-		expect(tracker.preflights).toEqual(["comfy", "comfy"]);
+		expect(tracker.preflights).toEqual(["tela", "tela"]);
 	});
 
 	test("resolves usernames in queue and output events", async () => {
 		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("comfy", tracker, plan);
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 		plan.set(a, ["completed"]);
 
 		await drain(dispatcher);
@@ -715,9 +714,9 @@ describe("dispatcher failure backoff and cleanup", () => {
 });
 
 describe("dispatcher cancellation", () => {
-	test("cancels a ComfyUI job while submit is still in flight", async () => {
+	test("cancels a job while submit is still in flight", async () => {
 		class BlockingAdapter implements ModelAdapter {
-			readonly model: ModelId = "comfy";
+			readonly model: ModelId = "tela";
 			started = false;
 			aborted = false;
 			async preflight(): Promise<void> {}
@@ -733,7 +732,7 @@ describe("dispatcher cancellation", () => {
 						{ once: true },
 					);
 				});
-				return { jobId: job.id, model: "comfy", remoteId: null };
+				return { jobId: job.id, model: "tela", remoteId: null };
 			}
 			async poll(): Promise<AdapterProgress> {
 				return { status: "running", current: null, total: null, step: null };
@@ -745,7 +744,7 @@ describe("dispatcher cancellation", () => {
 		}
 		const adapter = new BlockingAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		const pump = dispatcher.pump();
 		await until(() => adapter.started);
@@ -759,13 +758,13 @@ describe("dispatcher cancellation", () => {
 
 	test("marks an abort that lands during an in-flight poll as cancelled", async () => {
 		class PollingAdapter implements ModelAdapter {
-			readonly model: ModelId = "comfy";
+			readonly model: ModelId = "tela";
 			private signal: AbortSignal | null = null;
 			polling = false;
 			async preflight(): Promise<void> {}
 			async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
 				this.signal = ctx.signal;
-				return { jobId: job.id, model: "comfy", remoteId: "remote" };
+				return { jobId: job.id, model: "tela", remoteId: "remote" };
 			}
 			async poll(): Promise<AdapterProgress> {
 				this.polling = true;
@@ -783,7 +782,7 @@ describe("dispatcher cancellation", () => {
 		}
 		const adapter = new PollingAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("comfy");
+		const a = enqueue("tela");
 
 		const pump = dispatcher.pump();
 		await until(() => adapter.polling);

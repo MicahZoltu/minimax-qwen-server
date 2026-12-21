@@ -193,7 +193,6 @@ function selectTab(name) {
 	});
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
-	if (name === "tools") loadTools();
 	if (name === "settings") loadSettings();
 	if (name === "logs") loadStatus();
 }
@@ -361,51 +360,6 @@ function cancelJob(id) {
 		.catch(function (err) { setError("queueError", err.message); });
 }
 
-function loadGraphFile(event) {
-	const file = event.target.files && event.target.files[0];
-	if (!file) return Promise.resolve();
-	return file.text().then(function (text) {
-		$("jobGraph").value = text;
-	}).catch(function (err) {
-		setError("queueError", "Could not read the workflow file: " + err.message);
-	});
-}
-
-function submitJob(event) {
-	event.preventDefault();
-	setError("queueError", "");
-	let graph;
-	try {
-		graph = JSON.parse($("jobGraph").value || "");
-	} catch (err) {
-		setError("queueError", "Workflow graph must be valid JSON.");
-		return Promise.resolve();
-	}
-	if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
-		setError("queueError", "Workflow graph must be a ComfyUI API prompt object.");
-		return Promise.resolve();
-	}
-	const kind = $("jobKind").value.trim();
-	if (!kind) {
-		setError("queueError", "Kind is required.");
-		return Promise.resolve();
-	}
-	const params = { graph: graph };
-	const tag = $("jobTag").value.trim();
-	if (tag) params.tag = tag;
-	const payload = { model: "comfy", kind: kind, params: params };
-	return api("/api/queue", { method: "POST", json: payload }).then(function () {
-		notice("Workflow submitted.");
-		$("jobKind").value = "";
-		$("jobTag").value = "";
-		$("jobGraph").value = "";
-		$("jobGraphFile").value = "";
-		return loadQueue();
-	}).catch(function (err) {
-		setError("queueError", err.message);
-	});
-}
-
 function loadOutputs() {
 	const params = new URLSearchParams();
 	if ($("filterUser").value.trim()) params.set("user", $("filterUser").value.trim());
@@ -488,33 +442,6 @@ function closePreview() {
 	const previous = state.lastFocused;
 	state.lastFocused = null;
 	if (previous && typeof previous.focus === "function") previous.focus();
-}
-
-function loadTools() {
-	return api("/api/tools").then(function (data) {
-		const tools = itemsOf(data, "tools");
-		const list = $("toolList");
-		clear(list);
-		tools.forEach(function (tool) {
-			const li = make("li");
-			li.appendChild(make("strong", null, tool.name || tool.id));
-			if (tool.description) li.appendChild(make("div", "muted", tool.description));
-			const open = make("button", "small", "Open");
-			open.type = "button";
-			open.addEventListener("click", function () { openTool(tool); });
-			li.appendChild(open);
-			list.appendChild(li);
-		});
-	}).catch(function (err) {
-		clear($("toolList"));
-		notice("Failed to load tools: " + err.message);
-	});
-}
-
-function openTool(tool) {
-	const frame = $("comfyFrame");
-	frame.src = tool.path || "/comfy/";
-	frame.hidden = false;
 }
 
 function loadJobs() {
@@ -823,8 +750,6 @@ function wire() {
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);
 	$("terminateBtn").addEventListener("click", terminateInstance);
-	$("jobForm").addEventListener("submit", submitJob);
-	$("jobGraphFile").addEventListener("change", loadGraphFile);
 	$("applyFilters").addEventListener("click", loadOutputs);
 	$("loadLog").addEventListener("click", loadJobLog);
 	$("previewClose").addEventListener("click", closePreview);

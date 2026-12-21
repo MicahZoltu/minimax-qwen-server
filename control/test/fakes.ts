@@ -59,7 +59,6 @@ export function makePaths(tmp: string): Paths {
 		secrets: join(tmp, "secrets"),
 		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
-		tools: join(CONTROL_DIR, "..", "tools"),
 		dbPath: join(tmp, "control.sqlite"),
 	};
 }
@@ -70,7 +69,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		massed: {
 			token: null,
 			imageId: null,
-			imageName: "comfyui-runtime",
+			imageName: "tela-runtime",
 			sshKeyName: "control",
 		},
 		ssh: { privateKeyPath: "/keys/id_ed25519" },
@@ -85,7 +84,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			instanceNamePrefix: "comfy-control",
+			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -98,7 +97,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188 },
+			tunnels: { tela: 8765 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -114,7 +113,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	return {
 		uuid: "uuid-1",
-		name: "comfy-control-test",
+		name: "tela-control-test",
 		productName: "gpu_1x_h200_nvl",
 		region: "any",
 		imageId: 7,
@@ -153,7 +152,7 @@ export class FakeMassed implements MassedClient {
 		return this.inventoryResult;
 	}
 	async images(): Promise<VmImage[]> {
-		return [{ id: 7, name: "comfyui-runtime" }];
+		return [{ id: 7, name: "tela-runtime" }];
 	}
 	async listInstances(): Promise<MassedInstance[]> {
 		return [];
@@ -220,7 +219,7 @@ export const READY_HOST_STATUS = JSON.stringify({
 		queue: { guard_ok: true, admit: true },
 	},
 	models: [
-		{ name: "comfy", container: "comfy", port: 8188, running: true, health: "ok", vram_used_mb: 81920, vram_used_gb: 80 },
+		{ name: "tela", container: "tela", port: 8765, running: true, health: "ok", vram_used_mb: 81920, vram_used_gb: 80 },
 	],
 });
 
@@ -305,7 +304,7 @@ export class FakeHostStatus implements HostStatusProvider {
 			ready: true,
 			guardOk: true,
 			admit: true,
-			models: [{ name: "comfy", running: true, health: "ok" }],
+			models: [{ name: "tela", running: true, health: "ok" }],
 		};
 	}
 }
@@ -573,7 +572,7 @@ export function grantSession(store: Store, userId: number, token: string): void 
 	store.createSession(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
 }
 
-export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "comfy"): Job {
+export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "tela"): Job {
 	const input: NewJob = { ownerUserId, model, kind: "t2va", params: {} };
 	return store.enqueue(input);
 }

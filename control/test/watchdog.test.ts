@@ -177,7 +177,7 @@ function makeJob(model: ModelId, status: JobStatus, id: string, ownerUserId = 1)
 function readyRecord(readyAt: string): InstanceRecord {
 	return {
 		uuid: "uuid-1",
-		name: "comfy-control-test",
+		name: "tela-control-test",
 		productName: "gpu_1x_h200_nvl",
 		region: "any",
 		imageId: 7,
@@ -206,7 +206,7 @@ function makeConstants(): ControlConstants {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			instanceNamePrefix: "comfy-control",
+			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
@@ -219,7 +219,7 @@ function makeConstants(): ControlConstants {
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188 },
+			tunnels: { tela: 8765 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -356,7 +356,7 @@ describe("IdleWatchdog teardown", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -372,7 +372,7 @@ describe("IdleWatchdog teardown", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.jobs.push(makeJob("comfy", "running", "job-running"));
+		queue.jobs.push(makeJob("tela", "running", "job-running"));
 		const watchdog = makeWatchdog(new FakeTeardownSsh());
 
 		const decision = await watchdog.runOnce(base + 30 * MINUTE);
@@ -452,7 +452,7 @@ describe("IdleWatchdog teardown", () => {
 		const ssh = new FakeTeardownSsh();
 		ssh.teardownResults.push({ code: 1, stdout: "", stderr: "failed" });
 		ssh.onExec = () => {
-			queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
+			queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		};
 		const watchdog = makeWatchdog(ssh);
 
@@ -513,7 +513,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		const job = makeJob("comfy", "running", "job-running");
+		const job = makeJob("tela", "running", "job-running");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
 		let sleeps = 0;
@@ -539,7 +539,7 @@ describe("IdleWatchdog drain semantics", () => {
 		constants = { ...constants, provision: { ...constants.provision, teardownTimeoutSec: 3 } };
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		const job = makeJob("comfy", "running", "job-stuck");
+		const job = makeJob("tela", "running", "job-stuck");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
 		const sleep = async (ms: number): Promise<void> => {
@@ -559,7 +559,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -576,7 +576,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -659,7 +659,7 @@ describe("IdleWatchdog idle_since tracking", () => {
 		await watchdog.runOnce(base + MINUTE);
 		expect(provisioner.idleUpdates).toEqual([new Date(base).toISOString()]);
 
-		queue.enqueue({ ownerUserId: 1, model: "comfy", kind: "op", params: {} });
+		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		await watchdog.runOnce(base + 2 * MINUTE);
 		expect(provisioner.idleUpdates.at(-1)).toBeNull();
 	});

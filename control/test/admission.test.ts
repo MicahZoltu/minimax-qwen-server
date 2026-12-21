@@ -14,7 +14,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 	return {
 		id: "job-1",
 		ownerUserId: 1,
-		model: "comfy",
+		model: "tela",
 		kind: "t2va",
 		status: "queued",
 		position: 0,
@@ -40,7 +40,7 @@ function readyReport(overrides: Partial<HostStatusReport> = {}): HostStatusRepor
 		ready: true,
 		guardOk: true,
 		admit: true,
-		models: [{ name: "comfy", running: true, health: "ok" }],
+		models: [{ name: "tela", running: true, health: "ok" }],
 		...overrides,
 	};
 }
@@ -79,7 +79,7 @@ describe("host admission", () => {
 			provider(
 				{ ok: true, detail: "" },
 				readyReport({
-					models: [{ name: "comfy", running: true, health: "starting" }],
+					models: [{ name: "tela", running: true, health: "starting" }],
 				}),
 			),
 		);
@@ -135,7 +135,7 @@ describe("ssh host status provider", () => {
 				stdout: JSON.stringify({
 					host: { ready: true, queue: { guard_ok: true, admit: true } },
 					models: [
-						{ name: "comfy", running: true, health: "ok", vram_used_mb: 81920 },
+						{ name: "tela", running: true, health: "ok", vram_used_mb: 81920 },
 					],
 				}),
 				stderr: "",
@@ -145,7 +145,7 @@ describe("ssh host status provider", () => {
 		const status = await provider.status();
 		expect(status.ready).toBe(true);
 		expect(status.admit).toBe(true);
-		expect(status.models).toEqual([{ name: "comfy", running: true, health: "ok" }]);
+		expect(status.models).toEqual([{ name: "tela", running: true, health: "ok" }]);
 	});
 
 	test("parseHostStatus tolerates missing fields", () => {

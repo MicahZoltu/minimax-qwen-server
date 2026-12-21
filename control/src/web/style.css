@@ -131,9 +131,6 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 
 .inline-error { color: var(--bad); margin: 8px 0; }
 
-.tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.tool-list li { border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-.tool-frame { width: 100%; height: 640px; margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 
 .log-view {
 	background: #0b0e13;

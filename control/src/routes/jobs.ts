@@ -20,7 +20,7 @@ function emitQueue(ctx: AppContext): void {
 	});
 }
 
-const MODELS: readonly ModelId[] = ["comfy"];
+const MODELS: readonly ModelId[] = ["tela"];
 const STATUSES: readonly JobStatus[] = [
 	"queued",
 	"running",

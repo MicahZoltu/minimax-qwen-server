@@ -10,7 +10,6 @@ import { registerOutputs } from "./outputs.ts";
 import { registerQueue } from "./queue.ts";
 import { registerSettings } from "./settings.ts";
 import { registerStatus } from "./status.ts";
-import { registerTools } from "./tools.ts";
 import { registerUsers } from "./users.ts";
 
 export function registerRoutes(router: Router<AppContext>): void {
@@ -23,7 +22,6 @@ export function registerRoutes(router: Router<AppContext>): void {
 	registerQueue(router);
 	registerJobs(router);
 	registerOutputs(router);
-	registerTools(router);
 	registerStatus(router);
 	registerEvents(router);
 }

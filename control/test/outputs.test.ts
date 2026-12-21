@@ -20,13 +20,12 @@ function output(overrides: Partial<OutputInput> = {}) {
 	return store.upsertOutput({
 		jobId: null,
 		ownerUserId: userId,
-		model: "comfy",
+		model: "tela",
 		filename: "out.mp4",
 		mime: "video/mp4",
 		sizeBytes: 10,
 		state: "available",
 		localPath: "/outputs/out.mp4",
-		persistentPath: null,
 		createdAt: "2026-01-01T00:00:00.000Z",
 		...overrides,
 	});
@@ -75,7 +74,7 @@ describe("output reconciliation", () => {
 	});
 
 	test("reopens a completed job whose output file disappeared", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "comfy", kind: "v", params: {} });
+		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		store.updateJob(job.id, { status: "completed" });
 		const lost = output({ jobId: job.id, filename: "gone.mp4", localPath: "/outputs/gone.mp4" });
 

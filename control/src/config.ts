@@ -14,7 +14,6 @@ export interface Paths {
 	secrets: string;
 	outputs: string;
 	host: string;
-	tools: string;
 	dbPath: string;
 }
 
@@ -47,7 +46,6 @@ export function resolvePaths(root: string): Paths {
 		secrets: "/secrets",
 		outputs: join(data, "outputs"),
 		host: join(root, "host"),
-		tools: join(root, "tools"),
 		dbPath: join(data, "control.sqlite"),
 	};
 }

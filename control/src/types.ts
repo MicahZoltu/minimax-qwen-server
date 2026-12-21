@@ -1,4 +1,4 @@
-export type ModelId = "comfy";
+export type ModelId = "tela";
 
 export type JobStatus =
 	| "queued"
@@ -38,7 +38,7 @@ export type OutputState = "copying" | "available" | "lost";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
-export type TunnelName = "comfyui";
+export type TunnelName = "tela";
 
 export interface GpuSku {
 	name: string;
@@ -289,7 +289,6 @@ export interface OutputRef {
 	sizeBytes: number | null;
 	state: "copying" | "available" | "lost";
 	localPath: string | null;
-	persistentPath: string | null;
 	createdAt: string;
 }
 
@@ -344,13 +343,6 @@ export interface StatusSnapshot {
 	queueDepth: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
-}
-
-export interface Tool {
-	id: string;
-	name: string;
-	path: string;
-	description?: string;
 }
 
 export interface AdapterContext {
@@ -447,7 +439,6 @@ export interface Output {
 	sizeBytes: number | null;
 	state: OutputState;
 	localPath: string | null;
-	persistentPath: string | null;
 	createdAt: string;
 }
 
@@ -522,7 +513,7 @@ export interface MassedSettings extends MassedRuntimeSettings {
 }
 
 export interface SshTunnels {
-	comfyui: number;
+	tela: number;
 }
 
 export interface SshSettings {

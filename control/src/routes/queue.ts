@@ -13,7 +13,7 @@ import {
 	touch,
 } from "./shared.ts";
 
-const MODELS: readonly ModelId[] = ["comfy"];
+const MODELS: readonly ModelId[] = ["tela"];
 
 function emitQueue(ctx: AppContext): void {
 	ctx.sse.emit({
@@ -35,14 +35,14 @@ export function registerQueue(router: Router<AppContext>): void {
 		const kind = payload?.kind;
 		const params = payload?.params;
 		if (typeof model !== "string" || !isOneOf(model, MODELS)) {
-			return badRequest("model must be comfy");
+			return badRequest("model must be tela");
 		}
 		if (typeof kind !== "string" || kind.trim().length === 0) {
 			return badRequest("kind is required");
 		}
 		if (!isRecord(params)) return badRequest("params must be an object");
-		if (!isRecord(params.graph)) {
-			return badRequest("params.graph must be a ComfyUI API prompt object");
+		if (!isRecord(params.request)) {
+			return badRequest("params.request must be an object");
 		}
 		if (ctx.queue.depth() >= ctx.constants.queue.maxDepth) {
 			return json({ error: "queue is full" }, 429);

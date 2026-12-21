@@ -17,6 +17,7 @@ import {
 	parseHostState,
 	buildLaunchCommand,
 } from "../src/provisioner/instance.ts";
+import { createLaunchSecrets, type LaunchSecrets } from "../src/launch-secrets.ts";
 import { SshError } from "../src/remote/ssh.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type {
@@ -111,7 +112,7 @@ class FakeTunnel implements Tunnel {
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [h200()];
-	imagesResult: VmImage[] = [{ id: 7, name: "comfyui-runtime" }];
+	imagesResult: VmImage[] = [{ id: 7, name: "tela-runtime" }];
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
@@ -187,14 +188,14 @@ function h200(overrides: Partial<GpuSku> = {}): GpuSku {
 function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
 	return {
 		uuid: "uuid-1",
-		name: "comfy-control-test",
+		name: "tela-control-test",
 		ip: "203.0.113.10",
 		username: "root",
 		status: "running",
 		osBooted: true,
 		active: true,
 		commandStartup: "",
-		image: "comfyui-runtime",
+		image: "tela-runtime",
 		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
 	};
@@ -205,7 +206,7 @@ function readyStatus(): string {
 		phase: "ready",
 		ready: true,
 		error: null,
-		models: [{ name: "comfy", running: true, health: "ok" }],
+		models: [{ name: "tela", running: true, health: "ok" }],
 	};
 	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
 }
@@ -216,7 +217,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		massed: {
 			token: null,
 			imageId: null,
-			imageName: "comfyui-runtime",
+			imageName: "tela-runtime",
 			sshKeyName: "control",
 		},
 		ssh: { privateKeyPath: "/keys/id_ed25519" },
@@ -231,7 +232,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productName: "gpu_1x_h200_nvl",
-			instanceNamePrefix: "comfy-control",
+			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -244,7 +245,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			knownHostsPath: null,
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
-			tunnels: { comfyui: 8188 },
+			tunnels: { tela: 8765 },
 		},
 		host: {
 			payloadDir: "/opt/massed",
@@ -266,7 +267,10 @@ let hub: FakeHub;
 let settings: Settings;
 let constants: ControlConstants;
 
-function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner {
+function makeProvisioner(
+	overrides: Partial<Settings> = {},
+	launchSecrets?: LaunchSecrets,
+): InstanceProvisioner {
 	settings = makeSettings(overrides);
 	constants = makeConstants();
 	return new InstanceProvisioner({
@@ -283,7 +287,8 @@ function makeProvisioner(overrides: Partial<Settings> = {}): InstanceProvisioner
 		sleep: clock.sleep,
 		random: () => 1,
 		sessionId: "session-1",
-		instanceName: "comfy-control-test",
+		instanceName: "tela-control-test",
+		launchSecrets,
 	});
 }
 
@@ -348,7 +353,7 @@ describe("parseHostState", () => {
 		const state = parseHostState(
 			JSON.stringify({
 				host: { phase: "ready", ready: true, error: null },
-				models: [{ name: "comfy", running: true, health: "ok" }],
+				models: [{ name: "tela", running: true, health: "ok" }],
 			}),
 		);
 		expect(state.ready).toBe(true);
@@ -394,7 +399,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.command).not.toContain("MODELS_SOURCE");
 		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(spec.command).not.toContain("HF_TOKEN");
-		expect(spec.instanceName).toBe("comfy-control-test");
+		expect(spec.instanceName).toBe("tela-control-test");
 
 		const stored = db.getInstance("uuid-1");
 		expect(stored?.status).toBe("ready");
@@ -464,6 +469,30 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(massed.launchCalls).toHaveLength(1);
 	});
 
+	test("replaces an active instance when the tela api key is not in memory", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const first = makeProvisioner(
+			{},
+			createLaunchSecrets({ clock: clock.clock, randomToken: () => "first-secret" }),
+		);
+		await first.ensureInstance();
+
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const restarted = makeProvisioner(
+			{},
+			createLaunchSecrets({ clock: clock.clock, randomToken: () => "second-secret" }),
+		);
+		const record = await restarted.ensureInstance();
+
+		expect(record.uuid).toBe("uuid-2");
+		expect(record.status).toBe("ready");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(massed.launchCalls).toHaveLength(2);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+	});
+
 	test("opens the named tunnels before reaching ready", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -472,12 +501,12 @@ describe("InstanceProvisioner launch sequence", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		expect(tunnels.opened).toEqual(["comfyui"]);
+		expect(tunnels.opened).toEqual(["tela"]);
 	});
 
 	test("fails to error when a tunnel cannot be established", async () => {
 		massed.instance = massedInstance();
-		tunnels.failures = ["comfyui"];
+		tunnels.failures = ["tela"];
 		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
@@ -632,7 +661,7 @@ describe("InstanceProvisioner failure modes", () => {
 			code: 0,
 			stdout: JSON.stringify({
 				host: { phase: "ready", ready: false, error: null },
-				models: [{ name: "comfy", running: true, health: "down" }],
+				models: [{ name: "tela", running: true, health: "down" }],
 			}),
 			stderr: "",
 		});
@@ -640,7 +669,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'comfy'"]);
+		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'tela'"]);
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {

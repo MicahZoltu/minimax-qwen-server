@@ -27,7 +27,7 @@ import {
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
-import { ComfyAdapter } from "./models/comfy.ts";
+import { TelaAdapter } from "./models/tela.ts";
 import type { OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -43,14 +43,7 @@ import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watch
 import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
-import {
-	authorizeComfyWebSocket,
-	comfyWebSocketHandler,
-	isComfyWebSocketPath,
-	type ComfyWebSocketData,
-} from "./routes/comfy-websocket.ts";
-import { handleComfyProxy } from "./routes/tools.ts";
-import { errorResponse, toJobView } from "./routes/shared.ts";
+import { toJobView } from "./routes/shared.ts";
 import { reconcileOutputs } from "./outputs/reconcile.ts";
 import type { FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
@@ -214,11 +207,11 @@ class TunnelController implements TunnelControllerLike {
 		};
 		// The forwarding failure is surfaced through the logger rather than swallowed; the next sync retries it.
 		try {
-			await this.openNamed(target, "comfyui");
+			await this.openNamed(target, "tela");
 		} catch (error) {
 			if (!isSshError(error)) throw error;
 			this.logger.warn("tunnel start failed", {
-				name: "comfyui",
+				name: "tela",
 				error: error.message,
 			});
 		}
@@ -243,7 +236,6 @@ function toOutputRef(output: Output): OutputRef {
 		sizeBytes: output.sizeBytes,
 		state: output.state,
 		localPath: output.localPath,
-		persistentPath: output.persistentPath,
 		createdAt: output.createdAt,
 	};
 }
@@ -252,14 +244,16 @@ function createAdapters(
 	constants: ControlConstants,
 	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
+	apiKey: () => string | null,
 ): AdapterRegistry {
-	const tunnelPort = constants.ssh.tunnels.comfyui;
+	const tunnelPort = constants.ssh.tunnels.tela;
 	const adapters: Record<ModelId, ModelAdapter> = {
-		comfy: new ComfyAdapter({
+		tela: new TelaAdapter({
 			recorder,
 			baseUrl: () => `http://127.0.0.1:${tunnelPort}`,
-			port: () => tunnelPort,
+			apiKey,
 			fetch: fetchImpl,
+			sleep: defaultSleep,
 		}),
 	};
 	return { get: (model) => adapters[model] };
@@ -346,10 +340,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
+	const sessionId = newId();
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.upsertOutput(input)),
 	};
-	const adapters = deps.adapters ?? createAdapters(constants, recorder, deps.fetch);
+	const adapters =
+		deps.adapters ??
+		createAdapters(constants, recorder, deps.fetch, () => launchSecrets.telaApiKey(sessionId));
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
@@ -365,7 +362,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			clock: deps.now,
 			sleep: defaultSleep,
 			random: Math.random,
-			sessionId: newId(),
+			sessionId,
 			launchSecrets,
 		});
 	const watchdog =
@@ -562,27 +559,11 @@ export async function main(): Promise<void> {
 		now: Date.now,
 	});
 	app.start();
-	const server = Bun.serve<ComfyWebSocketData>({
+	const server = Bun.serve({
 		hostname: LISTEN_HOST,
 		port: LISTEN_PORT,
 		idleTimeout: 0,
-		websocket: comfyWebSocketHandler,
 		fetch: async (req, srv) => {
-			const url = new URL(req.url);
-			if (isComfyWebSocketPath(url.pathname)) {
-				const authorization = await authorizeComfyWebSocket(req, url, {
-					validate: (token) => app.context.auth.validate(token),
-					publicOrigin: app.context.settings.web.publicOrigin,
-					comfyPort: controlConstants.ssh.tunnels.comfyui,
-				});
-				if (authorization.kind === "reject") return authorization.response;
-				app.context.watchdog.touch(authorization.user.id, "ui");
-				if (srv.upgrade(req, { data: authorization.data })) return;
-				return errorResponse("websocket upgrade failed", 400);
-			}
-			if (url.pathname === "/comfy" || url.pathname.startsWith("/comfy/")) {
-				return handleComfyProxy(req, app.context);
-			}
 			const ip = srv.requestIP(req)?.address ?? "unknown";
 			return app.context.router.handle(req, ip);
 		},

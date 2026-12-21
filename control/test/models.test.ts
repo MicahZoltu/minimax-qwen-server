@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { join } from "node:path";
 
 const writtenFiles = new Map<string, Uint8Array>();
+const stagedFiles = new Map<string, Uint8Array>();
 let writeFailure: Error | null = null;
 let fileSyncFailure: Error | null = null;
 let directorySyncFailure: Error | null = null;
@@ -14,6 +15,11 @@ function fileSystemError(message: string, code: string): Error {
 
 mock.module("node:fs/promises", () => ({
 	mkdir: async (_path: string): Promise<void> => {},
+	readFile: async (path: string): Promise<Uint8Array> => {
+		const bytes = stagedFiles.get(path);
+		if (bytes === undefined) throw fileSystemError(`ENOENT: no such file, open '${path}'`, "ENOENT");
+		return bytes;
+	},
 	rename: async (from: string, to: string): Promise<void> => {
 		const data = writtenFiles.get(from);
 		if (data === undefined) {
@@ -41,16 +47,19 @@ mock.module("node:fs/promises", () => ({
 	}),
 }));
 
-import { ComfyAdapter } from "../src/models/comfy.ts";
+import { TelaAdapter } from "../src/models/tela.ts";
 import type { OutputRecordInput, OutputRecorder } from "../src/models/support.ts";
 import { AdapterError, adapterError, isRetryableError } from "../src/models/support.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
-import { defineFetch, requestUrl, requireRecord, requireString } from "./fakes.ts";
+import { defineFetch, requestUrl } from "./fakes.ts";
+import { MockTela } from "./mock-tela.ts";
 
 const OUTPUTS_DIR = "/control-test/outputs";
+const API_KEY = "tela-secret-key";
 
 beforeEach(() => {
 	writtenFiles.clear();
+	stagedFiles.clear();
 	writeFailure = null;
 	fileSyncFailure = null;
 	directorySyncFailure = null;
@@ -60,6 +69,7 @@ interface Captured {
 	method: string;
 	url: string;
 	body: RequestInit["body"];
+	headers: Headers;
 }
 
 type Route = [RegExp, (url: string, init: RequestInit | undefined) => Response];
@@ -67,7 +77,12 @@ type Route = [RegExp, (url: string, init: RequestInit | undefined) => Response];
 function fakeFetch(routes: Route[], captured: Captured[] = []): typeof fetch {
 	return defineFetch(async (input, init) => {
 		const url = requestUrl(input);
-		captured.push({ method: init?.method ?? "GET", url, body: init?.body });
+		captured.push({
+			method: init?.method ?? "GET",
+			url,
+			body: init?.body,
+			headers: new Headers(init?.headers),
+		});
 		for (const [pattern, handler] of routes) {
 			if (pattern.test(url)) return handler(url, init);
 		}
@@ -112,11 +127,11 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 	return {
 		id: "job-1",
 		ownerUserId: 7,
-		model: "comfy",
+		model: "tela",
 		kind: "t2va",
 		status: "queued",
 		position: 0,
-		params: { prompt: "hello" },
+		params: { request: { prompt: "hello" } },
 		remoteId: null,
 		outputId: null,
 		error: null,
@@ -129,400 +144,286 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 	};
 }
 
-describe("comfy adapter (workflow)", () => {
-	test("submit, poll via history, and collect view outputs", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/system_stats$/, () => new Response("{}")],
-			[/\/prompt$/, () => Response.json({ prompt_id: "p1" })],
-			[
-				/\/history\/p1$/,
-				() =>
-					Response.json({
-						p1: {
-							outputs: { "9": { images: [{ filename: "out.png", subfolder: "", type: "output" }] } },
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[
-				/\/view\?/,
-				() => new Response(new Uint8Array([9, 8, 7]), { headers: { "content-type": "image/png" } }),
-			],
-		]);
+function makeAdapter(
+	fetchImpl: typeof fetch,
+	overrides: { apiKey?: () => string | null; sleep?: (ms: number) => Promise<void> } = {},
+): TelaAdapter {
+	return new TelaAdapter({
+		recorder: recorder().recorder,
+		baseUrl: "http://x",
+		apiKey: overrides.apiKey ?? (() => API_KEY),
+		fetch: fetchImpl,
+		sleep: overrides.sleep ?? (async () => {}),
+	});
+}
+
+describe("tela adapter", () => {
+	test("submits, polls queued to in_progress to completed, and collects an mp4", async () => {
+		const tela = new MockTela({ statuses: ["queued", "in_progress", "completed"], apiKey: API_KEY });
 		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
+		const adapter = new TelaAdapter({
+			recorder: rec.recorder,
+			baseUrl: "http://x",
+			apiKey: () => API_KEY,
+			fetch: tela.fetch,
+			sleep: async () => {},
+		});
+
 		await adapter.preflight();
-		const ctx = makeCtx(fetchImpl);
-		const job = makeJob({ model: "comfy", kind: "workflow-1", params: { graph: { "1": {} } } });
-		const handle = await adapter.submit(job, ctx);
-		expect(handle.remoteId).toBe("p1");
-		expect((await adapter.poll(handle)).status).toBe("completed");
+		const handle = await adapter.submit(makeJob(), makeCtx(tela.fetch));
+		expect(handle).toEqual({ jobId: "job-1", model: "tela", remoteId: "video-1" });
+
+		const queued = await adapter.poll(handle);
+		expect(queued.status).toBe("queued");
+		expect(queued.current).toBe(0);
+		const running = await adapter.poll(handle);
+		expect(running.status).toBe("running");
+		expect(running.current).toBe(50);
+		expect(Number.isInteger(running.current)).toBe(true);
+		const completed = await adapter.poll(handle);
+		expect(completed.status).toBe("completed");
+		expect(completed.current).toBe(100);
+
 		const outputs = await adapter.collect(handle);
 		expect(outputs).toHaveLength(1);
-		const recorded = rec.recorded[0];
+		expect(rec.recorded).toHaveLength(2);
+		const recorded = rec.recorded.at(-1);
 		if (recorded === undefined) throw new Error("no output recorded");
-		expect(recorded.filename).toMatch(/^[0-9a-f_]+$/);
-		expect(storedBytes(join(OUTPUTS_DIR, recorded.filename)).length).toBe(3);
+		expect(recorded.filename).toBe("job-1.mp4");
+		expect(recorded.mime).toBe("video/mp4");
+		expect(recorded.state).toBe("available");
+		expect(storedBytes(join(OUTPUTS_DIR, "job-1.mp4"))).toEqual(new TextEncoder().encode("mock-mp4"));
+
+		const post = tela.requests.find((entry) => entry.method === "POST");
+		expect(post?.path).toBe("/v1/videos");
+		expect(post?.authorization).toBe(`Bearer ${API_KEY}`);
+		expect(post?.body).toEqual({ prompt: "hello" });
 	});
 
-	test("keeps same-named files from different subfolders and types distinct", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-collision" })],
-			[
-				/\/history\/p-collision$/,
-				() =>
-					Response.json({
-						"p-collision": {
-							outputs: {
-								"9": {
-									images: [
-										{ filename: "out.png", subfolder: "first", type: "output" },
-										{ filename: "out.png", subfolder: "second", type: "output" },
-										{ filename: "out.png", subfolder: "second", type: "temp" },
-									],
-								},
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[/\/view\?/, () => new Response(new Uint8Array([1]), { headers: { "content-type": "image/png" } })],
-		]);
-		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
+	test("sends the json body as a string with a bearer token", async () => {
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
 		);
-
-		const outputs = await adapter.collect(handle);
-
-		expect(outputs).toHaveLength(3);
-		expect(new Set(rec.recorded.map((entry) => entry.filename)).size).toBe(3);
+		const adapter = makeAdapter(fetchImpl);
+		await adapter.submit(makeJob(), makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		expect(typeof post.body).toBe("string");
+		expect(JSON.parse(String(post.body))).toEqual({ prompt: "hello" });
+		expect(post.headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
+		expect(post.headers.get("content-type")).toBe("application/json");
 	});
 
-	test("ignores animated, text, and 3d metadata while collecting real image outputs", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-meta" })],
-			[
-				/\/history\/p-meta$/,
-				() =>
-					Response.json({
-						"p-meta": {
-							outputs: {
-								"9": {
-									images: [{ filename: "frame.png", subfolder: "", type: "output" }],
-									animated: [true],
-									text: ["preview caption"],
-									"3d": [{ camera: "perspective", fov: 45 }],
-									camera_info: [{ matrix: [1, 0, 0] }],
-								},
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[/\/view\?/, () => new Response(new Uint8Array([4]), { headers: { "content-type": "image/png" } })],
-		]);
-		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
+	test("re-encodes staged inputs into data URIs before submitting", async () => {
+		stagedFiles.set("/staged/0.png", new Uint8Array([1, 2, 3]));
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
 		);
-
-		const outputs = await adapter.collect(handle);
-
-		expect(outputs).toHaveLength(1);
-		expect(rec.recorded.filter((entry) => entry.state === "available")).toHaveLength(1);
-		expect(rec.recorded.find((entry) => entry.state === "available")?.mime).toBe("image/png");
-	});
-
-	test("collects a file descriptor under an unexpected key based on its filename content", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-unknown-file" })],
-			[
-				/\/history\/p-unknown-file$/,
-				() =>
-					Response.json({
-						"p-unknown-file": {
-							outputs: {
-								"9": { pointclouds: [{ filename: "cloud.ply", subfolder: "d", type: "output" }] },
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[/\/view\?/, () => new Response(new Uint8Array([5]), { headers: { "content-type": "application/octet-stream" } })],
-		]);
-		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-
-		const outputs = await adapter.collect(handle);
-
-		expect(outputs).toHaveLength(1);
-		expect(rec.recorded[0]?.filename.length).toBeGreaterThan(0);
-	});
-
-	test("keeps slash and underscore subfolder encodings distinct", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-slash" })],
-			[
-				/\/history\/p-slash$/,
-				() =>
-					Response.json({
-						"p-slash": {
-							outputs: {
-								"9": {
-									images: [
-										{ filename: "same.png", subfolder: "a/b", type: "output" },
-										{ filename: "same.png", subfolder: "a_2Fb", type: "output" },
-									],
-								},
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[/\/view\?/, () => new Response(new Uint8Array([6]), { headers: { "content-type": "image/png" } })],
-		]);
-		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-
-		const outputs = await adapter.collect(handle);
-
-		expect(outputs).toHaveLength(2);
-		expect(new Set(rec.recorded.map((entry) => entry.filename)).size).toBe(2);
-	});
-
-	test("bounds a very long descriptor filename without colliding or failing", async () => {
-		const longName = `${"a".repeat(300)}.png`;
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-long" })],
-			[
-				/\/history\/p-long$/,
-				() =>
-					Response.json({
-						"p-long": {
-							outputs: {
-								"9": {
-									images: [{ filename: longName, subfolder: "long", type: "output" }],
-								},
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-			[/\/view\?/, () => new Response(new Uint8Array([7]), { headers: { "content-type": "image/png" } })],
-		]);
-		const rec = recorder();
-		const adapter = new ComfyAdapter({ recorder: rec.recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-
-		const outputs = await adapter.collect(handle);
-
-		expect(outputs).toHaveLength(1);
-		const recorded = rec.recorded[0];
-		if (recorded === undefined) throw new Error("no output recorded");
-		expect(recorded.filename).toMatch(/^[0-9a-f]{64}$/);
-		expect(recorded.filename.length).toBeLessThanOrEqual(180);
-		const worstCaseTemporaryName = `.${recorded.filename}.${process.pid}.999999.tmp`;
-		expect(worstCaseTemporaryName.length).toBeLessThan(255);
-	});
-
-	test("fails collect when ComfyUI reports no outputs", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-empty" })],
-			[
-				/\/history\/p-empty$/,
-				() =>
-					Response.json({
-						"p-empty": { outputs: {}, status: { completed: true, status_str: "success" } },
-					}),
-			],
-		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: { prompt: "x", reference: "tela-staged:0" },
+				inputs: [{ index: 0, path: "/staged/0.png", sha256: "abc", bytes: 3, mime: "image/png" }],
+			},
 		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-
-		await expect(adapter.collect(handle)).rejects.toThrow(/produced no outputs/);
-	});
-
-	test("poll reports running until the prompt appears in history", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p2" })],
-			[/\/history\/p2$/, () => Response.json({})],
-		]);
-		const adapter = new ComfyAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-		expect((await adapter.poll(handle)).status).toBe("running");
-	});
-
-	test("submit requires a graph", async () => {
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fakeFetch([]),
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		expect(JSON.parse(String(post.body))).toEqual({
+			prompt: "x",
+			reference: "data:image/png;base64,AQID",
 		});
-		await expect(
-			adapter.submit(makeJob({ model: "comfy", params: {} }), makeCtx(fakeFetch([]))),
-		).rejects.toThrow();
 	});
 
-	test("resumes an existing prompt id", async () => {
+	test("clamps progress to an integer between 0 and 100", async () => {
+		const responses = [
+			{ status: "in_progress", progress: 42.7 },
+			{ status: "completed", progress: 150 },
+			{ status: "in_progress", progress: -3 },
+		];
 		const fetchImpl = fakeFetch([
 			[
-				/\/history\/p9$/,
-				() => Response.json({ p9: { outputs: {}, status: { completed: true, status_str: "success" } } }),
+				/\/v1\/videos\/vid-1$/,
+				() => Response.json(responses.shift() ?? { status: "completed", progress: 100 }),
 			],
 		]);
-		const adapter = new ComfyAdapter({ recorder: recorder().recorder, baseUrl: "http://x", fetch: fetchImpl });
-		const job = makeJob({ model: "comfy", remoteId: "p9" });
-		const handle = adapter.resume(job, makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a handle");
-		expect(handle).toEqual({ jobId: job.id, model: "comfy", remoteId: "p9" });
-		expect((await adapter.poll(handle)).status).toBe("completed");
-	});
-});
+		const adapter = makeAdapter(fetchImpl);
+		const handle = adapter.resume(makeJob({ remoteId: "vid-1" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
 
-describe("malformed adapter responses", () => {
-	test("comfy submit rejects when prompt_id is missing", async () => {
-		const fetchImpl = fakeFetch([[/\/prompt$/, () => Response.json({})]]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		await expect(
-			adapter.submit(makeJob({ model: "comfy", params: { graph: {} } }), makeCtx(fetchImpl)),
-		).rejects.toThrow("prompt_id");
+		const first = await adapter.poll(handle);
+		expect(first.status).toBe("running");
+		expect(first.current).toBe(42);
+		expect(Number.isInteger(first.current)).toBe(true);
+
+		const second = await adapter.poll(handle);
+		expect(second.status).toBe("completed");
+		expect(second.current).toBe(100);
+
+		const third = await adapter.poll(handle);
+		expect(third.current).toBe(0);
 	});
 
-	test("comfy collect rejects a malformed output descriptor instead of silently skipping it", async () => {
+	test("maps a failed render to a failed progress status", async () => {
 		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p3" })],
-			[
-				/\/history\/p3$/,
-				() => Response.json({ p3: { outputs: { "9": { images: [{ filename: 5 }] } } } }),
-			],
+			[/\/v1\/videos\/vid-2$/, () => Response.json({ status: "failed", progress: 25, error: { message: "boom" } })],
 		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-		await expect(adapter.collect(handle)).rejects.toThrow(/images/);
-	});
-
-	test("comfy collect rejects a mixed descriptor list containing a malformed entry", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p-unknown" })],
-			[
-				/\/history\/p-unknown$/,
-				() =>
-					Response.json({
-						"p-unknown": {
-							outputs: {
-								"9": {
-									pointclouds: [
-										{ filename: "cloud.ply" },
-										{ filename: 7 },
-									],
-								},
-							},
-							status: { completed: true, status_str: "success" },
-						},
-					}),
-			],
-		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-		await expect(adapter.collect(handle)).rejects.toThrow(/pointclouds/);
-	});
-
-	test("comfy poll treats a non-object history entry as still running", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p4" })],
-			[/\/history\/p4$/, () => Response.json({ p4: "nope" })],
-		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-		expect((await adapter.poll(handle)).status).toBe("running");
-	});
-
-	test("comfy poll and collect surface a failed history entry without outputs", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "pf" })],
-			[
-				/\/history\/pf$/,
-				() => Response.json({ pf: { status: { completed: false, status_str: "error" } } }),
-			],
-		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
+		const adapter = makeAdapter(fetchImpl);
+		const handle = adapter.resume(makeJob({ remoteId: "vid-2" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
 		expect((await adapter.poll(handle)).status).toBe("failed");
+	});
+
+	test("retries a content 409 exactly three times before failing", async () => {
+		let contentCalls = 0;
+		const sleeps: number[] = [];
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos\/vid-3\/content$/,
+				() => {
+					contentCalls += 1;
+					return new Response("", { status: 409 });
+				},
+			],
+		]);
+		const adapter = makeAdapter(fetchImpl, {
+			sleep: async (ms) => {
+				sleeps.push(ms);
+			},
+		});
+		const handle = adapter.resume(makeJob({ remoteId: "vid-3" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
 
 		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.message).toContain("reported error");
-		expect(error.message).not.toContain("outputs");
+		expect(error.status).toBe(409);
+		expect(contentCalls).toBe(4);
+		expect(sleeps).toEqual([1500, 1500, 1500]);
 	});
 
-	test("comfy submit classifies a non-2xx response from its status", async () => {
-		const fetchImpl = fakeFetch([[/\/prompt$/, () => new Response("", { status: 422 })]]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
+	test("collects after a content 409 sequence", async () => {
+		let contentCalls = 0;
+		const sleeps: number[] = [];
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos\/vid-4\/content$/,
+				() => {
+					contentCalls += 1;
+					if (contentCalls <= 2) return new Response("", { status: 409 });
+					return new Response(new Uint8Array([9, 8]), { headers: { "content-type": "video/mp4" } });
+				},
+			],
+		]);
+		const adapter = makeAdapter(fetchImpl, {
+			sleep: async (ms) => {
+				sleeps.push(ms);
+			},
 		});
+		const handle = adapter.resume(makeJob({ remoteId: "vid-4" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
+
+		const outputs = await adapter.collect(handle);
+		expect(outputs).toHaveLength(1);
+		expect(contentCalls).toBe(3);
+		expect(sleeps).toEqual([1500, 1500]);
+	});
+
+	test("cancel sends DELETE and treats a 409 as accepted", async () => {
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos\/vid-5$/, () => new Response("", { status: 409 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const handle = adapter.resume(makeJob({ remoteId: "vid-5" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
+		await adapter.cancel(handle);
+		const call = captured[0];
+		if (call === undefined) throw new Error("expected a cancel request");
+		expect(call.method).toBe("DELETE");
+		expect(call.url).toBe("http://x/v1/videos/vid-5");
+	});
+
+	test("resumes an existing remote id and rejects an invalid one", async () => {
+		const fetchImpl = fakeFetch([
+			[/\/v1\/videos\/p9$/, () => Response.json({ status: "completed", progress: 100 })],
+		]);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({ remoteId: "p9" });
+		const handle = adapter.resume(job, makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a handle");
+		expect(handle).toEqual({ jobId: job.id, model: "tela", remoteId: "p9" });
+		expect((await adapter.poll(handle)).status).toBe("completed");
+		expect(adapter.resume(makeJob({ remoteId: "../bad" }), makeCtx(fetchImpl))).toBeNull();
+	});
+
+	test("releases a session so later polls see an unknown session", async () => {
+		const fetchImpl = fakeFetch([]);
+		const adapter = makeAdapter(fetchImpl);
+		const handle = adapter.resume(makeJob({ remoteId: "p9" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a handle");
+		adapter.release(handle);
+		await expect(adapter.poll(handle)).rejects.toThrow(/unknown tela session/);
+	});
+});
+
+describe("malformed tela responses", () => {
+	test("submit rejects a missing or invalid video id", async () => {
+		for (const body of [{}, { id: "bad id!" }, { id: "" }, { id: "a".repeat(65) }]) {
+			const fetchImpl = fakeFetch([
+				[/\/v1\/videos$/, () => Response.json(body, { status: 202 })],
+			]);
+			const adapter = makeAdapter(fetchImpl);
+			await expect(adapter.submit(makeJob(), makeCtx(fetchImpl))).rejects.toThrow(/video id/);
+		}
+	});
+
+	test("submit requires a request object", async () => {
+		const fetchImpl = fakeFetch([]);
+		const adapter = makeAdapter(fetchImpl);
+		await expect(
+			adapter.submit(makeJob({ params: {} }), makeCtx(fetchImpl)),
+		).rejects.toThrow(/missing request/);
+	});
+
+	test("submit rejects an unknown staged input and an unreadable staged file", async () => {
+		const fetchImpl = fakeFetch([]);
+		const adapter = makeAdapter(fetchImpl);
+		stagedFiles.set("/staged/0.png", new Uint8Array([1]));
+		await expect(
+			adapter.submit(
+				makeJob({
+					params: {
+						request: { reference: "tela-staged:1" },
+						inputs: [{ index: 0, path: "/staged/0.png", mime: "image/png" }],
+					},
+				}),
+				makeCtx(fetchImpl),
+			),
+		).rejects.toThrow(/unknown staged input/);
+		await expect(
+			adapter.submit(
+				makeJob({
+					params: {
+						request: { reference: "tela-staged:0" },
+						inputs: [{ index: 0, path: "/missing.png", mime: "image/png" }],
+					},
+				}),
+				makeCtx(fetchImpl),
+			),
+		).rejects.toThrow(/failed to read staged input/);
+	});
+
+	test("submit classifies a non-2xx response from its status", async () => {
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response("", { status: 422 })]]);
+		const adapter = makeAdapter(fetchImpl);
 		const error: unknown = await adapter
-			.submit(makeJob({ model: "comfy", params: { graph: {} } }), makeCtx(fetchImpl))
+			.submit(makeJob(), makeCtx(fetchImpl))
 			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
@@ -530,56 +431,88 @@ describe("malformed adapter responses", () => {
 		expect(error.retryable).toBe(false);
 	});
 
-	test("comfy history turns malformed JSON into a terminal AdapterError", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/prompt$/, () => Response.json({ prompt_id: "p5" })],
-			[/\/history\/p5$/, () => new Response("not json", { status: 200 })],
-		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const handle = await adapter.submit(
-			makeJob({ model: "comfy", params: { graph: {} } }),
-			makeCtx(fetchImpl),
-		);
-		const error: unknown = await adapter.poll(handle).catch((caught: unknown) => caught);
+	test("a 401 is a fatal AdapterError", async () => {
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response("", { status: 401 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(401);
 		expect(error.retryable).toBe(false);
-		expect(error.message).toContain("malformed JSON");
 	});
 
-	test("comfy preflight failures are typed and classified", async () => {
-		const fetchImpl = fakeFetch([[/\/system_stats$/, () => new Response("", { status: 500 })]]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
-		const error: unknown = await adapter.preflight().catch((caught: unknown) => caught);
-		expect(error).toBeInstanceOf(AdapterError);
-		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.retryable).toBe(true);
+	test("a missing api key fails before the request", async () => {
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch([], captured);
+		const adapter = makeAdapter(fetchImpl, { apiKey: () => null });
+		await expect(adapter.submit(makeJob(), makeCtx(fetchImpl))).rejects.toThrow(/api key/);
+		expect(captured).toHaveLength(0);
+	});
+
+	test("poll rejects malformed JSON, unknown status, and invalid progress", async () => {
+		const response = async (body: string, status = 200) => {
+			const fetchImpl = fakeFetch([
+				[/\/v1\/videos\/vid-1$/, () => new Response(body, { status })],
+			]);
+			const adapter = makeAdapter(fetchImpl);
+			const handle = adapter.resume(makeJob({ remoteId: "vid-1" }), makeCtx(fetchImpl));
+			if (handle === null) throw new Error("expected a handle");
+			return adapter.poll(handle);
+		};
+
+		const malformed: unknown = await response("not json").catch((caught: unknown) => caught);
+		expect(malformed).toBeInstanceOf(AdapterError);
+		if (!(malformed instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(malformed.retryable).toBe(false);
+		expect(malformed.message).toContain("malformed JSON");
+
+		await expect(response(JSON.stringify({ status: "paused", progress: 1 }))).rejects.toThrow(
+			/unknown status/,
+		);
+		await expect(response(JSON.stringify({ status: "in_progress", progress: "50" }))).rejects.toThrow(
+			/invalid progress/,
+		);
+		await expect(response(JSON.stringify({ status: "in_progress", progress: null }))).rejects.toThrow(
+			/invalid progress/,
+		);
+		await expect(response(JSON.stringify({ status: "in_progress", progress: 1.5, extra: true }))).resolves.toMatchObject(
+			{ status: "running", current: 1 },
+		);
+	});
+
+	test("preflight refuses a non-ok or failed health response", async () => {
+		const loading = fakeFetch([[/\/health$/, () => Response.json({ status: "loading" })]]);
+		const loadingError: unknown = await makeAdapter(loading)
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(loadingError).toBeInstanceOf(AdapterError);
+		if (!(loadingError instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(loadingError.message).toContain("loading");
+		expect(loadingError.retryable).toBe(true);
+
+		const down = fakeFetch([[/\/health$/, () => new Response("", { status: 500 })]]);
+		const downError: unknown = await makeAdapter(down)
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(downError).toBeInstanceOf(AdapterError);
+		if (!(downError instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(downError.retryable).toBe(true);
 	});
 
 	test("request failures surface as a retryable AdapterError", async () => {
 		const fetchImpl = fakeFetch([
 			[
-				/\/prompt$/,
+				/\/v1\/videos$/,
 				() => {
 					throw new TypeError("network down");
 				},
 			],
 		]);
-		const adapter = new ComfyAdapter({
-			recorder: recorder().recorder,
-			baseUrl: "http://x",
-			fetch: fetchImpl,
-		});
+		const adapter = makeAdapter(fetchImpl);
 		const error: unknown = await adapter
-			.submit(makeJob({ model: "comfy", params: { graph: {} } }), makeCtx(fetchImpl))
+			.submit(makeJob(), makeCtx(fetchImpl))
 			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
@@ -593,6 +526,7 @@ describe("adapter error classification", () => {
 		expect(adapterError("x", 429).retryable).toBe(true);
 		expect(adapterError("x", 408).retryable).toBe(true);
 		expect(adapterError("x", 422).retryable).toBe(false);
+		expect(adapterError("x", 401).retryable).toBe(false);
 		expect(adapterError("x", 400).retryable).toBe(false);
 	});
 

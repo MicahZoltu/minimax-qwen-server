@@ -237,7 +237,7 @@ describe("runtimeFromSettings", () => {
 		const runtime = runtimeFromSettings(makeSettings());
 		expect(runtime).toEqual({
 			web: { publicOrigin: "https://control.example:8443" },
-			massed: { imageId: null, imageName: "comfyui-runtime", sshKeyName: "control" },
+			massed: { imageId: null, imageName: "tela-runtime", sshKeyName: "control" },
 		});
 	});
 });

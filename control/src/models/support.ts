@@ -11,7 +11,6 @@ export interface OutputRecordInput {
 	sizeBytes: number | null;
 	state: OutputState;
 	localPath: string | null;
-	persistentPath: string | null;
 	createdAt: string;
 }
 
@@ -240,7 +239,6 @@ export async function collectOutput(
 		sizeBytes: null,
 		state: "copying",
 		localPath,
-		persistentPath: null,
 		createdAt,
 	};
 	dependencies.recorder.record(pendingInput);

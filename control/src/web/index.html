@@ -10,7 +10,7 @@
 	<div id="loginView" class="view login-view">
 		<form id="loginForm" class="login-card" autocomplete="off">
 			<h1>Control plane</h1>
-			<p class="muted">H200 NVL &middot; ComfyUI</p>
+			<p class="muted">RTX PRO 6000 &middot; Tela</p>
 			<label for="username">Username</label>
 			<input id="username" name="username" type="text" autocomplete="username" required>
 			<label for="password">Password</label>
@@ -42,7 +42,6 @@
 				<button type="button" class="tab" data-tab="dashboard">Dashboard</button>
 				<button type="button" class="tab" data-tab="queue">Queue</button>
 				<button type="button" class="tab" data-tab="outputs">Outputs</button>
-				<button type="button" class="tab" data-tab="tools">Tools</button>
 				<button type="button" class="tab admin-only" data-tab="settings">Settings</button>
 				<button type="button" class="tab" data-tab="logs">Logs</button>
 			</nav>
@@ -88,19 +87,6 @@
 						<tbody id="queueBody"></tbody>
 					</table>
 				</div>
-				<div class="subhead">Add ComfyUI workflow</div>
-				<p class="muted">Paste a ComfyUI API prompt graph (the <span class="mono">class_type</span>/<span class="mono">inputs</span> JSON exported by the API format), or load it from a file. Upload any input images through the <a class="link" href="/comfy/" target="_blank" rel="noopener">ComfyUI editor</a> first; the graph references them by filename.</p>
-				<form id="jobForm" class="form-grid">
-					<label>Kind <input id="jobKind" type="text" placeholder="e.g. t2i, edit, r2v" required></label>
-					<label>Tag <input id="jobTag" type="text" placeholder="optional"></label>
-					<label class="wide">Load graph from file
-						<input id="jobGraphFile" type="file" accept="application/json,.json">
-					</label>
-					<label class="wide">Workflow graph (ComfyUI API prompt JSON)
-						<textarea id="jobGraph" rows="12" spellcheck="false" placeholder="{&quot;3&quot;:{&quot;class_type&quot;:&quot;KSampler&quot;,&quot;inputs&quot;:{...}}}"></textarea>
-					</label>
-					<div class="button-row"><button type="submit">Submit workflow</button></div>
-				</form>
 			</section>
 
 			<section class="panel" id="view-outputs">
@@ -111,7 +97,7 @@
 						<label>Model
 							<select id="filterModel">
 								<option value="">any</option>
-								<option value="comfy">comfy</option>
+								<option value="tela">tela</option>
 							</select>
 						</label>
 						<label>Status
@@ -134,14 +120,6 @@
 						<tbody id="outputsBody"></tbody>
 					</table>
 				</div>
-			</section>
-
-			<section class="panel" id="view-tools">
-				<div class="panel-head"><h2>Tools</h2></div>
-				<ul id="toolList" class="tool-list"></ul>
-				<div class="subhead">ComfyUI</div>
-				<p class="muted">ComfyUI is proxied through the control-plane origin over the reverse tunnel.</p>
-				<iframe id="comfyFrame" class="tool-frame" title="ComfyUI" hidden></iframe>
 			</section>
 
 			<section class="panel" id="view-settings">

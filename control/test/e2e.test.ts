@@ -38,7 +38,7 @@ import {
 	WEB_DIR,
 } from "./fakes.ts";
 import { defaultInstance, MockMassed } from "./mock-massed.ts";
-import { MockComfyUI } from "./mock-comfy.ts";
+import { MockTela } from "./mock-tela.ts";
 
 const MINUTE = 60_000;
 const MASSED_BASE_URL = "https://massed.test";
@@ -57,7 +57,7 @@ class FakeClock {
 interface E2E {
 	store: Store;
 	massed: MockMassed;
-	comfy: MockComfyUI;
+	tela: MockTela;
 	ssh: FakeHostSsh;
 	tunnels: FakeTunnel;
 	fetch: RecordingFetch;
@@ -74,14 +74,14 @@ function seedMassed(massed: MockMassed): void {
 	});
 }
 
-async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
+async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	const store = Store.open(":memory:");
 	const massed = new MockMassed({ sleep: immediateSleep });
-	const comfy = new MockComfyUI({ historyStatuses, sleep: immediateSleep });
+	const tela = new MockTela({ statuses });
 	seedMassed(massed);
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
-	const recordingFetch = new RecordingFetch(comfy.fetch);
+	const recordingFetch = new RecordingFetch(tela.fetch);
 	const settings = makeSettings();
 	const constants = makeConstants({
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },
@@ -109,7 +109,7 @@ async function setup(historyStatuses: string[] = ["success"]): Promise<E2E> {
 	});
 	const admin = store.getUserByUsername("admin");
 	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
-	return { store, massed, comfy, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
+	return { store, massed, tela, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
 }
 
 async function teardown(e2e: E2E): Promise<void> {
@@ -185,14 +185,14 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(body.command).toContain("MASSED_CP_URL=");
 		expect(body.command).toContain("bootstrap.sh");
 
-		expect(e2e.tunnels.named).toEqual(["comfyui"]);
+		expect(e2e.tunnels.named).toEqual(["tela"]);
 		expect(e2e.ssh.execCalls).toContain("true");
 		expect(e2e.ssh.execCalls.some((command) => command.includes("status.sh"))).toBe(true);
 	});
 });
 
 describe("e2e: queue with real adapters", () => {
-	test("runs two ComfyUI workflows at global concurrency 1 and attributes outputs", async () => {
+	test("runs two tela renders at global concurrency 1 and attributes outputs", async () => {
 		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
@@ -202,15 +202,15 @@ describe("e2e: queue with real adapters", () => {
 
 		const first = queue.enqueue({
 			ownerUserId: alice,
-			model: "comfy",
+			model: "tela",
 			kind: "qwen-t2i",
-			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
+			params: { request: { prompt: "x" } },
 		});
 		const second = queue.enqueue({
 			ownerUserId: bob,
-			model: "comfy",
+			model: "tela",
 			kind: "qwen-edit",
-			params: { graph: { "2": { class_type: "LoadImage", inputs: {} } } },
+			params: { request: { prompt: "y" } },
 		});
 
 		await dispatcher.pump();
@@ -222,50 +222,50 @@ describe("e2e: queue with real adapters", () => {
 		expect(queue.get(second.id)?.status).toBe("completed");
 		expect(dispatcher.isBusy()).toBe(false);
 
-		expect(e2e.comfy.maxActiveRequests).toBe(1);
+		expect(e2e.tela.maxActiveRequests).toBe(1);
 
 		const adapterPaths = e2e.fetch.calls.map((url) => new URL(url).pathname);
-		expect(adapterPaths).toContain("/system_stats");
-		expect(adapterPaths).toContain("/prompt");
-		expect(adapterPaths.some((path) => path.startsWith("/history/"))).toBe(true);
-		expect(adapterPaths).toContain("/view");
+		expect(adapterPaths).toContain("/health");
+		expect(adapterPaths).toContain("/v1/videos");
+		expect(adapterPaths.some((path) => path.startsWith("/v1/videos/video-"))).toBe(true);
+		expect(adapterPaths.some((path) => path.endsWith("/content"))).toBe(true);
 
 		const outputs = e2e.store.listOutputs();
 		expect(outputs).toHaveLength(2);
 		const byJob = new Map(outputs.map((output) => [output.jobId, output]));
 		const firstOutput = byJob.get(first.id);
 		const secondOutput = byJob.get(second.id);
-		expect(firstOutput?.mime).toBe("image/png");
-		expect(secondOutput?.mime).toBe("image/png");
+		expect(firstOutput?.mime).toBe("video/mp4");
+		expect(secondOutput?.mime).toBe("video/mp4");
 		expect(e2e.store.getUser(firstOutput?.ownerUserId ?? 0)?.username).toBe("alice");
 		expect(e2e.store.getUser(secondOutput?.ownerUserId ?? 0)?.username).toBe("bob");
 		expect(firstOutput?.state).toBe("available");
 		expect(secondOutput?.state).toBe("available");
 	});
 
-	test("runs a ComfyUI workflow against the mock ComfyUI endpoints", async () => {
+	test("runs a tela render against the mock tela endpoints", async () => {
 		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
 		const carol = e2e.store.createUser({ username: "carol", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const job = queue.enqueue({
 			ownerUserId: carol,
-			model: "comfy",
+			model: "tela",
 			kind: "workflow",
-			params: { graph: { "1": { class_type: "Sampler" } } },
+			params: { request: { prompt: "z" } },
 		});
 
 		await drain(e2e);
 
 		expect(queue.get(job.id)?.status).toBe("completed");
-		expect(e2e.comfy.requests.some((entry) => entry.path === "/prompt")).toBe(true);
-		expect(e2e.comfy.requests.some((entry) => entry.path.startsWith("/history/"))).toBe(true);
-		expect(e2e.comfy.requests.some((entry) => entry.path === "/view")).toBe(true);
+		expect(e2e.tela.requests.some((entry) => entry.method === "POST" && entry.path === "/v1/videos")).toBe(true);
+		expect(e2e.tela.requests.some((entry) => entry.path.startsWith("/v1/videos/video-"))).toBe(true);
+		expect(e2e.tela.requests.some((entry) => entry.path.endsWith("/content"))).toBe(true);
 
 		const outputs = e2e.store.listOutputs({ jobId: job.id });
 		expect(outputs).toHaveLength(1);
-		expect(outputs[0]?.mime).toBe("image/png");
-		expect(outputs[0]?.filename).toMatch(/^[0-9a-f_]+$/);
+		expect(outputs[0]?.mime).toBe("video/mp4");
+		expect(outputs[0]?.filename).toBe(`${job.id}.mp4`);
 		expect(e2e.store.getUser(outputs[0]?.ownerUserId ?? 0)?.username).toBe("carol");
 	});
 
@@ -276,9 +276,9 @@ describe("e2e: queue with real adapters", () => {
 		const queue = e2e.app.context.queue;
 		const job = queue.enqueue({
 			ownerUserId: dave,
-			model: "comfy",
+			model: "tela",
 			kind: "t2i",
-			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
+			params: { request: { prompt: "x" } },
 		});
 		writeFailure = new Error("disk full");
 		Object.assign(writeFailure, { code: "ENOSPC" });
@@ -298,9 +298,9 @@ describe("e2e: on-demand provisioning", () => {
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
 		const job = e2e.app.context.queue.enqueue({
 			ownerUserId: alice,
-			model: "comfy",
+			model: "tela",
 			kind: "t2i",
-			params: { graph: { "1": { class_type: "KSampler", inputs: {} } } },
+			params: { request: { prompt: "x" } },
 		});
 
 		expect(e2e.app.context.provisioner.current()).toBeNull();
@@ -336,7 +336,7 @@ describe("e2e: idle teardown", () => {
 		});
 
 		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
-		const job = queue.enqueue({ ownerUserId: alice, model: "comfy", kind: "t2va", params: {} });
+		const job = queue.enqueue({ ownerUserId: alice, model: "tela", kind: "t2va", params: {} });
 
 		const past = base + (e2e.constants.watchdog.idleMinutes + 1) * MINUTE;
 		let decision = await watchdog.runOnce(past);
@@ -388,9 +388,9 @@ describe("e2e: HTTP surface", () => {
 					[CSRF_HEADER]: "1",
 				},
 				body: JSON.stringify({
-					model: "comfy",
+					model: "tela",
 					kind: "t2i",
-					params: { graph: { "1": { class_type: "KSampler", inputs: {} } }, tag: "demo" },
+					params: { request: { prompt: "x" }, tag: "demo" },
 				}),
 			}),
 		);
@@ -415,7 +415,7 @@ describe("e2e: HTTP surface", () => {
 		);
 		expect(outputs).toHaveLength(1);
 		expect(outputs[0]?.owner).toBe("admin");
-		expect(outputs[0]?.model).toBe("comfy");
-		expect(outputs[0]?.mime).toBe("image/png");
+		expect(outputs[0]?.model).toBe("tela");
+		expect(outputs[0]?.mime).toBe("video/mp4");
 	});
 });

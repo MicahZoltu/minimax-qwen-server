@@ -19,14 +19,10 @@ async function addTree(
 
 export async function buildHostPayload(
 	hostDir: string,
-	comfyDir: string,
-	examplesDir: string | undefined,
 	files: FileAccess,
 ): Promise<Uint8Array> {
 	const entries: Record<string, Blob> = {};
 	await addTree(entries, hostDir, "host", files);
-	await addTree(entries, comfyDir, "tools/comfy", files);
-	if (examplesDir !== undefined) await addTree(entries, examplesDir, "examples", files);
 	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
 }
 
@@ -68,12 +64,7 @@ function serveArtifact(ctx: AppContext, rel: string): Response {
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
-		cached ??= buildHostPayload(
-			ctx.paths.host,
-			join(ctx.paths.tools, "comfy"),
-			join(ctx.paths.root, "examples"),
-			ctx.files,
-		);
+		cached ??= buildHostPayload(ctx.paths.host, ctx.files);
 		return cached;
 	};
 

@@ -66,7 +66,7 @@ export function defaultInventory(): GpuInventoryWire {
 export function defaultInstance(uuid = "instance-uuid-1"): MassedInstanceWire {
 	return {
 		uuid,
-		name: "comfy-control-test",
+		name: "tela-control-test",
 		ip: "203.0.113.10",
 		username: "root",
 		password: "redacted-by-client",
@@ -74,7 +74,7 @@ export function defaultInstance(uuid = "instance-uuid-1"): MassedInstanceWire {
 		os_booted: 1,
 		active: 1,
 		command_startup: "bash -lc bootstrap",
-		image: { id: 7, name: "comfyui-runtime" },
+		image: { id: 7, name: "tela-runtime" },
 		product: { name: "gpu_1x_h200_nvl", price_hr: "3.620000", final_price_hr: "3.620000" },
 	};
 }
@@ -83,7 +83,7 @@ export class MockMassed {
 	readonly requests: MockRequestRecord[] = [];
 
 	inventory: GpuInventoryWire = defaultInventory();
-	images: VmImageWire[] = [{ vm_image_id: 7, vm_image_name: "comfyui-runtime" }];
+	images: VmImageWire[] = [{ vm_image_id: 7, vm_image_name: "tela-runtime" }];
 	instances: MassedInstanceWire[] = [];
 	sshKeys: SshKeyWire[] = [{ id: "key-1", name: "control", public_key: "ssh-ed25519 AAAA" }];
 	launch: { status: number; body: LaunchResponseWire } = {

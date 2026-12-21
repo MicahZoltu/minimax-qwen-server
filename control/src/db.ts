@@ -26,7 +26,7 @@ type BindValue = string | number | bigint | boolean | null | Uint8Array;
 
 type Row = Record<string, unknown>;
 
-const MODEL_IDS: readonly ModelId[] = ["comfy"];
+const MODEL_IDS: readonly ModelId[] = ["tela"];
 const JOB_STATUSES: readonly JobStatus[] = [
 	"queued",
 	"running",
@@ -248,7 +248,6 @@ function decodeOutput(value: unknown): Output {
 		sizeBytes: requireNullableInteger(row, "outputs", "size_bytes"),
 		state: requireEnum(row, "outputs", "state", OUTPUT_STATES),
 		localPath: requireNullableString(row, "outputs", "local_path"),
-		persistentPath: requireNullableString(row, "outputs", "persistent_path"),
 		createdAt: requireString(row, "outputs", "created_at"),
 	};
 }
@@ -320,7 +319,6 @@ export interface OutputInput {
 	sizeBytes: number | null;
 	state: OutputState;
 	localPath: string | null;
-	persistentPath: string | null;
 	createdAt: string;
 }
 
@@ -833,7 +831,7 @@ export class Store {
 					this.db
 						.query(
 							`UPDATE outputs
-							 SET owner_user_id = ?, model = ?, mime = ?, size_bytes = ?, state = ?, local_path = ?, persistent_path = ?
+							 SET owner_user_id = ?, model = ?, mime = ?, size_bytes = ?, state = ?, local_path = ?
 							 WHERE id = ?`,
 						)
 						.run(
@@ -843,7 +841,6 @@ export class Store {
 							input.sizeBytes,
 							input.state,
 							input.localPath,
-							input.persistentPath,
 							id,
 						);
 					const output = this.getOutput(id);
@@ -853,8 +850,8 @@ export class Store {
 			}
 			const result = this.db
 				.query(
-					`INSERT INTO outputs (job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, persistent_path, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					`INSERT INTO outputs (job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					input.jobId,
@@ -865,7 +862,6 @@ export class Store {
 					input.sizeBytes,
 					input.state,
 					input.localPath,
-					input.persistentPath,
 					input.createdAt,
 				);
 			const output = this.getOutput(Number(result.lastInsertRowid));
@@ -973,10 +969,6 @@ export class Store {
 		if (patch.localPath !== undefined) {
 			sets.push("local_path = ?");
 			values.push(patch.localPath);
-		}
-		if (patch.persistentPath !== undefined) {
-			sets.push("persistent_path = ?");
-			values.push(patch.persistentPath);
 		}
 		if (patch.createdAt !== undefined) {
 			sets.push("created_at = ?");

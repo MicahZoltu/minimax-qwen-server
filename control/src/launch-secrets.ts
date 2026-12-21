@@ -6,6 +6,7 @@ export interface ResolvedSecrets {
 export interface LaunchSecrets {
 	issue(sessionId: string): string;
 	resolve(token: string): ResolvedSecrets | null;
+	telaApiKey(sessionId: string): string | null;
 }
 
 export interface LaunchSecretsOptions {
@@ -30,6 +31,7 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	private readonly clock: () => number;
 	private readonly randomToken: () => string;
 	private readonly entries = new Map<string, Entry>();
+	private readonly sessionKeys = new Map<string, string>();
 
 	constructor(options: LaunchSecretsOptions) {
 		this.hfToken = options.hfToken ?? null;
@@ -43,6 +45,7 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		this.prune();
 		const token = this.randomToken();
 		this.entries.set(token, { sessionId, expiresAt: this.clock() + this.ttlMs });
+		this.sessionKeys.set(sessionId, this.randomToken());
 		return token;
 	}
 
@@ -57,7 +60,13 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		const hfToken = this.hfTokenProvider !== null ? this.hfTokenProvider() : this.hfToken;
 		const secrets: Record<string, string> = {};
 		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
+		const apiKey = this.sessionKeys.get(entry.sessionId);
+		if (apiKey !== undefined) secrets.TELA_API_KEY = apiKey;
 		return { sessionId: entry.sessionId, secrets };
+	}
+
+	telaApiKey(sessionId: string): string | null {
+		return this.sessionKeys.get(sessionId) ?? null;
 	}
 
 	private prune(): void {

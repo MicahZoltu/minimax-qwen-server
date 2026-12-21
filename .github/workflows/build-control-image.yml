@@ -23,7 +23,6 @@ jobs:
     outputs:
       publish: ${{ steps.meta.outputs.publish }}
       control_tags: ${{ steps.meta.outputs.control_tags }}
-      comfy_tags: ${{ steps.meta.outputs.comfy_tags }}
     steps:
       - name: Compute image tags
         id: meta
@@ -32,7 +31,6 @@ jobs:
           set -euo pipefail
           repository="${GITHUB_REPOSITORY,,}"
           control="ghcr.io/${repository}"
-          comfy="ghcr.io/${repository}-comfyui"
           publish=false
           release=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -45,26 +43,19 @@ jobs:
           fi
           if [ "${publish}" = "true" ]; then
             control_tags="${control}:sha-${GITHUB_SHA::7}"
-            comfy_tags="${comfy}:sha-${GITHUB_SHA::7}"
             if [ -n "${release}" ]; then
               control_tags="${control_tags}"$'\n'"${control}:${release}"
-              comfy_tags="${comfy_tags}"$'\n'"${comfy}:${release}"
             else
               control_tags="${control_tags}"$'\n'"${control}:latest"
-              comfy_tags="${comfy_tags}"$'\n'"${comfy}:latest"
             fi
           else
             control_tags="local/control:ci"
-            comfy_tags="local/comfyui:ci"
           fi
           {
             echo "publish=${publish}"
             echo "control_tags<<__CONTROL_TAGS__"
             printf '%s\n' "${control_tags}"
             echo "__CONTROL_TAGS__"
-            echo "comfy_tags<<__COMFY_TAGS__"
-            printf '%s\n' "${comfy_tags}"
-            echo "__COMFY_TAGS__"
           } >> "${GITHUB_OUTPUT}"
 
   build:
@@ -103,16 +94,3 @@ jobs:
           tags: ${{ needs.meta.outputs.control_tags }}
           cache-from: type=gha,scope=control
           cache-to: type=gha,mode=max,scope=control
-
-      - name: Build and push ComfyUI image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: tools/comfy
-          file: tools/comfy/Dockerfile.debian
-          push: ${{ needs.meta.outputs.publish == 'true' }}
-          tags: ${{ needs.meta.outputs.comfy_tags }}
-          build-args: |
-            COMFYUI_REF=v0.44.0
-            COMFYUI_COMMIT=2c75dc1b379a59e0880619d029607af5169a62ef
-          cache-from: type=gha,scope=comfy
-          cache-to: type=gha,mode=max,scope=comfy

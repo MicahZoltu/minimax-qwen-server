@@ -319,7 +319,9 @@ export class InstanceProvisioner implements Provisioner {
 		if (pendingError !== null) return pendingError;
 		const live = this.liveRecord();
 		if (live === null) return this.launch();
-		if (live.status === "ready" || live.status === "tearing-down") return live;
+		if (live.status === "tearing-down") return live;
+		if (!this.hasTelaApiKey()) return this.launchFresh("tela api key unavailable");
+		if (live.status === "ready") return live;
 		if (live.status === "booting" && live.uuid.length > 0) return this.awaitReady();
 		return this.launch();
 	}
@@ -372,6 +374,7 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			return terminated;
 		}
+		if (!this.hasTelaApiKey()) return this.launchFresh("tela api key unavailable");
 		const updated = this.persist({
 			ip: instance.ip,
 			osBooted: instance.osBooted,
@@ -644,13 +647,22 @@ export class InstanceProvisioner implements Provisioner {
 		return this.waitForHealth();
 	}
 
+	private hasTelaApiKey(): boolean {
+		return this.launchSecrets === null || this.launchSecrets.telaApiKey(this.sessionId) !== null;
+	}
+
+	private async launchFresh(reason: string): Promise<InstanceRecord> {
+		await this.terminate(reason);
+		return this.launch();
+	}
+
 	private async openTunnels(): Promise<void> {
 		const target = this.sshTarget();
 		try {
-			await this.tunnels.openNamed(target, "comfyui");
+			await this.tunnels.openNamed(target, "tela");
 		} catch (error) {
 			if (!isSshError(error)) throw error;
-			throw new ProvisionError("tunnel", `failed to open comfyui tunnel: ${errorMessage(error)}`, {
+			throw new ProvisionError("tunnel", `failed to open tela tunnel: ${errorMessage(error)}`, {
 				retryable: true,
 				cause: error,
 			});

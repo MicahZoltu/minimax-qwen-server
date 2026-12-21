@@ -20,7 +20,7 @@ const SECURITY = {
 	keepaliveSec: 15,
 } as const;
 
-const TUNNELS: SshTunnels = { comfyui: 8188 };
+const TUNNELS: SshTunnels = { tela: 8765 };
 
 class FakeProcess implements SpawnedProcess {
 	readonly pid: number | null = 4242;
@@ -106,7 +106,7 @@ describe("TunnelManager.start", () => {
 	test("opens a single multiplexed master and a local forward", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
 		const master = spawner.argvFor("-M");
 		expect(master[0]).toBe("ssh");
 		expect(master).toContain("-M");
@@ -124,18 +124,18 @@ describe("TunnelManager.start", () => {
 		expect(forward).toContain("-N");
 		expect(forward).toContain("ControlMaster=no");
 		expect(forward).toContain("ExitOnForwardFailure=yes");
-		expect(forward[forward.indexOf("-L") + 1]).toBe("127.0.0.1:8188:127.0.0.1:8188");
+		expect(forward[forward.indexOf("-L") + 1]).toBe("127.0.0.1:8765:127.0.0.1:8765");
 		expect(forward.at(-1)).toBe("root@127.0.0.1");
-		expect(tunnels.health("comfyui")).toBe("up");
+		expect(tunnels.health("tela")).toBe("up");
 	});
 
 	test("is idempotent for an already-open tunnel", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
+		await tunnels.start("tela");
 		const forwards = spawner.spawns.filter(
-			(argv) => argv.includes("-L") && argv.includes("127.0.0.1:8188:127.0.0.1:8188"),
+			(argv) => argv.includes("-L") && argv.includes("127.0.0.1:8765:127.0.0.1:8765"),
 		);
 		expect(forwards).toHaveLength(1);
 	});
@@ -145,19 +145,19 @@ describe("TunnelManager.stop", () => {
 	test("kills the forward and reports down", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
 		const forwardProcess = spawner.processWithArgv("-L");
-		await tunnels.stop("comfyui");
-		expect(tunnels.health("comfyui")).toBe("down");
+		await tunnels.stop("tela");
+		expect(tunnels.health("tela")).toBe("down");
 		expect(forwardProcess.killed).toBe(true);
 	});
 
 	test("stopping an unopened tunnel is a no-op", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.stop("comfyui");
+		await tunnels.stop("tela");
 		expect(spawner.spawns).toHaveLength(0);
-		expect(tunnels.health("comfyui")).toBe("down");
+		expect(tunnels.health("tela")).toBe("down");
 	});
 });
 
@@ -174,12 +174,12 @@ describe("TunnelManager.open", () => {
 });
 
 describe("TunnelManager.status", () => {
-	test("reports the configured mapping and health for the ComfyUI tunnel", async () => {
+	test("reports the configured mapping and health for the tela tunnel", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
 		expect(tunnels.status()).toEqual([
-			{ name: "comfyui", localPort: 8188, remotePort: 8188, health: "up" },
+			{ name: "tela", localPort: 8765, remotePort: 8765, health: "up" },
 		]);
 	});
 });
@@ -188,10 +188,10 @@ describe("TunnelManager.closeAll", () => {
 	test("kills every forward and the master", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
 		const master = spawner.processWithArgv("-M");
 		await tunnels.closeAll();
-		expect(tunnels.health("comfyui")).toBe("down");
+		expect(tunnels.health("tela")).toBe("down");
 		expect(master.killed).toBe(true);
 	});
 });
@@ -200,9 +200,9 @@ describe("TunnelManager master liveness", () => {
 	test("marks forwards down when the master exits", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
-		await tunnels.start("comfyui");
+		await tunnels.start("tela");
 		spawner.processWithArgv("-M").exitWith(1);
 		await immediateSleep(0);
-		expect(tunnels.health("comfyui")).toBe("down");
+		expect(tunnels.health("tela")).toBe("down");
 	});
 });

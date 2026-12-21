@@ -50,8 +50,8 @@ export const controlConstants: ControlConstants = {
 	massed: {
 		baseUrl: "https://vm.massedcompute.com/api/v1",
 		regionName: "any",
-		productName: "gpu_1x_h200_nvl",
-		instanceNamePrefix: "comfy-control",
+		productName: "gpu_1x_pro_6000_blackwell",
+		instanceNamePrefix: "tela-control",
 		launchTimeoutSec: 300,
 	},
 	provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
@@ -64,7 +64,7 @@ export const controlConstants: ControlConstants = {
 		knownHostsPath: null,
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,
-		tunnels: { comfyui: 8188 },
+		tunnels: { tela: 8765 },
 	},
 	host: {
 		payloadDir: "/opt/massed",

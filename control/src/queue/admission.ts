@@ -39,7 +39,7 @@ export interface SshHostStatusOptions {
 
 const DEFAULT_GUARD_TIMEOUT_MS = 30_000;
 
-const COMFY_MODEL_NAME = "comfy";
+const TELA_MODEL_NAME = "tela";
 
 export function parseHostStatus(text: string): HostStatusReport {
 	const parsed = parseJsonText(text);
@@ -127,19 +127,19 @@ export class HostAdmission implements Admission {
 			if (!status.guardOk || !status.admit) {
 				return { ok: false, reason: "vram", detail: "host reported vram hot" };
 			}
-			const model = status.models.find((entry) => entry.name === COMFY_MODEL_NAME);
+			const model = status.models.find((entry) => entry.name === TELA_MODEL_NAME);
 			if (model === undefined) {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `no host status for ${COMFY_MODEL_NAME}`,
+					detail: `no host status for ${TELA_MODEL_NAME}`,
 				};
 			}
 			if (model.health !== "ok") {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `${COMFY_MODEL_NAME} health is ${model.health}`,
+					detail: `${TELA_MODEL_NAME} health is ${model.health}`,
 				};
 			}
 			return { ok: true };

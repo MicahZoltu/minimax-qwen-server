@@ -47,14 +47,14 @@ async function capture(promise: Promise<unknown>): Promise<MassedApiError> {
 function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
 	return {
 		uuid: "instance-uuid-1",
-		name: "comfy-control-test",
+		name: "tela-control-test",
 		ip: null,
 		username: "root",
 		status: "running",
 		osBooted: true,
 		active: true,
 		commandStartup: "",
-		image: "comfyui-runtime",
+		image: "tela-runtime",
 		product: { name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
 	};
@@ -96,7 +96,7 @@ describe("MassedClient inventory and images", () => {
 
 	test("maps the live enveloped images to VmImage", async () => {
 		const client = makeClient();
-		expect(await client.images()).toEqual([{ id: 7, name: "comfyui-runtime" }]);
+		expect(await client.images()).toEqual([{ id: 7, name: "tela-runtime" }]);
 	});
 
 	test("maps an empty 2xx body to a typed MassedApiError", async () => {
@@ -127,7 +127,7 @@ describe("MassedClient inventory and images", () => {
 
 	test("rejects a malformed images payload with a typed error", async () => {
 		mock.always("GET", "/images", {
-			body: { images: [{ vm_image_id: "seven", vm_image_name: "comfyui-runtime" }] },
+			body: { images: [{ vm_image_id: "seven", vm_image_name: "tela-runtime" }] },
 		});
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.images());
@@ -146,7 +146,7 @@ describe("MassedClient instances", () => {
 		expect(first?.product).toEqual({ name: "gpu_1x_h200_nvl", priceHr: 3.62, finalPriceHr: 3.62 });
 		expect(first?.osBooted).toBe(true);
 		expect(first?.active).toBe(true);
-		expect(first?.image).toBe("comfyui-runtime");
+		expect(first?.image).toBe("tela-runtime");
 		expect(Object.hasOwn(first ?? {}, "password")).toBe(false);
 		expect(first?.ip).toBe("203.0.113.10");
 	});
@@ -213,7 +213,7 @@ describe("MassedClient launch, restart, terminate", () => {
 			imageId: 7,
 			productName: "gpu_1x_h200_nvl",
 			regionName: "any",
-			instanceName: "comfy-control-1",
+			instanceName: "tela-control-1",
 			command: "bash -lc bootstrap",
 			sshKeys: ["control"],
 		});
@@ -222,7 +222,7 @@ describe("MassedClient launch, restart, terminate", () => {
 			imageId: 7,
 			productName: "gpu_1x_h200_nvl",
 			regionName: "any",
-			instanceName: "comfy-control-1",
+			instanceName: "tela-control-1",
 			command: "bash -lc bootstrap",
 			sshKeys: ["control"],
 		});

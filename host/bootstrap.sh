@@ -67,7 +67,12 @@ write_state() {
 		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
 		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
 		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
+		printf 'TELA_API_KEY=%q\n' "$TELA_API_KEY"
 	} >"$tmp" 2>/dev/null || {
+		rm -f "$tmp"
+		return 1
+	}
+	chmod 600 "$tmp" 2>/dev/null || {
 		rm -f "$tmp"
 		return 1
 	}
@@ -483,6 +488,7 @@ load_launch_secrets
 if [ -z "$TELA_API_KEY" ]; then
 	fail "$EXIT_ARTIFACTS" fetch-artifacts "launch secrets did not include TELA_API_KEY"
 fi
+write_state || true
 fetch_tela_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "tela image artifact fetch failed"
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 
