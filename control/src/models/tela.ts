@@ -3,6 +3,7 @@ import type {
 	AdapterContext,
 	AdapterHandle,
 	AdapterProgress,
+	EngineHealth,
 	Job,
 	JobStatus,
 	ModelAdapter,
@@ -23,6 +24,7 @@ import {
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
 const CONTENT_RETRY_ATTEMPTS = 3;
 const CONTENT_RETRY_DELAY_MS = 1_500;
+const HEALTH_TIMEOUT_MS = 2_000;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 interface StagedInput {
@@ -148,6 +150,45 @@ function clampProgress(progress: unknown): number {
 		throw new AdapterError(`tela returned invalid progress ${String(progress)}`);
 	}
 	return Math.min(100, Math.max(0, Math.trunc(progress)));
+}
+
+export interface TelaHealthOptions {
+	fetch: typeof fetch;
+	baseUrl: string;
+	apiKey: string | null;
+	timeoutMs?: number;
+}
+
+export async function probeTelaHealth(options: TelaHealthOptions): Promise<EngineHealth | null> {
+	const apiKey = options.apiKey;
+	if (apiKey === null || apiKey.length === 0) return null;
+	const base = options.baseUrl.replace(/\/+$/, "");
+	// The probe reports an unreachable engine as an absent reading rather than a failure, so a typed adapter error from the request or the body read becomes null here.
+	try {
+		const res = await request(
+			`${base}/health`,
+			{ method: "GET", headers: { authorization: `Bearer ${apiKey}` } },
+			{
+				fetch: options.fetch,
+				signal: new AbortController().signal,
+				timeoutMs: options.timeoutMs ?? HEALTH_TIMEOUT_MS,
+			},
+		);
+		const parsed = await readAdapterJson(res, "tela health");
+		if (!isRecord(parsed)) return null;
+		const abiVersion =
+			typeof parsed.abi_version === "number" && Number.isInteger(parsed.abi_version)
+				? parsed.abi_version
+				: null;
+		return {
+			ok: parsed.status === "ok",
+			abiVersion,
+			residency: isRecord(parsed.residency) ? parsed.residency : {},
+		};
+	} catch (error) {
+		if (!(error instanceof AdapterError)) throw error;
+		return null;
+	}
 }
 
 export interface TelaAdapterOptions {

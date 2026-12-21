@@ -167,6 +167,7 @@ nginx (proxy container on the stack network):
 server {
 	listen 443 ssl;
 	server_name control.example;
+	client_max_body_size 256m;
 
 	ssl_certificate     /etc/letsencrypt/live/control.example/fullchain.pem;
 	ssl_certificate_key /etc/letsencrypt/live/control.example/privkey.pem;

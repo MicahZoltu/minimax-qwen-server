@@ -14,6 +14,7 @@ import type {
 	Admission,
 	BillingClient,
 	Dispatcher,
+	EngineHealthProbe,
 	MassedClient,
 	PrerequisiteReport,
 	Provisioner,
@@ -27,6 +28,7 @@ import type {
 export interface DispatcherHandle extends Dispatcher {
 	cancel(id: string): boolean;
 	isBusy(): boolean;
+	progress(jobId: string): number;
 }
 
 export interface AppContext extends RouterContext {
@@ -52,6 +54,7 @@ export interface AppContext extends RouterContext {
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
 	watchdog: Watchdog;
+	engine: EngineHealthProbe;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
 	reprobe(): Promise<PrerequisiteReport>;
@@ -81,6 +84,7 @@ export interface AppContextDeps {
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
 	watchdog: Watchdog;
+	engine: EngineHealthProbe;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
 	fetch: typeof fetch;

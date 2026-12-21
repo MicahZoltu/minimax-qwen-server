@@ -21,11 +21,15 @@ export interface FileStream {
 	size: number;
 }
 
+export type FileWriteResult = { kind: "written" } | { kind: "failed"; description: string };
+
 export interface FileAccess {
 	exists(path: string): boolean;
 	readFile(path: string): Promise<Uint8Array>;
 	streamFile(path: string): FileStream;
 	listFiles(root: string): string[];
+	writeFile(path: string, bytes: Uint8Array): Promise<FileWriteResult>;
+	removeTree(path: string): Promise<void>;
 }
 
 export interface RequestInfo {
@@ -175,11 +179,11 @@ function isJsonRequest(req: Request): boolean {
 	return contentType !== null && contentType.includes("application/json");
 }
 
-function splitPath(pathname: string): string[] {
+export function splitPath(pathname: string): string[] {
 	return pathname.split("/").filter((segment) => segment.length > 0);
 }
 
-function matchRoute(pattern: string[], path: string[]): Record<string, string> | null {
+export function matchRoute(pattern: string[], path: string[]): Record<string, string> | null {
 	if (pattern.length !== path.length) return null;
 	const params: Record<string, string> = {};
 	for (const [index, segment] of pattern.entries()) {

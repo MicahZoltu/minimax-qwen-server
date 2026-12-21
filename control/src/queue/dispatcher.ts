@@ -188,6 +188,16 @@ export class QueueDispatcher implements Dispatcher {
 		return this.active !== null;
 	}
 
+	progress(jobId: string): number {
+		const active = this.active;
+		if (active === null || active.job.id !== jobId) return 0;
+		const current = active.progress.current;
+		const total = active.progress.total;
+		if (current === null || total === null) return 0;
+		if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return 0;
+		return Math.min(100, Math.max(0, Math.round((current / total) * 100)));
+	}
+
 	currentPhase(): DispatcherPhase {
 		return this.phase;
 	}

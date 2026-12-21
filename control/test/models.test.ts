@@ -47,7 +47,7 @@ mock.module("node:fs/promises", () => ({
 	}),
 }));
 
-import { TelaAdapter } from "../src/models/tela.ts";
+import { TelaAdapter, probeTelaHealth } from "../src/models/tela.ts";
 import type { OutputRecordInput, OutputRecorder } from "../src/models/support.ts";
 import { AdapterError, adapterError, isRetryableError } from "../src/models/support.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
@@ -534,5 +534,76 @@ describe("adapter error classification", () => {
 		expect(isRetryableError(new Error("network"))).toBe(true);
 		expect(isRetryableError(new AdapterError("terminal"))).toBe(false);
 		expect(isRetryableError(new AdapterError("retry", { retryable: true }))).toBe(true);
+	});
+});
+
+describe("tela health probe", () => {
+	test("reads status, abi_version, and residency from the engine", async () => {
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[
+				[
+					/\/health$/,
+					() =>
+						Response.json({
+							status: "ok",
+							abi_version: 4,
+							residency: { models: 2 },
+							extra: true,
+						}),
+				],
+			],
+			captured,
+		);
+		const health = await probeTelaHealth({ fetch: fetchImpl, baseUrl: "http://x/", apiKey: API_KEY });
+		expect(health).toEqual({ ok: true, abiVersion: 4, residency: { models: 2 } });
+		const call = captured[0];
+		if (call === undefined) throw new Error("expected a health request");
+		expect(call.url).toBe("http://x/health");
+		expect(call.headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
+	});
+
+	test("reports an unreachable engine as an absent reading", async () => {
+		const loading = await probeTelaHealth({
+			fetch: fakeFetch([[/\/health$/, () => Response.json({ status: "loading" })]]),
+			baseUrl: "http://x",
+			apiKey: API_KEY,
+		});
+		expect(loading).toEqual({ ok: false, abiVersion: null, residency: {} });
+
+		const down = await probeTelaHealth({
+			fetch: fakeFetch([[/\/health$/, () => new Response("", { status: 503 })]]),
+			baseUrl: "http://x",
+			apiKey: API_KEY,
+		});
+		expect(down).toBeNull();
+
+		const unreachable = await probeTelaHealth({
+			fetch: fakeFetch([
+				[
+					/\/health$/,
+					() => {
+						throw new TypeError("network down");
+					},
+				],
+			]),
+			baseUrl: "http://x",
+			apiKey: API_KEY,
+		});
+		expect(unreachable).toBeNull();
+
+		const malformed = await probeTelaHealth({
+			fetch: fakeFetch([[/\/health$/, () => new Response("not json")]]),
+			baseUrl: "http://x",
+			apiKey: API_KEY,
+		});
+		expect(malformed).toBeNull();
+	});
+
+	test("skips the request without an api key", async () => {
+		const captured: Captured[] = [];
+		const health = await probeTelaHealth({ fetch: fakeFetch([], captured), baseUrl: "http://x", apiKey: null });
+		expect(health).toBeNull();
+		expect(captured).toHaveLength(0);
 	});
 });

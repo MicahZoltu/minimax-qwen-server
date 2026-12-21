@@ -208,6 +208,16 @@ export interface ModelAdapter {
 	release?(handle: AdapterHandle): void;
 }
 
+export interface EngineHealth {
+	ok: boolean;
+	abiVersion: number | null;
+	residency: Record<string, unknown>;
+}
+
+export interface EngineHealthProbe {
+	health(): Promise<EngineHealth | null>;
+}
+
 export interface InstanceRecord {
 	uuid: string;
 	name: string;
@@ -485,14 +495,14 @@ export type SseEvent =
 			startedAt: string | null;
 			finishedAt: string | null;
 			error: string | null;
-		}
+	  }
 	| {
 			type: "job.progress";
 			jobId: string;
 			current: number | null;
 			total: number | null;
 			step: string | null;
-		}
+	  }
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }

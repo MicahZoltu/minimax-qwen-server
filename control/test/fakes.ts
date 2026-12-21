@@ -11,13 +11,15 @@ import type { HostStatusProvider } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
 import type { ControlConstants } from "../src/constants.ts";
-import type { FileAccess } from "../src/router.ts";
+import type { FileAccess, FileWriteResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
 import type {
 	Admission,
 	AdmissionResult,
 	BillingClient,
+	EngineHealth,
+	EngineHealthProbe,
 	ExecOptions,
 	ExecResult,
 	GpuSku,
@@ -57,6 +59,7 @@ export function makePaths(tmp: string): Paths {
 		data: join(tmp, "data"),
 		artifacts: join(tmp, "artifacts"),
 		secrets: join(tmp, "secrets"),
+		inputs: join(tmp, "inputs"),
 		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
 		dbPath: join(tmp, "control.sqlite"),
@@ -377,6 +380,7 @@ export class FakeDispatcher implements DispatcherHandle {
 	busy = false;
 	pumps = 0;
 	cancelled: string[] = [];
+	progressByJob = new Map<string, number>();
 	constructor(private readonly queue?: QueueStore) {}
 	start(): void {
 		this.started = true;
@@ -394,11 +398,23 @@ export class FakeDispatcher implements DispatcherHandle {
 	isBusy(): boolean {
 		return this.busy;
 	}
+	progress(jobId: string): number {
+		return this.progressByJob.get(jobId) ?? 0;
+	}
 }
 
 export class FakeAdapters implements AdapterRegistry {
 	get(): ModelAdapter | undefined {
 		return undefined;
+	}
+}
+
+export class FakeEngine implements EngineHealthProbe {
+	healthResult: EngineHealth | null = { ok: true, abiVersion: 3, residency: { model: "ref2va" } };
+	calls = 0;
+	async health(): Promise<EngineHealth | null> {
+		this.calls += 1;
+		return this.healthResult;
 	}
 }
 
@@ -434,6 +450,8 @@ export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() =
 export class FakeFileAccess implements FileAccess {
 	readonly files = new Map<string, Uint8Array>();
 	readonly readFileCalls: string[] = [];
+	readonly removedTrees: string[] = [];
+	writeFailure: string | null = null;
 
 	exists(path: string): boolean {
 		if (this.files.has(path)) return true;
@@ -463,6 +481,20 @@ export class FakeFileAccess implements FileAccess {
 			if (path === root || path.startsWith(`${root}/`)) out.push(path);
 		}
 		return out;
+	}
+
+	async writeFile(path: string, bytes: Uint8Array): Promise<FileWriteResult> {
+		if (this.writeFailure !== null) return { kind: "failed", description: this.writeFailure };
+		this.files.set(path, bytes);
+		return { kind: "written" };
+	}
+
+	async removeTree(path: string): Promise<void> {
+		this.removedTrees.push(path);
+		const prefix = `${path}/`;
+		for (const key of [...this.files.keys()]) {
+			if (key === path || key.startsWith(prefix)) this.files.delete(key);
+		}
 	}
 }
 
@@ -498,6 +530,7 @@ export interface Harness {
 	adapters: FakeAdapters;
 	provisioner: FakeProvisioner;
 	watchdog: FakeWatchdog;
+	engine: FakeEngine;
 	fetch: FakeFetch;
 	files: FakeFileAccess;
 	sse: SseHub;
@@ -518,6 +551,7 @@ export function makeContext(
 	const adapters = new FakeAdapters();
 	const provisioner = new FakeProvisioner();
 	const watchdog = new FakeWatchdog(provisioner);
+	const engine = new FakeEngine();
 	const fetch = new FakeFetch();
 	const files = new FakeFileAccess();
 	const sse = new SseHubImpl();
@@ -541,6 +575,7 @@ export function makeContext(
 		adapters,
 		provisioner,
 		watchdog,
+		engine,
 		launchSecrets: createLaunchSecrets({
 			clock: () => Date.now(),
 			randomToken: () => `launch-token-${(launchTokenSequence += 1)}`,
@@ -562,6 +597,7 @@ export function makeContext(
 		adapters,
 		provisioner,
 		watchdog,
+		engine,
 		fetch,
 		files,
 		sse,

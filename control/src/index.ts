@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { Auth } from "./auth.ts";
 import {
 	LISTEN_HOST,
@@ -27,7 +28,7 @@ import {
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
-import { TelaAdapter } from "./models/tela.ts";
+import { TelaAdapter, probeTelaHealth } from "./models/tela.ts";
 import type { OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -44,12 +45,14 @@ import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep }
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { toJobView } from "./routes/shared.ts";
+import { MAX_TELA_BODY_BYTES, handleTelaRequest, isTelaPath } from "./routes/tela.ts";
 import { reconcileOutputs } from "./outputs/reconcile.ts";
 import type { FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
 import type {
 	Admission,
 	BillingClient,
+	EngineHealthProbe,
 	ExclusiveGate,
 	InstanceRecord,
 	InstanceStatus,
@@ -96,6 +99,7 @@ export interface AppDeps {
 	adapters?: AdapterRegistry;
 	provisioner?: Provisioner;
 	watchdog?: Watchdog;
+	engine?: EngineHealthProbe;
 	launchSecrets?: ReturnType<typeof createLaunchSecrets>;
 	prerequisites?: MutablePrerequisiteState;
 	fetch: typeof fetch;
@@ -241,16 +245,15 @@ function toOutputRef(output: Output): OutputRef {
 }
 
 function createAdapters(
-	constants: ControlConstants,
+	telaBaseUrl: () => string,
 	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
 	apiKey: () => string | null,
 ): AdapterRegistry {
-	const tunnelPort = constants.ssh.tunnels.tela;
 	const adapters: Record<ModelId, ModelAdapter> = {
 		tela: new TelaAdapter({
 			recorder,
-			baseUrl: () => `http://127.0.0.1:${tunnelPort}`,
+			baseUrl: telaBaseUrl,
 			apiKey,
 			fetch: fetchImpl,
 			sleep: defaultSleep,
@@ -289,6 +292,22 @@ function createFileAccess(): FileAccess {
 			return { stream: file.stream(), size: file.size };
 		},
 		listFiles: (root) => (existsSync(root) ? collectFiles(root) : []),
+		// The filesystem reports a failed write only by throwing, so this boundary turns it into the typed result the route module classifies.
+		writeFile: async (path, bytes) => {
+			try {
+				await mkdir(dirname(path), { recursive: true });
+				await writeFile(path, bytes);
+				return { kind: "written" };
+			} catch (error) {
+				return {
+					kind: "failed",
+					description: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+				};
+			}
+		},
+		removeTree: async (path) => {
+			await rm(path, { recursive: true, force: true });
+		},
 	};
 }
 
@@ -344,9 +363,19 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.upsertOutput(input)),
 	};
+	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels.tela}`;
 	const adapters =
 		deps.adapters ??
-		createAdapters(constants, recorder, deps.fetch, () => launchSecrets.telaApiKey(sessionId));
+		createAdapters(telaBaseUrl, recorder, deps.fetch, () => launchSecrets.telaApiKey(sessionId));
+	const engine: EngineHealthProbe =
+		deps.engine ?? {
+			health: () =>
+				probeTelaHealth({
+					fetch: deps.fetch,
+					baseUrl: telaBaseUrl(),
+					apiKey: launchSecrets.telaApiKey(sessionId),
+				}),
+		};
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
@@ -426,6 +455,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		adapters,
 		provisioner,
 		watchdog,
+		engine,
 		launchSecrets,
 		prerequisites,
 		fetch: deps.fetch,
@@ -563,7 +593,9 @@ export async function main(): Promise<void> {
 		hostname: LISTEN_HOST,
 		port: LISTEN_PORT,
 		idleTimeout: 0,
+		maxRequestBodySize: MAX_TELA_BODY_BYTES + 1_048_576,
 		fetch: async (req, srv) => {
+			if (isTelaPath(new URL(req.url).pathname)) return handleTelaRequest(req, app.context);
 			const ip = srv.requestIP(req)?.address ?? "unknown";
 			return app.context.router.handle(req, ip);
 		},
