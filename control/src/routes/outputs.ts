@@ -1,31 +1,34 @@
 import type { AppContext } from "../context.ts";
+import { MODEL_IDS } from "../model-identity.ts";
 import { json, type Router } from "../router.ts";
-import type { ModelId, OutputFilter, OutputState } from "../types.ts";
+import type { OutputFilter, OutputState } from "../types.ts";
 import {
 	badRequest,
+	deleteStoredOutput,
 	errorResponse,
 	forbidden,
 	isOneOf,
+	narrowOwnerFilter,
 	notFound,
+	openOutputStream,
+	outputDownloadHeaders,
+	parseOwnerFilter,
+	reachesOwner,
 	requireUser,
+	resolveOutputForContent,
 	toOutputView,
 	touch,
 } from "./shared.ts";
 
-const MODELS: readonly ModelId[] = ["tela"];
 const STATES: readonly OutputState[] = ["copying", "available", "lost"];
 
-function safeFilename(name: string): string {
-	return name.replace(/[^A-Za-z0-9._-]+/g, "_");
-}
-
 export function registerOutputs(router: Router<AppContext>): void {
-	router.add("GET", "/api/outputs", (req, _params, ctx) => {
+	router.add("GET", "/api/outputs", (req, _params, ctx, info) => {
 		const url = new URL(req.url);
 		const filter: OutputFilter = {};
 		const model = url.searchParams.get("model");
 		if (model !== null) {
-			if (!isOneOf(model, MODELS)) return badRequest("unknown model");
+			if (!isOneOf(model, MODEL_IDS)) return badRequest("unknown model");
 			filter.model = model;
 		}
 		const status = url.searchParams.get("status");
@@ -33,89 +36,56 @@ export function registerOutputs(router: Router<AppContext>): void {
 			if (!isOneOf(status, STATES)) return badRequest("unknown status");
 			filter.state = status;
 		}
-		const user = url.searchParams.get("user");
-		if (user !== null && user.length > 0) {
-			const id = Number(user);
-			if (Number.isInteger(id)) {
-				filter.ownerUserId = id;
-			} else {
-				const found = ctx.store.getUserByUsername(user);
-				if (found === null) return json({ outputs: [], items: [] });
-				filter.ownerUserId = found.id;
-			}
-		}
+		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.store, url.searchParams.get("owner")));
+		if (owner.kind === "none") return json({ outputs: [], items: [] });
+		if (owner.kind === "owner") filter.ownerUserId = owner.ownerUserId;
 		const outputs = ctx.store.listOutputs(filter).map((output) => toOutputView(ctx.store, output));
 		return json({ outputs, items: outputs });
 	});
 
-	router.add("GET", "/api/outputs/:id", (_req, params, ctx) => {
+	router.add("GET", "/api/outputs/:id", (_req, params, ctx, info) => {
 		const id = Number(params.id);
 		if (!Number.isInteger(id)) return badRequest("invalid output id");
 		const output = ctx.store.getOutput(id);
 		if (output === null) return notFound("output not found");
+		const signedIn = requireUser(info);
+		if (!reachesOwner(signedIn, output.ownerUserId)) return forbidden("not the output owner");
 		return json(toOutputView(ctx.store, output));
 	});
 
-	router.add("DELETE", "/api/outputs/:id", (_req, params, ctx, info) => {
+	router.add("DELETE", "/api/outputs/:id", async (_req, params, ctx, info) => {
 		const id = Number(params.id);
 		if (!Number.isInteger(id)) return badRequest("invalid output id");
 		const output = ctx.store.getOutput(id);
 		if (output === null) return notFound("output not found");
 		const user = requireUser(info);
-		if (output.ownerUserId !== user.id && !user.isAdmin) {
-			return forbidden("not the output owner");
-		}
-		if (!ctx.store.deleteOutput(id)) return notFound("output not found");
+		if (!reachesOwner(user, output.ownerUserId)) return forbidden("not the output owner");
+		const removed = await deleteStoredOutput(ctx, output);
+		if (removed.kind === "not-found") return notFound("output not found");
+		if (removed.kind === "failed") return errorResponse("failed to remove the stored output", 500);
 		return json({ ok: true });
 	});
 
-	router.add("GET", "/api/outputs/:id/content", async (req, params, ctx, info) => {
+	router.add("GET", "/api/outputs/:id/content", (_req, params, ctx, info) => {
 		const id = Number(params.id);
 		if (!Number.isInteger(id)) return badRequest("invalid output id");
-		const output = ctx.store.getOutput(id);
-		if (output === null) return notFound("output not found");
-		if (
-			output.state === "available" &&
-			(output.localPath === null || !ctx.files.exists(output.localPath))
-		) {
-			const lostAt = new Date(ctx.now()).toISOString();
-			const reason =
-				output.localPath === null
-					? `output "${output.filename}" is lost: no local path is recorded`
-					: `output "${output.filename}" is lost: local file is missing`;
-			const lost = ctx.store.markOutputLost(output.id, reason, lostAt);
-			if (lost !== null) {
-				ctx.sse.emit({
-					type: "output.updated",
-					output: toOutputView(ctx.store, lost),
-				});
-				if (lost.jobId !== null) {
-					const job = ctx.store.getJob(lost.jobId);
-					if (job !== null) {
-						ctx.sse.emit({
-							type: "job.updated",
-							jobId: job.id,
-							status: job.status,
-							admittedAt: job.admittedAt,
-							startedAt: job.startedAt,
-							finishedAt: job.finishedAt,
-							error: job.error,
-						});
-					}
-				}
-			}
-			return errorResponse("output is lost: local file is missing", 410);
-		}
-		if (output.state !== "available" || output.localPath === null) {
-			return errorResponse("output is not available", 410);
+		const stored = ctx.store.getOutput(id);
+		if (stored === null) return notFound("output not found");
+		// Ownership is checked before the output is resolved: resolving a missing file marks the row lost and emits events for it, so another member's request must not cause that state change.
+		const user = requireUser(info);
+		if (!reachesOwner(user, stored.ownerUserId)) return forbidden("not the output owner");
+		const access = resolveOutputForContent(ctx, id);
+		if (access.kind === "not-found") return notFound("output not found");
+		if (access.kind === "not-ready") return errorResponse("output is not available", 410);
+		if (access.kind === "lost") return errorResponse(access.reason, 410);
+		const output = access.output;
+		const opened = openOutputStream(ctx, access.path);
+		if (opened.kind === "too-large") {
+			return errorResponse(`the output exceeds ${opened.limitBytes / (1024 * 1024)} MiB`, 500);
 		}
 		touch(info, "output-view", ctx.watchdog);
-		return new Response(req.method === "HEAD" ? null : await ctx.files.readFile(output.localPath), {
-			headers: {
-				"content-type": output.mime,
-				"content-disposition": `attachment; filename="${safeFilename(output.filename)}"`,
-				"cache-control": "private, max-age=0",
-			},
+		return new Response(opened.stream, {
+			headers: outputDownloadHeaders(output, opened.size),
 		});
 	});
 }

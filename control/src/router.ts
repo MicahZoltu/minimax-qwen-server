@@ -1,11 +1,14 @@
-import { extname, join, resolve, sep } from "node:path";
+import { extname, join, resolve } from "node:path";
 import type { AuthUser } from "./auth.ts";
+import { readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
 import { parseJsonText } from "./json.ts";
+import { confinePath } from "./path-guard.ts";
 
 export const COOKIE_NAME = "control_session";
 export const CSRF_HEADER = "x-control-csrf";
 
 const CSRF_VALUE = "1";
+export const MAX_ROUTER_BODY_BYTES = 1024 * 1024;
 const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
 
 export interface AuthGate {
@@ -21,15 +24,16 @@ export interface FileStream {
 	size: number;
 }
 
-export type FileWriteResult = { kind: "written" } | { kind: "failed"; description: string };
+export type FileResult = { kind: "ok" } | { kind: "failed"; description: string };
 
 export interface FileAccess {
 	exists(path: string): boolean;
 	readFile(path: string): Promise<Uint8Array>;
 	streamFile(path: string): FileStream;
 	listFiles(root: string): string[];
-	writeFile(path: string, bytes: Uint8Array): Promise<FileWriteResult>;
-	removeTree(path: string): Promise<void>;
+	fileSize(path: string): number | null;
+	writeFile(path: string, bytes: Uint8Array): Promise<FileResult>;
+	removeTree(path: string): Promise<FileResult>;
 }
 
 export interface RequestInfo {
@@ -82,7 +86,12 @@ const CONTENT_TYPES: Record<string, string> = {
 	".woff2": "font/woff2",
 };
 
-const bodyCache = new WeakMap<Request, unknown>();
+type JsonBodyRead =
+	| { kind: "ok"; value: Record<string, unknown> }
+	| { kind: "too-large" }
+	| { kind: "invalid" };
+
+const bodyCache = new WeakMap<Request, JsonBodyRead>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -116,20 +125,42 @@ export function cookieValue(header: string | null, name: string): string | undef
 	return undefined;
 }
 
-// The type parameter is retained so callers may annotate the shape they will narrow to; the boundary returns the validated JSON object (or null) and never asserts the caller's type.
-export async function body<T = Record<string, unknown>>(
-	req: Request,
-): Promise<Record<string, unknown> | null> {
-	if (bodyCache.has(req)) {
-		const cached = bodyCache.get(req);
-		return isRecord(cached) ? cached : null;
-	}
-	const parsed = parseBodyText(await req.text());
-	bodyCache.set(req, parsed);
-	return isRecord(parsed) ? parsed : null;
+export type BodyRead =
+	| { kind: "text"; text: string }
+	| { kind: "too-large" }
+	| { kind: "timed-out" };
+
+export async function readTextLimited(req: Request, options: BoundedReadOptions): Promise<BodyRead> {
+	const read = await readBoundedBody(req, options);
+	if (read.kind !== "bytes") return read;
+	return { kind: "text", text: new TextDecoder().decode(read.bytes) };
 }
 
-// The documented single reverse proxy appends the peer it observed with $proxy_add_x_forwarded_for, so the last entry is the only hop the proxy vouched for; earlier entries are client-supplied and spoofable, and an empty last entry means the proxy did not append a peer.
+async function readJsonBody(req: Request): Promise<JsonBodyRead> {
+	const cached = bodyCache.get(req);
+	if (cached !== undefined) return cached;
+	const read = await readTextLimited(req, { limitBytes: MAX_ROUTER_BODY_BYTES });
+	let result: JsonBodyRead;
+	if (read.kind === "too-large") {
+		result = { kind: "too-large" };
+	} else if (read.kind !== "text") {
+		result = { kind: "invalid" };
+	} else {
+		const parsed = parseBodyText(read.text);
+		result = isRecord(parsed) ? { kind: "ok", value: parsed } : { kind: "invalid" };
+	}
+	bodyCache.set(req, result);
+	return result;
+}
+
+export async function body(
+	req: Request,
+): Promise<Record<string, unknown> | null> {
+	const read = await readJsonBody(req);
+	return read.kind === "ok" ? read.value : null;
+}
+
+// The single reverse proxy in `docs/deployment.md` "Reverse proxy" appends the peer it observed with $proxy_add_x_forwarded_for, so the last entry is the only hop the proxy vouched for; earlier entries are client-supplied and spoofable, and an empty last entry means the proxy did not append a peer.
 export function resolveClientIp(req: Request, socketIp: string, trustProxy: boolean): string {
 	if (trustProxy) {
 		const forwarded = req.headers.get("x-forwarded-for");
@@ -143,11 +174,8 @@ export function resolveClientIp(req: Request, socketIp: string, trustProxy: bool
 }
 
 export function resolveStaticPath(root: string, pathname: string): string | null {
-	const resolvedRoot = resolve(root);
 	const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-	const target = resolve(resolvedRoot, rel);
-	if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) return null;
-	return target;
+	return confinePath(root, join(root, rel));
 }
 
 export function sessionCookie(token: string, expiresAt: string, secure = true): string {
@@ -174,13 +202,18 @@ function isMutating(method: string): boolean {
 	return MUTATING_METHODS.has(method);
 }
 
-function isJsonRequest(req: Request): boolean {
-	const contentType = req.headers.get("content-type");
-	return contentType !== null && contentType.includes("application/json");
-}
-
 export function splitPath(pathname: string): string[] {
 	return pathname.split("/").filter((segment) => segment.length > 0);
+}
+
+// A malformed percent-escape is hostile input rather than a server fault, so the segment does not match instead of throwing out of the router.
+function decodeSegment(value: string): string | null {
+	try {
+		return decodeURIComponent(value);
+	} catch (error) {
+		if (error instanceof URIError) return null;
+		throw error;
+	}
 }
 
 export function matchRoute(pattern: string[], path: string[]): Record<string, string> | null {
@@ -190,7 +223,9 @@ export function matchRoute(pattern: string[], path: string[]): Record<string, st
 		const value = path[index];
 		if (value === undefined) return null;
 		if (segment.startsWith(":")) {
-			params[segment.slice(1)] = decodeURIComponent(value);
+			const decoded = decodeSegment(value);
+			if (decoded === null) return null;
+			params[segment.slice(1)] = decoded;
 		} else if (segment !== value) {
 			return null;
 		}
@@ -276,7 +311,10 @@ export class Router<C extends RouterContext = RouterContext> {
 					return json({ error: "forbidden" }, 403);
 				}
 			}
-			if (isMutating(req.method) && isJsonRequest(req)) await body(req);
+			if (isMutating(req.method)) {
+				const read = await readJsonBody(req);
+				if (read.kind === "too-large") return json({ error: "request body too large" }, 413);
+			}
 			return await route.handler(req, params, this.ctx, info);
 		}
 		if (methodMismatch) return json({ error: "method not allowed" }, 405);

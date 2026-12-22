@@ -62,8 +62,7 @@ export class MassedHttp {
 		return this.tokenProvider !== null ? this.tokenProvider() : this.token;
 	}
 
-	// The type parameter is retained only so existing callers that pass one explicitly still compile; the result is deliberately untyped and callers must decode it.
-	async request<T = void>(
+	async request(
 		method: string,
 		path: string,
 		body?: unknown,

@@ -1,3 +1,4 @@
+import { parseJsonText } from "../src/json.ts";
 import { defineFetch, toRequest } from "./fakes.ts";
 
 export interface MockTelaOptions {
@@ -54,11 +55,11 @@ export class MockTela {
 			const raw = req.method === "GET" || req.method === "HEAD" ? "" : await req.text();
 			let body: unknown = null;
 			if (raw.length > 0) {
-				try {
-					body = JSON.parse(raw);
-				} catch {
-					body = raw;
+				const parsed = parseJsonText(raw);
+				if (parsed.kind === "not-json") {
+					throw new Error(`the mock tela engine received a body that is not JSON: ${parsed.description}`);
 				}
+				body = parsed.value;
 			}
 			const authorization = req.headers.get("authorization");
 			this.requests.push({ method: req.method, path, body, authorization });

@@ -145,8 +145,7 @@ function isStringOrFiniteNumber(value: unknown): value is string | number {
 	return isString(value) || isFiniteNumber(value);
 }
 
-// The type parameter is retained only so existing callers that pass one explicitly still compile; the result is deliberately unvalidated, and every caller must decode it before use.
-export function unwrapEnvelope<T>(body: unknown, key: string): unknown {
+export function unwrapEnvelope(body: unknown, key: string): unknown {
 	if (isRecord(body) && Object.hasOwn(body, key)) return body[key];
 	return body;
 }

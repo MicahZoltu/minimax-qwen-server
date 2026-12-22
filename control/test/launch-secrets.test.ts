@@ -49,7 +49,7 @@ describe("launch secrets", () => {
 		expect(resolved?.secrets.TELA_API_KEY).toBe(key);
 	});
 
-	test("rejects unknown and expired tokens while retaining the session key", () => {
+	test("rejects expired tokens and evicts stale session keys during prune", () => {
 		let now = 1_000;
 		let sequence = 0;
 		const secrets = createLaunchSecrets({
@@ -61,6 +61,28 @@ describe("launch secrets", () => {
 		expect(secrets.resolve("nope")).toBeNull();
 		now += 101;
 		expect(secrets.resolve(token)).toBeNull();
-		expect(secrets.telaApiKey("session-1")).toBe("secret-2");
+		secrets.issue("session-2");
+		expect(secrets.telaApiKey("session-1")).toBeNull();
+	});
+
+	test("reloads a persisted key so a restarted control plane keeps a warm instance", () => {
+		let sequence = 0;
+		const persisted = new Map<string, string>();
+		const first = createLaunchSecrets({
+			clock: () => 0,
+			randomToken: () => `secret-${(sequence += 1)}`,
+			saveTelaApiKey: (sessionId, key) => {
+				persisted.set(sessionId, key);
+			},
+		});
+		first.issue("session-1");
+		expect(persisted.get("session-1")).toBe("secret-2");
+
+		const restarted = createLaunchSecrets({
+			clock: () => 1_000,
+			randomToken: () => `restart-${(sequence += 1)}`,
+			loadTelaApiKey: (sessionId) => persisted.get(sessionId) ?? null,
+		});
+		expect(restarted.telaApiKey("session-1")).toBe("secret-2");
 	});
 });

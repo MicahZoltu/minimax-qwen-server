@@ -251,56 +251,6 @@ export class SshCliTransport implements SshTransport {
 		return this.run(argv, opts, true);
 	}
 
-	private pushArgv(localDir: string, remoteDir: string): string[] {
-		const target = this.requireTarget();
-		return [
-			"scp",
-			"-r",
-			"-p",
-			...sshSecurityArgs(this.options),
-			"-i",
-			target.privateKeyPath,
-			"-P",
-			String(target.port),
-			`${localDir}/.`,
-			`${this.destination(target)}:${remoteDir}/`,
-		];
-	}
-
-	async push(localDir: string, remoteDir: string): Promise<void> {
-		await this.exec(`mkdir -p -- ${shellQuote(remoteDir)}`);
-		const result = await this.run(this.pushArgv(localDir, remoteDir), undefined, true);
-		if (result.code !== 0) {
-			throw new SshError(
-				`scp push to ${remoteDir} failed (exit ${result.code}): ${result.stderr.trim()}`,
-			);
-		}
-	}
-
-	private copyFromArgv(remotePath: string, localPath: string): string[] {
-		const target = this.requireTarget();
-		return [
-			"scp",
-			"-p",
-			...sshSecurityArgs(this.options),
-			"-i",
-			target.privateKeyPath,
-			"-P",
-			String(target.port),
-			`${this.destination(target)}:${remotePath}`,
-			localPath,
-		];
-	}
-
-	async copyFrom(remotePath: string, localPath: string): Promise<void> {
-		const result = await this.run(this.copyFromArgv(remotePath, localPath), undefined, true);
-		if (result.code !== 0) {
-			throw new SshError(
-				`scp copy from ${remotePath} failed (exit ${result.code}): ${result.stderr.trim()}`,
-			);
-		}
-	}
-
 	async waitForSsh(timeoutMs: number): Promise<boolean> {
 		const interval = this.options.probeIntervalMs ?? 1000;
 		const deadline = Date.now() + timeoutMs;

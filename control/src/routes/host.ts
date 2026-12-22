@@ -1,7 +1,8 @@
-import { join, relative, sep } from "node:path";
+import { relative, sep } from "node:path";
 import type { AppContext } from "../context.ts";
+import type { ResolvedSecrets } from "../launch-secrets.ts";
 import { json, resolveStaticPath, type FileAccess, type Router } from "../router.ts";
-import { errorResponse, isErrnoException } from "./shared.ts";
+import { bearerToken, errorResponse, isErrnoException } from "./shared.ts";
 
 async function addTree(
 	entries: Record<string, Blob>,
@@ -17,7 +18,7 @@ async function addTree(
 	}
 }
 
-export async function buildHostPayload(
+async function buildHostPayload(
 	hostDir: string,
 	files: FileAccess,
 ): Promise<Uint8Array> {
@@ -26,17 +27,14 @@ export async function buildHostPayload(
 	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
 }
 
-function bearerToken(req: Request): string {
-	const header = req.headers.get("authorization");
-	if (header === null) return "";
-	const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-	if (match === null) return "";
-	const token = match[1];
-	return token === undefined ? "" : token.trim();
+function resolveLaunch(ctx: AppContext, req: Request): ResolvedSecrets | null {
+	const token = bearerToken(req);
+	if (token === null) return null;
+	return ctx.launchSecrets.resolve(token);
 }
 
 function authorized(ctx: AppContext, req: Request): boolean {
-	return ctx.launchSecrets.resolve(bearerToken(req)) !== null;
+	return resolveLaunch(ctx, req) !== null;
 }
 
 function artifactContentType(path: string): string {
@@ -64,8 +62,14 @@ function serveArtifact(ctx: AppContext, rel: string): Response {
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
-		cached ??= buildHostPayload(ctx.paths.host, ctx.files);
-		return cached;
+		if (cached !== null) return cached;
+		const build = buildHostPayload(ctx.paths.host, ctx.files);
+		cached = build;
+		// A rejected build is dropped from the memo, so one transient filesystem error does not leave the endpoint answering 503 for the lifetime of the process.
+		build.catch(() => {
+			if (cached === build) cached = null;
+		});
+		return build;
 	};
 
 	router.add(
@@ -92,21 +96,9 @@ export function registerHost(router: Router<AppContext>): void {
 
 	router.add(
 		"GET",
-		"/host/bootstrap.sh",
-		async (req, _params, ctx) => {
-			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
-			return new Response(await ctx.files.readFile(join(ctx.paths.host, "bootstrap.sh")), {
-				headers: { "content-type": "text/x-shellscript; charset=utf-8" },
-			});
-		},
-		{ public: true },
-	);
-
-	router.add(
-		"GET",
 		"/host/secrets",
 		(req, _params, ctx) => {
-			const resolved = ctx.launchSecrets.resolve(bearerToken(req));
+			const resolved = resolveLaunch(ctx, req);
 			if (resolved === null) return errorResponse("invalid or expired launch token", 401);
 			return json(resolved.secrets, 200, { "cache-control": "no-store" });
 		},
@@ -119,16 +111,6 @@ export function registerHost(router: Router<AppContext>): void {
 		(req, params, ctx) => {
 			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
 			return serveArtifact(ctx, params.name ?? "");
-		},
-		{ public: true },
-	);
-
-	router.add(
-		"GET",
-		"/artifacts/:kind/:name",
-		(req, params, ctx) => {
-			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
-			return serveArtifact(ctx, `${params.kind ?? ""}/${params.name ?? ""}`);
 		},
 		{ public: true },
 	);

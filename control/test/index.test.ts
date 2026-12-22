@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Auth } from "../src/auth.ts";
+import { join } from "node:path";
+import { Auth, hashToken } from "../src/auth.ts";
 import { Store } from "../src/db.ts";
-import { buildApp, handleUnhandledRejection, type AppDeps } from "../src/index.ts";
+import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { COOKIE_NAME } from "../src/router.ts";
+import { TELA_MODEL } from "../src/model-identity.ts";
+import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
 import { SseHub } from "../src/sse.ts";
 import {
 	FakeAdapters,
@@ -96,10 +99,32 @@ describe("buildApp wiring", () => {
 		expect(res.status).toBe(200);
 	});
 
+	test("serves the tela façade through the same handler as the session router", async () => {
+		const { deps } = makeDeps();
+		const app = await buildApp(deps);
+		const user = store.createUser({ username: "member", passwordHash: "h" });
+		store.setTelaSecret(user.id, hashToken("tela-secret"));
+
+		const tela = await app.handle(
+			new Request(`https://localhost/${TELA_MODEL}/health`, {
+				headers: { authorization: "Bearer tela-secret" },
+			}),
+		);
+		expect(tela.status).toBe(200);
+		expect(tela.headers.get("access-control-allow-origin")).toBe("*");
+		expect(await tela.json()).toMatchObject({ status: "draining", ready: false });
+
+		const unauthorized = await app.handle(new Request(`https://localhost/${TELA_MODEL}/health`));
+		expect(unauthorized.status).toBe(401);
+
+		const healthz = await app.handle(new Request("https://localhost/healthz"));
+		expect(healthz.status).toBe(200);
+	});
+
 	test("marks running jobs interrupted on boot", async () => {
 		const user = store.createUser({ username: "member", passwordHash: "h" });
 		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		store.updateJob(job.id, { status: "running" });
+		store.moveJob(job.id, "running");
 
 		const { deps } = makeDeps();
 		await buildApp(deps);
@@ -109,7 +134,7 @@ describe("buildApp wiring", () => {
 	test("reconciles available outputs with missing files on boot", async () => {
 		const user = store.createUser({ username: "member", passwordHash: "h" });
 		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		store.updateJob(job.id, { status: "completed" });
+		store.moveJob(job.id, "completed");
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: user.id,
@@ -126,7 +151,73 @@ describe("buildApp wiring", () => {
 		await buildApp(deps);
 
 		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(store.getJob(job.id)?.status).toBe("interrupted");
+		expect(store.getJob(job.id)?.status).toBe("completed");
+	});
+
+	test("prunes staged inputs that no job still needs and keeps those a still-runnable job may reuse", async () => {
+		const files = new FakeFileAccess();
+		const paths = makePaths("/control-test");
+		const orphan = join(paths.inputs, "orphan-ref");
+		const cancelled = join(paths.inputs, "cancelled-ref");
+		const failed = join(paths.inputs, "failed-ref");
+		const live = join(paths.inputs, "live-ref");
+		files.files.set(orphan, new Uint8Array([1]));
+		files.files.set(cancelled, new Uint8Array([2]));
+		files.files.set(failed, new Uint8Array([3]));
+		files.files.set(live, new Uint8Array([4]));
+		const user = store.createUser({ username: "staged", passwordHash: "h" });
+		const record = (ref: string) => ({
+			index: 0,
+			ref,
+			mime: "image/png",
+			target: "first_frame",
+			ownerUserId: user.id,
+		});
+		const cancelledJob = store.enqueue({
+			ownerUserId: user.id,
+			model: "tela",
+			kind: "v",
+			params: { request: { prompt: "x" }, inputs: [record("cancelled-ref")] },
+		});
+		store.moveJob(cancelledJob.id, "cancelled");
+		const failedJob = store.enqueue({
+			ownerUserId: user.id,
+			model: "tela",
+			kind: "v",
+			params: { request: { prompt: "x" }, inputs: [record("failed-ref")] },
+		});
+		store.moveJob(failedJob.id, "failed", { attempt: 0 });
+		const interruptedJob = store.enqueue({
+			ownerUserId: user.id,
+			model: "tela",
+			kind: "v",
+			params: { request: { prompt: "x" }, inputs: [record("live-ref")] },
+		});
+		store.moveJob(interruptedJob.id, "interrupted");
+
+		const { deps } = makeDeps({ files, paths });
+		await buildApp(deps);
+
+		expect(files.files.has(orphan)).toBe(false);
+		expect(files.files.has(cancelled)).toBe(false);
+		expect(files.files.has(failed)).toBe(false);
+		expect(files.files.has(live)).toBe(true);
+	});
+
+	test("reloads a persisted tela api key across a restart", async () => {
+		const files = new FakeFileAccess();
+		const paths = makePaths("/control-test");
+		const first = await buildApp(makeDeps({ files, paths }).deps);
+		const sessionId = store.getKv("control.session-id");
+		if (sessionId === null) throw new Error("expected a persisted session id");
+		first.context.launchSecrets.issue(sessionId);
+		const key = first.context.launchSecrets.telaApiKey(sessionId);
+		if (key === null) throw new Error("expected an issued tela api key");
+
+		const second = await buildApp(makeDeps({ files, paths }).deps);
+
+		expect(store.getKv("control.session-id")).toBe(sessionId);
+		expect(second.context.launchSecrets.telaApiKey(sessionId)).toBe(key);
 	});
 
 	test("creates the first admin only once and forces a password change", async () => {

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { Store, NewUser } from "./db.ts";
+import { Semaphore } from "./semaphore.ts";
 import type { User } from "./types.ts";
 
 function deriveKey(
@@ -51,34 +52,6 @@ export interface AuthConfig {
 export interface AdminBootstrap {
 	user: AuthUser;
 	password: string;
-}
-
-export class Semaphore {
-	private active = 0;
-	private readonly waiters: (() => void)[] = [];
-
-	constructor(private readonly limit: number) {}
-
-	get activeCount(): number {
-		return this.active;
-	}
-
-	get waitingCount(): number {
-		return this.waiters.length;
-	}
-
-	async acquire(): Promise<void> {
-		while (this.active >= this.limit) {
-			await new Promise<void>((resolve) => this.waiters.push(resolve));
-		}
-		this.active += 1;
-	}
-
-	release(): void {
-		if (this.active > 0) this.active -= 1;
-		const next = this.waiters.shift();
-		if (next !== undefined) next();
-	}
 }
 
 export function toAuthUser(user: User): AuthUser {

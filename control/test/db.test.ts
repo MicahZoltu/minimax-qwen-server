@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { hashToken } from "../src/auth.ts";
-import { Store, createIdGenerator, newId } from "../src/db.ts";
+import { Store } from "../src/db.ts";
+import { createIdGenerator, newId } from "../src/ids.ts";
 import { migrate } from "../src/migrations.ts";
 import type { OutputInput } from "../src/db.ts";
 import type { InstanceRecord } from "../src/types.ts";
@@ -141,6 +142,23 @@ describe("users", () => {
 		expect(store.getUser(userId)?.telaSecretHash).toBeNull();
 		expect(store.getUser(userId)?.telaSecretCreatedAt).toBeNull();
 		expect(store.clearTelaSecret(999)).toBe(false);
+	});
+
+	test("clears the tela secret a disable or a deletion revokes, so a later re-enable restores no link", () => {
+		const secretHash = hashToken("secret-a");
+		expect(store.setTelaSecret(userId, secretHash)?.telaSecretHash).toBe(secretHash);
+		store.updateUser(userId, { disabled: true });
+		expect(store.getUser(userId)?.telaSecretHash).toBeNull();
+		expect(store.getUser(userId)?.telaSecretCreatedAt).toBeNull();
+		store.updateUser(userId, { disabled: false });
+		expect(store.findUserByTelaSecretHash(secretHash)).toBeNull();
+
+		const nextHash = hashToken("secret-b");
+		expect(store.setTelaSecret(userId, nextHash)?.telaSecretHash).toBe(nextHash);
+		expect(store.deleteUser(userId)).toBe(true);
+		expect(store.getUser(userId)?.telaSecretHash).toBeNull();
+		store.updateUser(userId, { disabled: false });
+		expect(store.findUserByTelaSecretHash(nextHash)).toBeNull();
 	});
 
 	test("rejects a tela secret for a disabled user", () => {
@@ -286,13 +304,14 @@ describe("jobs", () => {
 
 	test("updates job fields", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: {} });
-		store.updateJob(job.id, {
-			status: "running",
-			remoteId: "remote-1",
-			attempt: 1,
-			startedAt: "2026-01-01T00:00:00.000Z",
-			params: { prompt: "changed" },
-		});
+		expect(
+			store.moveJob(job.id, "running", {
+				remoteId: "remote-1",
+				attempt: 1,
+				startedAt: "2026-01-01T00:00:00.000Z",
+			}),
+		).toBe(true);
+		store.updateJob(job.id, { params: { prompt: "changed" } });
 		const updated = store.getJob(job.id);
 		expect(updated?.status).toBe("running");
 		expect(updated?.remoteId).toBe("remote-1");
@@ -355,11 +374,56 @@ describe("jobs", () => {
 		expect(store.cancel(b.id)).toBe(false);
 	});
 
+	test("cancels an interrupted job and never overwrites a finished one", () => {
+		const interrupted = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
+		store.moveJob(interrupted.id, "interrupted");
+		expect(store.cancel(interrupted.id)).toBe(true);
+		expect(store.getJob(interrupted.id)?.status).toBe("cancelled");
+
+		const completed = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
+		expect(store.moveJob(completed.id, "completed", { finishedAt: "2026-01-01T00:00:00.000Z" })).toBe(true);
+		expect(store.moveJob(completed.id, "queued")).toBe(false);
+		expect(store.moveJob(completed.id, "cancelled")).toBe(false);
+		expect(store.cancel(completed.id)).toBe(false);
+		expect(store.getJob(completed.id)?.status).toBe("completed");
+	});
+
+	test("deleting a job reclaims a job that can still run in the same write as the marker", () => {
+		const queued = store.enqueue({
+			ownerUserId: userId,
+			model: "tela",
+			kind: "v",
+			params: { request: { prompt: "a fox in snow" } },
+		});
+		const running = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
+		store.moveJob(running.id, "running", { remoteId: "remote-1" });
+		const completed = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
+		store.moveJob(completed.id, "completed", { finishedAt: "2026-01-01T00:00:00.000Z" });
+
+		const deletedQueued = store.markJobDeleted(queued.id);
+		expect(deletedQueued?.status).toBe("cancelled");
+		expect(deletedQueued?.deletedAt).not.toBeNull();
+		expect(deletedQueued?.finishedAt).not.toBeNull();
+		// The stored request is dropped with the marker, so a deleted job retains no prompt.
+		expect(deletedQueued?.params).toEqual({});
+
+		const deletedRunning = store.markJobDeleted(running.id);
+		expect(deletedRunning?.status).toBe("cancelled");
+		expect(deletedRunning?.remoteId).toBeNull();
+
+		const deletedCompleted = store.markJobDeleted(completed.id);
+		expect(deletedCompleted?.status).toBe("completed");
+		expect(deletedCompleted?.deletedAt).not.toBeNull();
+		expect(deletedCompleted?.finishedAt).toBe("2026-01-01T00:00:00.000Z");
+
+		expect(store.markJobDeleted("missing")).toBeNull();
+	});
+
 	test("marks only running jobs interrupted", () => {
 		const running = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		const queued = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.updateJob(running.id, { status: "running" });
-		store.updateJob(queued.id, { status: "completed" });
+		store.moveJob(running.id, "running");
+		store.moveJob(queued.id, "completed");
 
 		expect(store.markRunningJobsInterrupted()).toBe(1);
 		expect(store.getJob(running.id)?.status).toBe("interrupted");
@@ -425,18 +489,18 @@ describe("outputs", () => {
 		expect(store.listOutputs({ jobId: job.id })).toHaveLength(2);
 	});
 
-	test("marking an output lost also reopens a completed job", () => {
+	test("marking an output lost leaves the completed job as it finished", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.updateJob(job.id, { status: "completed" });
+		store.moveJob(job.id, "completed");
 		const output = createOutput(job.id);
 
-		const lost = store.markOutputLost(output.id, "file missing", "2026-01-02T00:00:00.000Z");
+		const lost = store.markOutputLost(output.id);
 
 		expect(lost?.state).toBe("lost");
+		expect(store.markOutputLost(9999)).toBeNull();
 		const updated = store.getJob(job.id);
-		expect(updated?.status).toBe("interrupted");
-		expect(updated?.error).toBe("file missing");
-		expect(updated?.finishedAt).toBe("2026-01-02T00:00:00.000Z");
+		expect(updated?.status).toBe("completed");
+		expect(updated?.error).toBeNull();
 	});
 
 	test("deletes an output and reports whether a row was removed", () => {
@@ -508,10 +572,12 @@ describe("migrations", () => {
 			{ version: 6 },
 			{ version: 7 },
 			{ version: 8 },
+			{ version: 9 },
+			{ version: 10 },
 		]);
 	});
 
-	test("rebuilds the artifacts kind CHECK and retains cases rows in artifacts_legacy", () => {
+	test("drops retired artifacts, legacy, and volumes tables", () => {
 		const raw = new Database(":memory:");
 		raw.exec(
 			"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
@@ -540,6 +606,7 @@ describe("migrations", () => {
 			"CREATE TABLE outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, filename TEXT NOT NULL);",
 		);
 		raw.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, output_id INTEGER);");
+		raw.exec("CREATE TABLE instances (uuid TEXT PRIMARY KEY, volume_ids TEXT NOT NULL DEFAULT '[]');");
 
 		migrate(raw);
 
@@ -552,43 +619,15 @@ describe("migrations", () => {
 			{ version: 6 },
 			{ version: 7 },
 			{ version: 8 },
+			{ version: 9 },
+			{ version: 10 },
 		]);
-		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts ORDER BY id").all()).toEqual([
-			{
-				id: "i1",
-				kind: "image",
-				strategy: "control-server",
-				location: "control://image.tar",
-				size_bytes: 20,
-				checksum: "abc",
-			},
-			{
-				id: "m1",
-				kind: "models",
-				strategy: "hf-download",
-				location: "hf://tela",
-				size_bytes: 10,
-				checksum: null,
-			},
-		]);
-		expect(raw.query("SELECT id, kind, strategy, location, size_bytes, checksum FROM artifacts_legacy ORDER BY id").all()).toEqual([
-			{
-				id: "c1",
-				kind: "cases",
-				strategy: "massed-persistent",
-				location: "volume://cases",
-				size_bytes: 30,
-				checksum: null,
-			},
-		]);
-		expect(() =>
-			raw
-				.query(
-					"INSERT INTO artifacts (id, kind, strategy, location, updated_at) VALUES ('c2', 'cases', 'massed-persistent', 'volume://cases', '2026-01-04T00:00:00.000Z')",
-				)
-				.run(),
-		).toThrow();
-
+		expect(raw.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('artifacts', 'artifacts_legacy', 'volumes') ORDER BY name").all()).toEqual([]);
+		const instanceColumns = raw.query("PRAGMA table_info(instances)").all().map((row) => {
+			if (typeof row !== "object" || row === null || !("name" in row)) return null;
+			return row.name;
+		});
+		expect(instanceColumns).not.toContain("volume_ids");
 		migrate(raw);
 		expect(raw.query("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual([
 			{ version: 1 },
@@ -599,10 +638,9 @@ describe("migrations", () => {
 			{ version: 6 },
 			{ version: 7 },
 			{ version: 8 },
+			{ version: 9 },
+			{ version: 10 },
 		]);
-		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts").get()).toEqual({ count: 2 });
-		expect(raw.query("SELECT COUNT(*) AS count FROM artifacts_legacy").get()).toEqual({ count: 1 });
-
 		raw.close();
 	});
 
@@ -622,6 +660,7 @@ describe("migrations", () => {
 				('job-1', 'out.mp4'), ('job-1', 'out.mp4'), ('job-1', 'other.mp4'), (NULL, 'out.mp4'), (NULL, 'out.mp4');`,
 		);
 		raw.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, output_id INTEGER);");
+		raw.exec("CREATE TABLE instances (uuid TEXT PRIMARY KEY, volume_ids TEXT NOT NULL DEFAULT '[]');");
 		raw.exec("INSERT INTO jobs (id, output_id) VALUES ('job-1', 1), ('job-2', 4);");
 
 		migrate(raw);
@@ -657,6 +696,7 @@ describe("migrations", () => {
 		);
 		raw.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL);");
 		raw.exec("INSERT INTO users (id, username) VALUES (1, 'alice');");
+		raw.exec("CREATE TABLE instances (uuid TEXT PRIMARY KEY, volume_ids TEXT NOT NULL DEFAULT '[]');");
 		raw.exec(
 			`CREATE TABLE jobs (
 				id TEXT PRIMARY KEY,
@@ -715,6 +755,8 @@ describe("migrations", () => {
 			{ version: 6 },
 			{ version: 7 },
 			{ version: 8 },
+			{ version: 9 },
+			{ version: 10 },
 		]);
 		expect(
 			raw.query("SELECT id, model, legacy_model, kind, status, remote_id FROM jobs ORDER BY id").all(),

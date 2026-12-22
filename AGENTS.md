@@ -11,7 +11,7 @@ Anything that silently drops, hides, flattens, empties, or destroys user data is
 
 - **When this build cannot decode, write, or otherwise support something, it presents what it can with a clear message saying why it is unreadable or unwritable, and it preserves the underlying bytes.** Silent dropping, hiding, flattening, or emptying of user data is a defect.
 - **Unreadable or unsupported data stays visible through the established indicator pattern.** `UNSUPPORTED_DATA_INDICATOR`, the undecryptable-member indicator rows, and the sync fail-closed path (which refuses a contract-violating response rather than reading it as an empty vault) are the reference implementations of this rule.
-- **A non-feature (`docs/non-features.md`) is a capability this build deliberately does not provide, never a documented data loss.** Any behavior that loses, hides, or destroys user data **MUST** be fixed, not documented in `docs/non-features.md` or `docs/good-ideas.md`.
+- **A non-feature is a capability this build deliberately does not provide, never a documented data loss.** Any behavior that loses, hides, or destroys user data **MUST** be fixed, not documented in `docs/good-ideas.md`.
 
 ### Very limited dependencies
 

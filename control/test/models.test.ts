@@ -1,68 +1,42 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-
-const writtenFiles = new Map<string, Uint8Array>();
-const stagedFiles = new Map<string, Uint8Array>();
-let writeFailure: Error | null = null;
-let fileSyncFailure: Error | null = null;
-let directorySyncFailure: Error | null = null;
-
-function fileSystemError(message: string, code: string): Error {
-	const error = new Error(message);
-	Object.assign(error, { code });
-	return error;
-}
-
-mock.module("node:fs/promises", () => ({
-	mkdir: async (_path: string): Promise<void> => {},
-	readFile: async (path: string): Promise<Uint8Array> => {
-		const bytes = stagedFiles.get(path);
-		if (bytes === undefined) throw fileSystemError(`ENOENT: no such file, open '${path}'`, "ENOENT");
-		return bytes;
-	},
-	rename: async (from: string, to: string): Promise<void> => {
-		const data = writtenFiles.get(from);
-		if (data === undefined) {
-			throw fileSystemError(`ENOENT: no such file, rename '${from}'`, "ENOENT");
-		}
-		writtenFiles.set(to, data);
-		writtenFiles.delete(from);
-	},
-	unlink: async (path: string): Promise<void> => {
-		writtenFiles.delete(path);
-	},
-	open: async (path: string) => ({
-		writeFile: async (data: Uint8Array): Promise<void> => {
-			if (writeFailure !== null) throw writeFailure;
-			writtenFiles.set(path, data);
-		},
-		sync: async (): Promise<void> => {
-			if (path.endsWith(".tmp")) {
-				if (fileSyncFailure !== null) throw fileSyncFailure;
-				return;
-			}
-			if (directorySyncFailure !== null) throw directorySyncFailure;
-		},
-		close: async (): Promise<void> => {},
-	}),
-}));
-
-import { TelaAdapter, probeTelaHealth } from "../src/models/tela.ts";
-import type { OutputRecordInput, OutputRecorder } from "../src/models/support.ts";
+import { readBoundedBody } from "../src/bounded-body.ts";
+import { MAX_MEDIA_BYTES } from "../src/constants.ts";
+import { Logger } from "../src/logger.ts";
+import type { OutputRecordInput, OutputRecorder, OutputWriter } from "../src/models/support.ts";
 import { AdapterError, adapterError, isRetryableError } from "../src/models/support.ts";
+import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
 import { defineFetch, requestUrl } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
 
 const OUTPUTS_DIR = "/control-test/outputs";
 const API_KEY = "tela-secret-key";
+const silentLog = new Logger("error", () => {});
+
+const writtenFiles = new Map<string, Uint8Array>();
+const stagedFiles = new Map<string, Uint8Array>();
+
+// The adapter reaches the filesystem only through the leaves it is given, so the test supplies in-memory ones instead of mocking a module.
+const stagedInputFiles: StagedInputReader = {
+	readFile: async (path) => {
+		const bytes = stagedFiles.get(path);
+		if (bytes === undefined) {
+			throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
+		}
+		return bytes;
+	},
+};
+
+const outputWriter: OutputWriter = async (dir, filename, bytes) => {
+	const path = join(dir, filename);
+	writtenFiles.set(path, bytes);
+	return { kind: "written", path };
+};
 
 beforeEach(() => {
 	writtenFiles.clear();
 	stagedFiles.clear();
-	writeFailure = null;
-	fileSyncFailure = null;
-	directorySyncFailure = null;
 });
 
 interface Captured {
@@ -112,14 +86,10 @@ function storedBytes(path: string): Uint8Array {
 
 function makeCtx(fetchImpl: typeof fetch): AdapterContext {
 	return {
-		baseUrl: (port) => `http://127.0.0.1:${port}`,
-		mediaMount: "/media",
 		outputsDir: OUTPUTS_DIR,
 		fetch: fetchImpl,
 		now: () => "2026-01-01T00:00:00.000Z",
 		signal: new AbortController().signal,
-		log: () => {},
-		progress: () => {},
 	};
 }
 
@@ -140,20 +110,30 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 		admittedAt: null,
 		startedAt: null,
 		finishedAt: null,
+		deletedAt: null,
 		...overrides,
 	};
 }
 
 function makeAdapter(
 	fetchImpl: typeof fetch,
-	overrides: { apiKey?: () => string | null; sleep?: (ms: number) => Promise<void> } = {},
+	overrides: {
+		apiKey?: () => string | null;
+		sleep?: (ms: number) => Promise<void>;
+		logger?: Logger;
+		stagedFiles?: StagedInputReader;
+	} = {},
 ): TelaAdapter {
 	return new TelaAdapter({
 		recorder: recorder().recorder,
-		baseUrl: "http://x",
+		baseUrl: () => "http://x",
 		apiKey: overrides.apiKey ?? (() => API_KEY),
 		fetch: fetchImpl,
 		sleep: overrides.sleep ?? (async () => {}),
+		inputsDir: "/staged",
+		stagedFiles: overrides.stagedFiles ?? stagedInputFiles,
+		writeOutput: outputWriter,
+		logger: overrides.logger ?? silentLog,
 	});
 }
 
@@ -163,10 +143,14 @@ describe("tela adapter", () => {
 		const rec = recorder();
 		const adapter = new TelaAdapter({
 			recorder: rec.recorder,
-			baseUrl: "http://x",
+			baseUrl: () => "http://x",
 			apiKey: () => API_KEY,
 			fetch: tela.fetch,
 			sleep: async () => {},
+			inputsDir: "/staged",
+			stagedFiles: stagedInputFiles,
+			writeOutput: outputWriter,
+			logger: silentLog,
 		});
 
 		await adapter.preflight();
@@ -216,8 +200,10 @@ describe("tela adapter", () => {
 		expect(post.headers.get("content-type")).toBe("application/json");
 	});
 
-	test("re-encodes staged inputs into data URIs before submitting", async () => {
-		stagedFiles.set("/staged/0.png", new Uint8Array([1, 2, 3]));
+	test("injects staged inputs into the request body as data URIs", async () => {
+		stagedFiles.set("/staged/first", new Uint8Array([1, 2, 3]));
+		stagedFiles.set("/staged/last", new Uint8Array([4, 5]));
+		stagedFiles.set("/staged/ref-a", new Uint8Array([6]));
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -226,8 +212,12 @@ describe("tela adapter", () => {
 		const adapter = makeAdapter(fetchImpl);
 		const job = makeJob({
 			params: {
-				request: { prompt: "x", reference: "tela-staged:0" },
-				inputs: [{ index: 0, path: "/staged/0.png", sha256: "abc", bytes: 3, mime: "image/png" }],
+				request: { prompt: "x" },
+				inputs: [
+					{ index: 0, ref: "first", mime: "image/png", target: "first_frame", ownerUserId: 7 },
+					{ index: 1, ref: "last", mime: "image/jpeg", target: "last_frame", ownerUserId: 7 },
+					{ index: 2, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: 7 },
+				],
 			},
 		});
 		await adapter.submit(job, makeCtx(fetchImpl));
@@ -235,7 +225,32 @@ describe("tela adapter", () => {
 		if (post === undefined) throw new Error("expected a submit request");
 		expect(JSON.parse(String(post.body))).toEqual({
 			prompt: "x",
-			reference: "data:image/png;base64,AQID",
+			first_frame: "data:image/png;base64,AQID",
+			last_frame: "data:image/jpeg;base64,BAU=",
+			refs: ["data:image/png;base64,Bg=="],
+		});
+	});
+
+	test("passes the prompt through verbatim alongside a staged input", async () => {
+		stagedFiles.set("/staged/single", new Uint8Array([1]));
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: { prompt: "tela-staged:0" },
+				inputs: [{ index: 0, ref: "single", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
+			},
+		});
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		expect(JSON.parse(String(post.body))).toEqual({
+			prompt: "tela-staged:0",
+			first_frame: "data:image/png;base64,AQ==",
 		});
 	});
 
@@ -333,6 +348,142 @@ describe("tela adapter", () => {
 		expect(sleeps).toEqual([1500, 1500]);
 	});
 
+	test("stops a cancelled collect during the content retry delay instead of issuing another request", async () => {
+		let contentCalls = 0;
+		const controller = new AbortController();
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos\/vid-7\/content$/,
+				() => {
+					contentCalls += 1;
+					return new Response("", { status: 409 });
+				},
+			],
+		]);
+		const adapter = makeAdapter(fetchImpl, {
+			sleep: async () => {
+				controller.abort();
+			},
+		});
+		const handle = adapter.resume(makeJob({ remoteId: "vid-7" }), {
+			...makeCtx(fetchImpl),
+			signal: controller.signal,
+		});
+		if (handle === null) throw new Error("expected a resumed handle");
+
+		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(AdapterError);
+		expect(contentCalls).toBe(1);
+	});
+
+	test("stores only an allowlisted media type and falls back to video/mp4 for another engine header", async () => {
+		for (const [header, stored] of [
+			["video/webm", "video/webm"],
+			["video/mp4; codecs=avc1", "video/mp4"],
+			["text/html", "video/mp4"],
+		] as const) {
+			const fetchImpl = fakeFetch([
+				[
+					/\/v1\/videos\/vid-8\/content$/,
+					() => new Response(new Uint8Array([9, 8]), { headers: { "content-type": header } }),
+				],
+			]);
+			const rec = recorder();
+			const adapter = new TelaAdapter({
+				recorder: rec.recorder,
+				baseUrl: () => "http://x",
+				apiKey: () => API_KEY,
+				fetch: fetchImpl,
+				sleep: async () => {},
+				inputsDir: "/staged",
+				stagedFiles: stagedInputFiles,
+				writeOutput: outputWriter,
+				logger: silentLog,
+			});
+			const handle = adapter.resume(makeJob({ remoteId: "vid-8" }), makeCtx(fetchImpl));
+			if (handle === null) throw new Error("expected a resumed handle");
+
+			await adapter.collect(handle);
+
+			expect(rec.recorded.at(-1)?.mime).toBe(stored);
+		}
+	});
+
+	test("refuses to collect content over the media cap instead of storing it", async () => {
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos\/vid-6\/content$/,
+				() =>
+					new Response(new Uint8Array(4), {
+						headers: {
+							"content-type": "video/mp4",
+							"content-length": String(MAX_MEDIA_BYTES + 1),
+						},
+					}),
+			],
+		]);
+		const rec = recorder();
+		const adapter = new TelaAdapter({
+			recorder: rec.recorder,
+			baseUrl: () => "http://x",
+			apiKey: () => API_KEY,
+			fetch: fetchImpl,
+			sleep: async () => {},
+			inputsDir: "/staged",
+			stagedFiles: stagedInputFiles,
+			writeOutput: outputWriter,
+			logger: silentLog,
+		});
+		const handle = adapter.resume(makeJob({ remoteId: "vid-6" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
+
+		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.retryable).toBe(false);
+		expect(error.message).toContain(`${MAX_MEDIA_BYTES / (1024 * 1024)} MiB`);
+		expect(rec.recorded).toHaveLength(0);
+		expect(writtenFiles.size).toBe(0);
+	});
+
+	test("keeps filesystem detail out of the job error when an output write fails", async () => {
+		const lines: string[] = [];
+		const fetchImpl = fakeFetch([
+			[
+				/\/v1\/videos\/vid-9\/content$/,
+				() => new Response(new Uint8Array([1, 2]), { headers: { "content-type": "video/mp4" } }),
+			],
+		]);
+		const rec = recorder();
+		const writeOutput: OutputWriter = async () => ({
+			kind: "failed",
+			description: "Error: EACCES: permission denied, open '/var/lib/control/outputs/job-1.mp4'",
+		});
+		const adapter = new TelaAdapter({
+			recorder: rec.recorder,
+			baseUrl: () => "http://x",
+			apiKey: () => API_KEY,
+			fetch: fetchImpl,
+			sleep: async () => {},
+			inputsDir: "/staged",
+			stagedFiles: stagedInputFiles,
+			writeOutput,
+			logger: new Logger("warn", (line) => lines.push(line)),
+		});
+		const handle = adapter.resume(makeJob({ remoteId: "vid-9" }), makeCtx(fetchImpl));
+		if (handle === null) throw new Error("expected a resumed handle");
+
+		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).toBe("failed to write output job-1.mp4");
+		expect(error.message).not.toContain("/var/lib/control");
+		expect(lines.some((line) => line.includes("/var/lib/control/outputs/job-1.mp4"))).toBe(true);
+		expect(rec.recorded.at(-1)?.state).toBe("lost");
+	});
+
 	test("cancel sends DELETE and treats a 409 as accepted", async () => {
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
@@ -347,6 +498,51 @@ describe("tela adapter", () => {
 		if (call === undefined) throw new Error("expected a cancel request");
 		expect(call.method).toBe("DELETE");
 		expect(call.url).toBe("http://x/v1/videos/vid-5");
+	});
+
+	test("logs when cancel has no session for the job", async () => {
+		const warnings: string[] = [];
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch([], captured);
+		const adapter = makeAdapter(fetchImpl, {
+			logger: new Logger("warn", (line) => warnings.push(line)),
+		});
+		await adapter.cancel({ jobId: "missing", model: "tela", remoteId: "vid-x" });
+		expect(warnings.join("")).toContain("no session");
+		expect(captured).toEqual([]);
+	});
+
+	test("logs when cancel lands before submit learns the video id", async () => {
+		const warnings: string[] = [];
+		const captured: Captured[] = [];
+		let resolveSubmit: (res: Response) => void = () => {};
+		const submitGate = new Promise<Response>((resolve) => {
+			resolveSubmit = resolve;
+		});
+		const fetchImpl = defineFetch(async (input, init) => {
+			const url = requestUrl(input);
+			captured.push({
+				method: init?.method ?? "GET",
+				url,
+				body: init?.body,
+				headers: new Headers(init?.headers),
+			});
+			if (url.endsWith("/v1/videos")) return await submitGate;
+			return new Response("not found", { status: 404 });
+		});
+		const adapter = makeAdapter(fetchImpl, {
+			logger: new Logger("warn", (line) => warnings.push(line)),
+		});
+		const submitted = adapter.submit(makeJob(), makeCtx(fetchImpl));
+		for (let i = 0; i < 100 && captured.length === 0; i += 1) await Promise.resolve();
+		if (captured.length === 0) throw new Error("expected the submit request to be in flight");
+
+		await adapter.cancel({ jobId: "job-1", model: "tela", remoteId: null });
+
+		expect(warnings.join("")).toContain("no video id");
+		expect(captured.some((call) => call.method === "DELETE")).toBe(false);
+		resolveSubmit(Response.json({ id: "video-1" }, { status: 202 }));
+		await submitted;
 	});
 
 	test("resumes an existing remote id and rejects an invalid one", async () => {
@@ -391,32 +587,71 @@ describe("malformed tela responses", () => {
 		).rejects.toThrow(/missing request/);
 	});
 
-	test("submit rejects an unknown staged input and an unreadable staged file", async () => {
+	test("submit rejects staged references that are not one file name, another owner's references, and unreadable staged files", async () => {
 		const fetchImpl = fakeFetch([]);
 		const adapter = makeAdapter(fetchImpl);
 		stagedFiles.set("/staged/0.png", new Uint8Array([1]));
+		for (const ref of ["../0.png", "../../etc/passwd", "nested/0.png", "/etc/passwd"]) {
+			await expect(
+				adapter.submit(
+					makeJob({
+						params: {
+							request: { prompt: "x" },
+							inputs: [{ index: 0, ref, mime: "image/png", target: "first_frame", ownerUserId: 7 }],
+						},
+					}),
+					makeCtx(fetchImpl),
+				),
+			).rejects.toThrow(/not a single file name/);
+		}
 		await expect(
 			adapter.submit(
 				makeJob({
 					params: {
-						request: { reference: "tela-staged:1" },
-						inputs: [{ index: 0, path: "/staged/0.png", mime: "image/png" }],
+						request: { prompt: "x" },
+						inputs: [{ index: 0, ref: "0.png", mime: "image/png", target: "first_frame", ownerUserId: 8 }],
 					},
 				}),
 				makeCtx(fetchImpl),
 			),
-		).rejects.toThrow(/unknown staged input/);
-		await expect(
-			adapter.submit(
+		).rejects.toThrow(/another owner/);
+		const unreadable: unknown = await adapter
+			.submit(
 				makeJob({
 					params: {
-						request: { reference: "tela-staged:0" },
-						inputs: [{ index: 0, path: "/missing.png", mime: "image/png" }],
+						request: { prompt: "x" },
+						inputs: [{ index: 0, ref: "missing", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
 					},
 				}),
 				makeCtx(fetchImpl),
-			),
-		).rejects.toThrow(/failed to read staged input/);
+			)
+			.catch((caught: unknown) => caught);
+		expect(unreadable).toBeInstanceOf(AdapterError);
+		if (!(unreadable instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(unreadable.message).toMatch(/failed to read staged input/);
+		expect(unreadable.message).not.toContain("/staged/missing");
+	});
+
+	test("a staged-input reader failure that is not a filesystem error propagates", async () => {
+		const fetchImpl = fakeFetch([]);
+		const brokenReader: StagedInputReader = {
+			readFile: async () => {
+				throw new TypeError("the injected reader is broken");
+			},
+		};
+		const adapter = makeAdapter(fetchImpl, { stagedFiles: brokenReader });
+		const error: unknown = await adapter
+			.submit(
+				makeJob({
+					params: {
+						request: { prompt: "x" },
+						inputs: [{ index: 0, ref: "0.png", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
+					},
+				}),
+				makeCtx(fetchImpl),
+			)
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(TypeError);
 	});
 
 	test("submit classifies a non-2xx response from its status", async () => {
@@ -443,11 +678,15 @@ describe("malformed tela responses", () => {
 		expect(error.retryable).toBe(false);
 	});
 
-	test("a missing api key fails before the request", async () => {
+	test("a missing api key fails before the request as a retryable condition", async () => {
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch([], captured);
 		const adapter = makeAdapter(fetchImpl, { apiKey: () => null });
-		await expect(adapter.submit(makeJob(), makeCtx(fetchImpl))).rejects.toThrow(/api key/);
+		const error: unknown = await adapter.submit(makeJob(), makeCtx(fetchImpl)).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).toMatch(/api key/);
+		expect(error.retryable).toBe(true);
 		expect(captured).toHaveLength(0);
 	});
 
@@ -520,6 +759,16 @@ describe("malformed tela responses", () => {
 	});
 });
 
+describe("bounded response reads", () => {
+	test("stops at the limit instead of buffering the whole body", async () => {
+		expect(await readBoundedBody(new Response(new Uint8Array(16)), 8)).toEqual({ kind: "too-large" });
+		const fits = await readBoundedBody(new Response(new Uint8Array([1, 2, 3])), 8);
+		expect(fits).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3]) });
+		const declared = new Response(new Uint8Array(2), { headers: { "content-length": "99" } });
+		expect(await readBoundedBody(declared, 8)).toEqual({ kind: "too-large" });
+	});
+});
+
 describe("adapter error classification", () => {
 	test("marks 5xx and 429 retryable and 4xx terminal", () => {
 		expect(adapterError("x", 503).retryable).toBe(true);
@@ -555,7 +804,12 @@ describe("tela health probe", () => {
 			],
 			captured,
 		);
-		const health = await probeTelaHealth({ fetch: fetchImpl, baseUrl: "http://x/", apiKey: API_KEY });
+		const health = await createTelaHealthProbe({
+			fetch: fetchImpl,
+			baseUrl: () => "http://x/",
+			apiKey: () => API_KEY,
+			clock: () => 1_000,
+		}).health();
 		expect(health).toEqual({ ok: true, abiVersion: 4, residency: { models: 2 } });
 		const call = captured[0];
 		if (call === undefined) throw new Error("expected a health request");
@@ -563,47 +817,101 @@ describe("tela health probe", () => {
 		expect(call.headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
 	});
 
-	test("reports an unreachable engine as an absent reading", async () => {
-		const loading = await probeTelaHealth({
-			fetch: fakeFetch([[/\/health$/, () => Response.json({ status: "loading" })]]),
-			baseUrl: "http://x",
-			apiKey: API_KEY,
-		});
+	test("reports a loading engine as not ok and maps an unreachable or malformed probe to null", async () => {
+		const probe = (fetchImpl: typeof fetch) =>
+			createTelaHealthProbe({
+				fetch: fetchImpl,
+				baseUrl: () => "http://x",
+				apiKey: () => API_KEY,
+				clock: () => 1_000,
+			}).health();
+
+		const loading = await probe(fakeFetch([[/\/health$/, () => Response.json({ status: "loading" })]]));
 		expect(loading).toEqual({ ok: false, abiVersion: null, residency: {} });
 
-		const down = await probeTelaHealth({
-			fetch: fakeFetch([[/\/health$/, () => new Response("", { status: 503 })]]),
-			baseUrl: "http://x",
-			apiKey: API_KEY,
-		});
-		expect(down).toBeNull();
+		const down = fakeFetch([[/\/health$/, () => new Response("", { status: 503 })]]);
+		await expect(probe(down)).resolves.toBeNull();
+		const downError: unknown = await makeAdapter(down)
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(downError).toBeInstanceOf(AdapterError);
 
-		const unreachable = await probeTelaHealth({
-			fetch: fakeFetch([
-				[
-					/\/health$/,
-					() => {
-						throw new TypeError("network down");
-					},
-				],
-			]),
-			baseUrl: "http://x",
-			apiKey: API_KEY,
-		});
-		expect(unreachable).toBeNull();
+		const unreachable = fakeFetch([
+			[
+				/\/health$/,
+				() => {
+					throw new TypeError("network down");
+				},
+			],
+		]);
+		await expect(probe(unreachable)).resolves.toBeNull();
+		const unreachableError: unknown = await makeAdapter(unreachable)
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(unreachableError).toBeInstanceOf(AdapterError);
+		if (!(unreachableError instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(unreachableError.retryable).toBe(true);
 
-		const malformed = await probeTelaHealth({
-			fetch: fakeFetch([[/\/health$/, () => new Response("not json")]]),
-			baseUrl: "http://x",
-			apiKey: API_KEY,
-		});
-		expect(malformed).toBeNull();
+		const malformed = fakeFetch([[/\/health$/, () => new Response("not json")]]);
+		await expect(probe(malformed)).resolves.toBeNull();
+		const malformedError: unknown = await makeAdapter(malformed)
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(malformedError).toBeInstanceOf(AdapterError);
 	});
 
-	test("skips the request without an api key", async () => {
+	test("rejects a probe without an api key before requesting as a retryable condition", async () => {
 		const captured: Captured[] = [];
-		const health = await probeTelaHealth({ fetch: fakeFetch([], captured), baseUrl: "http://x", apiKey: null });
-		expect(health).toBeNull();
+		const fetchImpl = fakeFetch([], captured);
+		const probe = createTelaHealthProbe({
+			fetch: fetchImpl,
+			baseUrl: () => "http://x",
+			apiKey: () => null,
+			clock: () => 1_000,
+		});
+		await expect(probe.health()).resolves.toBeNull();
+
+		const error: unknown = await makeAdapter(fetchImpl, { apiKey: () => null })
+			.preflight()
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.retryable).toBe(true);
 		expect(captured).toHaveLength(0);
+	});
+
+	test("caches the probe briefly and maps a typed failure to null for the façade", async () => {
+		let now = 1_000;
+		let calls = 0;
+		const fetchImpl = fakeFetch([
+			[
+				/\/health$/,
+				() => {
+					calls += 1;
+					return Response.json({ status: "ok", abi_version: 1 });
+				},
+			],
+		]);
+		const probe = createTelaHealthProbe({
+			fetch: fetchImpl,
+			baseUrl: () => "http://x",
+			apiKey: () => API_KEY,
+			clock: () => now,
+			cacheTtlMs: 100,
+		});
+		await expect(probe.health()).resolves.toEqual({ ok: true, abiVersion: 1, residency: {} });
+		await probe.health();
+		expect(calls).toBe(1);
+		now += 101;
+		await probe.health();
+		expect(calls).toBe(2);
+
+		const failing = createTelaHealthProbe({
+			fetch: fakeFetch([[/\/health$/, () => new Response("", { status: 503 })]]),
+			baseUrl: () => "http://x",
+			apiKey: () => API_KEY,
+			clock: () => now,
+		});
+		await expect(failing.health()).resolves.toBeNull();
 	});
 });

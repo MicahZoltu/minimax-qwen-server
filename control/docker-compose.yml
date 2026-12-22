@@ -23,6 +23,10 @@ services:
       start_period: 20s
     deploy:
       replicas: 1
+      resources:
+        limits:
+          # Decoding a video submission holds several copies of its body at once, so the container is capped and the Swarm host survives a burst; the restart policy brings the service back.
+          memory: 2g
       restart_policy:
         condition: any
         delay: 5s

@@ -7,6 +7,8 @@ import {
 	COOKIE_NAME,
 	CSRF_HEADER,
 	json,
+	MAX_ROUTER_BODY_BYTES,
+	readTextLimited,
 	resolveClientIp,
 	resolveStaticPath,
 	Router,
@@ -196,6 +198,64 @@ describe("routing", () => {
 		expect(await res.json()).toEqual({ same: true, value: 42 });
 	});
 
+	test("refuses a router JSON body over the cap", async () => {
+		const req = new Request("https://localhost/api/echo", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"content-length": String(MAX_ROUTER_BODY_BYTES + 1),
+			},
+			body: "{}",
+		});
+		expect(await body(req)).toBeNull();
+	});
+
+	test("answers a declared or observed JSON body over the cap with the same 413", async () => {
+		const router = buildRouter(MEMBER);
+		let invoked = false;
+		router.add("POST", "/api/echo", () => {
+			invoked = true;
+			return json({ ok: true });
+		});
+		const declared = await router.handle(
+			authed("/api/echo", {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					[CSRF_HEADER]: "1",
+					"content-length": String(MAX_ROUTER_BODY_BYTES + 1),
+				},
+				body: "{}",
+			}),
+		);
+		expect(declared.status).toBe(413);
+		expect(await declared.json()).toEqual({ error: "request body too large" });
+		expect(invoked).toBe(false);
+
+		const oversized = new Request("https://localhost/api/echo", {
+			method: "POST",
+			headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+			body: new ReadableStream({
+				start(controller) {
+					controller.enqueue(new Uint8Array(MAX_ROUTER_BODY_BYTES + 1));
+					controller.close();
+				},
+			}),
+		});
+		oversized.headers.delete("content-length");
+		const observed = await router.handle(oversized);
+		expect(observed.status).toBe(413);
+		expect(await observed.json()).toEqual({ error: "request body too large" });
+		expect(invoked).toBe(false);
+	});
+
+	test("answers a malformed percent-escape as a client error rather than throwing", async () => {
+		const router = buildRouter(MEMBER);
+		router.add("GET", "/api/jobs/:id", (_req, params) => json(params));
+		const res = await router.handle(authed("/api/jobs/%zz"));
+		expect(res.status).toBe(404);
+	});
+
 	test("hides internal errors behind a generic 500", async () => {
 		const router = buildRouter(ADMIN);
 		router.add(
@@ -209,6 +269,40 @@ describe("routing", () => {
 		const res = await router.handle(request("/api/boom"));
 		expect(res.status).toBe(500);
 		expect(await res.json()).toEqual({ error: "internal error" });
+	});
+});
+
+// A body that never produces a byte and never closes, which is what a client that stalls mid-upload presents to the reader.
+function stalledBody(): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({ start() {} });
+}
+
+describe("body read deadline", () => {
+	test("refuses a read whose deadline has already passed without waiting for a chunk", async () => {
+		const req = request("/api/echo", { method: "POST", body: stalledBody() });
+		const read = await readTextLimited(req, {
+			limitBytes: MAX_ROUTER_BODY_BYTES,
+			deadline: { at: Date.now() - 1, now: Date.now },
+		});
+		expect(read).toEqual({ kind: "timed-out" });
+	});
+
+	test("ends a stalled read at the deadline instead of holding it open for the next chunk", async () => {
+		const req = request("/api/echo", { method: "POST", body: stalledBody() });
+		const read = await readTextLimited(req, {
+			limitBytes: MAX_ROUTER_BODY_BYTES,
+			deadline: { at: Date.now() + 10, now: Date.now },
+		});
+		expect(read).toEqual({ kind: "timed-out" });
+	});
+
+	test("reads a body that arrives inside the deadline", async () => {
+		const req = request("/api/echo", { method: "POST", body: "{}" });
+		const read = await readTextLimited(req, {
+			limitBytes: MAX_ROUTER_BODY_BYTES,
+			deadline: { at: Date.now() + 10_000, now: Date.now },
+		});
+		expect(read).toEqual({ kind: "text", text: "{}" });
 	});
 });
 

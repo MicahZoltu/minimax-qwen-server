@@ -31,15 +31,6 @@ export class BunProcessSpawner implements ProcessSpawner {
 	}
 }
 
-export type TunnelHealth = "up" | "down";
-
-export interface TunnelStatus {
-	name: TunnelName;
-	localPort: number;
-	remotePort: number;
-	health: TunnelHealth;
-}
-
 export interface TunnelManagerOptions {
 	target: SshTarget;
 	security: SshSecurityOptions;
@@ -54,10 +45,7 @@ export interface TunnelManagerOptions {
 interface TunnelEntry {
 	spec: TunnelSpec;
 	process: SpawnedProcess;
-	alive: boolean;
 }
-
-const NAMES: readonly TunnelName[] = ["tela"];
 
 export class TunnelManager {
 	private readonly target: SshTarget;
@@ -70,7 +58,6 @@ export class TunnelManager {
 	private readonly masterCheckIntervalMs: number;
 	private master: SpawnedProcess | null = null;
 	private readonly entries = new Map<string, TunnelEntry>();
-	private anonCounter = 0;
 
 	constructor(options: TunnelManagerOptions) {
 		this.target = options.target;
@@ -145,7 +132,6 @@ export class TunnelManager {
 		this.master = proc;
 		void proc.exited.then(() => {
 			if (this.master === proc) this.master = null;
-			for (const entry of this.entries.values()) entry.alive = false;
 		});
 		await this.waitForMaster();
 	}
@@ -166,10 +152,9 @@ export class TunnelManager {
 	private async spawnTunnel(key: string, spec: TunnelSpec): Promise<TunnelHandle> {
 		await this.ensureMaster();
 		const process = this.spawner.spawn(this.tunnelArgv(spec));
-		const entry: TunnelEntry = { spec, process, alive: true };
+		const entry: TunnelEntry = { spec, process };
 		this.entries.set(key, entry);
 		void process.exited.then(() => {
-			entry.alive = false;
 			if (this.entries.get(key) === entry) this.entries.delete(key);
 		});
 		return {
@@ -193,40 +178,16 @@ export class TunnelManager {
 		return this.spawnTunnel(name, this.spec(name));
 	}
 
-	open(spec: TunnelSpec): Promise<TunnelHandle> {
-		const key = `anon:${this.anonCounter}`;
-		this.anonCounter += 1;
-		return this.spawnTunnel(key, spec);
-	}
-
 	private async stopKey(key: string): Promise<void> {
 		const entry = this.entries.get(key);
 		if (entry === undefined) return;
 		this.entries.delete(key);
-		entry.alive = false;
 		entry.process.kill();
 		await entry.process.exited;
 	}
 
 	async stop(name: TunnelName): Promise<void> {
 		await this.stopKey(name);
-	}
-
-	health(name: TunnelName): TunnelHealth {
-		const entry = this.entries.get(name);
-		return entry !== undefined && entry.alive ? "up" : "down";
-	}
-
-	status(): TunnelStatus[] {
-		return NAMES.map((name) => {
-			const spec = this.spec(name);
-			return {
-				name,
-				localPort: spec.localPort,
-				remotePort: spec.remotePort,
-				health: this.health(name),
-			};
-		});
 	}
 
 	async closeAll(): Promise<void> {

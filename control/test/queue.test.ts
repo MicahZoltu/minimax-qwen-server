@@ -39,6 +39,19 @@ describe("queue ordering", () => {
 		expect(store.list().map((job) => job.position)).toEqual([0, 1, 2]);
 	});
 
+	test("offers neither the next job nor a claim for a job the client deleted", () => {
+		const a = submit({ kind: "a" });
+		const b = submit({ kind: "b" });
+		db.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
+
+		expect(store.next()?.id).toBe(b);
+		expect(store.claimNext()?.id).toBe(b);
+
+		db.updateJob(b, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		expect(store.next()).toBeNull();
+		expect(store.claimNext()).toBeNull();
+	});
+
 	test("reorder moves a job and rewrites neighbours densely", () => {
 		const a = submit({ kind: "a" });
 		const b = submit({ kind: "b" });
@@ -55,7 +68,7 @@ describe("queue ordering", () => {
 		const b = submit({ kind: "b" });
 		store.reorder(a, 99);
 		expect(store.list().map((job) => job.id)).toEqual([b, a]);
-		db.updateJob(a, { status: "running" });
+		db.moveJob(a, "running");
 		expect(() => store.reorder(a, 0)).toThrow();
 	});
 });

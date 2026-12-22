@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
+import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
+import { Logger } from "../src/logger.ts";
+import { QueueDispatcher } from "../src/queue/dispatcher.ts";
+import { DbQueueStore } from "../src/queue/store.ts";
+import { removeJobOutputs } from "../src/outputs/removal.ts";
+import { createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
@@ -31,6 +37,7 @@ const ADMIN_TOKEN = "admin-token";
 const MEMBER_TOKEN = "member-token";
 const SECRETS_DIR = "/control-test/secrets";
 const ARTIFACTS_DIR = "/control-test/artifacts";
+const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
 
 function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://localhost${path}`, init);
@@ -67,6 +74,35 @@ function jsonSend(token: string, method: string, path: string, body: unknown): R
 	});
 }
 
+// The requeue route delegates to the dispatcher, so these tests install a real one; its admission refuses to start work, which keeps a requeued job queued for the assertion.
+function useRealDispatcher(): void {
+	context.dispatcher = new QueueDispatcher({
+		store: new DbQueueStore(store),
+		admission: {
+			admit: async () => ({ ok: false, reason: "instance-down", detail: "the instance is not ready" }),
+		},
+		adapters: { get: () => undefined },
+		instance: { status: () => "absent", exclusive: () => false, ensureInstance: async () => makeReady() },
+		hub: harness.sse,
+		presenter: { queue: () => [] },
+		logger: new Logger("error", () => {}),
+		fetch: harness.fetch.fetch,
+		clock: () => Date.now(),
+		discardStaged: createStagedInputDiscarder(harness.files, context.paths.inputs, store),
+		discardOutputs: (jobId) =>
+			removeJobOutputs(
+				{ store, files: harness.files, outputsDir: context.paths.outputs, logger: new Logger("error", () => {}) },
+				jobId,
+			),
+		outputsDir: context.paths.outputs,
+		config: {
+			pollIntervalMs: 1_000_000,
+			backoffBaseMs: 0,
+			maxAttempts: context.constants.queue.maxAttempts,
+		},
+	});
+}
+
 function linkSecret(link: string): string {
 	return new URL(link).username;
 }
@@ -85,13 +121,31 @@ async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
 	throw new Error("condition not met");
 }
 
+interface StreamChunkReader {
+	read(): Promise<{ done: boolean; value?: Uint8Array }>;
+	cancel(): Promise<void>;
+}
+
+function streamReader(res: Response): StreamChunkReader {
+	const reader = res.body?.getReader();
+	if (reader === undefined) throw new Error("expected a response body");
+	return reader;
+}
+
+async function readStreamChunks(reader: StreamChunkReader, count: number): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	for (let i = 0; i < count; i += 1) {
+		const chunk = await reader.read();
+		if (chunk.done) break;
+		text += decoder.decode(chunk.value);
+	}
+	return text;
+}
+
 function seedFiles(): void {
 	const encoder = new TextEncoder();
 	harness.files.files.set(join(context.paths.host, "bootstrap.sh"), encoder.encode("#!/bin/sh\n"));
-	harness.files.files.set(
-		join(context.paths.root, "examples", "tela-request.json"),
-		encoder.encode(JSON.stringify({ model: "tela", kind: "t2va", params: { request: {} } })),
-	);
 	harness.files.files.set(join(context.paths.root, "README.md"), encoder.encode("control plane readme"));
 }
 
@@ -136,7 +190,7 @@ describe("auth gating and csrf", () => {
 		expect(noCsrf.status).toBe(403);
 
 		const withCsrf = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		expect(withCsrf.status).toBe(201);
 	});
@@ -469,7 +523,7 @@ describe("queue routes", () => {
 			mutate(MEMBER_TOKEN, "/api/queue", {
 				model: "tela",
 				kind: "t2i",
-				params: { request: {}, tag: "sunset", prompt: "hello" },
+				params: { request: { prompt: "hello" }, tag: "sunset", prompt: "hello" },
 			}),
 		);
 		expect(created.status).toBe(201);
@@ -510,7 +564,7 @@ describe("queue routes", () => {
 
 	test("rejects invalid submissions and enforces max depth", async () => {
 		const badModel = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "nope", kind: "x", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "nope", kind: "x", params: { request: { prompt: "x" } } }),
 		);
 		expect(badModel.status).toBe(400);
 
@@ -519,17 +573,137 @@ describe("queue routes", () => {
 		);
 		expect(badParams.status).toBe(400);
 
+		const badRequest = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "x",
+				params: { request: { prompt: "  " } },
+			}),
+		);
+		expect(badRequest.status).toBe(400);
+
+		const suppliedInputs = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "x",
+				params: {
+					request: { prompt: "x" },
+					inputs: [
+						{
+							index: 0,
+							ref: "victim-staged-input",
+							mime: "image/png",
+							target: "first_frame",
+							ownerUserId: adminId,
+						},
+					],
+				},
+			}),
+		);
+		expect(suppliedInputs.status).toBe(400);
+
 		context.constants.queue.maxDepth = 1;
-		await context.router.handle(mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: {} } }));
+		await context.router.handle(mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: { prompt: "x" } } }));
 		const full = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: { prompt: "x" } } }),
 		);
 		expect(full.status).toBe(429);
 	});
 
+	test("the queue path stages the inputs the request carries and discards them with the job", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "x",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		expect(created.status).toBe(201);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		expect(JSON.stringify(job?.params)).not.toContain("base64");
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		expect(harness.files.files.has(staged)).toBe(true);
+		const listed = await context.router.handle(authed(ADMIN_TOKEN, "/api/jobs"));
+		const listedText = await listed.text();
+		expect(listedText).toContain(ref);
+		expect(listedText).not.toContain(context.paths.inputs);
+		const removed = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(removed.status).toBe(200);
+		expect(harness.files.files.has(staged)).toBe(false);
+	});
+
+	test("releases a failed job's staged inputs and answers the delete as finished, matching the cancel route", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		expect(harness.files.files.has(staged)).toBe(true);
+		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
+
+		const released = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
+		);
+		expect(released.status).toBe(409);
+		expect(await released.json()).toEqual({ error: "job already finished" });
+		expect(harness.files.files.has(staged)).toBe(false);
+		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+		expect(store.getJob(id)?.status).toBe("failed");
+	});
+
+	test("answers the delete of an already cancelled job as finished instead of success", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
+		);
+		const id = await createdJobId(created);
+		context.queue.settle(id, "cancelled", { error: null, finishedAt: "2026-01-02T00:00:00.000Z" });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
+		);
+
+		expect(res.status).toBe(409);
+		expect(await res.json()).toEqual({ error: "job already finished" });
+		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(store.getJob(id)?.deletedAt).toBeNull();
+	});
+
+	test("settles a running job the dispatcher does not own instead of refusing forever", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
+		);
+		const id = await createdJobId(created);
+		context.queue.setStatus(id, "running");
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
+		);
+		expect(res.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("cancelled");
+	});
+
 	test("only the owner or an admin may cancel", async () => {
 		const job = await context.router.handle(
-			mutate(ADMIN_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: {} } }),
+			mutate(ADMIN_TOKEN, "/api/queue", { model: "tela", kind: "x", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(job);
 		const forbidden = await context.router.handle(
@@ -541,12 +715,78 @@ describe("queue routes", () => {
 		);
 		expect(allowed.status).toBe(200);
 	});
+
+	test("answers a member's move of another member's queued job with the shared order and none of its payload", async () => {
+		const created = await context.router.handle(
+			mutate(ADMIN_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "admin-only-prompt", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		expect(created.status).toBe(201);
+		store.updateJob(id, { remoteId: "admin-remote-id" });
+		const ref = requireString(
+			requireRecord(requireArray(store.getJob(id)?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+
+		for (const request of [
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ position: 0 }),
+			}),
+			authed(MEMBER_TOKEN, `/api/queue/${id}/bump`, { method: "POST", headers: { [CSRF_HEADER]: "1" } }),
+		]) {
+			const res = await context.router.handle(request);
+			expect(res.status).toBe(200);
+			const body = await jsonRecord(res);
+			expect(body.id).toBe(id);
+			expect(body.position).toBe(0);
+			expect(body.depth).toBe(1);
+			expect(Object.keys(body).sort()).toEqual(["depth", "id", "position"]);
+			const text = JSON.stringify(body);
+			expect(text).not.toContain("admin-only-prompt");
+			expect(text).not.toContain(ref);
+			expect(text).not.toContain("admin-remote-id");
+		}
+		expect(store.getJob(id)?.position).toBe(0);
+	});
+
+	test("reclaims an interrupted job through the queue delete and releases its staged inputs", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
+		);
+
+		expect(res.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(harness.files.files.has(staged)).toBe(false);
+		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+	});
 });
 
 describe("job routes", () => {
 	test("lists, details, and logs jobs", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(created);
 
@@ -564,9 +804,50 @@ describe("job routes", () => {
 		expect(missing.status).toBe(404);
 	});
 
+	test("shows a member only their own jobs on the queue and job read routes", async () => {
+		const adminJob = await context.router.handle(
+			mutate(ADMIN_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "an admin prompt" } },
+			}),
+		);
+		const adminJobId = await createdJobId(adminJob);
+		const memberJob = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "a member prompt" } },
+			}),
+		);
+		const memberJobId = await createdJobId(memberJob);
+
+		const jobIds = async (request: Request): Promise<string[]> => {
+			const body = await jsonRecord(await context.router.handle(request));
+			return requireArray(body.jobs, "jobs").map((entry) =>
+				requireString(requireRecord(entry, "job").id, "job id"),
+			);
+		};
+
+		expect(await jobIds(authed(MEMBER_TOKEN, "/api/jobs"))).toEqual([memberJobId]);
+		expect(await jobIds(authed(MEMBER_TOKEN, "/api/queue"))).toEqual([memberJobId]);
+		expect(await jobIds(authed(MEMBER_TOKEN, `/api/jobs?owner=${adminId}`))).toEqual([]);
+		expect(await jobIds(authed(ADMIN_TOKEN, "/api/jobs"))).toEqual([adminJobId, memberJobId]);
+
+		const detail = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${adminJobId}`));
+		expect(detail.status).toBe(403);
+		expect(await detail.text()).not.toContain("an admin prompt");
+
+		const log = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${adminJobId}/log`));
+		expect(log.status).toBe(403);
+
+		const ownDetail = await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${memberJobId}`));
+		expect(ownDetail.status).toBe(200);
+	});
+
 	test("cancels a job via the dispatcher", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(created);
 
@@ -581,9 +862,50 @@ describe("job routes", () => {
 		expect(store.getJob(id)?.status).toBe("cancelled");
 	});
 
-	test("requeues an interrupted job and increments the attempt", async () => {
+	test("settles a running job the dispatcher does not own when cancelled through the job route", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
+		);
+		const id = await createdJobId(created);
+		context.queue.setStatus(id, "running");
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("cancelled");
+	});
+
+	test("emits a queue update when a job is cancelled through the job route", async () => {
+		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: { prompt: "x" } } });
+		const id = job.id;
+		const reader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		try {
+			expect(await readStreamChunks(reader, 1)).toContain(": connected");
+			const res = await context.router.handle(
+				authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+					method: "POST",
+					headers: { [CSRF_HEADER]: "1" },
+				}),
+			);
+			expect(res.status).toBe(200);
+			const text = await readStreamChunks(reader, 1);
+			expect(text).toContain("queue.updated");
+			expect(text).toContain(id);
+			expect(text).toContain("cancelled");
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	test("requeues an interrupted job and increments the attempt", async () => {
+		useRealDispatcher();
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: 1 });
@@ -600,8 +922,9 @@ describe("job routes", () => {
 	});
 
 	test("fails a requeue at the attempt cap", async () => {
+		useRealDispatcher();
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(created);
 		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
@@ -616,9 +939,230 @@ describe("job routes", () => {
 		expect(store.getJob(id)?.status).toBe("failed");
 	});
 
+	test("a requeued job keeps the staged inputs it still needs and a capped one releases them", async () => {
+		useRealDispatcher();
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		expect(harness.files.files.has(staged)).toBe(true);
+
+		context.queue.setStatus(id, "interrupted", { attempt: 1, error: "the engine died" });
+		const requeued = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(requeued.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("queued");
+		expect(harness.files.files.has(staged)).toBe(true);
+
+		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
+		const capped = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(capped.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("failed");
+		expect(harness.files.files.has(staged)).toBe(false);
+		const cappedJob = requireRecord(requireRecord(await capped.json(), "response body").job, "job");
+		expect(requireRecord(cappedJob.params, "params")).not.toHaveProperty("inputs");
+	});
+
+	test("refuses to requeue a failed job whose staged inputs were released", async () => {
+		useRealDispatcher();
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(res.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("failed");
+	});
+
+	test("asks the dispatcher to stop a running job and keeps it running with its staged inputs", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		context.queue.setStatus(id, "running");
+		harness.dispatcher.activeJobIds.add(id);
+
+		const cancelled = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(cancelled.status).toBe(409);
+		expect(harness.dispatcher.cancelled).toContain(id);
+		expect(store.getJob(id)?.status).toBe("running");
+		expect(harness.files.files.has(staged)).toBe(true);
+
+		const deleted = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
+		);
+		expect(deleted.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("running");
+		expect(harness.files.files.has(staged)).toBe(true);
+	});
+
+	test("cancels an interrupted job and releases its staged inputs", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(200);
+		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(harness.files.files.has(staged)).toBe(false);
+		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+
+		const again = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(again.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("cancelled");
+
+		const finishedJob = store.enqueue({
+			ownerUserId: memberId,
+			model: "tela",
+			kind: "t2va",
+			params: { request: { prompt: "x" } },
+		});
+		context.queue.settle(finishedJob.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
+		const refused = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${finishedJob.id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(refused.status).toBe(409);
+		expect(store.getJob(finishedJob.id)?.status).toBe("completed");
+	});
+	test("releases a finished job's staged inputs through the cancel route", async () => {
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const job = store.getJob(id);
+		const ref = requireString(
+			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			"ref",
+		);
+		const staged = join(context.paths.inputs, ref);
+		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("failed");
+		expect(harness.files.files.has(staged)).toBe(false);
+		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+	});
+
+	test("refuses to requeue a completed job whose output was lost", async () => {
+		useRealDispatcher();
+		const created = await context.router.handle(
+			mutate(MEMBER_TOKEN, "/api/queue", {
+				model: "tela",
+				kind: "t2va",
+				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+			}),
+		);
+		const id = await createdJobId(created);
+		const output = store.upsertOutput({
+			jobId: id,
+			ownerUserId: memberId,
+			model: "tela",
+			filename: `${id}.mp4`,
+			mime: "video/mp4",
+			sizeBytes: 4,
+			state: "available",
+			localPath: "/control-test/outputs/gone.mp4",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+		context.queue.settle(id, "completed", { outputId: output.id, finishedAt: "2026-01-02T00:00:00.000Z" });
+		store.markOutputLost(output.id);
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(409);
+		expect(store.getJob(id)?.status).toBe("completed");
+	});
 	test("rejects requeueing a queued job", async () => {
 		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: {} } }),
+			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
 		);
 		const id = await createdJobId(created);
 		const res = await context.router.handle(
@@ -632,7 +1176,7 @@ describe("job routes", () => {
 });
 
 describe("output routes", () => {
-	const OUTPUT_LOCAL_PATH = "/control-test/outputs/out.png";
+	const OUTPUT_LOCAL_PATH = "/tmp/control-test/outputs/out.png";
 
 	function seedOutput(): number {
 		harness.files.files.set(OUTPUT_LOCAL_PATH, new TextEncoder().encode("output-bytes"));
@@ -657,7 +1201,7 @@ describe("output routes", () => {
 		expect(outputs).toHaveLength(1);
 		expect(requireString(requireRecord(outputs[0], "output").owner, "owner")).toBe("member");
 
-		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?user=member"));
+		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?owner=member"));
 		expect(requireArray((await jsonRecord(byUser)).outputs, "outputs")).toHaveLength(1);
 
 		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=tela"));
@@ -667,16 +1211,17 @@ describe("output routes", () => {
 		expect(await detail.json()).toMatchObject({ id, owner: "member" });
 	});
 
-	test("deletes an output for the owner or an admin", async () => {
+	test("deletes an output and its stored file for the owner or an admin", async () => {
 		const id = seedOutput();
-		const forbiddenRes = await context.router.handle(
+		const ownerRes = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/outputs/${id}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
-		expect(forbiddenRes.status).toBe(200);
+		expect(ownerRes.status).toBe(200);
 		expect(store.getOutput(id)).toBeNull();
+		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(false);
 
 		const other = seedOutput();
 		const adminRes = await context.router.handle(
@@ -687,6 +1232,7 @@ describe("output routes", () => {
 		);
 		expect(adminRes.status).toBe(200);
 		expect(store.getOutput(other)).toBeNull();
+		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(false);
 	});
 
 	test("rejects deleting an output owned by another non-admin", async () => {
@@ -694,7 +1240,7 @@ describe("output routes", () => {
 			authed(ADMIN_TOKEN, "/api/queue", {
 				method: "POST",
 				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
-				body: JSON.stringify({ model: "tela", kind: "x", params: { request: {} } }),
+				body: JSON.stringify({ model: "tela", kind: "x", params: { request: { prompt: "x" } } }),
 			}),
 		);
 		expect(res.status).toBe(201);
@@ -719,11 +1265,29 @@ describe("output routes", () => {
 		expect(store.getOutput(output.id)).not.toBeNull();
 	});
 
+	test("reports a failed file removal and keeps the output row", async () => {
+		const id = seedOutput();
+		harness.files.removeFailure = "device busy";
+
+		const res = await context.router.handle(
+			authed(MEMBER_TOKEN, `/api/outputs/${id}`, {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(500);
+		expect(store.getOutput(id)).not.toBeNull();
+		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(true);
+	});
+
 	test("streams available content and rejects unavailable output", async () => {
 		const id = seedOutput();
 		const content = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
 		expect(content.status).toBe(200);
 		expect(content.headers.get("content-type")).toBe("image/png");
+		expect(content.headers.get("content-disposition")).toBe('attachment; filename="out.png"');
+		expect(content.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(await content.text()).toBe("output-bytes");
 
 		const lost = store.upsertOutput({
@@ -741,9 +1305,108 @@ describe("output routes", () => {
 		expect(res.status).toBe(410);
 	});
 
-	test("marks an available output lost when its file is missing and reopens the job", async () => {
+	test("refuses to stream an output larger than the media cap", async () => {
+		const id = seedOutput();
+		const streamFile = harness.files.streamFile.bind(harness.files);
+		harness.files.streamFile = (path) => {
+			const opened = streamFile(path);
+			return { stream: opened.stream, size: MAX_MEDIA_BYTES + 1 };
+		};
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
+
+		expect(res.status).toBe(500);
+		expect(await res.json()).toEqual({ error: "the output exceeds 256 MiB" });
+	});
+
+	test("serves collected bytes only to the output owner or an admin", async () => {
+		harness.files.files.set(OUTPUT_LOCAL_PATH, new TextEncoder().encode("output-bytes"));
+		const output = store.upsertOutput({
+			jobId: null,
+			ownerUserId: adminId,
+			model: "tela",
+			filename: "admin.mp4",
+			mime: "video/mp4",
+			sizeBytes: 12,
+			state: "available",
+			localPath: OUTPUT_LOCAL_PATH,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const streamed: string[] = [];
+		const streamFile = harness.files.streamFile.bind(harness.files);
+		harness.files.streamFile = (path) => {
+			streamed.push(path);
+			return streamFile(path);
+		};
+
+		const foreign = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
+		expect(foreign.status).toBe(403);
+		expect(streamed).not.toContain(OUTPUT_LOCAL_PATH);
+
+		const owned = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${output.id}/content`));
+		expect(owned.status).toBe(200);
+		expect(streamed).toEqual([OUTPUT_LOCAL_PATH]);
+		expect(await owned.text()).toBe("output-bytes");
+	});
+
+	test("hides another member's outputs from the list and the detail route", async () => {
+		const mine = seedOutput();
+		const others = store.upsertOutput({
+			jobId: null,
+			ownerUserId: adminId,
+			model: "tela",
+			filename: "admin.mp4",
+			mime: "video/mp4",
+			sizeBytes: 7,
+			state: "available",
+			localPath: OUTPUT_LOCAL_PATH,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const listed = await context.router.handle(authed(MEMBER_TOKEN, "/api/outputs"));
+		const visible = requireArray((await jsonRecord(listed)).outputs, "outputs");
+		expect(visible.map((entry) => requireNumber(requireRecord(entry, "output").id, "id"))).toEqual([mine]);
+
+		const askedForOther = await context.router.handle(authed(MEMBER_TOKEN, "/api/outputs?owner=admin"));
+		expect(requireArray((await jsonRecord(askedForOther)).outputs, "outputs")).toEqual([]);
+
+		const detail = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${others.id}`));
+		expect(detail.status).toBe(403);
+
+		const ownDetail = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${mine}`));
+		expect(ownDetail.status).toBe(200);
+
+		const adminList = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
+		expect(requireArray((await jsonRecord(adminList)).outputs, "outputs")).toHaveLength(2);
+	});
+
+	test("does not mark another member's output lost from a foreign content request", async () => {
+		const job = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
+		const output = store.upsertOutput({
+			jobId: job.id,
+			ownerUserId: adminId,
+			model: "tela",
+			filename: "missing.mp4",
+			mime: "video/mp4",
+			sizeBytes: 10,
+			state: "available",
+			localPath: "/control-test/outputs/missing.mp4",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
+
+		expect(res.status).toBe(403);
+		expect(store.getOutput(output.id)?.state).toBe("available");
+		expect(store.getJob(job.id)?.status).toBe("completed");
+		expect(harness.sse.bufferedCount).toBe(0);
+	});
+
+	test("marks an available output lost when its file is missing and leaves the job completed", async () => {
 		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.updateJob(job.id, { status: "completed" });
+		store.moveJob(job.id, "completed");
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: memberId,
@@ -762,13 +1425,43 @@ describe("output routes", () => {
 
 		expect(res.status).toBe(410);
 		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(store.getJob(job.id)?.status).toBe("interrupted");
+		expect(store.getJob(job.id)?.status).toBe("completed");
+	});
+
+	test("keeps the stored media path out of the output and job views", async () => {
+		const id = seedOutput();
+		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+		store.upsertOutput({
+			jobId: job.id,
+			ownerUserId: memberId,
+			model: "tela",
+			filename: "job.mp4",
+			mime: "video/mp4",
+			sizeBytes: 7,
+			state: "available",
+			localPath: `${OUTPUT_LOCAL_PATH}-job`,
+			createdAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const listed = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
+		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${id}`));
+		const jobView = await context.router.handle(authed(ADMIN_TOKEN, `/api/jobs/${job.id}`));
+
+		for (const res of [listed, detail, jobView]) {
+			expect(res.status).toBe(200);
+			const text = await res.text();
+			expect(text).not.toContain(OUTPUT_LOCAL_PATH);
+			expect(text).not.toContain("localPath");
+		}
 	});
 });
 
 describe("status", () => {
 	test("returns a status snapshot", async () => {
-		harness.ssh.statusJson = JSON.stringify({
+		harness.hostStatus.report = {
+			ready: true,
+			guardOk: true,
+			admit: true,
 			models: [
 				{
 					name: "tela",
@@ -776,11 +1469,11 @@ describe("status", () => {
 					port: 8765,
 					running: true,
 					health: "ok",
-					vram_used_mb: 81920,
-					vram_used_gb: 80,
+					vramUsedMb: 81920,
+					vramUsedGb: 80,
 				},
 			],
-		});
+		};
 		harness.provisioner.record = makeReady();
 		context.prerequisites.set({
 			ok: false,
@@ -837,13 +1530,27 @@ describe("host payload routes", () => {
 		expect(bytes[1]).toBe(0x8b);
 	});
 
-	test("requires a launch token for bootstrap.sh", async () => {
-		expect((await context.router.handle(request("/host/bootstrap.sh"))).status).toBe(401);
-		const res = await context.router.handle(hostRequest("/host/bootstrap.sh"));
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toContain("shellscript");
+	test("rebuilds the payload after a transient filesystem failure", async () => {
+		const files = harness.files;
+		const readFile = files.readFile.bind(files);
+		let attempts = 0;
+		files.readFile = async (path) => {
+			attempts += 1;
+			if (attempts === 1) throw Object.assign(new Error("disk hiccup"), { code: "EIO" });
+			return readFile(path);
+		};
+
+		const failed = await context.router.handle(hostRequest("/host/payload.tar.gz"));
+		expect(failed.status).toBe(503);
+
+		const retried = await context.router.handle(hostRequest("/host/payload.tar.gz"));
+		expect(retried.status).toBe(200);
+		expect(retried.headers.get("content-type")).toBe("application/gzip");
 	});
 
+	test("serves no individual host script outside the payload archive", async () => {
+		expect((await context.router.handle(hostRequest("/host/bootstrap.sh"))).status).toBe(404);
+	});
 });
 
 describe("artifact routes", () => {
@@ -858,15 +1565,6 @@ describe("artifact routes", () => {
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toBe("application/octet-stream");
 		expect(await res.text()).toContain("control plane");
-	});
-
-	test("serves a kind-prefixed artifact path", async () => {
-		context.paths.artifacts = context.paths.root;
-		const res = await context.router.handle(hostRequest("/artifacts/examples/tela-request.json"));
-		expect(res.status).toBe(200);
-		const example = requireRecord(JSON.parse(await res.text()), "example artifact");
-		expect(requireString(example.model, "model")).toBe("tela");
-		expect(requireRecord(example.params, "params").request).toBeDefined();
 	});
 
 	test("streams a large image tarball with the tarball content type and content length", async () => {
@@ -944,6 +1642,188 @@ describe("sse events", () => {
 	test("rejects unauthenticated streams", async () => {
 		const res = await context.router.handle(request("/api/events"));
 		expect(res.status).toBe(401);
+	});
+
+	test("streams a member only their own jobs and an admin every job", async () => {
+		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		const adminReader = streamReader(await context.router.handle(authed(ADMIN_TOKEN, "/api/events")));
+		try {
+			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
+			expect(await readStreamChunks(adminReader, 1)).toContain(": connected");
+			await context.router.handle(
+				mutate(ADMIN_TOKEN, "/api/queue", {
+					model: "tela",
+					kind: "t2va",
+					params: { request: { prompt: "an admin prompt" } },
+				}),
+			);
+			await context.router.handle(
+				mutate(MEMBER_TOKEN, "/api/queue", {
+					model: "tela",
+					kind: "t2va",
+					params: { request: { prompt: "a member prompt" } },
+				}),
+			);
+			const memberText = await readStreamChunks(memberReader, 2);
+			const adminText = await readStreamChunks(adminReader, 2);
+			expect(memberText).not.toContain("an admin prompt");
+			expect(memberText).toContain("a member prompt");
+			expect(adminText).toContain("an admin prompt");
+			expect(adminText).toContain("a member prompt");
+		} finally {
+			await memberReader.cancel();
+			await adminReader.cancel();
+		}
+	});
+
+	test("applies the owner filter to the event stream", async () => {
+		const adminReader = streamReader(
+			await context.router.handle(authed(ADMIN_TOKEN, `/api/events?owner=${memberId}`)),
+		);
+		try {
+			expect(await readStreamChunks(adminReader, 1)).toContain(": connected");
+			await context.router.handle(
+				mutate(ADMIN_TOKEN, "/api/queue", {
+					model: "tela",
+					kind: "t2va",
+					params: { request: { prompt: "an admin prompt" } },
+				}),
+			);
+			await context.router.handle(
+				mutate(MEMBER_TOKEN, "/api/queue", {
+					model: "tela",
+					kind: "t2va",
+					params: { request: { prompt: "a member prompt" } },
+				}),
+			);
+			const text = await readStreamChunks(adminReader, 2);
+			expect(text).not.toContain("an admin prompt");
+			expect(text).toContain("a member prompt");
+		} finally {
+			await adminReader.cancel();
+		}
+	});
+
+	test("applies the ownership rule to every job and output event on the stream", async () => {
+		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		const adminReader = streamReader(await context.router.handle(authed(ADMIN_TOKEN, "/api/events")));
+		try {
+			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
+			expect(await readStreamChunks(adminReader, 1)).toContain(": connected");
+			const adminJob = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: {} });
+			const memberJob = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: {} });
+			context.sse.emit({
+				type: "job.updated",
+				jobId: adminJob.id,
+				status: "failed",
+				admittedAt: null,
+				startedAt: null,
+				finishedAt: null,
+				error: "the admin job failed",
+			});
+			context.sse.emit({ type: "job.progress", jobId: adminJob.id, current: 1, total: 2, step: "the admin step" });
+			context.sse.emit({
+				type: "admission",
+				jobId: adminJob.id,
+				ok: false,
+				reason: "vram",
+				detail: "the admin admission detail",
+			});
+			context.sse.emit({
+				type: "output.updated",
+				output: {
+					id: 1,
+					jobId: adminJob.id,
+					ownerUserId: adminId,
+					owner: "admin",
+					model: "tela",
+					filename: "admin-clip.mp4",
+					mime: "video/mp4",
+					sizeBytes: 8,
+					state: "available",
+					createdAt: "2026-01-01T00:00:00.000Z",
+				},
+			});
+			context.sse.emit({
+				type: "job.updated",
+				jobId: memberJob.id,
+				status: "running",
+				admittedAt: null,
+				startedAt: null,
+				finishedAt: null,
+				error: null,
+			});
+
+			const memberText = await readStreamChunks(memberReader, 1);
+			expect(memberText).toContain(memberJob.id);
+			expect(memberText).not.toContain(adminJob.id);
+			expect(memberText).not.toContain("admin");
+
+			const adminText = await readStreamChunks(adminReader, 5);
+			expect(adminText).toContain(adminJob.id);
+			expect(adminText).toContain("the admin job failed");
+			expect(adminText).toContain("the admin admission detail");
+			expect(adminText).toContain("admin-clip.mp4");
+			expect(adminText).toContain(memberJob.id);
+		} finally {
+			await memberReader.cancel();
+			await adminReader.cancel();
+		}
+	});
+
+	test("keeps the stored output path off the stream when an output is marked lost", async () => {
+		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		try {
+			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
+			const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+			context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
+			const output = store.upsertOutput({
+				jobId: job.id,
+				ownerUserId: memberId,
+				model: "tela",
+				filename: "missing.mp4",
+				mime: "video/mp4",
+				sizeBytes: 10,
+				state: "available",
+				localPath: "/control-test/outputs/missing.mp4",
+				createdAt: "2026-01-01T00:00:00.000Z",
+			});
+
+			const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
+			expect(res.status).toBe(410);
+
+			const text = await readStreamChunks(memberReader, 2);
+			expect(text).toContain("output.updated");
+			expect(text).toContain("missing.mp4");
+			expect(text).not.toContain("/control-test/outputs");
+
+			// A queue snapshot names the same output, and it drops the stored path as well.
+			const queued = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+			store.upsertOutput({
+				jobId: queued.id,
+				ownerUserId: memberId,
+				model: "tela",
+				filename: "queued.mp4",
+				mime: "video/mp4",
+				sizeBytes: 10,
+				state: "available",
+				localPath: "/control-test/outputs/queued.mp4",
+				createdAt: "2026-01-01T00:00:00.000Z",
+			});
+			const bumped = await context.router.handle(
+				authed(MEMBER_TOKEN, `/api/queue/${queued.id}/bump`, {
+					method: "POST",
+					headers: { [CSRF_HEADER]: "1" },
+				}),
+			);
+			expect(bumped.status).toBe(200);
+			const queueText = await readStreamChunks(memberReader, 1);
+			expect(queueText).toContain("queue.updated");
+			expect(queueText).toContain("queued.mp4");
+			expect(queueText).not.toContain("/control-test/outputs");
+		} finally {
+			await memberReader.cancel();
+		}
 	});
 });
 

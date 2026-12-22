@@ -75,7 +75,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		"POST",
 		"/api/instance/launch",
 		async (req, _params, ctx, info) => {
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			if (payload?.regionName !== undefined && typeof payload.regionName !== "string") {
 				return badRequest("regionName must be a string");
 			}

@@ -54,10 +54,10 @@ describe("fixed deployment constants", () => {
 
 describe("host script and artifact URLs", () => {
 	test("resolves host script paths against the payload directory", () => {
-		expect(hostScriptPath("/opt/massed", "host/bootstrap.sh")).toBe(
-			"/opt/massed/host/bootstrap.sh",
+		expect(hostScriptPath("/opt/tela-control", "host/bootstrap.sh")).toBe(
+			"/opt/tela-control/host/bootstrap.sh",
 		);
-		expect(hostScriptPath("/opt/massed", "/abs/script.sh")).toBe("/abs/script.sh");
+		expect(hostScriptPath("/opt/tela-control", "/abs/script.sh")).toBe("/abs/script.sh");
 	});
 
 	test("derives the artifacts base URL from the public origin", () => {

@@ -1,0 +1,63 @@
+// The identifier source lives apart from the store so a module that only needs an opaque id does not pull the database in through its imports.
+const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+function encodeBase32(value: bigint, length: number): string {
+	let encoded = "";
+	let remaining = value;
+	for (let i = 0; i < length; i += 1) {
+		const index = Number(remaining & 31n);
+		encoded = ULID_ALPHABET.charAt(index) + encoded;
+		remaining >>= 5n;
+	}
+	return encoded;
+}
+
+const RANDOM_MAX = 1n << 80n;
+
+export interface IdGeneratorDependencies {
+	now: () => number;
+	randomBits: () => bigint;
+}
+
+export interface IdGenerator {
+	next(): string;
+}
+
+export function createIdGenerator(dependencies: IdGeneratorDependencies): IdGenerator {
+	let lastTime = 0;
+	let lastRand = 0n;
+	return {
+		next(): string {
+			const now = dependencies.now();
+			if (now > lastTime) {
+				lastTime = now;
+				lastRand = dependencies.randomBits();
+			} else {
+				lastRand += 1n;
+				if (lastRand >= RANDOM_MAX) {
+					lastTime += 1;
+					lastRand = dependencies.randomBits();
+				}
+			}
+			return encodeBase32(BigInt(lastTime), 10) + encodeBase32(lastRand, 16);
+		},
+	};
+}
+
+export function randomIdBits(): bigint {
+	const bytes = new Uint8Array(10);
+	crypto.getRandomValues(bytes);
+	let rand = 0n;
+	for (const byte of bytes) rand = (rand << 8n) | BigInt(byte);
+	return rand;
+}
+
+// newId is a zero-argument export for callers outside Store, so it is backed by a process-wide generator; Store holds its own instance so job ids are not shared global state.
+const standaloneIdGenerator = createIdGenerator({
+	now: () => Date.now(),
+	randomBits: randomIdBits,
+});
+
+export function newId(): string {
+	return standaloneIdGenerator.next();
+}

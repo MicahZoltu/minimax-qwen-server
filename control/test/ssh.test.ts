@@ -98,8 +98,8 @@ describe("SshCliTransport.exec", () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
-		await ssh.exec("pwd", { cwd: "/opt/massed/host" });
-		expect(runner.spec(0).argv.at(-1)).toBe("cd -- '/opt/massed/host' && pwd");
+		await ssh.exec("pwd", { cwd: "/opt/tela-control/host" });
+		expect(runner.spec(0).argv.at(-1)).toBe("cd -- '/opt/tela-control/host' && pwd");
 	});
 
 	test("quotes single quotes in the remote cwd", async () => {
@@ -145,67 +145,6 @@ describe("SshCliTransport.exec", () => {
 		await expect(ssh.connect({ ...TARGET, privateKeyPath: "" })).rejects.toThrow(
 			/private key/,
 		);
-	});
-});
-
-describe("SshCliTransport.push", () => {
-	test("creates the remote directory then scp -r the contents", async () => {
-		const runner = new ScriptedRunner([
-			{ code: 0, stdout: "", stderr: "" },
-			{ code: 0, stdout: "", stderr: "" },
-		]);
-		const ssh = new SshCliTransport(options({ runner }));
-		await ssh.connect(TARGET);
-		await ssh.push("/workspace/host", "/opt/massed/host");
-		expect(runner.specs).toHaveLength(2);
-		const mkdir = runner.spec(0);
-		expect(mkdir.argv[0]).toBe("ssh");
-		expect(mkdir.argv.at(-1)).toBe("mkdir -p -- '/opt/massed/host'");
-		const scp = runner.spec(1);
-		expect(scp.argv[0]).toBe("scp");
-		expect(scp.argv).toContain("-r");
-		expect(scp.argv).toContain("-p");
-		expect(scp.argv).toContain("StrictHostKeyChecking=yes");
-		expect(scp.argv).toContain("-P");
-		expect(scp.argv).toContain("2222");
-		expect(scp.argv).toContain("/workspace/host/.");
-		expect(scp.argv.at(-1)).toBe("root@127.0.0.1:/opt/massed/host/");
-	});
-
-	test("throws when scp exits non-zero", async () => {
-		const runner = new ScriptedRunner([
-			{ code: 0, stdout: "", stderr: "" },
-			{ code: 1, stdout: "", stderr: "permission denied\n" },
-		]);
-		const ssh = new SshCliTransport(options({ runner }));
-		await ssh.connect(TARGET);
-		await expect(ssh.push("/workspace/host", "/opt/massed/host")).rejects.toThrow(
-			/scp push.*permission denied/s,
-		);
-	});
-});
-
-describe("SshCliTransport.copyFrom", () => {
-	test("scp the remote path to a local path", async () => {
-		const runner = new ScriptedRunner([{ code: 0, stdout: "", stderr: "" }]);
-		const ssh = new SshCliTransport(options({ runner }));
-		await ssh.connect(TARGET);
-		await ssh.copyFrom("/scratch/out.mp4", "/workspace/outputs/out.mp4");
-		const argv = runner.spec(0).argv;
-		expect(argv[0]).toBe("scp");
-		expect(argv).toContain("-P");
-		expect(argv).toContain("2222");
-		expect(argv).toContain("root@127.0.0.1:/scratch/out.mp4");
-		expect(argv.at(-1)).toBe("/workspace/outputs/out.mp4");
-	});
-
-	test("throws when scp exits non-zero", async () => {
-		const runner = new ScriptedRunner([
-			{ code: 255, stdout: "", stderr: "no such file\n" },
-		]);
-		const ssh = new SshCliTransport(options({ runner }));
-		await ssh.connect(TARGET);
-		await expect(ssh.copyFrom("/nope", "/tmp/nope")).rejects.toThrow(/scp copy from/);
 	});
 });
 

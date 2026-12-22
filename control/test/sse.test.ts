@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_HEARTBEAT_MS, SseHub } from "../src/sse.ts";
+import { DEFAULT_HEARTBEAT_MS, SseHub, type SseEventView } from "../src/sse.ts";
 import type { SseEvent } from "../src/types.ts";
 
 function reminder(minutesRemaining: number): SseEvent {
@@ -148,6 +148,24 @@ describe("SseHub", () => {
 			await reader.cancel();
 		}
 		expect(hub.subscriberCount).toBe(0);
+	});
+
+	test("delivers only the events a subscriber's view keeps, on replay and live", async () => {
+		const hub = new SseHub();
+		hub.emit(reminder(5));
+		hub.emit({ type: "instance.status", status: "ready" });
+		const onlyStatus: SseEventView = (event) => (event.type === "watchdog.reminder" ? null : event);
+		const reader = bodyOf(hub.stream(request("/api/events"), onlyStatus)).getReader();
+		try {
+			const replay = frames(await readChunks(reader, 2));
+			expect(replay.map((frame) => frame.event)).toEqual(["instance.status"]);
+			hub.emit(reminder(4));
+			hub.emit({ type: "instance.status", status: "terminated" });
+			const live = frames(await readChunks(reader, 1));
+			expect(live.map((frame) => frame.event)).toEqual(["instance.status"]);
+		} finally {
+			await reader.cancel();
+		}
 	});
 
 	test("emits ping heartbeat frames", async () => {

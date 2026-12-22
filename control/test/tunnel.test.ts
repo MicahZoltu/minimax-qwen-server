@@ -126,7 +126,7 @@ describe("TunnelManager.start", () => {
 		expect(forward).toContain("ExitOnForwardFailure=yes");
 		expect(forward[forward.indexOf("-L") + 1]).toBe("127.0.0.1:8765:127.0.0.1:8765");
 		expect(forward.at(-1)).toBe("root@127.0.0.1");
-		expect(tunnels.health("tela")).toBe("up");
+		expect(await tunnels.start("tela")).toMatchObject({ localPort: 8765 });
 	});
 
 	test("is idempotent for an already-open tunnel", async () => {
@@ -142,14 +142,18 @@ describe("TunnelManager.start", () => {
 });
 
 describe("TunnelManager.stop", () => {
-	test("kills the forward and reports down", async () => {
+	test("kills the forward and reopens it on the next start", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
 		await tunnels.start("tela");
 		const forwardProcess = spawner.processWithArgv("-L");
 		await tunnels.stop("tela");
-		expect(tunnels.health("tela")).toBe("down");
 		expect(forwardProcess.killed).toBe(true);
+		await tunnels.start("tela");
+		expect(spawner.forwardTargets()).toEqual([
+			"127.0.0.1:8765:127.0.0.1:8765",
+			"127.0.0.1:8765:127.0.0.1:8765",
+		]);
 	});
 
 	test("stopping an unopened tunnel is a no-op", async () => {
@@ -157,30 +161,6 @@ describe("TunnelManager.stop", () => {
 		const tunnels = manager(spawner);
 		await tunnels.stop("tela");
 		expect(spawner.spawns).toHaveLength(0);
-		expect(tunnels.health("tela")).toBe("down");
-	});
-});
-
-describe("TunnelManager.open", () => {
-	test("returns a handle with the local port and closes the forward", async () => {
-		const spawner = new FakeSpawner();
-		const tunnels = manager(spawner);
-		const handle = await tunnels.open({ localPort: 18080, remotePort: 8080 });
-		expect(handle.localPort).toBe(18080);
-		expect(spawner.forwardTargets()).toEqual(["127.0.0.1:18080:127.0.0.1:8080"]);
-		await handle.close();
-		expect(spawner.lastProcess().killed).toBe(true);
-	});
-});
-
-describe("TunnelManager.status", () => {
-	test("reports the configured mapping and health for the tela tunnel", async () => {
-		const spawner = new FakeSpawner();
-		const tunnels = manager(spawner);
-		await tunnels.start("tela");
-		expect(tunnels.status()).toEqual([
-			{ name: "tela", localPort: 8765, remotePort: 8765, health: "up" },
-		]);
 	});
 });
 
@@ -190,19 +170,22 @@ describe("TunnelManager.closeAll", () => {
 		const tunnels = manager(spawner);
 		await tunnels.start("tela");
 		const master = spawner.processWithArgv("-M");
+		const forward = spawner.processWithArgv("-L");
 		await tunnels.closeAll();
-		expect(tunnels.health("tela")).toBe("down");
 		expect(master.killed).toBe(true);
+		expect(forward.killed).toBe(true);
 	});
 });
 
 describe("TunnelManager master liveness", () => {
-	test("marks forwards down when the master exits", async () => {
+	test("spawns a new master after the previous one exits", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);
 		await tunnels.start("tela");
 		spawner.processWithArgv("-M").exitWith(1);
 		await immediateSleep(0);
-		expect(tunnels.health("tela")).toBe("down");
+		await tunnels.stop("tela");
+		await tunnels.start("tela");
+		expect(spawner.spawns.filter((argv) => argv.includes("-M"))).toHaveLength(2);
 	});
 });

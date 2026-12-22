@@ -1,8 +1,31 @@
-import type { SseEvent } from "./types.ts";
+import type { OutputRef, OutputView, SseEvent } from "./types.ts";
+
+export type SseEventView = (event: SseEvent) => SseEvent | null;
+
+// The one builder of an output's API view: it names the output by its id, filename, size, state, and owner and never by the control plane's stored path, so the REST routes and every producer of an output event build the view here rather than shaping one by hand.
+export function outputView(output: OutputRef, owner: string): OutputView {
+	return {
+		id: output.id,
+		jobId: output.jobId,
+		ownerUserId: output.ownerUserId,
+		owner,
+		model: output.model,
+		filename: output.filename,
+		mime: output.mime,
+		sizeBytes: output.sizeBytes,
+		state: output.state,
+		createdAt: output.createdAt,
+	};
+}
 
 interface BufferedEvent {
 	id: number;
 	event: SseEvent;
+}
+
+interface Subscriber {
+	controller: ReadableStreamDefaultController<Uint8Array>;
+	view: SseEventView;
 }
 
 export const RING_SIZE = 500;
@@ -27,10 +50,12 @@ function parseLastEventId(header: string | null): number {
 	return Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
+const passThrough: SseEventView = (event) => event;
+
 export class SseHub {
 	private nextId = 1;
 	private readonly buffer: BufferedEvent[] = [];
-	private readonly subscribers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+	private readonly subscribers = new Set<Subscriber>();
 	private readonly heartbeatMs: number;
 	private readonly ringSize: number;
 	private heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -54,52 +79,61 @@ export class SseHub {
 		if (this.buffer.length > this.ringSize) {
 			this.buffer.splice(0, this.buffer.length - this.ringSize);
 		}
-		this.write(encoder.encode(encodeFrame(id, event)));
+		for (const subscriber of [...this.subscribers]) {
+			const visible = subscriber.view(event);
+			if (visible !== null) {
+				this.writeTo(subscriber, encoder.encode(encodeFrame(id, visible)));
+			}
+		}
 		return id;
 	}
 
-	stream(req: Request): Response {
+	stream(req: Request, view: SseEventView = passThrough): Response {
 		const lastEventId = parseLastEventId(req.headers.get("last-event-id"));
-		let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+		let subscriber: Subscriber | null = null;
 		const stream = new ReadableStream<Uint8Array>({
 			start: (next) => {
-				controller = next;
-				this.subscribers.add(next);
+				subscriber = { controller: next, view };
+				this.subscribers.add(subscriber);
 				next.enqueue(encoder.encode(": connected\n\n"));
 				for (const entry of this.buffer) {
-					if (entry.id > lastEventId) {
-						next.enqueue(encoder.encode(encodeFrame(entry.id, entry.event)));
+					if (entry.id <= lastEventId) continue;
+					const visible = view(entry.event);
+					if (visible !== null) {
+						next.enqueue(encoder.encode(encodeFrame(entry.id, visible)));
 					}
 				}
 				this.startHeartbeat();
 			},
 			cancel: () => {
-				if (controller !== null) this.remove(controller);
-				controller = null;
+				if (subscriber !== null) this.remove(subscriber);
+				subscriber = null;
 			},
 		});
 		req.signal.addEventListener("abort", () => {
-			if (controller !== null) {
-				this.remove(controller);
-				controller = null;
+			if (subscriber !== null) {
+				this.remove(subscriber);
+				subscriber = null;
 			}
 		});
 		return new Response(stream, { headers: SSE_HEADERS });
 	}
 
 	private write(chunk: Uint8Array): void {
-		for (const controller of [...this.subscribers]) {
-			// A subscriber's controller throws only once its stream is closed or cancelled, so this boundary drops the dead subscriber rather than letting one closed stream abort delivery to the rest.
-			try {
-				controller.enqueue(chunk);
-			} catch {
-				this.remove(controller);
-			}
+		for (const subscriber of [...this.subscribers]) this.writeTo(subscriber, chunk);
+	}
+
+	private writeTo(subscriber: Subscriber, chunk: Uint8Array): void {
+		// A subscriber's controller throws only once its stream is closed or cancelled, so this boundary drops the dead subscriber rather than letting one closed stream abort delivery to the rest.
+		try {
+			subscriber.controller.enqueue(chunk);
+		} catch {
+			this.remove(subscriber);
 		}
 	}
 
-	private remove(controller: ReadableStreamDefaultController<Uint8Array>): void {
-		this.subscribers.delete(controller);
+	private remove(subscriber: Subscriber): void {
+		this.subscribers.delete(subscriber);
 		if (this.subscribers.size === 0) this.stopHeartbeat();
 	}
 

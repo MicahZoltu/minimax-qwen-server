@@ -1,16 +1,19 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { createIdGenerator, randomIdBits, type IdGenerator } from "./ids.ts";
 import { parseJsonText } from "./json.ts";
+import { MODEL_IDS } from "./model-identity.ts";
 import { migrate } from "./migrations.ts";
+import { isTerminalJobStatus } from "./types.ts";
 import type {
 	Activity,
 	ActivityKind,
-	ArtifactRecord,
 	InstanceRecord,
 	InstanceStatus,
 	Job,
 	JobFilter,
+	JobPatch,
 	JobStatus,
 	LoginAttempt,
 	ModelId,
@@ -26,7 +29,6 @@ type BindValue = string | number | bigint | boolean | null | Uint8Array;
 
 type Row = Record<string, unknown>;
 
-const MODEL_IDS: readonly ModelId[] = ["tela"];
 const JOB_STATUSES: readonly JobStatus[] = [
 	"queued",
 	"running",
@@ -235,6 +237,7 @@ function decodeJob(value: unknown): Job {
 		admittedAt: requireNullableString(row, "jobs", "admitted_at"),
 		startedAt: requireNullableString(row, "jobs", "started_at"),
 		finishedAt: requireNullableString(row, "jobs", "finished_at"),
+		deletedAt: requireNullableString(row, "jobs", "deleted_at"),
 	};
 }
 
@@ -326,69 +329,6 @@ export interface OutputInput {
 
 export type OutputPatch = Partial<Omit<Output, "id">>;
 
-const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-function encodeBase32(value: bigint, length: number): string {
-	let out = "";
-	let v = value;
-	for (let i = 0; i < length; i += 1) {
-		const index = Number(v & 31n);
-		out = ULID_ALPHABET.charAt(index) + out;
-		v >>= 5n;
-	}
-	return out;
-}
-
-const RANDOM_MAX = 1n << 80n;
-
-export interface IdGeneratorDependencies {
-	now: () => number;
-	randomBits: () => bigint;
-}
-
-export interface IdGenerator {
-	next(): string;
-}
-
-export function createIdGenerator(dependencies: IdGeneratorDependencies): IdGenerator {
-	let lastTime = 0;
-	let lastRand = 0n;
-	return {
-		next(): string {
-			const now = dependencies.now();
-			if (now > lastTime) {
-				lastTime = now;
-				lastRand = dependencies.randomBits();
-			} else {
-				lastRand += 1n;
-				if (lastRand >= RANDOM_MAX) {
-					lastTime += 1;
-					lastRand = dependencies.randomBits();
-				}
-			}
-			return encodeBase32(BigInt(lastTime), 10) + encodeBase32(lastRand, 16);
-		},
-	};
-}
-
-function randomIdBits(): bigint {
-	const bytes = new Uint8Array(10);
-	crypto.getRandomValues(bytes);
-	let rand = 0n;
-	for (const byte of bytes) rand = (rand << 8n) | BigInt(byte);
-	return rand;
-}
-
-// newId is a zero-argument export for callers outside Store, so it is backed by a process-wide generator; Store holds its own instance so job ids are not shared global state.
-const standaloneIdGenerator = createIdGenerator({
-	now: () => Date.now(),
-	randomBits: randomIdBits,
-});
-
-export function newId(): string {
-	return standaloneIdGenerator.next();
-}
-
 export function nowIso(): string {
 	return new Date().toISOString();
 }
@@ -441,6 +381,10 @@ export class Store {
 		return row === null ? null : decodeUser(row);
 	}
 
+	username(id: number): string {
+		return this.getUser(id)?.username ?? `user-${id}`;
+	}
+
 	getUserByUsername(username: string): User | null {
 		const row = this.db.query("SELECT * FROM users WHERE username = ?").get(username);
 		return row === null ? null : decodeUser(row);
@@ -465,6 +409,8 @@ export class Store {
 		if (patch.disabled !== undefined) {
 			sets.push("disabled = ?");
 			values.push(patch.disabled ? 1 : 0);
+			// A disabled user keeps no Tela secret, so a later re-enable cannot restore a link the disable revoked.
+			if (patch.disabled) sets.push("tela_secret_hash = NULL", "tela_secret_created_at = NULL");
 		}
 		if (patch.mustChangePassword !== undefined) {
 			sets.push("must_change_password = ?");
@@ -481,7 +427,7 @@ export class Store {
 	deleteUser(id: number): boolean {
 		const tx = this.db.transaction((): boolean => {
 			const result = this.db
-				.query("UPDATE users SET disabled = 1, updated_at = ? WHERE id = ?")
+				.query("UPDATE users SET disabled = 1, tela_secret_hash = NULL, tela_secret_created_at = NULL, updated_at = ? WHERE id = ?")
 				.run(nowIso(), id);
 			if (Number(result.changes) === 0) return false;
 			this.db.query("DELETE FROM sessions WHERE user_id = ?").run(id);
@@ -717,9 +663,13 @@ export class Store {
 		return row === null ? null : decodeJob(row);
 	}
 
-	updateJob(id: string, patch: Partial<Job>): void {
+	private writeJob(id: string, patch: JobPatch, status: JobStatus | null): void {
 		const sets: string[] = [];
 		const values: BindValue[] = [];
+		if (status !== null) {
+			sets.push("status = ?");
+			values.push(status);
+		}
 		if (patch.ownerUserId !== undefined) {
 			sets.push("owner_user_id = ?");
 			values.push(patch.ownerUserId);
@@ -731,10 +681,6 @@ export class Store {
 		if (patch.kind !== undefined) {
 			sets.push("kind = ?");
 			values.push(patch.kind);
-		}
-		if (patch.status !== undefined) {
-			sets.push("status = ?");
-			values.push(patch.status);
 		}
 		if (patch.position !== undefined) {
 			sets.push("position = ?");
@@ -772,9 +718,25 @@ export class Store {
 			sets.push("finished_at = ?");
 			values.push(patch.finishedAt);
 		}
+		if (patch.deletedAt !== undefined) {
+			sets.push("deleted_at = ?");
+			values.push(patch.deletedAt);
+		}
 		if (sets.length === 0) return;
 		values.push(id);
 		this.db.query(`UPDATE jobs SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+	}
+
+	updateJob(id: string, patch: JobPatch): void {
+		this.writeJob(id, patch, null);
+	}
+
+	// The guarded writer of a job's status: a job that reached a terminal status never leaves it, so a late collect, cancel, or retry cannot resurrect it. The store is synchronous, so the read and the write cannot interleave. The other status writers are claimNext, which states its own precondition in its WHERE clause, and markJobDeleted, which reclaims a job that can still run and leaves a terminal row's status alone.
+	moveJob(id: string, status: JobStatus, patch: JobPatch = {}): boolean {
+		const job = this.getJob(id);
+		if (job === null || isTerminalJobStatus(job.status)) return false;
+		this.writeJob(id, patch, status);
+		return true;
 	}
 
 	reorder(id: string, position: number): void {
@@ -800,11 +762,12 @@ export class Store {
 		tx();
 	}
 
+	// Claiming the next job cannot be a moveJob call: it also requires the row to be queued and not deleted, and it folds the admission timestamps into the same statement, so this raw transition repeats the guard in its WHERE clause.
 	claimNext(): Job | null {
 		const tx = this.db.transaction((): string | null => {
 			const row = this.db
 				.query(
-					"SELECT id FROM jobs WHERE status = 'queued' ORDER BY position ASC, id ASC LIMIT 1",
+					"SELECT id FROM jobs WHERE status = 'queued' AND deleted_at IS NULL ORDER BY position ASC, id ASC LIMIT 1",
 				)
 				.get();
 			if (row === null) return null;
@@ -812,7 +775,7 @@ export class Store {
 			const now = nowIso();
 			const result = this.db
 				.query(
-					"UPDATE jobs SET status = 'running', admitted_at = COALESCE(admitted_at, ?), started_at = ? WHERE id = ? AND status = 'queued'",
+					"UPDATE jobs SET status = 'running', admitted_at = COALESCE(admitted_at, ?), started_at = ? WHERE id = ? AND status = 'queued' AND deleted_at IS NULL",
 				)
 				.run(now, now, id);
 			if (Number(result.changes) === 0) return null;
@@ -822,13 +785,11 @@ export class Store {
 		return id === null ? null : this.getJob(id);
 	}
 
+	// A queued or interrupted job is cancelled outright; a running job is cancelled by the dispatcher, which owns its in-flight work and settles it once the adapter stops.
 	cancel(id: string): boolean {
-		const result = this.db
-			.query(
-				"UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'queued'",
-			)
-			.run(nowIso(), id);
-		return Number(result.changes) > 0;
+		const job = this.getJob(id);
+		if (job === null || job.status === "running") return false;
+		return this.moveJob(id, "cancelled", { finishedAt: nowIso() });
 	}
 
 	depth(): number {
@@ -838,13 +799,40 @@ export class Store {
 		return decodeJobCount(row);
 	}
 
+	// Every row the previous process left running is interrupted at boot through the guarded writer, so a row that reached a terminal status in between keeps its outcome.
 	markRunningJobsInterrupted(): number {
-		const result = this.db
-			.query(
-				"UPDATE jobs SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
-			)
-			.run(nowIso());
-		return Number(result.changes);
+		const tx = this.db.transaction((): number => {
+			const now = nowIso();
+			let changed = 0;
+			for (const job of this.listJobs({ status: "running" })) {
+				if (this.moveJob(job.id, "interrupted", { finishedAt: now })) changed += 1;
+			}
+			return changed;
+		});
+		return tx();
+	}
+
+	// Deletion is a job-lifecycle rule, so the marker, the reclaim of a job that can still run, and the drop of the request it carried land in one write: no crash can leave a queued, running, or interrupted job that the dispatcher would still run, and a deleted job retains neither its prompt nor its staged-input references.
+	markJobDeleted(id: string): Job | null {
+		const tx = this.db.transaction((): Job | null => {
+			const job = this.getJob(id);
+			if (job === null) return null;
+			const now = nowIso();
+			const reclaim = !isTerminalJobStatus(job.status);
+			this.writeJob(
+				id,
+				{
+					deletedAt: job.deletedAt ?? now,
+					params: {},
+					outputId: null,
+					remoteId: null,
+					...(reclaim ? { error: null, finishedAt: now } : {}),
+				},
+				reclaim ? "cancelled" : null,
+			);
+			return this.getJob(id);
+		});
+		return tx();
 	}
 
 	upsertOutput(input: OutputInput): Output {
@@ -908,24 +896,11 @@ export class Store {
 		return this.getOutput(id);
 	}
 
-	markOutputLost(id: number, reason: string, lostAt: string): Output | null {
-		const tx = this.db.transaction((): Output | null => {
-			const output = this.getOutput(id);
-			if (output === null) return null;
-			this.db.query("UPDATE outputs SET state = 'lost' WHERE id = ?").run(id);
-			if (output.jobId !== null) {
-				const job = this.getJob(output.jobId);
-				if (job !== null && job.status === "completed") {
-					this.updateJob(job.id, {
-						status: "interrupted",
-						error: reason,
-						finishedAt: lostAt,
-					});
-				}
-			}
-			return this.getOutput(id);
-		});
-		return tx();
+	// The loss is a fact about the stored file, not about the render: the job keeps the outcome it reached, so a video whose bytes disappeared cannot reopen as an interrupted job and be rendered again.
+	markOutputLost(id: number): Output | null {
+		const result = this.db.query("UPDATE outputs SET state = 'lost' WHERE id = ?").run(id);
+		if (Number(result.changes) === 0) return null;
+		return this.getOutput(id);
 	}
 
 	getOutput(id: number): Output | null {
@@ -1040,30 +1015,6 @@ export class Store {
 			result.set(entry.userId, entry.ts);
 		}
 		return result;
-	}
-
-	upsertArtifact(record: ArtifactRecord): void {
-		this.db
-			.query(
-				`INSERT INTO artifacts (id, kind, strategy, location, size_bytes, checksum, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   kind = excluded.kind,
-				   strategy = excluded.strategy,
-				   location = excluded.location,
-				   size_bytes = excluded.size_bytes,
-				   checksum = excluded.checksum,
-				   updated_at = excluded.updated_at`,
-			)
-			.run(
-				record.id,
-				record.kind,
-				record.strategy,
-				record.location,
-				record.sizeBytes,
-				record.checksum,
-				record.updatedAt,
-			);
 	}
 
 	getKv(key: string): string | null {

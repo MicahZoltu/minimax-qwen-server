@@ -1,23 +1,31 @@
-import { createHash } from "node:crypto";
-import { dirname, join, resolve, sep } from "node:path";
 import { hashToken } from "../auth.ts";
 import type { AppContext } from "../context.ts";
-import { newId } from "../db.ts";
+import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
-import { matchRoute, splitPath } from "../router.ts";
+import { TELA_MODEL } from "../model-identity.ts";
+import { json, matchRoute, readTextLimited, splitPath } from "../router.ts";
+import { Semaphore } from "../semaphore.ts";
+import { parseTelaRequest } from "../tela-request.ts";
 import type { EngineHealth, InstanceStatus, Job, JobStatus, User } from "../types.ts";
-import { isRecord, toJobView } from "./shared.ts";
+import {
+	bearerToken,
+	cancelJob,
+	deleteStoredOutput,
+	emitQueue,
+	isRecord,
+	openOutputStream,
+	outputDownloadHeaders,
+	reachesOwner,
+	resolveOutputForContent,
+} from "./shared.ts";
+import { submitJob } from "./submission.ts";
 
-const TELA_SEGMENT = "tela";
-export const TELA_PREFIX = `/${TELA_SEGMENT}`;
-export const MAX_TELA_BODY_BYTES = 256 * 1024 * 1024;
-const MAX_JSON_BYTES = 1024 * 1024;
-const MAX_CONTENT_BYTES = 256 * 1024 * 1024;
-const SENTINEL_PREFIX = "tela-staged:";
+const TELA_PREFIX = `/${TELA_MODEL}`;
+// The nginx `/tela/v1/videos` location in `docs/deployment.md` "Reverse proxy" sets `proxy_request_buffering off` and the Caddy block there sets no buffering directive, so a slow upload can stream straight to the service and this deadline is what bounds how long one upload can hold a body-read slot: two minutes still carries a full body at under a megabyte per second.
+const MAX_TELA_BODY_READ_MS = 2 * 60_000;
+const MAX_CONCURRENT_BODY_READS = 2;
 const VIDEO_KIND = "video";
-
-const JSON_HEADERS: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
 
 const CORS_HEADERS: Record<string, string> = {
 	"access-control-allow-origin": "*",
@@ -25,28 +33,6 @@ const CORS_HEADERS: Record<string, string> = {
 	"access-control-allow-headers": "Authorization, Content-Type",
 	"access-control-max-age": "600",
 };
-
-const MEDIA_EXTENSIONS: Record<string, string> = {
-	"image/png": "png",
-	"image/jpeg": "jpg",
-	"image/webp": "webp",
-	"image/gif": "gif",
-	"image/bmp": "bmp",
-	"video/mp4": "mp4",
-	"video/webm": "webm",
-};
-
-const DATA_URI_FIELDS = ["first_frame", "last_frame"] as const;
-const POSITIVE_INTEGER_FIELDS = ["width", "height", "frames", "steps"] as const;
-
-const TOO_LARGE_BODY = JSON.stringify({
-	error: {
-		message: "response exceeds 1 MiB",
-		type: "server_error",
-		param: null,
-		code: "response_too_large",
-	},
-});
 
 interface TelaRoute {
 	method: string;
@@ -61,66 +47,85 @@ type TelaHandler = (
 	user: User,
 ) => Promise<Response> | Response;
 
-interface DecodedInput {
-	index: number;
-	mime: string;
-	extension: string;
-	bytes: Uint8Array;
-}
+type BodyRead = { kind: "ok"; value: unknown } | { kind: "rejected"; response: Response };
 
-interface StagedInputRecord {
-	index: number;
-	path: string;
-	sha256: string;
-	bytes: number;
-	mime: string;
-}
-
-type DecodedUri =
-	| { kind: "ok"; mime: string; extension: string; bytes: Uint8Array }
-	| { kind: "invalid"; message: string };
-
-type ContentRequestResult =
-	| { kind: "ok"; request: Record<string, unknown>; inputs: DecodedInput[] }
-	| { kind: "invalid"; param: string | null; message: string };
-
-type BodyResult =
-	| { kind: "ok"; value: unknown }
+type BodyRejection =
 	| { kind: "too-large" }
+	| { kind: "busy" }
 	| { kind: "invalid"; message: string };
 
-type StagedSetup = { kind: "ok"; inputs: StagedInputRecord[] } | { kind: "failed"; message: string };
+// The slots a body may be read in, shared out so one bearer holder cannot occupy them all: a slow upload reaches this limiter through the streaming proxy, and without the per-user share a single link holder could hold every slot until the read deadline on each request.
+interface BodyReadSlots {
+	acquire(userId: number): boolean;
+	release(userId: number): void;
+}
 
 function telaRoute(method: string, pattern: string, handler: TelaHandler): TelaRoute {
 	return { method, segments: splitPath(pattern), handler };
 }
 
-const ROUTES: readonly TelaRoute[] = [
-	telaRoute("GET", "/health", getHealth),
-	telaRoute("POST", "/v1/videos", createVideo),
-	telaRoute("GET", "/v1/videos/:id", getVideo),
-	telaRoute("GET", "/v1/videos/:id/content", getVideoContent),
-	telaRoute("DELETE", "/v1/videos/:id", deleteVideo),
-];
+export interface TelaFacade {
+	handle(req: Request, ctx: AppContext): Promise<Response>;
+}
 
 export function isTelaPath(pathname: string): boolean {
 	return pathname === TELA_PREFIX || pathname.startsWith(`${TELA_PREFIX}/`);
 }
 
-export async function handleTelaRequest(req: Request, ctx: AppContext): Promise<Response> {
+function createBodyReadSlots(): BodyReadSlots {
+	const slots = new Semaphore(MAX_CONCURRENT_BODY_READS);
+	const reading = new Set<number>();
+	return {
+		acquire(userId) {
+			if (reading.has(userId)) return false;
+			if (!slots.tryAcquire()) return false;
+			reading.add(userId);
+			return true;
+		},
+		release(userId) {
+			reading.delete(userId);
+			slots.release();
+		},
+	};
+}
+
+// Each façade instance owns its body-read slots, so two composition roots in one process do not share them.
+export function createTelaFacade(): TelaFacade {
+	const bodyReads = createBodyReadSlots();
+	const routes: readonly TelaRoute[] = [
+		telaRoute("GET", "/health", getHealth),
+		telaRoute("POST", "/v1/videos", (req, params, ctx, user) => createVideo(req, params, ctx, user, bodyReads)),
+		telaRoute("GET", "/v1/videos/:id", getVideo),
+		telaRoute("GET", "/v1/videos/:id/content", getVideoContent),
+		telaRoute("DELETE", "/v1/videos/:id", deleteVideo),
+	];
+	return {
+		handle: (req, ctx) => handleTelaRequest(req, ctx, routes),
+	};
+}
+
+async function handleTelaRequest(
+	req: Request,
+	ctx: AppContext,
+	routes: readonly TelaRoute[],
+): Promise<Response> {
 	// The router is bypassed for these paths, so this is their HTTP boundary: a thrown handler still answers with an envelope the browser is allowed to read.
 	try {
-		return withCors(await dispatch(req, ctx));
+		return withCors(await dispatch(req, ctx, routes));
 	} catch (error) {
 		ctx.logger.error("tela request failed", { error: errorMessage(error) });
 		return withCors(errorEnvelope(500, "server_error", "internal_error", "internal error"));
 	}
 }
 
-async function dispatch(req: Request, ctx: AppContext): Promise<Response> {
+async function dispatch(
+	req: Request,
+	ctx: AppContext,
+	routes: readonly TelaRoute[],
+): Promise<Response> {
 	if (req.method === "OPTIONS") return new Response(null, { status: 200 });
 	const segments = splitPath(new URL(req.url).pathname);
-	if (segments[0] !== TELA_SEGMENT) return notFoundEnvelope();
+	if (segments[0] !== TELA_MODEL) return notFoundEnvelope();
 	const user = authenticate(req, ctx);
 	if (user === null) {
 		return errorEnvelope(
@@ -130,7 +135,16 @@ async function dispatch(req: Request, ctx: AppContext): Promise<Response> {
 			"missing or unknown bearer secret",
 		);
 	}
-	const matched = matchTelaRoute(req.method, segments.slice(1));
+	// The router refuses an account flagged must-change-password on every route but the password change itself, and a Tela link must not be the way around that gate.
+	if (user.mustChangePassword) {
+		return errorEnvelope(
+			403,
+			"authentication_error",
+			"password_change_required",
+			"the account must change its password before it may use the Tela façade",
+		);
+	}
+	const matched = matchTelaRoute(req.method, segments.slice(1), routes);
 	if (matched === null) return notFoundEnvelope();
 	return await matched.route.handler(req, matched.params, ctx, user);
 }
@@ -138,8 +152,9 @@ async function dispatch(req: Request, ctx: AppContext): Promise<Response> {
 function matchTelaRoute(
 	method: string,
 	path: string[],
+	routes: readonly TelaRoute[],
 ): { route: TelaRoute; params: Record<string, string> } | null {
-	for (const route of ROUTES) {
+	for (const route of routes) {
 		if (route.method !== method) continue;
 		const params = matchRoute(route.segments, path);
 		if (params !== null) return { route, params };
@@ -153,15 +168,6 @@ function authenticate(req: Request, ctx: AppContext): User | null {
 	return ctx.store.findUserByTelaSecretHash(hashToken(token));
 }
 
-function bearerToken(req: Request): string | null {
-	const header = req.headers.get("authorization");
-	if (header === null) return null;
-	const matched = /^Bearer[ \t]+(\S+)$/i.exec(header.trim());
-	if (matched === null) return null;
-	const token = matched[1] ?? "";
-	return token.length > 0 ? token : null;
-}
-
 function withCors(response: Response): Response {
 	const headers = new Headers(response.headers);
 	for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value);
@@ -172,12 +178,6 @@ function withCors(response: Response): Response {
 	});
 }
 
-function jsonResponse(value: unknown, status: number): Response {
-	const text = JSON.stringify(value);
-	if (text.length > MAX_JSON_BYTES) return new Response(TOO_LARGE_BODY, { status: 500, headers: JSON_HEADERS });
-	return new Response(text, { status, headers: JSON_HEADERS });
-}
-
 function errorEnvelope(
 	status: number,
 	type: string,
@@ -185,22 +185,28 @@ function errorEnvelope(
 	message: string,
 	param: string | null = null,
 ): Response {
-	return jsonResponse({ error: { message, type, param, code } }, status);
+	return json({ error: { message, type, param, code } }, status);
 }
 
 function notFoundEnvelope(): Response {
 	return errorEnvelope(404, "invalid_request_error", "not_found", "not found");
 }
 
-async function getHealth(_req: Request, _params: Record<string, string>, ctx: AppContext): Promise<Response> {
+async function getHealth(
+	_req: Request,
+	_params: Record<string, string>,
+	ctx: AppContext,
+	user: User,
+): Promise<Response> {
 	const status = ctx.provisioner.current()?.status ?? "absent";
 	const engine = status === "ready" ? await ctx.engine.health() : null;
 	const telaStatus = healthStatus(status, engine);
-	return jsonResponse(
+	return json(
 		{
 			status: telaStatus,
 			ready: telaStatus === "ok",
-			jobs_queued: ctx.queue.depth(),
+			// The count is the caller's own queued work: the whole queue's depth would let one bearer holder watch every other user's submissions.
+			jobs_queued: ctx.queue.list({ ownerUserId: user.id, status: "queued" }).length,
 			residency: engine?.residency ?? {},
 			abi_version: engine?.abiVersion ?? 0,
 		},
@@ -222,38 +228,33 @@ async function createVideo(
 	_params: Record<string, string>,
 	ctx: AppContext,
 	user: User,
+	bodyReads: BodyReadSlots,
 ): Promise<Response> {
 	if (ctx.queue.depth() >= ctx.constants.queue.maxDepth) {
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
-	const body = await readJsonBody(req, MAX_TELA_BODY_BYTES);
-	if (body.kind === "too-large") {
-		return errorEnvelope(413, "invalid_request_error", "request_too_large", "request body exceeds 256 MiB");
-	}
-	if (body.kind === "invalid") {
-		return errorEnvelope(400, "invalid_request_error", "invalid_request", body.message);
-	}
+	const body = await admittedBodyRead(ctx, req, bodyReads, user.id);
+	if (body.kind === "rejected") return body.response;
 	if (!isRecord(body.value)) {
 		return errorEnvelope(400, "invalid_request_error", "invalid_request", "request body must be a JSON object");
 	}
-	const parsed = parseContentRequest(body.value);
+	const parsed = parseTelaRequest(body.value);
 	if (parsed.kind === "invalid") {
 		return errorEnvelope(400, "invalid_request_error", "invalid_request", parsed.message, parsed.param);
 	}
-	const staged = await stageInputs(ctx, parsed.inputs);
-	if (staged.kind === "failed") {
-		return errorEnvelope(500, "server_error", "internal_error", staged.message);
-	}
-	const job = ctx.queue.enqueue({
+	const outcome = await submitJob(ctx, user.id, parsed.inputs, (stagedInputs) => ({
 		ownerUserId: user.id,
-		model: "tela",
+		model: TELA_MODEL,
 		kind: VIDEO_KIND,
-		params: { request: parsed.request, inputs: staged.inputs },
-	});
-	ctx.watchdog.touch(user.id, "submit");
-	emitQueue(ctx);
-	void ctx.dispatcher.pump();
-	return jsonResponse(videoResponse(ctx, job), 202);
+		params: { request: parsed.request, inputs: stagedInputs },
+	}));
+	if (outcome.kind === "over-cap") {
+		return errorEnvelope(429, "rate_limit_error", "too_many_requests", outcome.message);
+	}
+	if (outcome.kind === "stage-failed") {
+		return errorEnvelope(500, "server_error", "internal_error", "failed to stage the request inputs");
+	}
+	return json(videoResponse(ctx, outcome.job), 202);
 }
 
 async function getVideo(
@@ -262,10 +263,9 @@ async function getVideo(
 	ctx: AppContext,
 	user: User,
 ): Promise<Response> {
-	const job = ownedJob(ctx, params.id, user);
+	const job = liveVideo(ctx, params.id, user);
 	if (job === null) return videoNotFound();
-	if (isFinalStatus(job.status)) await discardStaged(ctx, job);
-	return jsonResponse(videoResponse(ctx, job), 200);
+	return json(videoResponse(ctx, job), 200);
 }
 
 async function getVideoContent(
@@ -274,7 +274,7 @@ async function getVideoContent(
 	ctx: AppContext,
 	user: User,
 ): Promise<Response> {
-	const job = ownedJob(ctx, params.id, user);
+	const job = liveVideo(ctx, params.id, user);
 	if (job === null) return videoNotFound();
 	if (telaStatusOf(job.status) === "failed") {
 		return errorEnvelope(400, "video_failed", "video_failed", failureMessage(job));
@@ -282,46 +282,86 @@ async function getVideoContent(
 	if (telaStatusOf(job.status) !== "completed") {
 		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still rendering");
 	}
-	const output = job.outputId === null ? null : ctx.store.getOutput(job.outputId);
-	if (output === null || output.state === "copying") {
-		return errorEnvelope(409, "conflict", "video_not_ready", "the video has not been collected yet");
+	// A completed job without a collected output will not become ready on its own, so it answers as unavailable rather than as still collecting and sends a poller round again.
+	if (job.outputId === null) {
+		return errorEnvelope(400, "video_failed", "video_failed", "no collected video is available");
 	}
-	if (output.state === "lost" || output.localPath === null || !ctx.files.exists(output.localPath)) {
-		return errorEnvelope(400, "video_failed", "video_failed", "the collected video is not available");
+	// Ownership is checked before the output is resolved: resolving a missing file marks the row lost and emits events for it, so another member's request must not cause that state change.
+	const stored = ctx.store.getOutput(job.outputId);
+	if (stored === null) {
+		return videoUnavailable();
 	}
-	const stream = ctx.files.streamFile(output.localPath);
-	if (stream.size > MAX_CONTENT_BYTES) {
-		return errorEnvelope(400, "video_failed", "video_failed", "the video exceeds 256 MiB");
+	if (!reachesOwner({ id: user.id, isAdmin: false }, stored.ownerUserId)) {
+		return videoUnavailable();
+	}
+	const access = resolveOutputForContent(ctx, job.outputId);
+	if (access.kind === "not-ready") {
+		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still being collected");
+	}
+	if (access.kind !== "available") {
+		return videoUnavailable();
+	}
+	const output = access.output;
+	const opened = openOutputStream(ctx, access.path);
+	if (opened.kind === "too-large") {
+		return errorEnvelope(
+			400,
+			"video_failed",
+			"video_failed",
+			`the video exceeds ${opened.limitBytes / (1024 * 1024)} MiB`,
+		);
 	}
 	ctx.watchdog.touch(user.id, "output-view");
-	const contentType = output.mime.startsWith("video/") ? output.mime : "video/mp4";
-	return new Response(stream.stream, {
+	return new Response(opened.stream, {
 		status: 200,
-		headers: { "content-type": contentType, "content-length": String(stream.size) },
+		headers: outputDownloadHeaders(output, opened.size),
 	});
 }
 
-function deleteVideo(
+async function deleteVideo(
 	_req: Request,
 	params: Record<string, string>,
 	ctx: AppContext,
 	user: User,
-): Response {
-	const job = ownedJob(ctx, params.id, user);
+): Promise<Response> {
+	const job = liveVideo(ctx, params.id, user);
 	if (job === null) return videoNotFound();
-	if (ctx.dispatcher.cancel(job.id)) emitQueue(ctx);
-	return jsonResponse(videoResponse(ctx, ctx.queue.get(job.id) ?? job), 200);
+	// The cancel rule settles the job out of the runnable set before any file is removed, so no collect can settle completed between the removal of an output and the deleted marker; a job that already finished keeps its outcome, because the guarded settle refuses a terminal job.
+	const outcome = await cancelJob(ctx, job);
+	// The dispatcher owns a run that is still in flight and settles it once the adapter stops, so the client is told to retry instead of that the video is gone while the work continues.
+	if (outcome === "stopping") {
+		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still rendering; retry the delete");
+	}
+	// A failed removal still answers 500 with the job visible to this client, so a retry reclaims the file instead of leaving an orphan behind a marker the client can no longer see.
+	for (const output of ctx.store.listOutputs({ jobId: job.id })) {
+		const removed = await deleteStoredOutput(ctx, output);
+		if (removed.kind === "failed") {
+			emitQueue(ctx);
+			return errorEnvelope(500, "server_error", "internal_error", "failed to delete the stored output");
+		}
+	}
+	// The marker and the reclaim of a job that can still run land in one store write, so no crash can leave a runnable job the dispatcher would still pay for; a job that already finished keeps its outcome.
+	if (ctx.store.markJobDeleted(job.id) === null) return videoNotFound();
+	emitQueue(ctx);
+	return json({ id: job.id, object: "video", deleted: true }, 200);
 }
 
 function videoNotFound(): Response {
 	return errorEnvelope(404, "invalid_request_error", "not_found", "video not found");
 }
 
-function ownedJob(ctx: AppContext, id: string | undefined, user: User): Job | null {
+// Every way a completed video's collected output can fail to be servable answers the same failure, so a poller sees one outcome whichever check refused it.
+function videoUnavailable(): Response {
+	return errorEnvelope(400, "video_failed", "video_failed", "the collected video is not available");
+}
+
+// The façade answers only for the bearer identity that owns the job — it carries no admin identity — and a deleted video is gone for that client, so the status and content routes answer 404 instead of reporting a render outcome the client did not wait for.
+function liveVideo(ctx: AppContext, id: string | undefined, user: User): Job | null {
 	if (id === undefined || id.length === 0) return null;
 	const job = ctx.queue.get(id);
 	if (job === null) return null;
 	if (job.ownerUserId !== user.id) return null;
+	if (job.deletedAt !== null) return null;
 	return job;
 }
 
@@ -331,22 +371,31 @@ function videoResponse(ctx: AppContext, job: Job): Record<string, unknown> {
 		object: "video",
 		status: telaStatusOf(job.status),
 		progress: progressOf(ctx, job),
-		created_at: epochSeconds(job.submittedAt, ctx),
-		completed_at: job.finishedAt === null ? null : epochSeconds(job.finishedAt, ctx),
+		created_at: epochSeconds(job.submittedAt),
+		completed_at: completedAt(job),
 		frames: requestedFrames(job),
 		error: telaError(job),
 	};
 }
 
+// Only a job that reached completed has a completion moment: a restart stamps finished_at on a job it interrupts, and dating that as the completion of a video would report a render that never happened.
+function completedAt(job: Job): number | null {
+	if (job.status !== "completed" || job.finishedAt === null) return null;
+	return epochSeconds(job.finishedAt);
+}
+
+// A job that a control-plane restart interrupted is still pending — the dispatcher's poll loop resumes or requeues it — so the façade reports it as queued for the client to poll rather than as a permanent failure.
 function telaStatusOf(status: JobStatus): "queued" | "in_progress" | "completed" | "failed" {
 	switch (status) {
 		case "queued":
+		case "interrupted":
 			return "queued";
 		case "running":
 			return "in_progress";
 		case "completed":
 			return "completed";
-		default:
+		case "failed":
+		case "cancelled":
 			return "failed";
 	}
 }
@@ -381,156 +430,77 @@ function failureMessage(job: Job): string {
 	return job.status === "cancelled" ? "cancelled" : "generation failed";
 }
 
-function epochSeconds(value: string, ctx: AppContext): number {
+// A stored timestamp that cannot be dated is reported as absent: substituting the current time would report a plausible wrong moment for the video.
+function epochSeconds(value: string): number | null {
 	const parsed = Date.parse(value);
-	if (!Number.isFinite(parsed)) return Math.floor(ctx.now() / 1000);
+	if (!Number.isFinite(parsed)) return null;
 	return Math.floor(parsed / 1000);
 }
 
-function isFinalStatus(status: JobStatus): boolean {
-	return status === "completed" || status === "failed" || status === "cancelled";
-}
-
-async function discardStaged(ctx: AppContext, job: Job): Promise<void> {
-	const directories = new Set<string>();
-	const inputs = job.params.inputs;
-	if (!Array.isArray(inputs)) return;
-	for (const entry of inputs) {
-		if (!isRecord(entry)) continue;
-		const path = entry.path;
-		if (typeof path !== "string" || path.length === 0) continue;
-		const directory = dirname(path);
-		if (insideInputs(ctx, directory)) directories.add(directory);
+function rejectBody(rejection: BodyRejection): BodyRead {
+	switch (rejection.kind) {
+		case "too-large":
+			return {
+				kind: "rejected",
+				response: errorEnvelope(
+					413,
+					"invalid_request_error",
+					"request_too_large",
+					`request body exceeds ${MAX_TELA_BODY_BYTES / (1024 * 1024)} MiB`,
+				),
+			};
+		case "busy":
+			return {
+				kind: "rejected",
+				response: errorEnvelope(
+					429,
+					"rate_limit_error",
+					"too_many_requests",
+					"too many concurrent request bodies",
+				),
+			};
+		case "invalid":
+			return {
+				kind: "rejected",
+				response: errorEnvelope(400, "invalid_request_error", "invalid_request", rejection.message),
+			};
 	}
-	for (const directory of directories) await ctx.files.removeTree(directory);
 }
 
-function insideInputs(ctx: AppContext, path: string): boolean {
-	const root = resolve(ctx.paths.inputs);
-	const target = resolve(path);
-	return target !== root && target.startsWith(`${root}${sep}`);
-}
-
-async function readJsonBody(req: Request, limit: number): Promise<BodyResult> {
-	const declared = req.headers.get("content-length");
-	if (declared !== null) {
-		const length = Number(declared);
-		if (Number.isFinite(length) && length > limit) return { kind: "too-large" };
-	}
-	const stream = req.body;
-	if (stream === null) return { kind: "invalid", message: "request body is empty" };
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	const reader = stream.getReader();
-	for (;;) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		total += chunk.value.byteLength;
-		if (total > limit) {
-			await reader.cancel();
-			return { kind: "too-large" };
+// The body-read slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission; an admitted request is charged before its body is read, so an over-quota caller is refused without a read while a body that arrives malformed still spends one.
+async function admittedBodyRead(
+	ctx: AppContext,
+	req: Request,
+	bodyReads: BodyReadSlots,
+	userId: number,
+): Promise<BodyRead> {
+	if (!bodyReads.acquire(userId)) return rejectBody({ kind: "busy" });
+	try {
+		if (!ctx.submissions.admit(userId, ctx.now())) {
+			return {
+				kind: "rejected",
+				response: errorEnvelope(
+					429,
+					"rate_limit_error",
+					"too_many_requests",
+					"too many submissions; retry later",
+				),
+			};
 		}
-		chunks.push(chunk.value);
+		return await readJsonBody(ctx, req);
+	} finally {
+		bodyReads.release(userId);
 	}
-	const text = new TextDecoder().decode(Buffer.concat(chunks));
-	const parsed = parseJsonText(text);
-	if (parsed.kind === "not-json") return { kind: "invalid", message: "request body is not valid JSON" };
-	return { kind: "ok", value: parsed.value };
 }
 
-function parseContentRequest(body: Record<string, unknown>): ContentRequestResult {
-	const prompt = body.prompt;
-	if (typeof prompt !== "string" || prompt.trim().length === 0) {
-		return { kind: "invalid", param: "prompt", message: "prompt must be a non-empty string" };
-	}
-	for (const field of POSITIVE_INTEGER_FIELDS) {
-		const value = body[field];
-		if (value === undefined) continue;
-		if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-			return { kind: "invalid", param: field, message: `${field} must be a positive integer` };
-		}
-	}
-	const seed = body.seed;
-	if (seed !== undefined && (typeof seed !== "number" || !Number.isInteger(seed) || seed < 0)) {
-		return { kind: "invalid", param: "seed", message: "seed must be a non-negative integer" };
-	}
-	const request: Record<string, unknown> = { ...body };
-	const inputs: DecodedInput[] = [];
-	for (const field of DATA_URI_FIELDS) {
-		const value = body[field];
-		if (value === undefined) continue;
-		const decoded = decodeDataUri(value);
-		if (decoded.kind === "invalid") {
-			return { kind: "invalid", param: field, message: `${field} ${decoded.message}` };
-		}
-		const index = inputs.length;
-		inputs.push({ index, mime: decoded.mime, extension: decoded.extension, bytes: decoded.bytes });
-		request[field] = `${SENTINEL_PREFIX}${index}`;
-	}
-	const refs = body.refs;
-	if (refs !== undefined) {
-		if (!Array.isArray(refs)) {
-			return { kind: "invalid", param: "refs", message: "refs must be an array of data URIs" };
-		}
-		const sentinels: string[] = [];
-		for (const [position, entry] of refs.entries()) {
-			const decoded = decodeDataUri(entry);
-			if (decoded.kind === "invalid") {
-				return { kind: "invalid", param: `refs[${position}]`, message: `refs[${position}] ${decoded.message}` };
-			}
-			const index = inputs.length;
-			inputs.push({ index, mime: decoded.mime, extension: decoded.extension, bytes: decoded.bytes });
-			sentinels.push(`${SENTINEL_PREFIX}${index}`);
-		}
-		request.refs = sentinels;
-	}
-	return { kind: "ok", request, inputs };
-}
-
-function decodeDataUri(value: unknown): DecodedUri {
-	if (typeof value !== "string" || !value.startsWith("data:")) {
-		return { kind: "invalid", message: "must be a data URI string" };
-	}
-	const comma = value.indexOf(",");
-	if (comma === -1) return { kind: "invalid", message: "is not a valid data URI" };
-	const parameters = value.slice(5, comma).split(";").map((part) => part.trim().toLowerCase());
-	if (parameters.pop() !== "base64") return { kind: "invalid", message: "must be a base64 data URI" };
-	const mime = parameters[0] ?? "";
-	const extension = MEDIA_EXTENSIONS[mime];
-	if (extension === undefined) return { kind: "invalid", message: `has unsupported media type ${mime}` };
-	const payload = value.slice(comma + 1).replace(/\s+/g, "");
-	if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
-		return { kind: "invalid", message: "is not valid base64" };
-	}
-	return { kind: "ok", mime, extension, bytes: new Uint8Array(Buffer.from(payload, "base64")) };
-}
-
-async function stageInputs(ctx: AppContext, decoded: DecodedInput[]): Promise<StagedSetup> {
-	if (decoded.length === 0) return { kind: "ok", inputs: [] };
-	const directory = join(ctx.paths.inputs, newId());
-	const inputs: StagedInputRecord[] = [];
-	for (const input of decoded) {
-		const path = join(directory, `${input.index}.${input.extension}`);
-		const written = await ctx.files.writeFile(path, input.bytes);
-		if (written.kind === "failed") {
-			await ctx.files.removeTree(directory);
-			return { kind: "failed", message: "failed to stage the request inputs" };
-		}
-		inputs.push({
-			index: input.index,
-			path,
-			sha256: createHash("sha256").update(input.bytes).digest("hex"),
-			bytes: input.bytes.byteLength,
-			mime: input.mime,
-		});
-	}
-	return { kind: "ok", inputs };
-}
-
-function emitQueue(ctx: AppContext): void {
-	ctx.sse.emit({
-		type: "queue.updated",
-		jobs: ctx.queue.list().map((job) => toJobView(ctx.store, job)),
-		depth: ctx.queue.depth(),
+async function readJsonBody(ctx: AppContext, req: Request): Promise<BodyRead> {
+	const read = await readTextLimited(req, {
+		limitBytes: MAX_TELA_BODY_BYTES,
+		deadline: { at: ctx.now() + MAX_TELA_BODY_READ_MS, now: ctx.now },
 	});
+	if (read.kind === "too-large") return rejectBody({ kind: "too-large" });
+	if (read.kind === "timed-out") return rejectBody({ kind: "invalid", message: "request body read timed out" });
+	const parsed = parseJsonText(read.text);
+	if (parsed.kind === "not-json") return rejectBody({ kind: "invalid", message: "request body is not valid JSON" });
+	return { kind: "ok", value: parsed.value };
 }

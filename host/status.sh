@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# status.sh must always emit JSON even when a probe (nvidia-smi, curl, docker) fails, so a non-zero intermediate command must not abort it; hence no -e.
 set -uo pipefail
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HOST_ROOT/env.sh"
+source "$HOST_ROOT/containers.sh"
+source "$HOST_ROOT/disk.sh"
+source "$HOST_ROOT/health.sh"
 
 MODE=json
 while [ "$#" -gt 0 ]; do
@@ -23,19 +25,14 @@ while [ "$#" -gt 0 ]; do
 	shift
 done
 
-STATE_FILE="$HOST_STATE_DIR/host.env"
-
 HOST_PHASE=bootstrapping
 HOST_READY=false
 HOST_STARTED_AT=""
 HOST_UPDATED_AT=""
 HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
-HOST_DEGRADED=false
-HOST_BUSY=false
 
 if [ -f "$STATE_FILE" ]; then
-	# shellcheck disable=SC1090
 	. "$STATE_FILE"
 fi
 
@@ -55,25 +52,16 @@ gpu_total_mb() {
 	nvidia-smi --id="$GPU_ID" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' '
 }
 
-container_running() {
-	[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
-}
-
-MODEL_RUNNING=false
-MODEL_HEALTH=down
-
 probe_model() {
-	local ctr="$1" path="$2" port="$3" body
-	MODEL_RUNNING=false
-	MODEL_HEALTH=down
-	if container_running "$ctr"; then
-		MODEL_RUNNING=true
-		body="$(curl -s -m 3 "http://127.0.0.1:${port}${path}" 2>/dev/null || true)"
-		if printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
-			MODEL_HEALTH=ok
-		else
-			MODEL_HEALTH=starting
-		fi
+	TELA_RUNNING=false
+	TELA_HEALTH=down
+	if ! container_running "$TELA_CONTAINER"; then
+		return 0
+	fi
+	TELA_RUNNING=true
+	TELA_HEALTH=starting
+	if engine_health_ready; then
+		TELA_HEALTH=ok
 	fi
 }
 
@@ -130,19 +118,14 @@ if command -v docker >/dev/null 2>&1; then
 	fi
 fi
 
-probe_model "$TELA_CONTAINER" /health "$TELA_PORT"
-TELA_RUNNING="$MODEL_RUNNING"
-TELA_HEALTH="$MODEL_HEALTH"
+probe_model
 
 CONTAINERS_RUNNING=0
 if [ "$TELA_RUNNING" = true ]; then
 	CONTAINERS_RUNNING=1
 fi
 
-FREE_KB="$(df -Pk "${WORK_DIR:-/}" 2>/dev/null | awk 'NR==2 { print $4 }')"
-TOTAL_KB="$(df -Pk "${WORK_DIR:-/}" 2>/dev/null | awk 'NR==2 { print $2 }')"
-FREE_GB=$(( ${FREE_KB:-0} / 1024 / 1024 ))
-TOTAL_GB=$(( ${TOTAL_KB:-0} / 1024 / 1024 ))
+read -r FREE_GB TOTAL_GB <<<"$(disk_space_gb "${WORK_DIR:-/}")"
 
 model_json() {
 	local name="$1" ctr="$2" port="$3" running="$4" health="$5"
@@ -170,12 +153,11 @@ NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ "$MODE" = pretty ]; then
 	printf 'phase:      %s\n' "$HOST_PHASE"
 	printf 'ready:      %s\n' "$HOST_READY"
-	printf 'degraded:   %s\n' "$HOST_DEGRADED"
 	printf 'session:    %s\n' "$HOST_SESSION_ID"
 	printf 'step:       %s\n' "$HOST_BOOTSTRAP_STEP"
 	printf 'guard_ok:   %s\n' "$GUARD_OK"
 	printf 'admit:      %s\n' "$ADMIT"
-	printf 'disk:       %s GB free / %s GB total\n' "$FREE_GB" "$TOTAL_GB"
+	printf 'disk:       %s GiB free / %s GiB total\n' "$FREE_GB" "$TOTAL_GB"
 	printf '%-12s %-12s %-6s %-7s %s\n' NAME CONTAINER PORT RUNNING HEALTH
 	printf '%-12s %-12s %-6s %-7s %s\n' tela "$TELA_CONTAINER" "$TELA_PORT" "$TELA_RUNNING" "$TELA_HEALTH"
 	printf '\nGPU utilisation:\n'
@@ -189,7 +171,6 @@ cat <<EOF
 		"schema_version": 1,
 		"phase": "$HOST_PHASE",
 		"ready": $HOST_READY,
-		"degraded": $HOST_DEGRADED,
 		"session_id": "$(json_escape "$HOST_SESSION_ID")",
 		"started_at": "$(json_escape "$HOST_STARTED_AT")",
 		"updated_at": "$(json_escape "$HOST_UPDATED_AT")",
@@ -197,7 +178,7 @@ cat <<EOF
 		"error": $ERROR_JSON,
 		"docker": { "available": $DOCKER_AVAILABLE, "runtime": "$(json_escape "$DOCKER_RUNTIME")", "containers_running": $CONTAINERS_RUNNING },
 		"disk": { "local_free_gb": $FREE_GB, "local_total_gb": $TOTAL_GB },
-		"queue": { "guard_ok": $GUARD_OK, "busy": $HOST_BUSY, "admit": $ADMIT }
+		"queue": { "guard_ok": $GUARD_OK, "admit": $ADMIT }
 	},
 	"gpus": [
 		{ "index": $GPU_ID, "name": "$(json_escape "$GPU_NAME")", "vram_total_mb": $TOTAL_MB, "vram_used_mb": $USED_MB }

@@ -1,0 +1,286 @@
+import { join, relative, resolve, sep } from "node:path";
+import { MAX_STAGED_INPUT_BYTES } from "./constants.ts";
+import { newId } from "./ids.ts";
+import { isRecord } from "./models/support.ts";
+import { confinePath } from "./path-guard.ts";
+import {
+	STAGED_INPUT_TARGETS,
+	targetTakesList,
+	type StagedInputDraft,
+	type StagedInputTarget,
+} from "./tela-request.ts";
+import { isTerminalJobStatus, type Job } from "./types.ts";
+
+// A staged input is an opaque reference the control plane issues; `ref` names one file directly under the inputs root and no caller ever chooses it.
+export interface StagedInputRecord {
+	index: number;
+	ref: string;
+	mime: string;
+	target: StagedInputTarget;
+	ownerUserId: number;
+}
+
+export class StagedInputError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = new.target.name;
+	}
+}
+
+export type StagingResult =
+	| { kind: "staged"; inputs: StagedInputRecord[] }
+	| { kind: "over-cap"; description: string }
+	| { kind: "failed"; description: string };
+
+export type StagedInputDiscard = { kind: "discarded" } | { kind: "failed"; description: string };
+
+export type StagedInputFileResult = { kind: "ok" } | { kind: "failed"; description: string };
+
+// The staged-input lifecycle performs only these file operations, so the module states the port it needs instead of borrowing the web layer's file access.
+export interface StagedInputFiles {
+	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
+	removeTree(path: string): Promise<StagedInputFileResult>;
+	listFiles(root: string): string[];
+	fileSize(path: string): number | null;
+}
+
+// The job row is the only record of which staged files a job references, so releasing the files also clears those references through this port.
+export type StagedInputParamsWriter = (jobId: string, params: Record<string, unknown>) => void;
+
+export interface StagedInputJobStore {
+	updateJob(id: string, patch: { params: Record<string, unknown> }): void;
+}
+
+// The one place a job's released references are persisted, so a change to how params reaches the store reaches every caller.
+export function stagedInputParamsWriter(store: StagedInputJobStore): StagedInputParamsWriter {
+	return (jobId, params) => store.updateJob(jobId, { params });
+}
+
+function isStagedInputTarget(value: unknown): value is StagedInputTarget {
+	return typeof value === "string" && STAGED_INPUT_TARGETS.some((target) => target === value);
+}
+
+const STAGED_REF_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function isStagedRef(ref: string): boolean {
+	return STAGED_REF_NAME.test(ref);
+}
+
+// The inputs root layout is private to this module: a reference resolves to one file directly under the root, so a nested or absolute reference is refused rather than resolved.
+function stagedInputPath(inputsRoot: string, ref: string): string | null {
+	if (!isStagedRef(ref)) return null;
+	return confinePath(inputsRoot, join(inputsRoot, ref));
+}
+
+export function parseStagedInputs(value: unknown, ownerUserId: number): StagedInputRecord[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) throw new StagedInputError("tela params.inputs is not an array");
+	const inputs: StagedInputRecord[] = [];
+	const seenIndexes = new Set<number>();
+	const seenRefs = new Set<string>();
+	const seenSingles = new Set<StagedInputTarget>();
+	for (const [position, entry] of value.entries()) {
+		if (!isRecord(entry)) {
+			throw new StagedInputError(`tela params.inputs[${position}] is not an object`);
+		}
+		const index = entry.index;
+		const ref = entry.ref;
+		const mime = entry.mime;
+		const target = entry.target;
+		const recordOwner = entry.ownerUserId;
+		if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+			throw new StagedInputError(`tela params.inputs[${position}].index is invalid`);
+		}
+		if (seenIndexes.has(index)) {
+			throw new StagedInputError(`tela params.inputs has duplicate index ${index}`);
+		}
+		if (typeof ref !== "string" || ref.length === 0) {
+			throw new StagedInputError(`tela params.inputs[${position}].ref is invalid`);
+		}
+		if (!isStagedRef(ref)) {
+			throw new StagedInputError(`tela params.inputs[${position}].ref is not a single file name`);
+		}
+		if (seenRefs.has(ref)) {
+			throw new StagedInputError(`tela params.inputs has duplicate ref ${ref}`);
+		}
+		if (typeof mime !== "string" || mime.length === 0) {
+			throw new StagedInputError(`tela params.inputs[${position}].mime is invalid`);
+		}
+		if (!isStagedInputTarget(target)) {
+			throw new StagedInputError(`tela params.inputs[${position}].target is invalid`);
+		}
+		if (typeof recordOwner !== "number" || !Number.isInteger(recordOwner)) {
+			throw new StagedInputError(`tela params.inputs[${position}].ownerUserId is invalid`);
+		}
+		if (recordOwner !== ownerUserId) {
+			throw new StagedInputError(`tela params.inputs[${position}] is staged for another owner`);
+		}
+		if (!targetTakesList(target)) {
+			if (seenSingles.has(target)) {
+				throw new StagedInputError(`tela params.inputs has duplicate target ${target}`);
+			}
+			seenSingles.add(target);
+		}
+		seenIndexes.add(index);
+		seenRefs.add(ref);
+		inputs.push({ index, ref, mime, target, ownerUserId });
+	}
+	return inputs;
+}
+
+export function resolveStagedInputPath(inputsRoot: string, record: StagedInputRecord): string | null {
+	return stagedInputPath(inputsRoot, record.ref);
+}
+
+// The bytes one user already holds: staging is the only thing that writes to the inputs directory, so the files its live jobs still reference are the whole of that user's staged footprint.
+function stagedInputTotalBytes(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	jobs: readonly Job[],
+	ownerUserId: number,
+): number {
+	let total = 0;
+	for (const job of jobs) {
+		if (job.ownerUserId !== ownerUserId) continue;
+		if (!retainsStagedInputs(job)) continue;
+		for (const record of stagedRecordsOf(job)) {
+			const path = stagedInputPath(inputsRoot, record.ref);
+			if (path === null) continue;
+			total += files.fileSize(path) ?? 0;
+		}
+	}
+	return total;
+}
+
+export async function stageInputs(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	ownerUserId: number,
+	drafts: readonly StagedInputDraft[],
+	jobs: readonly Job[],
+): Promise<StagingResult> {
+	const incomingBytes = drafts.reduce((total, draft) => total + draft.bytes.length, 0);
+	if (incomingBytes > 0) {
+		const heldBytes = stagedInputTotalBytes(files, inputsRoot, jobs, ownerUserId);
+		if (heldBytes + incomingBytes > MAX_STAGED_INPUT_BYTES) {
+			return {
+				kind: "over-cap",
+				description: `staged inputs would exceed the ${MAX_STAGED_INPUT_BYTES / (1024 * 1024)} MiB one user may hold`,
+			};
+		}
+	}
+	const staged: StagedInputRecord[] = [];
+	for (const draft of drafts) {
+		const ref = newId();
+		const path = stagedInputPath(inputsRoot, ref);
+		if (path === null) {
+			await removeStagedFiles(files, inputsRoot, staged);
+			return { kind: "failed", description: "staged input reference is outside the inputs directory" };
+		}
+		const written = await files.writeFile(path, draft.bytes);
+		if (written.kind === "failed") {
+			await removeStagedFiles(files, inputsRoot, staged);
+			return { kind: "failed", description: written.description };
+		}
+		staged.push({ index: draft.index, ref, mime: draft.mime, target: draft.target, ownerUserId });
+	}
+	return { kind: "staged", inputs: staged };
+}
+
+async function removeStagedFiles(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	records: readonly StagedInputRecord[],
+): Promise<StagedInputDiscard> {
+	for (const record of records) {
+		const path = stagedInputPath(inputsRoot, record.ref);
+		if (path === null) continue;
+		const removed = await files.removeTree(path);
+		if (removed.kind === "failed") return { kind: "failed", description: removed.description };
+	}
+	return { kind: "discarded" };
+}
+
+// The one staged-input lifecycle rule: a job keeps its staged inputs until it is permanently finished or the client deleted it.
+function retainsStagedInputs(job: Job): boolean {
+	if (job.deletedAt !== null) return false;
+	return !isTerminalJobStatus(job.status);
+}
+
+function stagedRecordsOf(job: Job): StagedInputRecord[] {
+	try {
+		return parseStagedInputs(job.params.inputs, job.ownerUserId);
+	} catch (error) {
+		if (!(error instanceof StagedInputError)) throw error;
+		return [];
+	}
+}
+
+function paramsWithoutInputs(params: Record<string, unknown>): Record<string, unknown> {
+	const rest: Record<string, unknown> = { ...params };
+	delete rest.inputs;
+	return rest;
+}
+
+// Removing the files and clearing the references that named them is one operation: a job left naming a released reference would later read a file the cleanup step itself deleted.
+async function discardStagedInputs(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	job: Job,
+	saveParams: StagedInputParamsWriter,
+): Promise<StagedInputDiscard> {
+	if (retainsStagedInputs(job)) return { kind: "discarded" };
+	const records = stagedRecordsOf(job);
+	const result = await removeStagedFiles(files, inputsRoot, records);
+	if (job.params.inputs !== undefined) saveParams(job.id, paramsWithoutInputs(job.params));
+	return result;
+}
+
+// Both the routes and the dispatcher release a settled job's staged inputs through this closure, so the store wiring lives here once.
+export function createStagedInputDiscarder(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	store: StagedInputJobStore,
+): (job: Job) => Promise<StagedInputDiscard> {
+	return (job) => discardStagedInputs(files, inputsRoot, job, stagedInputParamsWriter(store));
+}
+
+export async function pruneUnreferencedStagedInputs(
+	files: StagedInputFiles,
+	inputsRoot: string,
+	jobs: readonly Job[],
+	saveParams: StagedInputParamsWriter,
+): Promise<StagedInputDiscard> {
+	const root = resolve(inputsRoot);
+	const keep = new Set<string>();
+	for (const job of jobs) {
+		if (!retainsStagedInputs(job)) continue;
+		for (const record of stagedRecordsOf(job)) {
+			const path = stagedInputPath(inputsRoot, record.ref);
+			if (path !== null) keep.add(path);
+		}
+	}
+	const candidates = new Set<string>();
+	for (const file of files.listFiles(inputsRoot)) {
+		const rel = relative(root, resolve(file));
+		// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
+		if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
+		const path = stagedInputPath(inputsRoot, rel);
+		if (path !== null) candidates.add(path);
+	}
+	let result: StagedInputDiscard = { kind: "discarded" };
+	for (const candidate of candidates) {
+		if (keep.has(candidate)) continue;
+		const removed = await files.removeTree(candidate);
+		if (removed.kind === "failed") {
+			result = { kind: "failed", description: removed.description };
+			break;
+		}
+	}
+	// The pruned files belonged to released jobs, so the references that named them are cleared in the same pass.
+	for (const job of jobs) {
+		if (retainsStagedInputs(job) || job.params.inputs === undefined) continue;
+		saveParams(job.id, paramsWithoutInputs(job.params));
+	}
+	return result;
+}

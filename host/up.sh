@@ -3,10 +3,9 @@ set -euo pipefail
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HOST_ROOT/env.sh"
+source "$HOST_ROOT/containers.sh"
 
-STATE_FILE="$HOST_STATE_DIR/host.env"
 if [ -z "$TELA_API_KEY" ] && [ -f "$STATE_FILE" ]; then
-	# shellcheck disable=SC1090
 	. "$STATE_FILE"
 fi
 
@@ -29,7 +28,7 @@ mkdir -p "$MODEL_DIR"
 assert_running() {
 	local ctr="$1"
 	sleep 3
-	if [ "$(docker inspect -f '{{.State.Running}}' "$ctr" 2>/dev/null)" != "true" ]; then
+	if ! container_running "$ctr"; then
 		printf 'ERROR: container %s is not running; last log lines:\n' "$ctr" >&2
 		docker logs --tail 40 "$ctr" >&2 2>&1 || true
 		exit 1
@@ -41,7 +40,7 @@ start_tela() {
 		printf 'ERROR: TELA_API_KEY is not set; refusing to start an unauthenticated engine\n' >&2
 		exit 1
 	fi
-	docker rm -f "$TELA_CONTAINER" >/dev/null 2>&1 || true
+	remove_container
 	docker run -d --name "$TELA_CONTAINER" \
 		--gpus "device=${GPU_ID}" \
 		-p "127.0.0.1:${TELA_PORT}:80" \

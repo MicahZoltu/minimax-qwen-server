@@ -1,10 +1,11 @@
 import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
-import { newId } from "../db.ts";
 import type { Store } from "../db.ts";
-import { parseJsonText } from "../json.ts";
+import { newId } from "../ids.ts";
+import { isHostStatusError, parseHostState } from "../host-status.ts";
 import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
+import { TELA_MODEL } from "../model-identity.ts";
 import {
 	MassedApiError,
 	MassedBillingError,
@@ -15,13 +16,11 @@ import {
 	MassedTransportError,
 	MassedValidationError,
 	isMassedError,
-	isRecord,
 } from "../massed/types.ts";
 import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	GpuSku,
-	HostModelState,
 	HostState,
 	InstanceRecord,
 	InstanceStatus,
@@ -39,8 +38,6 @@ import type {
 	Tunnel,
 	VmImage,
 } from "../types.ts";
-
-export type { HostModelState, HostState } from "../types.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -108,7 +105,7 @@ const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 
 export interface LaunchCommandOptions {
 	payloadDir: string;
-	bootstrapScript?: string;
+	bootstrapScript: string;
 	env?: Record<string, string>;
 	launchToken?: string | null;
 }
@@ -120,46 +117,19 @@ export function buildLaunchCommand(
 ): string {
 	const base = controlUrl.replace(/\/+$/, "");
 	const payloadDir = options.payloadDir;
-	const bootstrap = hostScriptPath(payloadDir, options.bootstrapScript ?? "host/bootstrap.sh");
+	const bootstrap = hostScriptPath(payloadDir, options.bootstrapScript);
 	const env: Record<string, string> = {
 		...options.env,
-		MASSED_CP_URL: base,
+		CONTROL_URL: base,
 		HOST_SESSION_ID: sessionId,
 		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
 	const inner =
-		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$MASSED_CP_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
+		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
 	const prefix = Object.entries(env)
 		.map(([key, value]) => `${key}=${shellQuote(value)}`)
 		.join(" ");
 	return `${prefix} bash -lc ${shellQuote(inner)}`;
-}
-
-export function parseHostState(text: string): HostState {
-	const parsed = parseJsonText(text);
-	if (parsed.kind === "not-json") {
-		throw new ProvisionError("ssh", `status.sh output was not valid JSON: ${parsed.description}`);
-	}
-	const payload = isRecord(parsed.value) ? parsed.value : {};
-	const host = isRecord(payload.host) ? payload.host : {};
-	const models: HostModelState[] = [];
-	if (Array.isArray(payload.models)) {
-		for (const entry of payload.models) {
-			if (!isRecord(entry)) continue;
-			if (typeof entry.name !== "string") continue;
-			const health =
-				entry.health === "ok" || entry.health === "starting" || entry.health === "down"
-					? entry.health
-					: "down";
-			models.push({ name: entry.name, running: entry.running === true, health });
-		}
-	}
-	return {
-		phase: typeof host.phase === "string" ? host.phase : "unknown",
-		ready: host.ready === true,
-		error: typeof host.error === "string" ? host.error : null,
-		models,
-	};
 }
 
 export function toInstanceView(
@@ -273,7 +243,6 @@ export class InstanceProvisioner implements Provisioner {
 
 	private record: InstanceRecord | null = null;
 	private regionOverride: string | null = null;
-	private lastHostState: HostState | null = null;
 
 	constructor(deps: ProvisionerDeps) {
 		this.store = deps.store;
@@ -305,10 +274,6 @@ export class InstanceProvisioner implements Provisioner {
 		if (record === null) return null;
 		this.record = record;
 		return record.status === "terminated" ? null : record;
-	}
-
-	hostState(): HostState | null {
-		return this.lastHostState;
 	}
 
 	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
@@ -647,6 +612,7 @@ export class InstanceProvisioner implements Provisioner {
 		return this.waitForHealth();
 	}
 
+	// No Tela API key means the instance cannot be used, so a caller with a live one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
 	private hasTelaApiKey(): boolean {
 		return this.launchSecrets === null || this.launchSecrets.telaApiKey(this.sessionId) !== null;
 	}
@@ -659,7 +625,7 @@ export class InstanceProvisioner implements Provisioner {
 	private async openTunnels(): Promise<void> {
 		const target = this.sshTarget();
 		try {
-			await this.tunnels.openNamed(target, "tela");
+			await this.tunnels.openNamed(target, TELA_MODEL);
 		} catch (error) {
 			if (!isSshError(error)) throw error;
 			throw new ProvisionError("tunnel", `failed to open tela tunnel: ${errorMessage(error)}`, {
@@ -755,8 +721,13 @@ export class InstanceProvisioner implements Provisioner {
 		if (result.code !== 0) {
 			throw new ProvisionError("ssh", `status.sh exit ${result.code}`);
 		}
-		const state = parseHostState(result.stdout);
-		this.lastHostState = state;
+		let state: HostState;
+		try {
+			state = parseHostState(result.stdout);
+		} catch (error) {
+			if (!isHostStatusError(error)) throw error;
+			throw new ProvisionError("ssh", error.message, { cause: error });
+		}
 		return state;
 	}
 

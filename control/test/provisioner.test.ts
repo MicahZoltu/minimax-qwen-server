@@ -12,9 +12,7 @@ import {
 } from "../src/massed/types.ts";
 import {
 	InstanceProvisioner,
-	type HostState,
 	type InstanceEventSink,
-	parseHostState,
 	buildLaunchCommand,
 } from "../src/provisioner/instance.ts";
 import { createLaunchSecrets, type LaunchSecrets } from "../src/launch-secrets.ts";
@@ -24,6 +22,7 @@ import type {
 	ExecOptions,
 	ExecResult,
 	GpuSku,
+	HostState,
 	LaunchSpec,
 	MassedClient,
 	MassedInstance,
@@ -90,8 +89,6 @@ class FakeSsh implements SshTransport {
 		return { code: 0, stdout: "", stderr: "" };
 	}
 
-	async push(): Promise<void> {}
-	async copyFrom(): Promise<void> {}
 	async close(): Promise<void> {}
 	on(): void {}
 }
@@ -99,9 +96,6 @@ class FakeSsh implements SshTransport {
 class FakeTunnel implements Tunnel {
 	opened: TunnelName[] = [];
 	failures: TunnelName[] = [];
-	async open(): Promise<TunnelHandle> {
-		return { localPort: 0, close: async () => {} };
-	}
 	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
 		if (this.failures.includes(name)) throw new SshError(`tunnel ${name} refused`);
 		this.opened.push(name);
@@ -206,9 +200,29 @@ function readyStatus(): string {
 		phase: "ready",
 		ready: true,
 		error: null,
-		models: [{ name: "tela", running: true, health: "ok" }],
+		guardOk: true,
+		admit: true,
+		models: [
+			{
+				name: "tela",
+				container: "tela",
+				port: 8765,
+				running: true,
+				health: "ok",
+				vramUsedMb: 0,
+				vramUsedGb: 0,
+			},
+		],
 	};
-	return JSON.stringify({ host: { phase: state.phase, ready: state.ready, error: state.error }, models: state.models });
+	return JSON.stringify({
+		host: {
+			phase: state.phase,
+			ready: state.ready,
+			error: state.error,
+			queue: { guard_ok: state.guardOk, admit: state.admit },
+		},
+		models: state.models,
+	});
 }
 
 function makeSettings(overrides: Partial<Settings> = {}): Settings {
@@ -248,7 +262,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			tunnels: { tela: 8765 },
 		},
 		host: {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
@@ -308,14 +322,14 @@ afterEach(() => {
 describe("buildLaunchCommand", () => {
 	test("produces the single-line curl|bash bootstrap command", () => {
 		const command = buildLaunchCommand("https://control.example:8443/", "session-1", {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
 			bootstrapScript: "host/bootstrap.sh",
 			env: {
 				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
 			},
 			launchToken: "launch-token",
 		});
-		expect(command).toContain("MASSED_CP_URL='https://control.example:8443'");
+		expect(command).toContain("CONTROL_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
 		expect(command).not.toContain("WORK_DIR");
 		expect(command).not.toContain("MODELS_SOURCE");
@@ -327,13 +341,14 @@ describe("buildLaunchCommand", () => {
 		expect(command).toContain("Authorization: Bearer $HOST_LAUNCH_TOKEN");
 		expect(command).toContain("/host/payload.tar.gz");
 		expect(command).toContain("exec bash");
-		expect(command).toContain("/opt/massed/host/bootstrap.sh");
+		expect(command).toContain("/opt/tela-control/host/bootstrap.sh");
 		expect(command.includes("\n")).toBe(false);
 	});
 
 	test("never requests TLS bypass flags", () => {
 		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
+			bootstrapScript: "host/bootstrap.sh",
 		});
 		expect(command).not.toContain("curl -fsSLk");
 		expect(command).not.toContain("HOST_INSECURE_TLS");
@@ -341,37 +356,11 @@ describe("buildLaunchCommand", () => {
 
 	test("never embeds an HF token", () => {
 		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
+			bootstrapScript: "host/bootstrap.sh",
 			launchToken: "launch-token",
 		});
 		expect(command).not.toContain("HF_TOKEN");
-	});
-});
-
-describe("parseHostState", () => {
-	test("reads phase, ready, error, and models", () => {
-		const state = parseHostState(
-			JSON.stringify({
-				host: { phase: "ready", ready: true, error: null },
-				models: [{ name: "tela", running: true, health: "ok" }],
-			}),
-		);
-		expect(state.ready).toBe(true);
-		expect(state.phase).toBe("ready");
-		expect(state.models[0]?.health).toBe("ok");
-	});
-
-	test("throws on malformed JSON instead of silently reading an empty state", () => {
-		expect(() => parseHostState("<not json>")).toThrow(/not valid JSON/);
-	});
-
-	test("ignores wrongly typed host and model fields", () => {
-		const state = parseHostState(
-			JSON.stringify({ host: { phase: 7, ready: "yes" }, models: [null, { name: 5 }, "x"] }),
-		);
-		expect(state.phase).toBe("unknown");
-		expect(state.ready).toBe(false);
-		expect(state.models).toEqual([]);
 	});
 });
 
@@ -669,7 +658,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		expect(ssh.upCalls).toEqual(["'/opt/massed/host/up.sh' 'tela'"]);
+		expect(ssh.upCalls).toEqual(["'/opt/tela-control/host/up.sh' 'tela'"]);
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { MAX_MEDIA_BYTES, MAX_RETAINED_OUTPUT_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import { reconcileOutputs } from "../src/outputs/reconcile.ts";
+import { checkRetainedOutputs, type RetainedOutputFiles } from "../src/outputs/retention.ts";
+import { removeStoredOutput } from "../src/outputs/removal.ts";
 import type { OutputInput } from "../src/db.ts";
 
 let store: Store;
 let userId: number;
-const NOW = "2026-01-02T00:00:00.000Z";
 
 beforeEach(() => {
 	store = Store.open(":memory:");
@@ -31,6 +33,55 @@ function output(overrides: Partial<OutputInput> = {}) {
 	});
 }
 
+describe("stored output removal", () => {
+	test("keeps the row and reports the failure when the file cannot be removed", async () => {
+		const stored = output({ filename: "stuck.mp4", localPath: "/outputs/stuck.mp4" });
+		const warnings: string[] = [];
+
+		const result = await removeStoredOutput(
+			{
+				store,
+				files: {
+					exists: () => true,
+					removeTree: async () => ({ kind: "failed", description: "device busy" }),
+				},
+				outputsDir: "/outputs",
+				logger: { warn: (message) => warnings.push(message) },
+			},
+			stored,
+		);
+
+		expect(result).toEqual({ kind: "failed", description: "device busy" });
+		expect(store.getOutput(stored.id)).not.toBeNull();
+		expect(warnings).toHaveLength(1);
+	});
+
+	test("deletes the row once the file is gone", async () => {
+		const stored = output({ filename: "free.mp4", localPath: "/outputs/free.mp4" });
+		const removed: string[] = [];
+
+		const result = await removeStoredOutput(
+			{
+				store,
+				files: {
+					exists: () => true,
+					removeTree: async (path) => {
+						removed.push(path);
+						return { kind: "ok" };
+					},
+				},
+				outputsDir: "/outputs",
+				logger: { warn: () => {} },
+			},
+			stored,
+		);
+
+		expect(result).toEqual({ kind: "removed" });
+		expect(removed).toEqual(["/outputs/free.mp4"]);
+		expect(store.getOutput(stored.id)).toBeNull();
+	});
+});
+
 describe("output reconciliation", () => {
 	test("recovers a copying row whose file exists and marks missing rows lost", () => {
 		const present = output({ filename: "present.mp4", localPath: "/outputs/present.mp4" });
@@ -46,7 +97,6 @@ describe("output reconciliation", () => {
 		const result = reconcileOutputs({
 			store,
 			fileExists: (path) => presentFiles.has(path),
-			nowIso: () => NOW,
 		});
 
 		expect(result).toEqual({ checked: 4, recovered: 1, lost: 2 });
@@ -66,28 +116,26 @@ describe("output reconciliation", () => {
 		const result = reconcileOutputs({
 			store,
 			fileExists: () => false,
-			nowIso: () => NOW,
 		});
 
 		expect(result).toEqual({ checked: 1, recovered: 0, lost: 1 });
 		expect(store.getOutput(copying.id)?.state).toBe("lost");
 	});
 
-	test("reopens a completed job whose output file disappeared", () => {
+	test("marks a completed job's disappeared output lost and leaves the job completed", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.updateJob(job.id, { status: "completed" });
+		store.moveJob(job.id, "completed");
 		const lost = output({ jobId: job.id, filename: "gone.mp4", localPath: "/outputs/gone.mp4" });
 
 		reconcileOutputs({
 			store,
 			fileExists: () => false,
-			nowIso: () => NOW,
 		});
 
 		expect(store.getOutput(lost.id)?.state).toBe("lost");
 		const updated = store.getJob(job.id);
-		expect(updated?.status).toBe("interrupted");
-		expect(updated?.error).toContain("gone.mp4");
+		expect(updated?.status).toBe("completed");
+		expect(store.listJobs({ status: "interrupted" })).toHaveLength(0);
 	});
 
 	test("is idempotent once a missing output is already lost", () => {
@@ -95,10 +143,59 @@ describe("output reconciliation", () => {
 		const dependencies = {
 			store,
 			fileExists: () => false,
-			nowIso: () => NOW,
 		};
 
 		expect(reconcileOutputs(dependencies).lost).toBe(1);
 		expect(reconcileOutputs(dependencies).lost).toBe(0);
+	});
+});
+
+describe("retained output budget", () => {
+	const outputsDir = "/outputs";
+
+	function filesReporting(sizes: Record<string, number>): RetainedOutputFiles {
+		return { fileSize: (path) => sizes[path] ?? null };
+	}
+
+	test("admits a job whose media still fits beside the outputs the user retains", () => {
+		output({ filename: "held.mp4", localPath: "/outputs/held.mp4" });
+
+		const budget = checkRetainedOutputs(
+			filesReporting({ "/outputs/held.mp4": MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES }),
+			outputsDir,
+			userId,
+			store.listOutputs(),
+		);
+
+		expect(budget).toEqual({ kind: "ok" });
+	});
+
+	test("refuses a job once the media it may add would exceed the cap", () => {
+		output({ filename: "held.mp4", localPath: "/outputs/held.mp4" });
+
+		const budget = checkRetainedOutputs(
+			filesReporting({ "/outputs/held.mp4": MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1 }),
+			outputsDir,
+			userId,
+			store.listOutputs(),
+		);
+
+		expect(budget.kind).toBe("over-cap");
+	});
+
+	test("counts only the owner's files inside the outputs directory", () => {
+		const other = store.createUser({ username: "bob", passwordHash: "h" }).id;
+		output({ filename: "mine.mp4", localPath: "/outputs/mine.mp4" });
+		output({ filename: "theirs.mp4", localPath: "/outputs/theirs.mp4", ownerUserId: other });
+		output({ filename: "escaped.mp4", localPath: "/elsewhere/escaped.mp4" });
+		const sizes = {
+			"/outputs/mine.mp4": 1,
+			"/outputs/theirs.mp4": MAX_RETAINED_OUTPUT_BYTES,
+			"/elsewhere/escaped.mp4": MAX_RETAINED_OUTPUT_BYTES,
+		};
+
+		const budget = checkRetainedOutputs(filesReporting(sizes), outputsDir, userId, store.listOutputs());
+
+		expect(budget).toEqual({ kind: "ok" });
 	});
 });

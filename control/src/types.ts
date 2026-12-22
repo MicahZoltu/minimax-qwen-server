@@ -1,4 +1,6 @@
-export type ModelId = "tela";
+import type { ModelId, TunnelName } from "./model-identity.ts";
+
+export type { ModelId, TunnelName } from "./model-identity.ts";
 
 export type JobStatus =
 	| "queued"
@@ -8,6 +10,14 @@ export type JobStatus =
 	| "cancelled"
 	| "interrupted";
 
+export type NonTerminalJobStatus = "queued" | "running" | "interrupted";
+
+export type TerminalJobStatus = Exclude<JobStatus, NonTerminalJobStatus>;
+
+export function isTerminalJobStatus(status: JobStatus): status is TerminalJobStatus {
+	return status === "completed" || status === "failed" || status === "cancelled";
+}
+
 export type InstanceStatus =
 	| "launching"
 	| "booting"
@@ -15,14 +25,6 @@ export type InstanceStatus =
 	| "tearing-down"
 	| "terminated"
 	| "error";
-
-export type ArtifactKind = "models" | "image";
-
-export type ArtifactSourceName =
-	| "massed-persistent"
-	| "control-server"
-	| "registry"
-	| "hf-download";
 
 export type ActivityKind =
 	| "login"
@@ -37,8 +39,6 @@ export type ActivityKind =
 export type OutputState = "copying" | "available" | "lost";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
-
-export type TunnelName = "tela";
 
 export interface GpuSku {
 	name: string;
@@ -122,7 +122,6 @@ export interface Provisioner {
 	restart(): Promise<InstanceRecord>;
 	terminate(reason: string): Promise<void>;
 	markIdle(idleSince: string | null): void;
-	hostState(): HostState | null;
 }
 
 export interface ExclusiveGate {
@@ -158,14 +157,11 @@ export interface WatchdogDecision {
 export interface SshTransport {
 	connect(target: SshTarget): Promise<void>;
 	exec(command: string, opts?: ExecOptions): Promise<ExecResult>;
-	push(localDir: string, remoteDir: string): Promise<void>;
-	copyFrom(remotePath: string, localPath: string): Promise<void>;
 	close(): Promise<void>;
 	on(event: "close", handler: () => void): void;
 }
 
 export interface Tunnel {
-	open(spec: TunnelSpec): Promise<TunnelHandle>;
 	openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle>;
 	closeAll(): Promise<void>;
 }
@@ -177,7 +173,8 @@ export interface QueueStore {
 	next(): Job | null;
 	claimNext(): Job | null;
 	reorder(id: string, position: number): void;
-	setStatus(id: string, status: JobStatus, patch?: Partial<Job>): void;
+	setStatus(id: string, status: NonTerminalJobStatus, patch?: JobPatch): boolean;
+	settle(id: string, status: TerminalJobStatus, patch?: JobPatch): boolean;
 	cancel(id: string): boolean;
 	depth(): number;
 	username(userId: number): string;
@@ -188,6 +185,13 @@ export interface Dispatcher {
 	stop(): void;
 	pump(): Promise<void>;
 }
+
+export type CancelOutcome = "cancelled" | "stopping" | "finished";
+
+export type RequeueOutcome =
+	| { kind: "requeued"; job: Job }
+	| { kind: "exhausted"; job: Job }
+	| { kind: "refused"; job: Job };
 
 export interface Admission {
 	admit(job: Job): Promise<AdmissionResult>;
@@ -272,6 +276,7 @@ export interface Job {
 	admittedAt: string | null;
 	startedAt: string | null;
 	finishedAt: string | null;
+	deletedAt: string | null;
 }
 
 export interface NewJob {
@@ -282,6 +287,9 @@ export interface NewJob {
 	tag?: string | null;
 	priority?: number;
 }
+
+// A job row patch that cannot carry a status, so the only way to change a job's status is the guarded moveJob writer, which refuses to leave a terminal status.
+export type JobPatch = Partial<Omit<Job, "status">> & { status?: never };
 
 export type JobFilter = {
 	status?: JobStatus;
@@ -302,7 +310,8 @@ export interface OutputRef {
 	createdAt: string;
 }
 
-export interface OutputView extends OutputRef {
+// What every API surface carries about an output: the control plane's stored path is hidden implementation, so no response and no event names where the media lives.
+export interface OutputView extends Omit<OutputRef, "localPath"> {
 	owner: string;
 }
 
@@ -312,7 +321,8 @@ export interface JobView extends Job {
 	outputs: OutputView[];
 }
 
-export interface ModelStatus {
+// The host status document has one model shape, so the readers of status.sh and the status snapshot report the same fields.
+export interface HostModelState {
 	name: string;
 	container: string;
 	port: number;
@@ -322,16 +332,12 @@ export interface ModelStatus {
 	vramUsedGb: number;
 }
 
-export interface HostModelState {
-	name: string;
-	running: boolean;
-	health: "ok" | "starting" | "down";
-}
-
 export interface HostState {
 	phase: string;
 	ready: boolean;
 	error: string | null;
+	guardOk: boolean;
+	admit: boolean;
 	models: HostModelState[];
 }
 
@@ -349,21 +355,17 @@ export interface PrerequisiteReport {
 
 export interface StatusSnapshot {
 	instance: InstanceView;
-	models: ModelStatus[];
+	models: HostModelState[];
 	queueDepth: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
 }
 
 export interface AdapterContext {
-	baseUrl(port: number): string;
-	mediaMount: string;
 	outputsDir: string;
 	fetch: typeof fetch;
 	now(): string;
 	signal: AbortSignal;
-	log(stream: "stdout" | "stderr", line: string): void;
-	progress(patch: Partial<AdapterProgress>): void;
 }
 
 export interface AdapterHandle {
@@ -469,22 +471,6 @@ export interface Activity {
 	ts: string;
 }
 
-export interface ArtifactRecord {
-	id: string;
-	kind: ArtifactKind;
-	strategy: ArtifactSourceName;
-	location: string;
-	sizeBytes: number | null;
-	checksum: string | null;
-	updatedAt: string;
-}
-
-export interface JobSubmit {
-	model: ModelId;
-	kind: string;
-	params: Record<string, unknown>;
-}
-
 export type SseEvent =
 	| { type: "queue.updated"; jobs: JobView[]; depth: number }
 	| {
@@ -512,8 +498,6 @@ export interface WebRuntimeSettings {
 	publicOrigin: string;
 }
 
-export type WebSettings = WebRuntimeSettings;
-
 export interface MassedRuntimeSettings {
 	imageId: number | null;
 	imageName: string | null;
@@ -524,9 +508,7 @@ export interface MassedSettings extends MassedRuntimeSettings {
 	token: string | null;
 }
 
-export interface SshTunnels {
-	tela: number;
-}
+export type SshTunnels = Record<TunnelName, number>;
 
 export interface SshSettings {
 	privateKeyPath: string | null;
@@ -538,7 +520,7 @@ export interface RuntimeSettings {
 }
 
 export interface Settings {
-	web: WebSettings;
+	web: WebRuntimeSettings;
 	massed: MassedSettings;
 	ssh: SshSettings;
 }

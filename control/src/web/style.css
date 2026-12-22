@@ -131,7 +131,6 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 
 .inline-error { color: var(--bad); margin: 8px 0; }
 
-
 .log-view {
 	background: #0b0e13;
 	border: 1px solid var(--border);

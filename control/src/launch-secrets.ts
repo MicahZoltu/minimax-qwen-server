@@ -12,6 +12,8 @@ export interface LaunchSecrets {
 export interface LaunchSecretsOptions {
 	hfToken?: string | null;
 	hfTokenProvider?: () => string | null;
+	loadTelaApiKey?: (sessionId: string) => string | null;
+	saveTelaApiKey?: (sessionId: string, apiKey: string) => void;
 	ttlMs?: number;
 	clock: () => number;
 	randomToken: () => string;
@@ -24,18 +26,27 @@ interface Entry {
 	expiresAt: number;
 }
 
+interface SessionKey {
+	apiKey: string;
+	expiresAt: number;
+}
+
 export class TokenLaunchSecrets implements LaunchSecrets {
 	private readonly hfToken: string | null;
 	private readonly hfTokenProvider: (() => string | null) | null;
+	private readonly loadTelaApiKey: ((sessionId: string) => string | null) | null;
+	private readonly saveTelaApiKey: ((sessionId: string, apiKey: string) => void) | null;
 	private readonly ttlMs: number;
 	private readonly clock: () => number;
 	private readonly randomToken: () => string;
 	private readonly entries = new Map<string, Entry>();
-	private readonly sessionKeys = new Map<string, string>();
+	private readonly sessionKeys = new Map<string, SessionKey>();
 
 	constructor(options: LaunchSecretsOptions) {
 		this.hfToken = options.hfToken ?? null;
 		this.hfTokenProvider = options.hfTokenProvider ?? null;
+		this.loadTelaApiKey = options.loadTelaApiKey ?? null;
+		this.saveTelaApiKey = options.saveTelaApiKey ?? null;
 		this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
 		this.clock = options.clock;
 		this.randomToken = options.randomToken;
@@ -44,8 +55,11 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	issue(sessionId: string): string {
 		this.prune();
 		const token = this.randomToken();
-		this.entries.set(token, { sessionId, expiresAt: this.clock() + this.ttlMs });
-		this.sessionKeys.set(sessionId, this.randomToken());
+		const expiresAt = this.clock() + this.ttlMs;
+		this.entries.set(token, { sessionId, expiresAt });
+		const apiKey = this.randomToken();
+		this.sessionKeys.set(sessionId, { apiKey, expiresAt });
+		this.saveTelaApiKey?.(sessionId, apiKey);
 		return token;
 	}
 
@@ -60,19 +74,31 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		const hfToken = this.hfTokenProvider !== null ? this.hfTokenProvider() : this.hfToken;
 		const secrets: Record<string, string> = {};
 		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
-		const apiKey = this.sessionKeys.get(entry.sessionId);
-		if (apiKey !== undefined) secrets.TELA_API_KEY = apiKey;
+		const apiKey = this.telaApiKey(entry.sessionId);
+		if (apiKey !== null) secrets.TELA_API_KEY = apiKey;
 		return { sessionId: entry.sessionId, secrets };
 	}
 
 	telaApiKey(sessionId: string): string | null {
-		return this.sessionKeys.get(sessionId) ?? null;
+		const now = this.clock();
+		const entry = this.sessionKeys.get(sessionId);
+		if (entry !== undefined) {
+			if (now < entry.expiresAt) return entry.apiKey;
+			this.sessionKeys.delete(sessionId);
+		}
+		const persisted = this.loadTelaApiKey?.(sessionId) ?? null;
+		if (persisted === null || persisted.length === 0) return null;
+		this.sessionKeys.set(sessionId, { apiKey: persisted, expiresAt: now + this.ttlMs });
+		return persisted;
 	}
 
 	private prune(): void {
 		const now = this.clock();
 		for (const [token, entry] of this.entries) {
 			if (now >= entry.expiresAt) this.entries.delete(token);
+		}
+		for (const [sessionId, entry] of this.sessionKeys) {
+			if (now >= entry.expiresAt) this.sessionKeys.delete(sessionId);
 		}
 	}
 }

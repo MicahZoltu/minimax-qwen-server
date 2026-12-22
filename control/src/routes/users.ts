@@ -3,6 +3,7 @@ import { hashPassword, hashToken } from "../auth.ts";
 import type { AppContext } from "../context.ts";
 import type { UserPatch } from "../db.ts";
 import { body, json, type Router } from "../router.ts";
+import type { User } from "../types.ts";
 import { badRequest, conflict, notFound, requireUser, userView } from "./shared.ts";
 
 function mintTelaLink(ctx: AppContext, userId: number): string | null {
@@ -10,6 +11,15 @@ function mintTelaLink(ctx: AppContext, userId: number): string | null {
 	if (ctx.store.setTelaSecret(userId, hashToken(secret)) === null) return null;
 	const host = new URL(ctx.settings.web.publicOrigin).host;
 	return `https://${secret}@${host}/tela`;
+}
+
+// A disabled account holds no Tela link, so both the admin route and the self route answer a disabled account the same way.
+function telaLinkResponse(ctx: AppContext, user: User | null): Response {
+	if (user === null) return notFound("user not found");
+	if (user.disabled) return conflict("user is disabled");
+	const link = mintTelaLink(ctx, user.id);
+	if (link === null) return notFound("user not found");
+	return json({ link }, 201);
 }
 
 export function registerUsers(router: Router<AppContext>): void {
@@ -27,7 +37,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"POST",
 		"/api/users",
 		async (req, _params, ctx) => {
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const username = typeof payload?.username === "string" ? payload.username : "";
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			const isAdmin = payload?.isAdmin === true;
@@ -48,9 +58,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"/api/users/me/tela-secret",
 		(_req, _params, ctx, info) => {
 			const user = requireUser(info);
-			const link = mintTelaLink(ctx, user.id);
-			if (link === null) return notFound("user not found");
-			return json({ link }, 201);
+			return telaLinkResponse(ctx, ctx.store.getUser(user.id));
 		},
 	);
 
@@ -71,7 +79,7 @@ export function registerUsers(router: Router<AppContext>): void {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
 			if (ctx.store.getUser(id) === null) return notFound("user not found");
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const patch: UserPatch = {};
 			if (payload?.isAdmin !== undefined) {
 				if (typeof payload.isAdmin !== "boolean") return badRequest("isAdmin must be a boolean");
@@ -97,7 +105,7 @@ export function registerUsers(router: Router<AppContext>): void {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
 			if (ctx.store.getUser(id) === null) return notFound("user not found");
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			if (password.length === 0) return badRequest("password is required");
 			ctx.store.updateUser(id, { passwordHash: await hashPassword(password) });
@@ -112,12 +120,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			const user = ctx.store.getUser(id);
-			if (user === null) return notFound("user not found");
-			if (user.disabled) return conflict("user is disabled");
-			const link = mintTelaLink(ctx, id);
-			if (link === null) return notFound("user not found");
-			return json({ link }, 201);
+			return telaLinkResponse(ctx, ctx.store.getUser(id));
 		},
 		{ admin: true },
 	);

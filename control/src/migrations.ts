@@ -256,7 +256,7 @@ DROP TABLE volumes;
 ALTER TABLE volumes_new RENAME TO volumes;
 `;
 
-// Migration 4 narrows the live artifacts table to the supported kinds, but the retired cases metadata is still operator data. Cases rows are copied to artifacts_legacy before the old table is dropped so the metadata remains inspectable instead of being destroyed.
+// Migration 4 narrows the live artifacts table to the supported kinds and parks the retired cases rows in artifacts_legacy, which migration 9 drops.
 const MIGRATION_V4 = `
 CREATE TABLE IF NOT EXISTS artifacts_legacy (
   id TEXT PRIMARY KEY,
@@ -312,7 +312,7 @@ WHERE output_id IS NOT NULL
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
 `;
 
-// Migration 3 allowed h3, qwen, and comfy, but this build has one runtime and a ModelId of "comfy" only. Narrowing the CHECK in place would leave an already-migrated database with unreachable legacy rows, so this migration maps every legacy model value to "comfy" and preserves the original in legacy_model before rebuilding both tables with the narrowed CHECK. Rows and all other columns are retained; the mapping is historical metadata, not a new job model.
+// Narrowing the model CHECK in place would leave an already-migrated database with unreachable legacy rows, so this migration maps every model value to "comfy" and preserves the original in legacy_model before rebuilding both tables; the column is historical metadata, not a job model.
 const MIGRATION_V6 = `
 ALTER TABLE jobs ADD COLUMN legacy_model TEXT;
 UPDATE jobs SET legacy_model = model WHERE model <> 'comfy';
@@ -369,7 +369,6 @@ CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
 `;
 
-// Migration 6 pinned the CHECK to "comfy"; this build's only model is "tela", so the rebuilt tables map existing rows to "tela" with their prior model kept in legacy_model and drop the removed outputs.persistent_path column.
 const MIGRATION_V7 = `
 CREATE TABLE jobs_v7 (
   id TEXT PRIMARY KEY,
@@ -423,6 +422,18 @@ ALTER TABLE users ADD COLUMN tela_secret_created_at TEXT;
 CREATE INDEX IF NOT EXISTS idx_users_tela_secret_hash ON users (tela_secret_hash);
 `;
 
+const MIGRATION_V9 = `
+DROP TABLE IF EXISTS artifacts;
+DROP TABLE IF EXISTS artifacts_legacy;
+DROP TABLE IF EXISTS volumes;
+ALTER TABLE instances DROP COLUMN volume_ids;
+`;
+
+// A video deleted from the façade is gone for the client that deleted it, so the deletion is recorded on the job row while the job keeps the outcome it already reached.
+const MIGRATION_V10 = `
+ALTER TABLE jobs ADD COLUMN deleted_at TEXT;
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -437,6 +448,8 @@ const MIGRATIONS: readonly Migration[] = [
 	{ version: 6, sql: MIGRATION_V6 },
 	{ version: 7, sql: MIGRATION_V7 },
 	{ version: 8, sql: MIGRATION_V8 },
+	{ version: 9, sql: MIGRATION_V9 },
+	{ version: 10, sql: MIGRATION_V10 },
 ];
 
 export function migrate(db: Database): void {

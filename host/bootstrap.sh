@@ -14,6 +14,9 @@ if ! source "$HOST_ROOT/env.sh" 2>/dev/null; then
 	printf 'usage: cannot load %s/env.sh\n' "$HOST_ROOT" >&2
 	exit "$EXIT_USAGE"
 fi
+source "$HOST_ROOT/state.sh"
+source "$HOST_ROOT/disk.sh"
+source "$HOST_ROOT/health.sh"
 
 if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
 	printf 'usage: WORK_DIR must be an absolute path (got: %s)\n' "$WORK_DIR" >&2
@@ -42,64 +45,16 @@ if ! require_plain_filename "$TELA_IMAGE_TARBALL" TELA_IMAGE_TARBALL; then
 	exit "$EXIT_USAGE"
 fi
 
-STATE_FILE="$HOST_STATE_DIR/host.env"
-STATUS_FILE="$HOST_STATE_DIR/status.json"
-
 HOST_PHASE=bootstrapping
 HOST_READY=false
 HOST_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 HOST_UPDATED_AT="$HOST_STARTED_AT"
 HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
-HOST_DEGRADED=false
-HOST_BUSY=false
-
-write_state() {
-	HOST_UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-	local tmp="$STATE_FILE.tmp.$$"
-	{
-		printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
-		printf 'HOST_READY=%q\n' "$HOST_READY"
-		printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
-		printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
-		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
-		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
-		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
-		printf 'HOST_DEGRADED=%q\n' "$HOST_DEGRADED"
-		printf 'HOST_BUSY=%q\n' "$HOST_BUSY"
-		printf 'TELA_API_KEY=%q\n' "$TELA_API_KEY"
-	} >"$tmp" 2>/dev/null || {
-		rm -f "$tmp"
-		return 1
-	}
-	chmod 600 "$tmp" 2>/dev/null || {
-		rm -f "$tmp"
-		return 1
-	}
-	mv -f "$tmp" "$STATE_FILE" 2>/dev/null || {
-		rm -f "$tmp"
-		return 1
-	}
-	return 0
-}
-
-signal_status() {
-	local tmp="$STATUS_FILE.tmp.$$"
-	rm -f "$STATUS_FILE" 2>/dev/null || true
-	if bash "$HOST_ROOT/status.sh" --json >"$tmp" 2>/dev/null; then
-		if [ -s "$tmp" ]; then
-			mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
-		else
-			rm -f "$tmp"
-		fi
-	else
-		rm -f "$tmp"
-	fi
-}
 
 step() {
 	HOST_BOOTSTRAP_STEP="$1"
-	write_state || true
+	write_host_state "$STATE_FILE" || true
 	signal_status
 }
 
@@ -109,7 +64,7 @@ fail() {
 	HOST_READY=false
 	HOST_BOOTSTRAP_STEP="$step_name"
 	HOST_ERROR="$message"
-	write_state || true
+	write_host_state "$STATE_FILE" || true
 	signal_status
 	printf 'bootstrap failed at %s: %s\n' "$step_name" "$message" >&2
 	exit "$code"
@@ -283,15 +238,12 @@ reachable() {
 	return 1
 }
 
-free_gb() {
-	df -Pk "$WORK_DIR" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1024 / 1024 }'
-}
-
 check_disk() {
-	local code="$1" step_name="$2" free
-	free="$(free_gb)"
-	if [ "${free:-0}" -lt "$MIN_FREE_GB" ]; then
-		fail "$code" "$step_name" "insufficient local disk: ${free:-0} GB < ${MIN_FREE_GB} GB"
+	local code="$1" step_name="$2" measured free_gb
+	measured="$(disk_space_gb "$WORK_DIR")"
+	free_gb="${measured%% *}"
+	if [ "${free_gb:-0}" -lt "$MIN_FREE_GB" ]; then
+		fail "$code" "$step_name" "insufficient local disk: ${free_gb:-0} GiB < ${MIN_FREE_GB} GiB"
 	fi
 }
 
@@ -325,9 +277,9 @@ hf_cli() {
 
 load_launch_secrets() {
 	[ -n "${HOST_LAUNCH_TOKEN:-}" ] || return 0
-	[ -n "${MASSED_CP_URL:-}" ] || return 0
+	[ -n "${CONTROL_URL:-}" ] || return 0
 	local resp
-	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$MASSED_CP_URL/host/secrets" 2>/dev/null || true)"
+	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$CONTROL_URL/host/secrets" 2>/dev/null || true)"
 	[ -n "$resp" ] || return 0
 	local token key
 	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -343,15 +295,6 @@ load_launch_secrets() {
 	return 0
 }
 
-hf_download_file() {
-	local repo="$1" repo_path="$2" target_dir="$3"
-	if [ -n "${HF_TOKEN:-}" ]; then
-		HF_TOKEN="$HF_TOKEN" hf_cli download "$repo" "$repo_path" --local-dir "$target_dir"
-	else
-		hf_cli download "$repo" "$repo_path" --local-dir "$target_dir"
-	fi
-}
-
 fetch_hf_file() {
 	local repo="$1" repo_path="$2" dest_path="$3"
 	local dest="$MODEL_DIR/$dest_path"
@@ -363,7 +306,7 @@ fetch_hf_file() {
 	mkdir -p "$(dirname "$dest")" || return 1
 	rm -rf "$stage"
 	mkdir -p "$stage" || return 1
-	if ! hf_download_file "$repo" "$repo_path" "$stage"; then
+	if ! hf_cli download "$repo" "$repo_path" --local-dir "$stage"; then
 		rm -rf "$stage"
 		return 1
 	fi
@@ -417,9 +360,9 @@ fetch_tela_image() {
 }
 
 wait_healthy() {
-	local port="$1" path="$2" waited=0
+	local waited=0
 	while [ "$waited" -lt "$HEALTH_TIMEOUT_SEC" ]; do
-		if curl -sf -m 3 "http://127.0.0.1:${port}${path}" >/dev/null 2>&1; then
+		if engine_health_ready; then
 			return 0
 		fi
 		sleep 5
@@ -453,7 +396,7 @@ case "$GPU_NAME" in
 esac
 
 GPU_TOTAL_MB="$(nvidia-smi --id="$GPU_ID" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')"
-if [ "${GPU_TOTAL_MB:-0}" -lt 90000 ]; then
+if [ "${GPU_TOTAL_MB:-0}" -lt "$GPU_PREFLIGHT_MIN_TOTAL_MB" ]; then
 	fail "$EXIT_PREFLIGHT" preflight "GPU VRAM too small: ${GPU_TOTAL_MB:-0} MiB"
 fi
 
@@ -473,7 +416,7 @@ fi
 
 check_disk "$EXIT_PREFLIGHT" preflight
 
-reachable "$MASSED_CP_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${MASSED_CP_URL:-<unset>}"
+reachable "$CONTROL_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${CONTROL_URL:-<unset>}"
 reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
 reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
 
@@ -487,7 +430,7 @@ load_launch_secrets
 if [ -z "$TELA_API_KEY" ]; then
 	fail "$EXIT_ARTIFACTS" fetch-artifacts "launch secrets did not include TELA_API_KEY"
 fi
-write_state || true
+write_host_state "$STATE_FILE" || true
 fetch_tela_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "tela image artifact fetch failed"
 check_disk "$EXIT_ARTIFACTS" fetch-artifacts
 
@@ -516,14 +459,14 @@ fi
 
 step wait-healthy
 
-wait_healthy "$TELA_PORT" /health || fail "$EXIT_CONTAINERS" wait-healthy "tela not healthy within ${HEALTH_TIMEOUT_SEC}s"
+wait_healthy || fail "$EXIT_CONTAINERS" wait-healthy "tela not healthy within ${HEALTH_TIMEOUT_SEC}s"
 
 step ready
 
 HOST_PHASE=ready
 HOST_READY=true
 HOST_ERROR=""
-write_state || true
+write_host_state "$STATE_FILE" || true
 signal_status
 
 if [ ! -s "$STATUS_FILE" ] \

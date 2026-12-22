@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Auth, hashToken, Semaphore } from "../src/auth.ts";
+import { Auth, hashToken } from "../src/auth.ts";
 import type { AuthConfig } from "../src/auth.ts";
+import { Semaphore } from "../src/semaphore.ts";
 import { Store } from "../src/db.ts";
 import { immediateSleep } from "./fakes.ts";
 
@@ -206,6 +207,5 @@ describe("Semaphore", () => {
 		await Promise.all([task(), task(), task(), task(), task()]);
 		expect(peak).toBe(2);
 		expect(semaphore.activeCount).toBe(0);
-		expect(semaphore.waitingCount).toBe(0);
 	});
 });

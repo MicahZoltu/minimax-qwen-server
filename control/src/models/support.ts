@@ -1,5 +1,6 @@
 import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
+import type { LogFields } from "../logger.ts";
 import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
 
 export interface OutputRecordInput {
@@ -80,25 +81,33 @@ export function isRetryableError(err: unknown): boolean {
 	return true;
 }
 
+// The one filename sanitizer for a stored output and for the download header that names it: an engine-supplied name keeps only characters that cannot leave the outputs directory or end the header value.
 export function sanitizeFilename(name: string): string {
 	const base = name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
 	return base.length > 0 ? base : "output";
 }
 
-type OutputWriteResult =
+export type OutputWriteResult =
 	| { kind: "written"; path: string }
 	| { kind: "failed"; description: string };
 
+// Collecting an output writes one file and records the row for it; the writer is a leaf over the filesystem, so the composition root supplies the durable atomic write and tests supply a fake.
+export type OutputWriter = (
+	dir: string,
+	filename: string,
+	bytes: Uint8Array,
+) => Promise<OutputWriteResult>;
+
 let temporaryFileSequence = 0;
 
-function isFileSystemError(error: unknown): error is Error & { code: string } {
+export function isFileSystemError(error: unknown): error is Error & { code: string } {
 	if (!(error instanceof Error)) return false;
 	if (!("code" in error)) return false;
 	return typeof error.code === "string";
 }
 
-function describeFileSystemError(error: Error): string {
-	return `${error.name}: ${error.message}`;
+export function describeFileSystemError(error: unknown): string {
+	return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
 async function openHandle(
@@ -174,15 +183,15 @@ async function discardTemporaryFile(path: string): Promise<void> {
 }
 
 // The file is written and explicitly fsynced under a temporary name, then renamed into place, and the directory is fsynced after the rename, so a completed collect survives a crash with both the bytes and the directory entry durable. A file or directory fsync failure, including an unsupported platform, is reported as a write failure rather than silently claiming durability.
-async function writeOutputAtomically(
+export async function writeOutputAtomically(
 	dir: string,
 	filename: string,
 	bytes: Uint8Array,
 ): Promise<OutputWriteResult> {
-	const safeFilename = sanitizeFilename(filename);
-	const targetPath = join(dir, safeFilename);
+	const safeName = sanitizeFilename(filename);
+	const targetPath = join(dir, safeName);
 	temporaryFileSequence += 1;
-	const temporaryPath = join(dir, `.${safeFilename}.${process.pid}.${temporaryFileSequence}.tmp`);
+	const temporaryPath = join(dir, `.${safeName}.${process.pid}.${temporaryFileSequence}.tmp`);
 	try {
 		await mkdir(dir, { recursive: true });
 	} catch (error) {
@@ -220,9 +229,13 @@ interface CollectedOutputInput {
 	bytes: Uint8Array;
 }
 
+export interface AdapterLogger {
+	warn(message: string, fields?: LogFields): void;
+}
+
 // The row is created in "copying" before the bytes are written and only becomes "available" after the atomic write returns, so a completed job always has a complete control-plane file; a write failure marks that row "lost" before the adapter reports the failure.
 export async function collectOutput(
-	dependencies: { recorder: OutputRecorder },
+	dependencies: { recorder: OutputRecorder; writeOutput: OutputWriter; logger: AdapterLogger },
 	ctx: AdapterContext,
 	job: Job,
 	output: CollectedOutputInput,
@@ -242,10 +255,16 @@ export async function collectOutput(
 		createdAt,
 	};
 	dependencies.recorder.record(pendingInput);
-	const written = await writeOutputAtomically(ctx.outputsDir, filename, output.bytes);
+	const written = await dependencies.writeOutput(ctx.outputsDir, filename, output.bytes);
+	// The adapter's filesystem failures name control-plane paths, so the detail goes to the log and never into a job's error text, which the external client reads.
 	if (written.kind === "failed") {
+		dependencies.logger.warn("output write failed", {
+			jobId: job.id,
+			filename,
+			error: written.description,
+		});
 		dependencies.recorder.record({ ...pendingInput, state: "lost" });
-		throw new AdapterError(`failed to write output ${filename}: ${written.description}`);
+		throw new AdapterError(`failed to write output ${filename}`);
 	}
 	return dependencies.recorder.record({
 		...pendingInput,
@@ -287,12 +306,4 @@ export async function request(
 		const detail = error instanceof Error ? error.message : String(error);
 		throw new AdapterError(`request failed: ${detail}`, { retryable: true, cause: error });
 	}
-}
-
-export function jsonRequest(body: unknown): RequestInit {
-	return {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-	};
 }

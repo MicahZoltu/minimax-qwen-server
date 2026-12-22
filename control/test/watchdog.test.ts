@@ -19,13 +19,16 @@ import type {
 	InstanceRecord,
 	Job,
 	JobFilter,
+	JobPatch,
 	JobStatus,
 	ModelId,
 	NewJob,
+	NonTerminalJobStatus,
 	QueueStore,
 	SseEvent,
 	SshTarget,
 	SshTransport,
+	TerminalJobStatus,
 } from "../src/types.ts";
 
 class FakeClock {
@@ -103,8 +106,6 @@ class FakeTeardownSsh implements SshTransport {
 		const result = this.teardownResults.shift();
 		return result ?? { code: 0, stdout: "", stderr: "" };
 	}
-	async push(): Promise<void> {}
-	async copyFrom(): Promise<void> {}
 	async close(): Promise<void> {}
 	on(): void {}
 }
@@ -136,9 +137,19 @@ class FakeQueue implements QueueStore {
 		return job;
 	}
 	reorder(): void {}
-	setStatus(id: string, status: JobStatus, patch: Partial<Job> = {}): void {
+	setStatus(id: string, status: NonTerminalJobStatus, patch: JobPatch = {}): boolean {
+		return this.moveJob(id, status, patch);
+	}
+	settle(id: string, status: TerminalJobStatus, patch: JobPatch = {}): boolean {
+		return this.moveJob(id, status, patch);
+	}
+	private moveJob(id: string, status: JobStatus, patch: JobPatch = {}): boolean {
 		const job = this.get(id);
-		if (job !== null) Object.assign(job, patch, { status });
+		if (job === null || job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+			return false;
+		}
+		Object.assign(job, patch, { status });
+		return true;
 	}
 	cancel(id: string): boolean {
 		const job = this.get(id);
@@ -171,6 +182,7 @@ function makeJob(model: ModelId, status: JobStatus, id: string, ownerUserId = 1)
 		admittedAt: null,
 		startedAt: null,
 		finishedAt: null,
+		deletedAt: null,
 	};
 }
 
@@ -222,7 +234,7 @@ function makeConstants(): ControlConstants {
 			tunnels: { tela: 8765 },
 		},
 		host: {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
@@ -346,7 +358,7 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
@@ -394,8 +406,8 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -460,8 +472,8 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
@@ -478,7 +490,7 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -520,7 +532,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const sleep = async (ms: number): Promise<void> => {
 			sleeps += 1;
 			clock.now += ms;
-			if (sleeps === 1) queue.setStatus(job.id, "completed");
+			if (sleeps === 1) queue.settle(job.id, "completed");
 		};
 		const watchdog = watchdogWithSleep(ssh, sleep);
 
@@ -529,7 +541,7 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
@@ -567,7 +579,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(ssh.execCalls).toEqual([
-			"'/opt/massed/host/teardown.sh'",
+			"'/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});

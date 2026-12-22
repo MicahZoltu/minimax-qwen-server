@@ -6,8 +6,8 @@ import { validateRuntimeSettings } from "../settings.ts";
 import type { RuntimeSettings } from "../types.ts";
 import { badRequest } from "./shared.ts";
 
-// The settings validator reports invalid input with a plain Error, so this distinguishes that expected failure from a subclass (for example TypeError) that signals a programming error.
-function isPlainError(error: unknown): error is Error {
+// The settings validator and the ssh tunnel manager report expected failures with a plain Error, so this distinguishes them from a subclass (for example TypeError) that signals a programming error.
+export function isPlainError(error: unknown): error is Error {
 	return error instanceof Error && error.constructor === Error;
 }
 
@@ -47,7 +47,7 @@ export function registerSettings(router: Router<AppContext>): void {
 		"PUT",
 		"/api/settings",
 		async (req, _params, ctx) => {
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			if (payload === null || typeof payload !== "object") {
 				return badRequest("settings body must be an object");
 			}
@@ -73,7 +73,7 @@ export function registerSettings(router: Router<AppContext>): void {
 		async (req, params, ctx) => {
 			const name = params.name ?? "";
 			if (!isSecretName(name)) return badRequest("unknown secret name");
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const value = typeof payload?.value === "string" ? payload.value : "";
 			if (value.length === 0) return badRequest("value is required");
 			ctx.secrets.write(name, value);

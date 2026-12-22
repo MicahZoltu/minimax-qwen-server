@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Sourced by the other host scripts; deliberately sets no shell options so it cannot change the caller's shell.
+# Sourced by the other host scripts.
 
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export HOST_ROOT
 
 export WORK_DIR=/scratch
 export HOST_STATE_DIR="$WORK_DIR/state"
+export STATE_FILE="$HOST_STATE_DIR/host.env"
+export STATUS_FILE="$HOST_STATE_DIR/status.json"
 
 export MODEL_DIR="$WORK_DIR/models"
 export IMAGE_DIR="$WORK_DIR/images"
@@ -14,8 +16,6 @@ export HF_VENV_DIR="$SCRATCH_DIR/hf-venv"
 
 export GPU_ID=0
 
-export TELA_REPO=https://github.com/MicahZoltu/tela
-export TELA_COMMIT=f00096ab81fc06214dbd85c43bbe6fdb9753ed58
 export TELA_IMAGE=tela:f00096a
 export TELA_IMAGE_TARBALL=tela-f00096a.tar
 export TELA_PORT=8765
@@ -32,12 +32,14 @@ TELA_HF_DOWNLOADS=(
 
 # Injected by the control plane; not operator configuration.
 export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
-export MASSED_CP_URL="${MASSED_CP_URL:-}"
+export CONTROL_URL="${CONTROL_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
 
+# The preflight floor compares total VRAM; GPU_WARN_MB compares the VRAM in use.
+export GPU_PREFLIGHT_MIN_TOTAL_MB=90000
 export GPU_WARN_MB=92000
 export MIN_FREE_GB=200
 export HEALTH_TIMEOUT_SEC=1200

@@ -1,24 +1,29 @@
 import type { Auth } from "./auth.ts";
 import { TRUST_PROXY, type Paths } from "./config.ts";
-import type { ControlConstants } from "./constants.ts";
+import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants } from "./constants.ts";
 import type { Store } from "./db.ts";
 import type { Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
+import type { HostStatusProvider } from "./queue/admission.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
 import { Router, type FileAccess, type RouterContext } from "./router.ts";
 import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
+import { createSubmissionWindow, type SubmissionWindow } from "./submission-window.ts";
 import type {
 	Admission,
 	BillingClient,
+	CancelOutcome,
 	Dispatcher,
 	EngineHealthProbe,
+	Job,
 	MassedClient,
 	PrerequisiteReport,
 	Provisioner,
 	QueueStore,
+	RequeueOutcome,
 	Settings,
 	SshTransport,
 	Tunnel,
@@ -26,9 +31,10 @@ import type {
 } from "./types.ts";
 
 export interface DispatcherHandle extends Dispatcher {
-	cancel(id: string): boolean;
+	cancel(id: string): CancelOutcome;
 	isBusy(): boolean;
 	progress(jobId: string): number;
+	requeue(job: Job): Promise<RequeueOutcome>;
 }
 
 export interface AppContext extends RouterContext {
@@ -50,6 +56,7 @@ export interface AppContext extends RouterContext {
 	tunnels: Tunnel;
 	queue: QueueStore;
 	admission: Admission;
+	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
@@ -57,6 +64,8 @@ export interface AppContext extends RouterContext {
 	engine: EngineHealthProbe;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
+	// Both submission paths draw on this one window, so a user cannot enqueue past the cap by switching from the façade to the session route.
+	submissions: SubmissionWindow;
 	reprobe(): Promise<PrerequisiteReport>;
 	fetch: typeof fetch;
 	now: () => number;
@@ -80,6 +89,7 @@ export interface AppContextDeps {
 	tunnels: Tunnel;
 	queue: QueueStore;
 	admission: Admission;
+	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;
 	adapters: AdapterRegistry;
 	provisioner: Provisioner;
@@ -87,6 +97,7 @@ export interface AppContextDeps {
 	engine: EngineHealthProbe;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
+	submissions?: SubmissionWindow;
 	fetch: typeof fetch;
 	now: () => number;
 }
@@ -94,11 +105,13 @@ export interface AppContextDeps {
 export function createContext(deps: AppContextDeps): AppContext {
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(deps.settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
+	const submissions = deps.submissions ?? createSubmissionWindow(TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS);
 	let router: Router<AppContext> | null = null;
 	const context: AppContext = {
 		...deps,
 		settingsStore,
 		secrets,
+		submissions,
 		get settings() {
 			return settingsStore.get();
 		},

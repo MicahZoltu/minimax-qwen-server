@@ -113,9 +113,9 @@ function shortId(id) {
 function humanBytes(bytes) {
 	if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "\u2014";
 	if (bytes < 1024) return bytes + " B";
-	if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-	if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MB";
-	return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GB";
+	if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB";
+	if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MiB";
+	return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GiB";
 }
 
 function centsText(cents) {
@@ -363,7 +363,7 @@ function cancelJob(id) {
 
 function loadOutputs() {
 	const params = new URLSearchParams();
-	if ($("filterUser").value.trim()) params.set("user", $("filterUser").value.trim());
+	if ($("filterUser").value.trim()) params.set("owner", $("filterUser").value.trim());
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
@@ -402,7 +402,7 @@ function renderOutputs() {
 			view.addEventListener("click", function () { openPreview(output); });
 			preview.appendChild(view);
 			preview.appendChild(document.createTextNode(" "));
-			const dl = make("a", "link", "Download");
+			const dl = make("a", null, "Download");
 			dl.href = "/api/outputs/" + output.id + "/content";
 			dl.setAttribute("download", "");
 			preview.appendChild(dl);
@@ -428,7 +428,7 @@ function openPreview(output) {
 		img.src = url;
 		content.appendChild(img);
 	} else {
-		const link = make("a", "link", "Download " + output.filename);
+		const link = make("a", null, "Download " + output.filename);
 		link.href = url;
 		link.setAttribute("download", "");
 		content.appendChild(link);

@@ -2,13 +2,25 @@ import { describe, expect, test } from "bun:test";
 import {
 	HostAdmission,
 	SshHostStatusProvider,
-	parseHostStatus,
 	type GuardReport,
 	type HostStatusProvider,
 	type HostStatusReport,
 } from "../src/queue/admission.ts";
 import { SshError } from "../src/remote/ssh.ts";
-import type { ExecResult, Job } from "../src/types.ts";
+import type { ExecResult, HostModelState, Job } from "../src/types.ts";
+
+function hostModel(overrides: Partial<HostModelState> = {}): HostModelState {
+	return {
+		name: "tela",
+		container: "tela",
+		port: 8765,
+		running: true,
+		health: "ok",
+		vramUsedMb: 0,
+		vramUsedGb: 0,
+		...overrides,
+	};
+}
 
 function makeJob(overrides: Partial<Job> = {}): Job {
 	return {
@@ -27,6 +39,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 		admittedAt: null,
 		startedAt: null,
 		finishedAt: null,
+		deletedAt: null,
 		...overrides,
 	};
 }
@@ -40,9 +53,18 @@ function readyReport(overrides: Partial<HostStatusReport> = {}): HostStatusRepor
 		ready: true,
 		guardOk: true,
 		admit: true,
-		models: [{ name: "tela", running: true, health: "ok" }],
+		models: [hostModel()],
 		...overrides,
 	};
+}
+
+// A host that answers the status script with this document and exit zero.
+function statusOf(stdout: string): Promise<HostStatusReport> {
+	const provider = new SshHostStatusProvider({
+		transport: { exec: async (): Promise<ExecResult> => ({ code: 0, stdout, stderr: "" }) },
+		statusScript: "status.sh",
+	});
+	return provider.status();
 }
 
 describe("host admission", () => {
@@ -78,9 +100,7 @@ describe("host admission", () => {
 		const admission = new HostAdmission(
 			provider(
 				{ ok: true, detail: "" },
-				readyReport({
-					models: [{ name: "tela", running: true, health: "starting" }],
-				}),
+				readyReport({ models: [hostModel({ health: "starting" })] }),
 			),
 		);
 		const result = await admission.admit(makeJob());
@@ -145,22 +165,23 @@ describe("ssh host status provider", () => {
 		const status = await provider.status();
 		expect(status.ready).toBe(true);
 		expect(status.admit).toBe(true);
-		expect(status.models).toEqual([{ name: "tela", running: true, health: "ok" }]);
+		expect(status.models).toEqual([hostModel({ port: 0, vramUsedMb: 81920 })]);
 	});
 
-	test("parseHostStatus tolerates missing fields", () => {
-		const status = parseHostStatus("{}");
-		expect(status).toEqual({ ready: false, guardOk: false, admit: false, models: [] });
+	test("status tolerates missing fields", async () => {
+		expect(await statusOf("{}")).toEqual({ ready: false, guardOk: false, admit: false, models: [] });
 	});
 
-	test("parseHostStatus rejects malformed JSON instead of reading an empty report", () => {
-		expect(() => parseHostStatus("<not json>")).toThrow(/not valid JSON/);
+	test("status rejects malformed JSON instead of reading an empty report", async () => {
+		await expect(statusOf("<not json>")).rejects.toThrow(/not valid JSON/);
 	});
 
-	test("parseHostStatus ignores wrongly typed fields", () => {
-		const status = parseHostStatus(
-			JSON.stringify({ host: { ready: "yes", queue: 5 }, models: [null, { name: 7 }] }),
-		);
+	test("status reports a malformed document as an ssh failure the queue layer classifies", async () => {
+		await expect(statusOf("<not json>")).rejects.toThrow(SshError);
+	});
+
+	test("status ignores wrongly typed fields", async () => {
+		const status = await statusOf(JSON.stringify({ host: { ready: "yes", queue: 5 }, models: [null, { name: 7 }] }));
 		expect(status.ready).toBe(false);
 		expect(status.admit).toBe(false);
 		expect(status.models).toEqual([]);
@@ -177,8 +198,8 @@ describe("ssh host status provider", () => {
 		let script = "/host/status.sh";
 		const provider = new SshHostStatusProvider({ transport, statusScript: () => script });
 		await provider.guard();
-		script = "/opt/massed/host/status.sh";
+		script = "/opt/tela-control/host/status.sh";
 		await provider.guard();
-		expect(calls).toEqual(["'/host/status.sh' --guard", "'/opt/massed/host/status.sh' --guard"]);
+		expect(calls).toEqual(["'/host/status.sh' --guard", "'/opt/tela-control/host/status.sh' --guard"]);
 	});
 });

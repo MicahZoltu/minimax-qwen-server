@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/var/cache/apt <<-EOF
 		ef1bab53128b164c03c968625d0f2e8841e3e754ff358ab010ccc2c7dbf6124a  /var/lib/apt/lists/snapshot.debian.org_archive_debian_20261005T000000Z_dists_trixie-updates_InRelease
 		1a25f10a8e266ba293823ac2c52325b7333e49dddbc2ef74de71f8d7c6d6b7f8  /var/lib/apt/lists/snapshot.debian.org_archive_debian-security_20261005T000000Z_dists_trixie-security_InRelease
 	SUMS
-	apt-get install -y --no-install-recommends ca-certificates gzip openssh-client rsync tar
+	apt-get install -y --no-install-recommends ca-certificates gzip openssh-client tar
 	test -s /etc/ssl/certs/ca-certificates.crt
 	rm -rf /var/lib/apt/lists/*
 EOF

@@ -3,13 +3,12 @@ import type { Output, OutputFilter } from "../types.ts";
 export interface OutputReconciliationStore {
 	listOutputs(filter: OutputFilter): Output[];
 	markOutputAvailable(id: number): Output | null;
-	markOutputLost(id: number, reason: string, lostAt: string): Output | null;
+	markOutputLost(id: number): Output | null;
 }
 
 export interface OutputReconciliationDependencies {
 	store: OutputReconciliationStore;
 	fileExists(path: string): boolean;
-	nowIso(): string;
 }
 
 export interface OutputReconciliationResult {
@@ -18,7 +17,7 @@ export interface OutputReconciliationResult {
 	lost: number;
 }
 
-function missingOutputReason(output: Output): string {
+export function missingOutputReason(output: Output): string {
 	if (output.localPath === null) {
 		return `output "${output.filename}" is lost: no local path is recorded`;
 	}
@@ -45,21 +44,13 @@ export function reconcileOutputs(
 			if (updated !== null) recovered += 1;
 			continue;
 		}
-		const updated = dependencies.store.markOutputLost(
-			output.id,
-			missingOutputReason(output),
-			dependencies.nowIso(),
-		);
+		const updated = dependencies.store.markOutputLost(output.id);
 		if (updated !== null) lost += 1;
 	}
 	checked += available.length;
 	for (const output of available) {
 		if (filePresent(output, dependencies.fileExists)) continue;
-		const updated = dependencies.store.markOutputLost(
-			output.id,
-			missingOutputReason(output),
-			dependencies.nowIso(),
-		);
+		const updated = dependencies.store.markOutputLost(output.id);
 		if (updated !== null) lost += 1;
 	}
 	return { checked, recovered, lost };

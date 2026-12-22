@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { Auth } from "./auth.ts";
 import {
 	LISTEN_HOST,
@@ -12,11 +12,13 @@ import {
 	resolveRoot,
 	type Paths,
 } from "./config.ts";
-import { controlConstants, type ControlConstants } from "./constants.ts";
+import { MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./constants.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
-import { Store, newId } from "./db.ts";
+import { Store } from "./db.ts";
+import { newId } from "./ids.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
 import { Logger, parseLogLevel } from "./logger.ts";
+import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import {
 	DbSettingsStore,
@@ -28,8 +30,8 @@ import {
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
-import { TelaAdapter, probeTelaHealth } from "./models/tela.ts";
-import type { OutputRecorder } from "./models/support.ts";
+import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
+import { describeFileSystemError, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
 import {
@@ -44,9 +46,14 @@ import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watch
 import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
+import { isPlainError } from "./routes/settings.ts";
 import { toJobView } from "./routes/shared.ts";
-import { MAX_TELA_BODY_BYTES, handleTelaRequest, isTelaPath } from "./routes/tela.ts";
+import { createTelaFacade, isTelaPath } from "./routes/tela.ts";
 import { reconcileOutputs } from "./outputs/reconcile.ts";
+import { removeJobOutputs } from "./outputs/removal.ts";
+import { TELA_MODEL } from "./model-identity.ts";
+import { confinePath } from "./path-guard.ts";
+import { createStagedInputDiscarder, pruneUnreferencedStagedInputs, stagedInputParamsWriter } from "./staged-inputs.ts";
 import type { FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
 import type {
@@ -69,7 +76,6 @@ import type {
 	Tunnel,
 	TunnelHandle,
 	TunnelName,
-	TunnelSpec,
 	Watchdog,
 } from "./types.ts";
 
@@ -110,34 +116,11 @@ export interface AppDeps {
 
 export interface App {
 	context: AppContext;
+	// The one HTTP entrypoint: a /tela path takes the façade's bearer stack and every other path the session router, so an embedding that serves this handler serves both.
+	handle(req: Request, clientIp?: string): Promise<Response>;
 	start(): void;
 	stop(): Promise<void>;
 	tick(): Promise<void>;
-}
-
-// The settings validator and the ssh tunnel manager report expected failures with a plain Error, so this distinguishes them from a subclass (for example TypeError) that signals a programming error.
-function isPlainError(error: unknown): error is Error {
-	return error instanceof Error && error.constructor === Error;
-}
-
-export interface UnhandledRejectionDeps {
-	logger: Logger;
-	exit(code: number): void;
-}
-
-function rejectionKind(reason: unknown): string {
-	if (reason instanceof Error) return reason.name;
-	return typeof reason;
-}
-
-// An unhandled rejection leaves the process in an unknown state, so the supervisor is asked to restart it instead of letting the service wedge while holding the GPU instance.
-// Only the rejection's class name is logged because an arbitrary rejection message can contain secret-bearing request detail.
-export function handleUnhandledRejection(
-	reason: unknown,
-	deps: UnhandledRejectionDeps,
-): void {
-	deps.logger.error("unhandled promise rejection", { reasonType: rejectionKind(reason) });
-	deps.exit(1);
 }
 
 class TunnelController implements TunnelControllerLike {
@@ -191,12 +174,6 @@ class TunnelController implements TunnelControllerLike {
 		return this.spawn(() => manager.start(name));
 	}
 
-	async open(spec: TunnelSpec): Promise<TunnelHandle> {
-		const manager = this.manager;
-		if (manager === null) throw new Error("tunnels are not open");
-		return this.spawn(() => manager.open(spec));
-	}
-
 	async sync(record: InstanceRecord | null): Promise<void> {
 		const privateKeyPath = this.settings.ssh.privateKeyPath;
 		if (record === null || record.status !== "ready" || record.ip === null || privateKeyPath === null) {
@@ -211,11 +188,11 @@ class TunnelController implements TunnelControllerLike {
 		};
 		// The forwarding failure is surfaced through the logger rather than swallowed; the next sync retries it.
 		try {
-			await this.openNamed(target, "tela");
+			await this.openNamed(target, TELA_MODEL);
 		} catch (error) {
 			if (!isSshError(error)) throw error;
 			this.logger.warn("tunnel start failed", {
-				name: "tela",
+				name: TELA_MODEL,
 				error: error.message,
 			});
 		}
@@ -249,14 +226,21 @@ function createAdapters(
 	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
 	apiKey: () => string | null,
+	inputsDir: string,
+	files: FileAccess,
+	logger: Logger,
 ): AdapterRegistry {
 	const adapters: Record<ModelId, ModelAdapter> = {
-		tela: new TelaAdapter({
+		[TELA_MODEL]: new TelaAdapter({
 			recorder,
 			baseUrl: telaBaseUrl,
 			apiKey,
 			fetch: fetchImpl,
 			sleep: defaultSleep,
+			inputsDir,
+			stagedFiles: files,
+			writeOutput: writeOutputAtomically,
+			logger,
 		}),
 	};
 	return { get: (model) => adapters[model] };
@@ -292,24 +276,30 @@ function createFileAccess(): FileAccess {
 			return { stream: file.stream(), size: file.size };
 		},
 		listFiles: (root) => (existsSync(root) ? collectFiles(root) : []),
-		// The filesystem reports a failed write only by throwing, so this boundary turns it into the typed result the route module classifies.
+		fileSize: (path) => statSync(path, { throwIfNoEntry: false })?.size ?? null,
+		// The filesystem reports a failed write or removal only by throwing, so this boundary turns both into the same typed result the callers classify.
 		writeFile: async (path, bytes) => {
 			try {
 				await mkdir(dirname(path), { recursive: true });
 				await writeFile(path, bytes);
-				return { kind: "written" };
+				return { kind: "ok" };
 			} catch (error) {
-				return {
-					kind: "failed",
-					description: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-				};
+				return { kind: "failed", description: describeFileSystemError(error) };
 			}
 		},
 		removeTree: async (path) => {
-			await rm(path, { recursive: true, force: true });
+			try {
+				await rm(path, { recursive: true, force: true });
+				return { kind: "ok" };
+			} catch (error) {
+				return { kind: "failed", description: describeFileSystemError(error) };
+			}
 		},
 	};
 }
+
+const SESSION_ID_KV_KEY = "control.session-id";
+const TELA_API_KEY_KV_PREFIX = "control.tela-api-key.";
 
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, constants, paths } = deps;
@@ -317,6 +307,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const store = deps.store ?? Store.open(paths.dbPath);
+	const files = deps.files ?? createFileAccess();
 	const auth =
 		deps.auth ??
 		new Auth(store, {
@@ -346,10 +337,16 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? new DbQueueStore(store);
+	const storedSessionId = store.getKv(SESSION_ID_KV_KEY);
+	const sessionId = storedSessionId !== null && storedSessionId.length > 0 ? storedSessionId : newId();
+	if (storedSessionId !== sessionId) store.setKv(SESSION_ID_KV_KEY, sessionId);
+	const telaApiKeyKvKey = (id: string): string => `${TELA_API_KEY_KV_PREFIX}${id}`;
 	const launchSecrets =
 		deps.launchSecrets ??
 		createLaunchSecrets({
 			hfTokenProvider: () => secrets.read("hfToken"),
+			loadTelaApiKey: (id) => store.getKv(telaApiKeyKvKey(id)),
+			saveTelaApiKey: (id, key) => store.setKv(telaApiKeyKvKey(id), key),
 			clock: deps.now,
 			randomToken: () => randomBytes(32).toString("hex"),
 		});
@@ -359,23 +356,29 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
-	const sessionId = newId();
 	const recorder: OutputRecorder = {
 		record: (input) => toOutputRef(store.upsertOutput(input)),
 	};
-	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels.tela}`;
+	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels[TELA_MODEL]}`;
 	const adapters =
 		deps.adapters ??
-		createAdapters(telaBaseUrl, recorder, deps.fetch, () => launchSecrets.telaApiKey(sessionId));
+		createAdapters(
+			telaBaseUrl,
+			recorder,
+			deps.fetch,
+			() => launchSecrets.telaApiKey(sessionId),
+			paths.inputs,
+			files,
+			logger,
+		);
 	const engine: EngineHealthProbe =
-		deps.engine ?? {
-			health: () =>
-				probeTelaHealth({
-					fetch: deps.fetch,
-					baseUrl: telaBaseUrl(),
-					apiKey: launchSecrets.telaApiKey(sessionId),
-				}),
-		};
+		deps.engine ??
+		createTelaHealthProbe({
+			fetch: deps.fetch,
+			baseUrl: telaBaseUrl,
+			apiKey: () => launchSecrets.telaApiKey(sessionId),
+			clock: deps.now,
+		});
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
@@ -411,6 +414,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	ssh.on("close", () => {
 		logger.warn("ssh transport closed; instance may be lost");
 	});
+	const discardStaged = createStagedInputDiscarder(files, paths.inputs, store);
 	const dispatcher =
 		deps.dispatcher ??
 		new QueueDispatcher({
@@ -423,8 +427,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			logger,
 			fetch: deps.fetch,
 			clock: deps.now,
+			discardStaged,
+			discardOutputs: (jobId) =>
+				removeJobOutputs({ store, files, outputsDir: paths.outputs, logger }, jobId),
+			outputsDir: paths.outputs,
 			config: {
-				outputsDir: paths.outputs,
 				resumeInterrupted: true,
 				jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
 				maxAttempts: constants.queue.maxAttempts,
@@ -432,7 +439,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 
 	const webDir = deps.webDir ?? join(paths.control, "src", "web");
-	const files = deps.files ?? createFileAccess();
 	const context = createContext({
 		settings,
 		constants,
@@ -451,6 +457,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		tunnels,
 		queue,
 		admission,
+		hostStatus,
 		dispatcher,
 		adapters,
 		provisioner,
@@ -463,10 +470,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	});
 	registerRoutes(context.router);
 
+	// Reconciliation asks whether a stored output file is present, so the composition root confines the stored path the same way every other reader and remover does.
 	const reconciliation = reconcileOutputs({
 		store,
-		fileExists: (path) => files.exists(path),
-		nowIso: () => new Date(deps.now()).toISOString(),
+		fileExists: (path) => {
+			const confined = confinePath(paths.outputs, path);
+			return confined !== null && files.exists(confined);
+		},
 	});
 	if (reconciliation.lost > 0 || reconciliation.recovered > 0) {
 		logger.warn("output reconciliation updated incomplete rows", {
@@ -476,6 +486,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 	}
 	store.markRunningJobsInterrupted();
+	const pruned = await pruneUnreferencedStagedInputs(files, paths.inputs, store.listJobs(), stagedInputParamsWriter(store));
+	if (pruned.kind === "failed") {
+		logger.warn("staged input prune failed", { error: pruned.description });
+	}
 	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
 		logger.credential("initial admin password generated", {
@@ -506,6 +520,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		}
 	}
 
+	const tela = createTelaFacade();
+	const handle = async (req: Request, clientIp = "unknown"): Promise<Response> => {
+		const pathname = new URL(req.url).pathname;
+		if (isTelaPath(pathname)) return tela.handle(req, context);
+		return context.router.handle(req, clientIp);
+	};
+
 	let statusTimer: ReturnType<typeof setInterval> | null = null;
 	let lastStatus: InstanceStatus | "absent" | null = null;
 
@@ -527,6 +548,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
 	return {
 		context,
+		handle,
 		start() {
 			dispatcher.start();
 			watchdog.start();
@@ -592,13 +614,9 @@ export async function main(): Promise<void> {
 	const server = Bun.serve({
 		hostname: LISTEN_HOST,
 		port: LISTEN_PORT,
-		idleTimeout: 0,
-		maxRequestBodySize: MAX_TELA_BODY_BYTES + 1_048_576,
-		fetch: async (req, srv) => {
-			if (isTelaPath(new URL(req.url).pathname)) return handleTelaRequest(req, app.context);
-			const ip = srv.requestIP(req)?.address ?? "unknown";
-			return app.context.router.handle(req, ip);
-		},
+		idleTimeout: 60,
+		maxRequestBodySize: MAX_TELA_BODY_BYTES,
+		fetch: (req, srv) => app.handle(req, srv.requestIP(req)?.address ?? "unknown"),
 	});
 	logger.info("control plane listening", {
 		host: LISTEN_HOST,

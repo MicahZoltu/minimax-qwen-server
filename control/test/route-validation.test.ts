@@ -2,10 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { MassedTransportError } from "../src/massed/types.ts";
+import { SshError } from "../src/remote/ssh.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { registerRoutes } from "../src/routes/index.ts";
-import { parseModelStatuses } from "../src/routes/status.ts";
-import { grantSession, makeContext, requireRecord, requireString, type Harness } from "./fakes.ts";
+import {
+	grantSession,
+	makeContext,
+	makeInstanceRecord,
+	requireRecord,
+	requireString,
+	type Harness,
+} from "./fakes.ts";
 
 let store: Store;
 let harness: Harness;
@@ -28,7 +35,11 @@ function jsonMutate(path: string, method: string, body: unknown): Request {
 
 async function submitJob(): Promise<string> {
 	const created = await context.router.handle(
-		jsonMutate("/api/queue", "POST", { model: "tela", kind: "workflow", params: { request: {} } }),
+		jsonMutate("/api/queue", "POST", {
+			model: "tela",
+			kind: "workflow",
+			params: { request: { prompt: "x" } },
+		}),
 	);
 	const job = requireRecord(requireRecord(await created.json(), "response body").job, "job");
 	return requireString(job.id, "job id");
@@ -45,32 +56,6 @@ beforeEach(async () => {
 
 afterEach(() => {
 	store.close();
-});
-
-describe("parseModelStatuses", () => {
-	test("returns no models for malformed payloads", () => {
-		expect(parseModelStatuses("not json")).toEqual([]);
-		expect(parseModelStatuses("[]")).toEqual([]);
-		expect(parseModelStatuses('{"models": 5}')).toEqual([]);
-		expect(parseModelStatuses("{}")).toEqual([]);
-	});
-
-	test("skips malformed entries and normalizes valid ones", () => {
-		const models = parseModelStatuses(
-			JSON.stringify({ models: [null, 5, { name: 7 }, { name: "tela", health: "weird" }] }),
-		);
-		expect(models).toEqual([
-			{
-				name: "tela",
-				container: "tela",
-				port: 0,
-				running: false,
-				health: "down",
-				vramUsedMb: 0,
-				vramUsedGb: 0,
-			},
-		]);
-	});
 });
 
 describe("queue reorder guards", () => {
@@ -90,6 +75,62 @@ describe("queue reorder guards", () => {
 			authed(`/api/queue/${id}/bump`, { method: "POST", headers: { [CSRF_HEADER]: "1" } }),
 		);
 		expect(res.status).toBe(409);
+	});
+});
+
+describe("host status error classification", () => {
+	test("reports the models the host status provider found", async () => {
+		harness.provisioner.record = makeInstanceRecord();
+		harness.hostStatus.report = {
+			ready: true,
+			guardOk: true,
+			admit: true,
+			models: [
+				{
+					name: "tela",
+					container: "tela",
+					port: 8765,
+					running: true,
+					health: "ok",
+					vramUsedMb: 81920,
+					vramUsedGb: 80,
+				},
+			],
+		};
+
+		const res = await context.router.handle(authed("/api/status"));
+
+		expect(res.status).toBe(200);
+		expect(requireRecord(await res.json(), "status").models).toEqual([
+			{
+				name: "tela",
+				container: "tela",
+				port: 8765,
+				running: true,
+				health: "ok",
+				vramUsedMb: 81920,
+				vramUsedGb: 80,
+			},
+		]);
+	});
+
+	test("reports no models when the host status provider fails with an ssh error", async () => {
+		harness.provisioner.record = makeInstanceRecord();
+		harness.hostStatus.statusFailure = new SshError("ssh connection refused");
+
+		const res = await context.router.handle(authed("/api/status"));
+
+		expect(res.status).toBe(200);
+		expect(requireRecord(await res.json(), "status").models).toEqual([]);
+	});
+
+	test("propagates a programming error from the host status provider instead of reporting no models", async () => {
+		harness.provisioner.record = makeInstanceRecord();
+		harness.hostStatus.statusFailure = new TypeError("bug");
+
+		const res = await context.router.handle(authed("/api/status"));
+
+		expect(res.status).toBe(500);
 	});
 });
 

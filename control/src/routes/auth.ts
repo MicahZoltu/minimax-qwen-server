@@ -20,7 +20,7 @@ export function registerAuth(router: Router<AppContext>): void {
 		"POST",
 		"/api/auth/login",
 		async (req, _params, ctx, info) => {
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const username = typeof payload?.username === "string" ? payload.username : "";
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			if (username.length === 0 || password.length === 0) {
@@ -63,7 +63,7 @@ export function registerAuth(router: Router<AppContext>): void {
 		"POST",
 		"/api/auth/change-password",
 		async (req, _params, ctx, info) => {
-			const payload = await body<Record<string, unknown>>(req);
+			const payload = await body(req);
 			const currentPassword =
 				typeof payload?.currentPassword === "string" ? payload.currentPassword : "";
 			const newPassword = typeof payload?.newPassword === "string" ? payload.newPassword : "";

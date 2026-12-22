@@ -7,23 +7,24 @@ import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import type { HostStatusProvider } from "../src/queue/admission.ts";
+import type { HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
 import type { ControlConstants } from "../src/constants.ts";
-import type { FileAccess, FileWriteResult } from "../src/router.ts";
+import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
+import { isTerminalJobStatus } from "../src/types.ts";
 import type {
 	Admission,
 	AdmissionResult,
 	BillingClient,
+	CancelOutcome,
 	EngineHealth,
 	EngineHealthProbe,
 	ExecOptions,
 	ExecResult,
 	GpuSku,
-	HostState,
 	InstanceRecord,
 	Job,
 	MassedClient,
@@ -33,6 +34,7 @@ import type {
 	NewJob,
 	Provisioner,
 	QueueStore,
+	RequeueOutcome,
 	Settings,
 	SshKey,
 	SshTarget,
@@ -41,7 +43,6 @@ import type {
 	Tunnel,
 	TunnelHandle,
 	TunnelName,
-	TunnelSpec,
 	VmImage,
 	Watchdog,
 	WatchdogDecision,
@@ -103,7 +104,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			tunnels: { tela: 8765 },
 		},
 		host: {
-			payloadDir: "/opt/massed",
+			payloadDir: "/opt/tela-control",
 			bootstrapScript: "host/bootstrap.sh",
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
@@ -208,8 +209,6 @@ export class FakeSsh implements SshTransport {
 		}
 		return { code: 0, stdout: "", stderr: "" };
 	}
-	async push(): Promise<void> {}
-	async copyFrom(): Promise<void> {}
 	async close(): Promise<void> {}
 	on(): void {}
 }
@@ -257,22 +256,15 @@ export class FakeHostSsh implements SshTransport {
 		return { code: 0, stdout: "", stderr: "" };
 	}
 
-	async push(): Promise<void> {}
-	async copyFrom(): Promise<void> {}
 	async close(): Promise<void> {}
 	on(): void {}
 }
 
 export class FakeTunnel implements Tunnel {
-	opened: TunnelSpec[] = [];
 	named: string[] = [];
 	closed = 0;
 	synced: Array<InstanceRecord | null> = [];
 	failNamed: Set<string> = new Set();
-	async open(spec: TunnelSpec): Promise<TunnelHandle> {
-		this.opened.push(spec);
-		return { localPort: spec.localPort, close: async () => {} };
-	}
 	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
 		if (this.failNamed.has(name)) throw new Error(`tunnel ${name} failed`);
 		this.named.push(name);
@@ -294,21 +286,29 @@ export class FakeAdmission implements Admission {
 }
 
 export class FakeHostStatus implements HostStatusProvider {
+	report: HostStatusReport = {
+		ready: true,
+		guardOk: true,
+		admit: true,
+		models: [
+			{
+				name: "tela",
+				container: "tela",
+				port: 8765,
+				running: true,
+				health: "ok",
+				vramUsedMb: 81920,
+				vramUsedGb: 80,
+			},
+		],
+	};
+	statusFailure: Error | null = null;
 	async guard(): Promise<{ ok: boolean; detail: string }> {
 		return { ok: true, detail: "" };
 	}
-	async status(): Promise<{
-		ready: boolean;
-		guardOk: boolean;
-		admit: boolean;
-		models: { name: string; running: boolean; health: "ok" | "starting" | "down" }[];
-	}> {
-		return {
-			ready: true,
-			guardOk: true,
-			admit: true,
-			models: [{ name: "tela", running: true, health: "ok" }],
-		};
+	async status(): Promise<HostStatusReport> {
+		if (this.statusFailure !== null) throw this.statusFailure;
+		return this.report;
 	}
 }
 
@@ -317,9 +317,6 @@ export class FakeProvisioner implements Provisioner {
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
 	refreshCalls = 0;
-	hostState(): HostState | null {
-		return null;
-	}
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
 		this.record ??= makeInstanceRecord();
@@ -380,6 +377,8 @@ export class FakeDispatcher implements DispatcherHandle {
 	busy = false;
 	pumps = 0;
 	cancelled: string[] = [];
+	activeJobIds = new Set<string>();
+	requeued: string[] = [];
 	progressByJob = new Map<string, number>();
 	constructor(private readonly queue?: QueueStore) {}
 	start(): void {
@@ -391,15 +390,30 @@ export class FakeDispatcher implements DispatcherHandle {
 	async pump(): Promise<void> {
 		this.pumps += 1;
 	}
-	cancel(id: string): boolean {
+	cancel(id: string): CancelOutcome {
 		this.cancelled.push(id);
-		return this.queue === undefined ? true : this.queue.cancel(id);
+		if (this.activeJobIds.has(id)) return "stopping";
+		const queue = this.queue;
+		if (queue === undefined) return "cancelled";
+		const job = queue.get(id);
+		if (job === null || isTerminalJobStatus(job.status)) return "finished";
+		if (queue.cancel(id)) return "cancelled";
+		const settled = queue.settle(id, "cancelled", {
+			error: null,
+			finishedAt: new Date().toISOString(),
+		});
+		return settled ? "cancelled" : "finished";
 	}
 	isBusy(): boolean {
 		return this.busy;
 	}
 	progress(jobId: string): number {
 		return this.progressByJob.get(jobId) ?? 0;
+	}
+	// The route tests that assert a requeue outcome install a real QueueDispatcher; the fake only records that the route asked for one.
+	async requeue(job: Job): Promise<RequeueOutcome> {
+		this.requeued.push(job.id);
+		return { kind: "requeued", job };
 	}
 }
 
@@ -449,9 +463,14 @@ export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() =
 
 export class FakeFileAccess implements FileAccess {
 	readonly files = new Map<string, Uint8Array>();
+	// A test overrides a file's reported size here, so a byte cap can be exercised without allocating the bytes it counts.
+	readonly sizes = new Map<string, number>();
 	readonly readFileCalls: string[] = [];
 	readonly removedTrees: string[] = [];
 	writeFailure: string | null = null;
+	writesUntilFailure: number | null = null;
+	removeFailure: string | null = null;
+	private writes = 0;
 
 	exists(path: string): boolean {
 		if (this.files.has(path)) return true;
@@ -477,30 +496,48 @@ export class FakeFileAccess implements FileAccess {
 
 	listFiles(root: string): string[] {
 		const out: string[] = [];
-		for (const path of this.files.keys()) {
+		for (const path of [...this.files.keys(), ...this.sizes.keys()]) {
 			if (path === root || path.startsWith(`${root}/`)) out.push(path);
 		}
 		return out;
 	}
 
-	async writeFile(path: string, bytes: Uint8Array): Promise<FileWriteResult> {
-		if (this.writeFailure !== null) return { kind: "failed", description: this.writeFailure };
-		this.files.set(path, bytes);
-		return { kind: "written" };
+	fileSize(path: string): number | null {
+		const override = this.sizes.get(path);
+		if (override !== undefined) return override;
+		return this.files.get(path)?.byteLength ?? null;
 	}
 
-	async removeTree(path: string): Promise<void> {
+	async writeFile(path: string, bytes: Uint8Array): Promise<FileResult> {
+		this.writes += 1;
+		if (
+			this.writeFailure !== null &&
+			(this.writesUntilFailure === null || this.writes > this.writesUntilFailure)
+		) {
+			return { kind: "failed", description: this.writeFailure };
+		}
+		this.files.set(path, bytes);
+		return { kind: "ok" };
+	}
+
+	async removeTree(path: string): Promise<FileResult> {
+		if (this.removeFailure !== null) return { kind: "failed", description: this.removeFailure };
 		this.removedTrees.push(path);
 		const prefix = `${path}/`;
 		for (const key of [...this.files.keys()]) {
 			if (key === path || key.startsWith(prefix)) this.files.delete(key);
 		}
+		for (const key of [...this.sizes.keys()]) {
+			if (key === path || key.startsWith(prefix)) this.sizes.delete(key);
+		}
+		return { kind: "ok" };
 	}
 }
 
 export class FakeFetch {
 	calls: Array<{ url: string; init: RequestInit | undefined }> = [];
-	response: Response = new Response("proxied", { status: 200 });
+	// Stands in for every outbound HTTP call the control plane makes, so its body only has to be a well-formed response.
+	response: Response = new Response("fake http response", { status: 200 });
 	readonly fetch: typeof fetch = defineFetch(async (input, init) => {
 		this.calls.push({ url: requestUrl(input), init });
 		return this.response;
@@ -571,6 +608,7 @@ export function makeContext(
 		tunnels,
 		queue,
 		admission,
+		hostStatus,
 		dispatcher,
 		adapters,
 		provisioner,

@@ -1,25 +1,26 @@
-import { parseJsonText } from "../json.ts";
+import { isHostStatusError, parseHostState } from "../host-status.ts";
 import { errorMessage } from "../logger.ts";
-import { isRecord } from "../massed/types.ts";
+import { TELA_MODEL } from "../model-identity.ts";
 import { SshError, isSshError, shellQuote } from "../remote/ssh.ts";
-import type { Admission, AdmissionResult, ExecOptions, ExecResult, Job } from "../types.ts";
+import type {
+	Admission,
+	AdmissionResult,
+	ExecOptions,
+	ExecResult,
+	HostModelState,
+	Job,
+} from "../types.ts";
 
 export interface GuardReport {
 	ok: boolean;
 	detail: string;
 }
 
-export interface HostModelStatus {
-	name: string;
-	running: boolean;
-	health: "ok" | "starting" | "down";
-}
-
 export interface HostStatusReport {
 	ready: boolean;
 	guardOk: boolean;
 	admit: boolean;
-	models: HostModelStatus[];
+	models: HostModelState[];
 }
 
 export interface HostStatusProvider {
@@ -38,39 +39,6 @@ export interface SshHostStatusOptions {
 }
 
 const DEFAULT_GUARD_TIMEOUT_MS = 30_000;
-
-const TELA_MODEL_NAME = "tela";
-
-export function parseHostStatus(text: string): HostStatusReport {
-	const parsed = parseJsonText(text);
-	if (parsed.kind === "not-json") {
-		throw new SshError(`status.sh output was not valid JSON: ${parsed.description}`);
-	}
-	const payload = isRecord(parsed.value) ? parsed.value : {};
-	const host = isRecord(payload.host) ? payload.host : {};
-	const queueState = isRecord(host.queue) ? host.queue : {};
-	const models = Array.isArray(payload.models) ? payload.models : [];
-	const normalized: HostModelStatus[] = [];
-	for (const entry of models) {
-		if (!isRecord(entry)) continue;
-		if (typeof entry.name !== "string") continue;
-		const health =
-			entry.health === "ok" || entry.health === "starting" || entry.health === "down"
-				? entry.health
-				: "down";
-		normalized.push({
-			name: entry.name,
-			running: entry.running === true,
-			health,
-		});
-	}
-	return {
-		ready: host.ready === true,
-		guardOk: queueState.guard_ok === true,
-		admit: queueState.admit === true,
-		models: normalized,
-	};
-}
 
 export class SshHostStatusProvider implements HostStatusProvider {
 	private readonly transport: GuardTransport;
@@ -103,7 +71,18 @@ export class SshHostStatusProvider implements HostStatusProvider {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) throw new SshError(`status.sh failed with exit ${result.code}`);
-		return parseHostStatus(result.stdout);
+		return this.report(result.stdout);
+	}
+
+	// Admission reports a malformed host status as a transport failure, which is how the rest of the queue layer classifies anything the host failed to answer.
+	private report(text: string): HostStatusReport {
+		try {
+			const state = parseHostState(text);
+			return { ready: state.ready, guardOk: state.guardOk, admit: state.admit, models: state.models };
+		} catch (error) {
+			if (!isHostStatusError(error)) throw error;
+			throw new SshError(error.message, { cause: error });
+		}
 	}
 }
 
@@ -127,19 +106,19 @@ export class HostAdmission implements Admission {
 			if (!status.guardOk || !status.admit) {
 				return { ok: false, reason: "vram", detail: "host reported vram hot" };
 			}
-			const model = status.models.find((entry) => entry.name === TELA_MODEL_NAME);
+			const model = status.models.find((entry) => entry.name === TELA_MODEL);
 			if (model === undefined) {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `no host status for ${TELA_MODEL_NAME}`,
+					detail: `no host status for ${TELA_MODEL}`,
 				};
 			}
 			if (model.health !== "ok") {
 				return {
 					ok: false,
 					reason: "model-down",
-					detail: `${TELA_MODEL_NAME} health is ${model.health}`,
+					detail: `${TELA_MODEL} health is ${model.health}`,
 				};
 			}
 			return { ok: true };

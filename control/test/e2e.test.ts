@@ -182,7 +182,7 @@ describe("e2e: provisioning lifecycle", () => {
 		if (launch === undefined) throw new Error("launch request was not recorded");
 		const body = launchBody(launch.body);
 		expect(body.sshKeys).toEqual(["control"]);
-		expect(body.command).toContain("MASSED_CP_URL=");
+		expect(body.command).toContain("CONTROL_URL=");
 		expect(body.command).toContain("bootstrap.sh");
 
 		expect(e2e.tunnels.named).toEqual(["tela"]);
@@ -203,13 +203,13 @@ describe("e2e: queue with real adapters", () => {
 		const first = queue.enqueue({
 			ownerUserId: alice,
 			model: "tela",
-			kind: "qwen-t2i",
+			kind: "video",
 			params: { request: { prompt: "x" } },
 		});
 		const second = queue.enqueue({
 			ownerUserId: bob,
 			model: "tela",
-			kind: "qwen-edit",
+			kind: "video",
 			params: { request: { prompt: "y" } },
 		});
 
@@ -352,10 +352,10 @@ describe("e2e: idle teardown", () => {
 		expect(e2e.ssh.teardownCalls).toHaveLength(0);
 		expect(e2e.massed.requests.some((entry) => entry.path === "/instance/terminate")).toBe(false);
 
-		queue.setStatus(job.id, "completed");
+		queue.settle(job.id, "completed");
 		decision = await watchdog.runOnce(past);
 		expect(decision.action).toBe("teardown");
-		expect(e2e.ssh.teardownCalls).toEqual(["'/opt/massed/host/teardown.sh'"]);
+		expect(e2e.ssh.teardownCalls).toEqual(["'/opt/tela-control/host/teardown.sh'"]);
 		expect(e2e.massed.requests.some((entry) => entry.path === "/instance/terminate")).toBe(true);
 		expect(provisioner.current()).toBeNull();
 	});
