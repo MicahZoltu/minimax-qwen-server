@@ -2,7 +2,7 @@
 
 ## Project-Wide Principles
 
-These principles apply to every change, in every milestone. They are the high-level rules; the sections below give the detailed mechanics.
+These principles apply to every change. They are the high-level rules; the sections below give the detailed mechanics.
 
 ### Security, privacy, and data integrity are primary features
 
@@ -10,21 +10,19 @@ They outrank convenience, scope reduction, and implementation effort; when a dec
 Anything that silently drops, hides, flattens, empties, or destroys user data is a bug — never an accepted residual, a non-feature, or a good idea.
 
 - **When this build cannot decode, write, or otherwise support something, it presents what it can with a clear message saying why it is unreadable or unwritable, and it preserves the underlying bytes.** Silent dropping, hiding, flattening, or emptying of user data is a defect.
-- **Unreadable or unsupported data stays visible through the established indicator pattern.** `UNSUPPORTED_DATA_INDICATOR`, the undecryptable-member indicator rows, and the sync fail-closed path (which refuses a contract-violating response rather than reading it as an empty vault) are the reference implementations of this rule.
 - **A non-feature is a capability this build deliberately does not provide, never a documented data loss.** Any behavior that loses, hides, or destroys user data **MUST** be fixed, not documented in `docs/good-ideas.md`.
 
 ### Very limited dependencies
 
 The project operates under a **very limited dependencies** policy. The dependency closure — direct and transitive, runtime and dev — is a supply-chain attack surface, and for this codebase that surface is treated as a security property: keep it tiny.
 
-- The default position is **no new dependency**. Everything should use platform and web-standard APIs until a dependency proves itself necessary.
+- The default position is **no new dependency**. Everything should use the platform APIs the runtime provides until a dependency proves itself necessary.
 - A dependency (runtime or dev) may be added only when it is **high value relative to its weight** (what it costs in bundle size, audit surface, and maintenance versus what it buys).
 - **The implementing agent performs the review and presents the evidence to the operator for approval.** Before proposing adoption: run and exercise the package, read the shipped distribution code, inspect the full transitive closure, check the license and maintenance signals, and verify there are no install scripts and no network behavior. Nothing is added without explicit operator approval.
 - First evaluate alternatives (reimplementing with platform APIs, restructuring the code, splitting the work differently) and present them alongside the proposal.
 - **Transitive dependencies get the most scrutiny.** Reject packages whose closure explodes or pulls unreviewable code, even when the direct dependency is attractive. Prefer zero-dependency packages.
 - **Dev dependencies are kept to a minimum, with the same review process, and transitive dev dependencies are avoided when possible.**
-- Record every approved dependency (what, why, alternatives considered, closure size, pinned version) in the project's dependency ledger before it lands in `package.json`.
-- Runtime code relies solely on web-standard platform APIs except for reviewed, operator-approved dependencies; dev tooling is kept as small as the review process allows.
+- Runtime code relies on the Bun runtime's platform APIs (`Bun.*`), the Node built-ins it provides (`node:*`), and web-standard APIs, except for reviewed, operator-approved dependencies; dev tooling is kept as small as the review process allows.
 
 ### Code quality over speed
 
@@ -167,42 +165,40 @@ const files = fs.readdirSync(path)
 
 **Sanctioned exception 1 — one thin boundary wrapper per throwing operation:**
 
-Some platform APIs and vendored primitives report failure only by throwing and cannot be pre-checked: `JSON.parse`, WebCrypto on hostile ciphertext or untrusted key material (an `OperationError` from a decryption that did not verify, a `DataError` from malformed local key material), `DecompressionStream`, the `RegExp` constructor, browser APIs that reject, and vendored code whose only failure channel is a throw, such as the @noble/ciphers AEAD tag check.
+Some platform APIs report failure only by throwing and cannot be pre-checked: `JSON.parse`, the `URL` constructor, and a response body read such as `Response.json()`.
 For each such platform API, exactly one thin boundary function may translate that exception into a typed, checkable result, and every caller branches on the result instead of catching.
-The unit is the throwing operation, not the API namespace: two algorithm parameterizations of one entry point (the AES-CBC and RSA-OAEP faces of `crypto.subtle.decrypt`) may share one boundary, and no second wrapper may exist for the same operation.
+The unit is the throwing operation, not the API namespace: one boundary may cover more than one failure class of the same call, and no second wrapper may exist for the same operation.
 The wrapper translates only the exception the platform API itself reports; programming errors still propagate or fail fast and are never folded into the result, because a wrapper that absorbs bugs hides them behind a data-shaped failure.
-That separation cannot hold for a boundary over a dispatch into untrusted co-execution code — the fill dispatch into a hostile page — because the throw channel is adversarial and cannot distinguish the page's throws from bugs in the boundary's own body, so the wrapper covers its body, documents that limitation, and maps the fold to the fail-closed answer.
 
 **Boundary wrapper:**
 ```typescript
-// JSON.parse is the runtime's only JSON reader and reports failure only by throwing, so a syntax error cannot be pre-checked.
-// This single boundary translates the expected failures into a typed, checkable result; any other exception is a programming error and propagates.
+// JSON.parse is the runtime's only JSON reader and reports malformed input only by throwing, so this single boundary translates that failure into a typed result; any other exception is a programming error and propagates.
 export function parseJsonText(text: string): JsonTextParseResult {
 	try {
-		return { kind: "parsed", value: JSON.parse(text) }
+		return { kind: "parsed", value: JSON.parse(text) };
 	} catch (error) {
-		if (error instanceof SyntaxError || error instanceof RangeError) return { kind: "not-json", syntaxDescription: error.message }
-		throw error
+		if (error instanceof SyntaxError || error instanceof RangeError) {
+			return { kind: "not-json", description: error.message };
+		}
+		throw error;
 	}
 }
 ```
 
 **Sanctioned exception 2 — classification folds over the project's own typed error classes:**
 
-The project's typed error classes (`TransportError`, `ValidationError`, `CryptoError`, `StorageError`, narrowed with `isTransportError`, `isValidationError`, `isCryptoError`, `isStorageError`) mark failures a leaf or boundary already classified from a condition the platform reports exceptionally — the network failures and disk I/O errors that "Expected vs Exceptional" lists as exceptional.
-A fold over exactly those classes may catch and classify them — as `parseAttempt` maps a `ValidationError` to a typed parse failure, or as a controller maps a transport or storage failure to a typed outcome — and must rethrow every exception outside those classes.
+The project's typed error classes — `MassedError` and its subclasses (`MassedTransportError`, `MassedTimeoutError`, `MassedDecodeError`, `MassedApiError`, and `MassedApiError`'s status subclasses), plus `SshError`, `AdapterError`, `ProvisionError`, `HostStatusError`, and `StagedInputError` — mark failures a leaf or boundary already classified from a condition the platform reports exceptionally — the network failures and disk I/O errors that "Expected vs Exceptional" lists as exceptional.
+A fold over exactly those classes may catch and classify them — as `classifyMassedError` maps a `MassedError` to a provision-failure kind — and must rethrow every exception outside those classes.
 This preserves the separation the guards encode: a classified failure becomes a typed outcome the controller expects even though the platform reported it exceptionally, while a programming error still fails fast instead of being mislabeled as a data problem.
 
 **Classification fold:**
 ```typescript
-// This fold translates exactly the validator's typed failure into a per-entity outcome; any other exception is a programming error and is rethrown so it fails fast rather than being reported as a data problem.
-export function parseAttempt<Value>(description: string, produce: () => Value): ParseResult<Value> {
-	try {
-		return parsed(produce())
-	} catch (error) {
-		if (!isValidationError(error)) throw error
-		return failed(`${description}: ${error.message}`)
-	}
+// This fold translates exactly the Massed error classes into a provision-failure outcome; any other exception is a programming error and is rethrown so it fails fast rather than being reported as a data problem.
+function classifyMassedError(error: unknown): Classified {
+	const message = errorMessage(error);
+	if (error instanceof MassedTransportError) return { kind: "transport", message, retryable: true };
+	if (isMassedError(error)) return { kind: "transport", message, retryable: false };
+	throw error;
 }
 ```
 
@@ -300,7 +296,7 @@ export function runAnalysis(dependencies: { parseConfiguration: () => Configurat
 
 Tests must run purely in-memory. Do not make network requests, touch the filesystem (including temporary directories), spawn subprocesses, or depend on external services. Use fakes for every external dependency (network clients, timers, storage, randomness, subprocesses). The goal is fast iteration: every test should run in milliseconds.
 
-Integration against real external services is a separate concern handled outside the unit-test run (staged environments, manual verification), never in the test suite.
+Integration against real external services is a separate concern handled outside the unit-test run, never in the test suite.
 
 ---
 
@@ -529,40 +525,39 @@ Newlines carry semantic meaning. They separate statements, definitions, and logi
 - If a line is too long, refactor the code (extract a variable, split a function, introduce a helper) rather than wrapping it with arbitrary newlines.
 - Long parameter lists, long import statements, and long string literals are acceptable as single lines when wrapping would reduce clarity.
 - Do not hand-wrap prose, comments, doc blocks, or string/format/error-message literals. Write each sentence on one line and let the editor soft-wrap. A newline in prose marks a sentence or paragraph boundary; a newline in a struct separates logically grouped fields; a newline in a function separates distinct phases. A break in the middle of a single sentence or expression is wrong even if the line is long.
-- This project ships no code formatter and no linter by policy — lint rule sets are both a dependency/supply-chain cost and a rigidity cost, and lint/format tooling never gates a change (the actual CI gates are defined in the development plan). Style compliance comes from the guidelines in this file (split into a dedicated `STYLE.md` if they outgrow it) and from periodic manual style reviews scheduled in the development plan. Wrapping is a manual judgment governed by this section, not a tool config; do not hand-wrap to defeat an imagined width, and do not introduce a formatter or linter dependency to "fix" it.
+- This project ships no code formatter and no linter by policy — lint rule sets are both a dependency/supply-chain cost and a rigidity cost, and lint/format tooling never gates a change (the validation commands are in `CONTRIBUTING.md`). Style compliance comes from the guidelines in this file and from manual style review. Wrapping is a manual judgment governed by this section, not a tool config; do not hand-wrap to defeat an imagined width, and do not introduce a formatter or linter dependency to "fix" it.
 - Use exactly one blank line between top-level definitions and between logical groups. Never use two or more consecutive blank lines.
 - Files end with a single trailing newline; do not leave trailing whitespace on any line.
 
 ## Comments
 
-Source code must stand on its own. The development plan (`PLAN.md`) is a transient planning artifact; it must never be referenced from source files, tests, or commit messages.
+Source code must stand on its own.
 
-- Do not write "step N", "phase N", "the plan", "see PLAN.md", or any equivalent in source comments, identifiers, error messages, or test names. A reader of the source (who has no plan in front of them) must be able to understand every file without it.
-- Comments that need to point to design context reference the permanent design docs (`docs/*.md`), which outlive the plan. Reference a doc by its filename and section heading, e.g. `docs/protocol.md "Key hierarchy"`.
-- Comments that need to point to a sibling module reference it by module path or symbol name (e.g. "applied by the lock manager", "the input to scoring"), not by the step that builds it. The plan's milestone boundaries are an implementation scheduling detail, not a property of the finished code.
-- `PLAN.md` is the only place that discusses steps, phases, sequencing, or the plan itself. `AGENTS.md` and `PLAN.md` are the exception: they govern the plan's own hygiene.
+- Do not write "step N", "phase N", "the plan", or any equivalent in source comments, identifiers, error messages, or test names. A reader of the source must be able to understand every file without external context.
+- Comments that need to point to design context reference the permanent docs (`docs/*.md`) by filename and section heading, e.g. `docs/deployment.md` "Reverse proxy".
+- Comments that need to point to a sibling module reference it by module path or symbol name (e.g. "the queue store", "the output recorder"), not by the change that built it.
 
 ### Comments explain why, never what
 
 A comment earns its place only by adding something the name, signature, and type cannot: the reason for a non-obvious choice, a constraint the code assumes but does not enforce, a hazard a reader would not anticipate, or a link to the decision that motivated it. A comment that paraphrases the item's name, signature, type, or obvious behavior is noise and a future source of drift — delete it.
 
 - Keep comments that explain an invariant, a hazard, an RAII/destructor-style contract, a deliberately-omitted API, a magic constant's meaning, or a non-obvious rationale. When in doubt whether a comment carries information the code itself does not, keep it.
-- No comments addressed to a future author. Bare `TODO`, `FIXME`, `XXX`, `HACK`, "later", "placeholder", and "not yet supported" notes do not belong in source. If the underlying work is real, record it in the development plan's open-items list (and name the milestone that will remove it) or in `docs/`, and leave an inline reference only if the project convention requires one.
-- One sentence per line in comments and doc blocks. Do not break a single sentence across multiple lines for width; let the reader's editor soft-wrap. (See "Formatting" below.)
+- No comments addressed to a future author. Bare `TODO`, `FIXME`, `XXX`, `HACK`, "later", "placeholder", and "not yet supported" notes do not belong in source. If the underlying work is real, record it in `TODO.md` or in `docs/`, and leave an inline reference only if the project convention requires one.
+- One sentence per line in comments and doc blocks. Do not break a single sentence across multiple lines for width; let the reader's editor soft-wrap. (See "Formatting" above.)
 
 **Good** — explains *why*, information the code cannot carry:
 
 ```typescript
-// A present but malformed meta is treated as absent: meta.json is written atomically at run completion, so a malformed read is most likely a torn read mid-write, and the UI should fall back to "in progress" rather than crash.
-function parseMeta(metaText: string | null): RunMeta | null {
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; responses with an error status are classified from the status before the body is read.
+export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
 ```
 
 **Bad** — restates *what* the signature already says:
 
 ```typescript
-// Validates an eval.json object and returns it typed as EvalConfig.
-// Throws a ValidationError with a path-based message when the input is malformed.
-export function parseEvalConfig(value: unknown): EvalConfig {
+// Validates the runtime settings patch and returns the merged settings.
+// Throws an Error with a path-based message when the patch is malformed.
+export function validateRuntimeSettings(input: unknown, defaults: RuntimeSettings): RuntimeSettings {
 ```
 
 ### Comment Necessity Test
@@ -593,7 +588,7 @@ Before adding or keeping a comment, ask: **"Would a reader who has read the enti
 
 ### Enforcement
 
-Comment and newline quality is a review judgment, not a build-gate failure. No automated check is wired into the test suite: mechanically detecting "reiterative comments" or "arbitrary wraps" produces false positives that make a check a burden rather than a safety net, and a bare-`TODO` gate was rejected because this project has no issue tracker for such notes to reference (real work is tracked in the development plan files). Re-check comment and newline hygiene against this section and "Formatting" before declaring any change done — reiterative comments and mid-sentence wraps accumulate silently. Periodic manual style reviews (scheduled in the development plan) are the backstop for everything this file governs.
+Comment and newline quality is a review judgment, not a build-gate failure. No automated check is wired into the test suite: mechanically detecting "reiterative comments" or "arbitrary wraps" produces false positives that make a check a burden rather than a safety net, and a bare-`TODO` gate was rejected because this project has no issue tracker for such notes to reference (real work is tracked in `TODO.md`). Re-check comment and newline hygiene against this section and "Formatting" before declaring any change done — reiterative comments and mid-sentence wraps accumulate silently. Periodic manual style review is the backstop for everything this file governs.
 
 ---
 

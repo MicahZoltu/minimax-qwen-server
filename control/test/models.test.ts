@@ -377,11 +377,11 @@ describe("tela adapter", () => {
 		expect(contentCalls).toBe(1);
 	});
 
-	test("stores only an allowlisted media type and falls back to video/mp4 for another engine header", async () => {
-		for (const [header, stored] of [
-			["video/webm", "video/webm"],
-			["video/mp4; codecs=avc1", "video/mp4"],
-			["text/html", "video/mp4"],
+	test("stores only an allowlisted media type with the matching filename extension and falls back to video/mp4 for another engine header", async () => {
+		for (const [header, stored, extension] of [
+			["video/webm", "video/webm", ".webm"],
+			["video/mp4; codecs=avc1", "video/mp4", ".mp4"],
+			["text/html", "video/mp4", ".mp4"],
 		] as const) {
 			const fetchImpl = fakeFetch([
 				[
@@ -406,7 +406,9 @@ describe("tela adapter", () => {
 
 			await adapter.collect(handle);
 
-			expect(rec.recorded.at(-1)?.mime).toBe(stored);
+			const recorded = rec.recorded.at(-1);
+			expect(recorded?.mime).toBe(stored);
+			expect(recorded?.filename).toBe(`job-1${extension}`);
 		}
 	});
 

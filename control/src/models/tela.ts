@@ -42,7 +42,11 @@ const HEALTH_TIMEOUT_MS = 2_000;
 const HEALTH_CACHE_TTL_MS = 5_000;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 // The engine's content-type header is untrusted text that both content routes serve back verbatim, so only a known video media type is stored and anything else is stored as the mp4 the collect writes.
-const OUTPUT_MEDIA_TYPES: ReadonlySet<string> = new Set(["video/mp4", "video/webm"]);
+const OUTPUT_MEDIA_TYPES: ReadonlyMap<string, { mime: string; extension: string }> = new Map([
+	["video/mp4", { mime: "video/mp4", extension: ".mp4" }],
+	["video/webm", { mime: "video/webm", extension: ".webm" }],
+]);
+const FALLBACK_OUTPUT_MEDIA_TYPE = { mime: "video/mp4", extension: ".mp4" } as const;
 
 // The api key arrives with the launch secrets once the instance has booted, so its absence is the same transient condition in the health probe and the request path, and both classify it as retryable.
 function requireApiKey(apiKey: string | null): string {
@@ -397,7 +401,7 @@ export class TelaAdapter implements ModelAdapter {
 			}
 			requireOkResponse(res, "tela content");
 			const mimeHeader = (res.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
-			const mime = OUTPUT_MEDIA_TYPES.has(mimeHeader) ? mimeHeader : "video/mp4";
+			const outputMedia = OUTPUT_MEDIA_TYPES.get(mimeHeader) ?? FALLBACK_OUTPUT_MEDIA_TYPE;
 			const read = await readBoundedBody(res, MAX_MEDIA_BYTES);
 			if (read.kind === "too-large") {
 				throw new AdapterError(`tela content exceeds ${MAX_MEDIA_BYTES / (1024 * 1024)} MiB`);
@@ -406,7 +410,7 @@ export class TelaAdapter implements ModelAdapter {
 				{ recorder: this.recorder, writeOutput: this.writeOutput, logger: this.logger },
 				session.ctx,
 				session.job,
-				{ filename: `${session.job.id}.mp4`, mime, bytes: read.bytes },
+				{ filename: `${session.job.id}${outputMedia.extension}`, mime: outputMedia.mime, bytes: read.bytes },
 			);
 			this.sessions.delete(session.job.id);
 			return [output];

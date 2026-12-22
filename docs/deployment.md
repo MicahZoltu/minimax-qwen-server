@@ -34,7 +34,7 @@ CI does not build the engine image and this repository does not vendor it: it is
 
 ```bash
 source host/env.sh
-git clone https://github.com/<owner>/tela /tmp/tela && git -C /tmp/tela checkout f00096ab81fc06214dbd85c43bbe6fdb9753ed58
+git clone https://github.com/MicahZoltu/tela /tmp/tela && git -C /tmp/tela checkout f00096ab81fc06214dbd85c43bbe6fdb9753ed58
 docker build -t "$TELA_IMAGE" /tmp/tela
 docker save -o "$TELA_IMAGE_TARBALL" "$TELA_IMAGE"
 ```

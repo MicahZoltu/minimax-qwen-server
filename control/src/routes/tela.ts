@@ -217,10 +217,11 @@ async function getHealth(
 function healthStatus(
 	status: InstanceStatus | "absent",
 	engine: EngineHealth | null,
-): "ok" | "loading" | "draining" {
+): "ok" | "loading" | "draining" | "unavailable" {
 	if (status === "launching" || status === "booting") return "loading";
 	if (status === "ready") return engine !== null && engine.ok ? "ok" : "loading";
-	return "draining";
+	if (status === "tearing-down") return "draining";
+	return "unavailable";
 }
 
 async function createVideo(

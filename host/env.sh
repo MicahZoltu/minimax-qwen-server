@@ -21,6 +21,7 @@ export TELA_IMAGE_TARBALL=tela-f00096a.tar
 export TELA_PORT=8765
 export TELA_CONTAINER=tela
 export TELA_MODELS=/models
+export TELA_CHECKPOINT=minimax_h3_ref2va_pruned_int8_convrot.safetensors
 export TELA_MAX_BODY_MB=300
 
 # repo|repoPath|destPath, destPath relative to TELA_MODELS.

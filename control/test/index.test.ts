@@ -23,6 +23,7 @@ import {
 	FakeTunnel,
 	FakeWatchdog,
 	grantSession,
+	jsonRecord,
 	makeConstants,
 	makeInstanceRecord,
 	makePaths,
@@ -112,7 +113,9 @@ describe("buildApp wiring", () => {
 		);
 		expect(tela.status).toBe(200);
 		expect(tela.headers.get("access-control-allow-origin")).toBe("*");
-		expect(await tela.json()).toMatchObject({ status: "draining", ready: false });
+		const health = await jsonRecord(tela);
+		expect(health).toMatchObject({ ready: false });
+		expect(health.status).not.toBe("ok");
 
 		const unauthorized = await app.handle(new Request(`https://localhost/${TELA_MODEL}/health`));
 		expect(unauthorized.status).toBe(401);

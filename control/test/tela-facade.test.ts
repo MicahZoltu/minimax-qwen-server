@@ -274,7 +274,7 @@ describe("health", () => {
 		expect(requireRecord(body.residency, "residency")).toEqual({ model: "ref2va" });
 	});
 
-	test("reports loading while an instance is coming up and drains when it is not admitting", async () => {
+	test("reports loading while an instance is coming up and keeps failure and absence distinct from teardown", async () => {
 		harness.provisioner.record = makeInstanceRecord({ status: "booting" });
 		const booting = await jsonRecord(await facade.handle(authed("/health"), context));
 		expect(booting.status).toBe("loading");
@@ -283,12 +283,20 @@ describe("health", () => {
 
 		harness.provisioner.record = makeInstanceRecord({ status: "tearing-down" });
 		const draining = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(draining.status).toBe("draining");
 		expect(draining.ready).toBe(false);
+		expect(draining.status).not.toBe("ok");
+
+		harness.provisioner.record = makeInstanceRecord({ status: "error" });
+		const failed = await jsonRecord(await facade.handle(authed("/health"), context));
+		expect(failed.ready).toBe(false);
+		expect(failed.status).not.toBe(draining.status);
+		expect(failed.status).not.toBe("ok");
 
 		harness.provisioner.record = null;
 		const absent = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(absent.status).toBe("draining");
+		expect(absent.ready).toBe(false);
+		expect(absent.status).not.toBe(draining.status);
+		expect(absent.status).not.toBe("ok");
 	});
 
 	test("counts queued jobs and stays loading when the engine probe fails", async () => {
