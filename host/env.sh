@@ -41,6 +41,10 @@ TELA_HF_DOWNLOADS=(
 	"ideogram-ai/Ideogram-4.6-dev-Comfy|diffusion_models/ideogram_4.6_int8_convrot.safetensors|diffusion_models/ideogram_4.6_int8_convrot.safetensors"
 	"ideogram-ai/Ideogram-4.6-dev-Comfy|text_encoders/qwen3vl_8b_int8_convrot.safetensors|text_encoders/qwen3vl_8b_int8_convrot.safetensors"
 	"ideogram-ai/Ideogram-4.6-dev-Comfy|vae/flux2-vae.safetensors|vae/flux2-vae.safetensors"
+	"Comfy-Org/MiniMax-H3|diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors|diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+	"Comfy-Org/MiniMax-H3|text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors|text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+	"Comfy-Org/MiniMax-H3|vae/minimax_h3_video_vae_int8_convrot.safetensors|vae/minimax_h3_video_vae_int8_convrot.safetensors"
+	"Comfy-Org/MiniMax-H3|vae/minimax_h3_audio_vae_fp32.safetensors|vae/minimax_h3_audio_vae_fp32.safetensors"
 )
 
 # Injected by the control plane; not operator configuration.

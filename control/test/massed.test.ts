@@ -179,16 +179,55 @@ describe("MassedClient instances", () => {
 		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
 	});
 
-	test("getInstance returns the mapped instance", async () => {
-		mock.instances = [defaultInstance("abc")];
+	test("maps an instance launched without a startup command", async () => {
+		mock.always("GET", "/instance", {
+			body: { runningInstances: [{ ...defaultInstance("console"), command_startup: null }] },
+		});
 		const client = makeClient();
-		const instance = await client.getInstance("abc");
-		expect(instance?.uuid).toBe("abc");
+		const instance = (await client.listInstances())[0];
+		expect(instance?.uuid).toBe("console");
+		expect(instance?.commandStartup).toBeNull();
+	});
+
+	test("getInstance decodes the runningInstances array the live API answers with", async () => {
+		const live = {
+			...defaultInstance("46a1168c-1126-4d67-a04c-190a763a5fae"),
+			status: "Running",
+			username: "Ubuntu",
+			os_booted: 1,
+			active: 1,
+		};
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [live] } });
+		const client = makeClient();
+		const instance = await client.getInstance("46a1168c-1126-4d67-a04c-190a763a5fae");
+		expect(instance?.uuid).toBe("46a1168c-1126-4d67-a04c-190a763a5fae");
+		expect(instance?.ip).toBe("203.0.113.10");
+		expect(instance?.username).toBe("Ubuntu");
 		expect(instance?.osBooted).toBe(true);
+		expect(instance?.active).toBe(true);
+	});
+
+	test("getInstance still decodes a runningInstance envelope", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstance: defaultInstance("legacy") } });
+		const client = makeClient();
+		expect((await client.getInstance("legacy"))?.uuid).toBe("legacy");
+	});
+
+	test("getInstance reads an empty runningInstances array as an instance that is not running", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [] } });
+		const client = makeClient();
+		expect(await client.getInstance("missing")).toBeNull();
+	});
+
+	test("getInstance reads a null runningInstance as an instance that is not running", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstance: null } });
+		const client = makeClient();
+		expect(await client.getInstance("missing")).toBeNull();
 	});
 
 	test("getInstance maps 404 to null", async () => {
-		const client = makeClient();
+		mock.fail("GET", "/instance/:uuid", 404, { message: "instance not found", code: "not_found" });
+		const client = makeClient({ maxAttempts: 1 });
 		expect(await client.getInstance("missing")).toBeNull();
 	});
 
@@ -208,9 +247,19 @@ describe("MassedClient instances", () => {
 	});
 
 	test("rejects a malformed single instance with a typed error", async () => {
-		mock.always("GET", "/instance/:uuid", { body: { runningInstance: 5 } });
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [{ uuid: 1 }] } });
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.getInstance("abc"));
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("rejects a single-instance answer holding more than one instance", async () => {
+		mock.always("GET", "/instance/:uuid", {
+			body: { runningInstances: [defaultInstance("a"), defaultInstance("b")] },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.getInstance("a"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});

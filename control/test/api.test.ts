@@ -20,6 +20,7 @@ import {
 	immediateSleep,
 	jsonRecord,
 	makeContext,
+	makeSettings,
 	requireArray,
 	requireBoolean,
 	requireNumber,
@@ -368,6 +369,22 @@ describe("tela links", () => {
 		expect(revoked.status).toBe(200);
 		expect(store.findUserByTelaSecretHash(hashToken(second))).toBeNull();
 		expect(store.getUser(memberId)?.telaSecretHash).toBeNull();
+	});
+
+	test("the minted link takes the scheme of the configured origin", async () => {
+		const plain = makeContext(store, {
+			settings: makeSettings({ web: { publicOrigin: "http://154.54.100.177" } }),
+		});
+		registerRoutes(plain.context.router);
+		const created = await plain.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(created.status).toBe(201);
+		const link = requireString((await jsonRecord(created)).link, "link");
+		expect(link).toBe(`http://${linkSecret(link)}@154.54.100.177/tela`);
 	});
 
 	test("a user rotates and revokes their own link", async () => {

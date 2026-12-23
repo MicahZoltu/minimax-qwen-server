@@ -9,8 +9,8 @@ import { badRequest, conflict, notFound, requireUser, userView } from "./shared.
 function mintTelaLink(ctx: AppContext, userId: number): string | null {
 	const secret = randomBytes(32).toString("base64url");
 	if (ctx.store.setTelaSecret(userId, hashToken(secret)) === null) return null;
-	const host = new URL(ctx.settings.web.publicOrigin).host;
-	return `https://${secret}@${host}/tela`;
+	const origin = new URL(ctx.settings.web.publicOrigin);
+	return `${origin.protocol}//${secret}@${origin.host}/tela`;
 }
 
 // A disabled account holds no Tela link, so both the admin route and the self route answer a disabled account the same way.

@@ -387,11 +387,6 @@ fetch_hf_models() {
 	return 0
 }
 
-# sudo resets the environment, so the token travels by value: `-e HF_TOKEN` would read the docker client's own environment, which the privileged runner has already cleared.
-pull_tela_models() {
-	docker_cmd run --rm -v "$MODEL_DIR:$TELA_MODELS" -e "HF_TOKEN=$HF_TOKEN" "$TELA_IMAGE" pull ref2va --yes
-}
-
 fetch_tela_image() {
 	[ -n "$ARTIFACT_BASE_URL" ] || return 1
 	local archive_tmp="$IMAGE_DIR/$TELA_IMAGE_TARBALL.tmp.$$"
@@ -493,8 +488,7 @@ check_disk "$EXIT_IMAGE" load-image
 step fetch-models
 
 check_disk "$EXIT_MODELS" fetch-models
-pull_tela_models || fail "$EXIT_MODELS" fetch-models "tela model pull failed"
-fetch_hf_models || fail "$EXIT_MODELS" fetch-models "ideogram model fetch failed"
+fetch_hf_models || fail "$EXIT_MODELS" fetch-models "model fetch failed"
 check_disk "$EXIT_MODELS" fetch-models
 
 step start-containers

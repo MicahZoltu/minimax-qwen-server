@@ -53,7 +53,7 @@ export interface MassedInstanceWire {
 	status: string;
 	os_booted: boolean | number;
 	active: boolean | number;
-	command_startup: string;
+	command_startup: string | null;
 	image: string | MassedInstanceImageWire;
 	product: MassedInstanceProductWire | null;
 }
@@ -327,10 +327,21 @@ export function decodeRunningInstances(body: unknown): MassedInstanceWire[] {
 }
 
 export function decodeRunningInstance(body: unknown): MassedInstanceWire | null {
+	if (isRecord(body) && Object.hasOwn(body, "runningInstances")) {
+		return decodeSingleRunningInstance(body.runningInstances);
+	}
 	const candidate = unwrapEnvelope(body, "runningInstance");
 	if (candidate === null) return null;
 	if (!isRecord(candidate)) throw invalidPayload("runningInstance must be an object or null");
 	return decodeInstance(candidate, "runningInstance");
+}
+
+// The live API answers the single-instance route with the same runningInstances envelope as the list route, holding that one instance or nothing at all when the uuid is not running.
+function decodeSingleRunningInstance(value: unknown): MassedInstanceWire | null {
+	if (!Array.isArray(value)) throw invalidPayload("runningInstances must be an array");
+	if (value.length === 0) return null;
+	if (value.length > 1) throw invalidPayload(`runningInstances must hold at most one instance, got ${value.length}`);
+	return decodeInstance(value[0], "runningInstances[0]");
 }
 
 function decodeInstance(value: unknown, where: string): MassedInstanceWire {
@@ -342,7 +353,7 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	const status = value.status;
 	const osBooted = value.os_booted;
 	const active = value.active;
-	const commandStartup = value.command_startup;
+	const commandStartup = decodeInstanceCommandStartup(value.command_startup, where);
 	if (!isString(uuid)) throw invalidPayload(`${where}.uuid must be a string`);
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
@@ -353,7 +364,6 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	if (!isBoolean(active) && !isFiniteNumber(active)) {
 		throw invalidPayload(`${where}.active must be a boolean or number`);
 	}
-	if (!isString(commandStartup)) throw invalidPayload(`${where}.command_startup must be a string`);
 	return {
 		uuid,
 		name,
@@ -367,6 +377,13 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 		image: decodeInstanceImage(value.image, `${where}.image`),
 		product: decodeInstanceProduct(value.product, `${where}.product`),
 	};
+}
+
+// An instance launched without a startup command reports command_startup as null, so the field is optional.
+function decodeInstanceCommandStartup(value: unknown, where: string): string | null {
+	if (value === undefined || value === null) return null;
+	if (!isString(value)) throw invalidPayload(`${where}.command_startup must be a string or null`);
+	return value;
 }
 
 // The API reports the login user of the instance image, which an Ubuntu image sets to a non-root account; a response that omits it leaves the login user unknown so the record still decodes and the caller falls back to the configured user.

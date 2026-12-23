@@ -143,10 +143,7 @@ export class MockMassed {
 			route("GET", "/instance", () => ({ body: { runningInstances: this.instances } })),
 			route("GET", "/instance/:uuid", (request) => {
 				const found = this.instances.find((entry) => entry.uuid === request.params.uuid);
-				if (found === undefined) {
-					return { status: 404, body: { message: "instance not found", code: "not_found" } };
-				}
-				return { body: { runningInstance: found } };
+				return { body: { runningInstances: found === undefined ? [] : [found] } };
 			}),
 			route("POST", "/instance/launch", () => ({
 				status: this.launch.status,
