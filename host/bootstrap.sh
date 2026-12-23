@@ -24,6 +24,39 @@ if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
 	exit "$EXIT_USAGE"
 fi
 
+# The startup command that starts this payload may run as root while the control plane SSHes in as the instance's login user, so the payload re-runs itself once as that user, which leaves the payload and every later SSH-invoked script working as one owner. A switch that cannot start leaves this process as root, which can still finish the boot; login_user_owner refuses a second switch.
+reexec_as_login_user() {
+	local owner login_user assignments=() name status=0
+	owner="$(login_user_owner)"
+	if [ -z "$owner" ]; then
+		return 0
+	fi
+	login_user="$(login_user_name)"
+	if [ -z "$login_user" ]; then
+		return 0
+	fi
+	if ! command -v sudo >/dev/null 2>&1; then
+		return 1
+	fi
+	# One probe tests both that sudo accepts the switch and that the login user can read the payload, because a payload it cannot read would abort the boot instead of reaching this fallback.
+	if ! sudo -n -u "$login_user" test -r "$HOST_ROOT/bootstrap.sh" >/dev/null 2>&1; then
+		return 1
+	fi
+	# sudo resets the environment it hands the command, and this payload reads every injected variable by name, so each one travels by value on the env command line; HOST_LOGIN_USER carries the account this process resolved, which the re-run needs to name in its own diagnostics.
+	for name in ARTIFACT_BASE_URL CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY; do
+		if [ -n "${!name:-}" ]; then
+			assignments+=("$name=${!name}")
+		fi
+	done
+	assignments+=("HOST_LOGIN_USER=$login_user")
+	sudo -n -u "$login_user" env "${assignments[@]}" bash "$HOST_ROOT/bootstrap.sh" || status=$?
+	exit "$status"
+}
+
+if ! reexec_as_login_user; then
+	printf 'bootstrap: cannot run as login user %s; continuing as root\n' "$(login_user_name)" >&2
+fi
+
 is_plain_filename() {
 	local name="$1"
 	[ -n "$name" ] || return 1
@@ -80,8 +113,24 @@ ensure_work_dirs() {
 	mkdir -p "$HOST_STATE_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_DIR"
 }
 
+# A payload that stayed root owns the state directory itself, while the control plane runs status.sh over SSH as the login user, which reads host.env and writes status.json here.
+ensure_state_dir_owner() {
+	local owner
+	owner="$(login_user_owner)"
+	if [ -z "$owner" ]; then
+		return 0
+	fi
+	chown "$owner" "$HOST_STATE_DIR" || return 1
+	return 0
+}
+
 if ! ensure_work_dirs; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
+	exit "$EXIT_PREFLIGHT"
+fi
+
+if ! ensure_state_dir_owner; then
+	printf 'preflight: cannot hand %s to login user %s\n' "$HOST_STATE_DIR" "$(login_user_name)" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
 

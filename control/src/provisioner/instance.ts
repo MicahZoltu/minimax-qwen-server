@@ -734,7 +734,13 @@ export class InstanceProvisioner implements Provisioner {
 	private launchEnv(): Record<string, string> {
 		return {
 			ARTIFACT_BASE_URL: artifactsBaseUrl(this.settings.web.publicOrigin),
+			HOST_LOGIN_USER: resolveSshUser(this.knownSshUser(), this.constants.ssh.user),
 		};
+	}
+
+	// Massed reports the login user only once the instance exists, so a launch reuses the last reported one and the payload runs as that account, which keeps the state files it writes readable over SSH.
+	private knownSshUser(): string | null {
+		return this.record?.sshUser ?? this.store.latestInstance()?.sshUser ?? null;
 	}
 
 	private async recoverContainers(status: HostState): Promise<void> {

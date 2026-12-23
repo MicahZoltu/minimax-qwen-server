@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_TELA_BODY_BYTES, controlConstants } from "../src/constants.ts";
 
-const HOST_ENV = readFileSync(join(import.meta.dir, "..", "..", "host", "env.sh"), "utf8");
+const REPO_ROOT = join(import.meta.dir, "..", "..");
+const HOST_ENV = readFileSync(join(REPO_ROOT, "host", "env.sh"), "utf8");
 
 function hostEnvValue(name: string): string {
 	for (const line of HOST_ENV.split("\n")) {
@@ -25,5 +28,81 @@ describe("host env agreement", () => {
 		const engineLimitMb = Number(hostEnvValue("TELA_MAX_BODY_MB"));
 		expect(Number.isFinite(engineLimitMb)).toBe(true);
 		expect(engineLimitMb * 1024 * 1024).toBeGreaterThanOrEqual(MAX_TELA_BODY_BYTES);
+	});
+});
+
+type FakeAccount = {
+	name: string;
+	uid: number;
+	keys?: string;
+	mtimeSeconds?: number;
+};
+
+// A fabricated passwd file and home tree exercises the discovery rule, which only ever reads those two, without needing a multi-user host.
+function discoverWithAccounts(accounts: FakeAccount[]): string {
+	const root = mkdtempSync(join(tmpdir(), "host-login-user-"));
+	try {
+		const lines = accounts.map((account) => {
+			const home = join(root, "home", account.name);
+			mkdirSync(join(home, ".ssh"), { recursive: true });
+			if (account.keys !== undefined) {
+				const keys = join(home, ".ssh", "authorized_keys");
+				writeFileSync(keys, account.keys);
+				const seconds = account.mtimeSeconds ?? 1_700_000_000;
+				utimesSync(keys, seconds, seconds);
+			}
+			return `${account.name}:x:${account.uid}:${account.uid}:${account.name}:${home}:/bin/bash`;
+		});
+		const passwd = join(root, "passwd");
+		writeFileSync(passwd, `${lines.join("\n")}\n`);
+		const result = spawnSync(
+			"bash",
+			[
+				"-c",
+				'set -euo pipefail; source "$1/host/env.sh"; discover_login_user "$2"',
+				"_",
+				REPO_ROOT,
+				passwd,
+			],
+			{ encoding: "utf8" },
+		);
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		return result.stdout;
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+describe("host login user discovery", () => {
+	test("takes the newest non-empty key file of a regular account, skipping root and the system accounts", () => {
+		const discovered = discoverWithAccounts([
+			{ name: "root", uid: 0, keys: "ssh-ed25519 AAAA root\n", mtimeSeconds: 1_700_009_000 },
+			{ name: "Ubuntu", uid: 1000, keys: "ssh-ed25519 AAAA earlier\n", mtimeSeconds: 1_700_000_100 },
+			{ name: "builder", uid: 1001, keys: "ssh-ed25519 AAAA newest\n", mtimeSeconds: 1_700_000_500 },
+			{ name: "service", uid: 999, keys: "ssh-ed25519 AAAA system\n", mtimeSeconds: 1_700_009_500 },
+			{ name: "nobody", uid: 65534, keys: "ssh-ed25519 AAAA nobody\n", mtimeSeconds: 1_700_009_600 },
+			{ name: "emptykey", uid: 1002, keys: "", mtimeSeconds: 1_700_009_700 },
+			{ name: "nokey", uid: 1003 },
+		]);
+		expect(discovered).toBe("builder");
+	});
+
+	test("settles an equal key-file modification time by byte order on the account name", () => {
+		const discovered = discoverWithAccounts([
+			{ name: "builder", uid: 1001, keys: "ssh-ed25519 AAAA one\n", mtimeSeconds: 1_700_000_500 },
+			{ name: "Ubuntu", uid: 1000, keys: "ssh-ed25519 AAAA two\n", mtimeSeconds: 1_700_000_500 },
+			{ name: "zeta", uid: 1002, keys: "ssh-ed25519 AAAA three\n", mtimeSeconds: 1_700_000_500 },
+		]);
+		expect(discovered).toBe("Ubuntu");
+	});
+
+	test("reports no account when nothing on the instance is eligible", () => {
+		const discovered = discoverWithAccounts([
+			{ name: "root", uid: 0, keys: "ssh-ed25519 AAAA root\n", mtimeSeconds: 1_700_009_000 },
+			{ name: "service", uid: 999, keys: "ssh-ed25519 AAAA system\n", mtimeSeconds: 1_700_009_500 },
+			{ name: "nobody", uid: 65534, keys: "ssh-ed25519 AAAA nobody\n", mtimeSeconds: 1_700_009_600 },
+		]);
+		expect(discovered).toBe("");
 	});
 });

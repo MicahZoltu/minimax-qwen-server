@@ -328,6 +328,7 @@ describe("buildLaunchCommand", () => {
 			bootstrapScript: "host/bootstrap.sh",
 			env: {
 				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
+				HOST_LOGIN_USER: "Ubuntu",
 			},
 			launchToken: "launch-token",
 		});
@@ -339,6 +340,7 @@ describe("buildLaunchCommand", () => {
 		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(command).not.toContain("CASES_SOURCE");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
+		expect(command).toContain("HOST_LOGIN_USER='Ubuntu'");
 		expect(command).toContain("curl -fsSL");
 		expect(command).toContain("Authorization: Bearer $HOST_LAUNCH_TOKEN");
 		expect(command).toContain("/host/payload.tar.gz");
@@ -569,6 +571,22 @@ describe("InstanceProvisioner SSH login user", () => {
 		const record = await provisioner.refresh();
 
 		expect(record.sshUser).toBe("Ubuntu");
+	});
+
+	test("carries the last reported login user into the next launch command", async () => {
+		massed.instance = massedInstance({ username: "Ubuntu" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+
+		await provisioner.terminate("test relaunch");
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		const command = massed.launchCalls[1]?.command ?? "";
+		expect(command).toContain("HOST_LOGIN_USER='Ubuntu'");
 	});
 });
 

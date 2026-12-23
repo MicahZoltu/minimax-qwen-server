@@ -47,9 +47,67 @@ TELA_HF_DOWNLOADS=(
 export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
 export CONTROL_URL="${CONTROL_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
+export HOST_LOGIN_USER="${HOST_LOGIN_USER:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
+
+# The first launch after a fresh deployment has no instance record to report a login user from, so the payload falls back to the account Massed injected its launch key into: a regular account (uid at least 1000, never the 65534 nobody) whose authorized_keys is non-empty. The newest key file wins, because that is the key written at this launch, and byte order on the account name settles a tie between two files written within the same second.
+discover_login_user() {
+	local passwd="${1:-/etc/passwd}" account _password uid _gid _gecos home _shell keys mtime
+	local candidates=() ordered=()
+	while IFS=: read -r account _password uid _gid _gecos home _shell; do
+		case "$uid" in ''|*[!0-9]*) continue ;; esac
+		if [ "$uid" -lt 1000 ] || [ "$uid" -eq 65534 ] || [ -z "$home" ]; then
+			continue
+		fi
+		keys="$home/.ssh/authorized_keys"
+		if [ ! -s "$keys" ]; then
+			continue
+		fi
+		mtime="$(stat -c %Y -- "$keys" 2>/dev/null || true)"
+		if [ -z "$mtime" ]; then
+			continue
+		fi
+		candidates+=("$mtime"$'\t'"$account")
+	done <"$passwd"
+	if [ "${#candidates[@]}" -eq 0 ]; then
+		return 0
+	fi
+	mapfile -t ordered < <(printf '%s\n' "${candidates[@]}" | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2)
+	printf '%s' "${ordered[0]#*$'\t'}"
+}
+
+# The account this payload hands its files to: the login user the control plane injected whenever that names a real non-root account, and the discovered account otherwise.
+login_user_name() {
+	local user="${HOST_LOGIN_USER:-}" uid
+	if [ -n "$user" ]; then
+		uid="$(id -u -- "$user" 2>/dev/null || true)"
+		if [ -n "$uid" ] && [ "$uid" -ne 0 ]; then
+			printf '%s' "$user"
+			return 0
+		fi
+	fi
+	discover_login_user
+}
+
+# Massed starts the payload from the instance's startup command, so it may run as root while the control plane SSHes in as the instance's own login user; the owner is the uid:gid this process must hand its files to, and it is empty unless this process is root and the login user names a different existing account, which is what keeps a payload already running as that user from switching again.
+login_user_owner() {
+	local user uid gid
+	if [ "$(id -u)" -ne 0 ]; then
+		return 0
+	fi
+	user="$(login_user_name)"
+	if [ -z "$user" ]; then
+		return 0
+	fi
+	uid="$(id -u -- "$user" 2>/dev/null || true)"
+	gid="$(id -g -- "$user" 2>/dev/null || true)"
+	if [ -z "$uid" ] || [ -z "$gid" ] || [ "$uid" -eq 0 ]; then
+		return 0
+	fi
+	printf '%s:%s' "$uid" "$gid"
+}
 
 # The preflight floor compares total VRAM; GPU_WARN_MB compares the VRAM in use.
 export GPU_PREFLIGHT_MIN_TOTAL_MB=90000
