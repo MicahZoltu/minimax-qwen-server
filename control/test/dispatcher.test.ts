@@ -1386,3 +1386,28 @@ describe("dispatcher cleanup failures", () => {
 		expect(lines.some((line) => line.includes("staged input cleanup failed") && line.includes("params write failed"))).toBe(true);
 	});
 });
+
+describe("dispatcher lifecycle logs", () => {
+	test("logs the dispatch of a job and the output it completed with", async () => {
+		const lines: string[] = [];
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{ logger: new Logger("info", (line) => lines.push(line)) },
+		);
+		const a = enqueue("tela");
+
+		await dispatcher.pump();
+		await drain(dispatcher);
+
+		expect(store.get(a)?.status).toBe("completed");
+		const dispatched = lines.find((line) => line.includes("job dispatched to the engine"));
+		if (dispatched === undefined) throw new Error("no dispatch log line");
+		expect(dispatched).toContain(a);
+		expect(dispatched).toContain("remote-");
+		const completed = lines.find((line) => line.includes("job completed"));
+		if (completed === undefined) throw new Error("no completion log line");
+		expect(completed).toContain(a);
+		expect(completed).toContain("out.png");
+	});
+});

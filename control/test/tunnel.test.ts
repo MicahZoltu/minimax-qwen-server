@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { SshSecurityOptions } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
 import {
 	TunnelManager,
@@ -89,10 +90,14 @@ class FakeSpawner implements ProcessSpawner {
 	}
 }
 
-function manager(spawner: FakeSpawner, target: SshTarget = TARGET): TunnelManager {
+function manager(
+	spawner: FakeSpawner,
+	target: SshTarget = TARGET,
+	security: SshSecurityOptions = SECURITY,
+): TunnelManager {
 	return new TunnelManager({
 		target,
-		security: SECURITY,
+		security,
 		tunnels: TUNNELS,
 		spawner,
 		controlPath: "/tmp/control-ssh-test",
@@ -195,5 +200,25 @@ describe("TunnelManager master liveness", () => {
 		await tunnels.stop("tela");
 		await tunnels.start("tela");
 		expect(spawner.spawns.filter((argv) => argv.includes("-M"))).toHaveLength(2);
+	});
+});
+
+describe("TunnelManager host key handling", () => {
+	test("keeps no known-hosts record when no file is configured", async () => {
+		const spawner = new FakeSpawner();
+		const tunnels = manager(spawner, TARGET, {
+			knownHostsPath: null,
+			connectTimeoutSec: 20,
+			keepaliveSec: 15,
+		});
+
+		await tunnels.start("tela");
+
+		expect(spawner.spawns.length).toBeGreaterThan(0);
+		for (const argv of spawner.spawns) {
+			expect(argv).toContain("StrictHostKeyChecking=accept-new");
+			expect(argv).toContain("UserKnownHostsFile=/dev/null");
+			expect(argv).not.toContain("StrictHostKeyChecking=yes");
+		}
 	});
 });

@@ -91,9 +91,10 @@ export function sshSecurityArgs(options: SshSecurityOptions): string[] {
 			"-o",
 			`UserKnownHostsFile=${options.knownHostsPath}`,
 		);
-	} else {
-		args.push("-o", "StrictHostKeyChecking=accept-new");
+		return args;
 	}
+	// Massed reuses instance IPs across launches, and a reused IP presents a different host key, so a remembered key would fail every later connection to that address; the unpinned transport records nothing to conflict with.
+	args.push("-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=/dev/null");
 	return args;
 }
 

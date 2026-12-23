@@ -229,6 +229,14 @@ function blankRecord(now: string): InstanceRecord {
 	};
 }
 
+// A ready record carries both the launch response time and the ready time, so the boot duration is the gap between them.
+function bootDurationSeconds(record: InstanceRecord): number | null {
+	const launched = record.launchedAt === null ? Number.NaN : Date.parse(record.launchedAt);
+	const ready = record.readyAt === null ? Number.NaN : Date.parse(record.readyAt);
+	if (!Number.isFinite(launched) || !Number.isFinite(ready)) return null;
+	return Math.round((ready - launched) / 1000);
+}
+
 export class InstanceProvisioner implements Provisioner {
 	private readonly store: Store;
 	private readonly massed: MassedClient;
@@ -472,6 +480,12 @@ export class InstanceProvisioner implements Provisioner {
 			sshKeys: [sshKeyName],
 		};
 
+		this.log.info("instance launch requested", {
+			name: instanceName,
+			region: regionName,
+			product: this.constants.massed.productName,
+		});
+
 		let result: { uuid: string; warning?: string };
 		try {
 			result = await this.launchWithRetry(spec);
@@ -650,6 +664,7 @@ export class InstanceProvisioner implements Provisioner {
 		// An instance Massed has never listed is still registering rather than gone, so an empty answer is retried until the registration grace runs out; after a first sighting, absence is a real failure.
 		const registrationDeadline = Math.min(deadline, this.clock() + REGISTRATION_GRACE_MS);
 		let observed = false;
+		let notListedLogged = false;
 		for (;;) {
 			let instance: MassedInstance | null;
 			try {
@@ -666,7 +681,10 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			if (instance === null || !instance.active) {
 				if (observed || this.clock() >= registrationDeadline) return "gone";
-				this.log.debug("instance not listed yet; will retry", { uuid });
+				if (!notListedLogged) {
+					notListedLogged = true;
+					this.log.debug("instance not listed yet; waiting for it to register", { uuid });
+				}
 				await this.sleep(this.pollIntervalMs);
 				continue;
 			}
@@ -715,13 +733,19 @@ export class InstanceProvisioner implements Provisioner {
 				}
 				await this.recoverContainers(status);
 				if (status.ready) {
-					return this.persist({
+					const ready = this.persist({
 						status: "ready",
 						readyAt: this.nowIso(),
 						osBooted: true,
 						active: true,
 						lastError: null,
 					});
+					this.log.info("instance ready", {
+						uuid: ready.uuid,
+						ip: ready.ip,
+						bootSeconds: bootDurationSeconds(ready),
+					});
+					return ready;
 				}
 			}
 			if (this.clock() >= deadline) {

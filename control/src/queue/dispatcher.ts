@@ -449,6 +449,11 @@ export class QueueDispatcher implements Dispatcher {
 		this.setPhase({ phase: "awaiting", jobId: job.id, remoteId: handle.remoteId });
 		this.emitJob(updated);
 		this.emitQueue();
+		this.log.info("job dispatched to the engine", {
+			jobId: updated.id,
+			model: updated.model,
+			remoteId: handle.remoteId,
+		});
 		await this.advance(run);
 	}
 
@@ -541,6 +546,16 @@ export class QueueDispatcher implements Dispatcher {
 			await this.abandonCollect(run);
 			return;
 		}
+		this.log.info("job completed", {
+			jobId: run.job.id,
+			model: run.job.model,
+			outputs: outputs.map((output) => ({
+				id: output.id,
+				filename: output.filename,
+				sizeBytes: output.sizeBytes,
+				state: output.state,
+			})),
+		});
 		for (const output of outputs) {
 			this.emit({
 				type: "output.updated",

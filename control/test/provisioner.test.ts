@@ -286,6 +286,7 @@ let constants: ControlConstants;
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
 	launchSecrets?: LaunchSecrets,
+	logger: Logger = new Logger("error", () => {}),
 ): InstanceProvisioner {
 	settings = makeSettings(overrides);
 	constants = makeConstants();
@@ -298,7 +299,7 @@ function makeProvisioner(
 		constants,
 		settingsProvider: null,
 		hub,
-		logger: new Logger("error", () => {}),
+		logger,
 		clock: clock.clock,
 		sleep: clock.sleep,
 		random: () => 1,
@@ -863,5 +864,28 @@ describe("InstanceProvisioner failure modes", () => {
 		const record = await provisioner.refresh();
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+	});
+});
+
+describe("InstanceProvisioner lifecycle logs", () => {
+	test("logs the launch request and the ready instance with its boot duration", async () => {
+		const lines: string[] = [];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 1, stdout: "", stderr: "not ready" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({}, undefined, new Logger("info", (line) => lines.push(line)));
+
+		await provisioner.ensureInstance();
+
+		const launchLine = lines.find((line) => line.includes("instance launch requested"));
+		if (launchLine === undefined) throw new Error("no launch log line");
+		expect(launchLine).toContain("\"level\":\"info\"");
+		expect(launchLine).toContain("tela-control-test");
+		expect(launchLine).toContain("gpu_1x_pro_6000_blackwell");
+		const readyLine = lines.find((line) => line.includes("instance ready"));
+		if (readyLine === undefined) throw new Error("no ready log line");
+		expect(readyLine).toContain("uuid-1");
+		expect(readyLine).toContain("203.0.113.10");
+		expect(readyLine).toContain("\"bootSeconds\":1");
 	});
 });

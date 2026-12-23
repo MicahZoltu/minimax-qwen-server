@@ -94,7 +94,7 @@ describe("SshCliTransport.exec", () => {
 		expect(argv.some((arg) => arg.startsWith("root@"))).toBe(false);
 	});
 
-	test("falls back to accept-new when no known-hosts file is configured", async () => {
+	test("accepts a new host key and keeps no record of it when no known-hosts file is configured", async () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(
 			options({ runner, knownHostsPath: null }),
@@ -103,7 +103,8 @@ describe("SshCliTransport.exec", () => {
 		await ssh.exec("true");
 		const argv = runner.spec(0).argv;
 		expect(argv).toContain("StrictHostKeyChecking=accept-new");
-		expect(argv.some((arg) => arg.startsWith("UserKnownHostsFile="))).toBe(false);
+		expect(argv).toContain("UserKnownHostsFile=/dev/null");
+		expect(argv).not.toContain("StrictHostKeyChecking=yes");
 	});
 
 	test("prefixes the remote command with cd when cwd is given", async () => {
