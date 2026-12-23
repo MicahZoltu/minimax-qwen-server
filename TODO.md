@@ -11,7 +11,7 @@ Unverified behavior of the Tela system; each item says what to check and how.
 
 ## First job through the façade
 
-- `GET /tela/health` answers `status: "ok"` and `ready: true` only while the instance is `ready` and the engine health probe reports `ok`, and `loading` or `draining` otherwise; `jobs_queued` is finite and `residency` an object in every state.
+- `GET /tela/health` answers `status: "ok"` and `ready: true` in every instance state — an absent instance included, because the queue accepts the submission and the dispatcher provisions — and `draining` only while the queue is at its depth cap; `jobs_queued` is finite and `residency` an object in every state.
 - `POST /tela/v1/videos` with a data-URI `first_frame` creates a queue job whose `params` holds no base64, yields an mp4 under `/data/outputs`, and `GET /tela/v1/videos/{id}/content` streams it with a `Content-Length`.
 - A content `409` sequence retries at most three times, and a body over 96 MiB is refused with the Tela error envelope.
 - Idle teardown completes with no volume involved; only a job submission and a completed video content download hold the watchdog off, so `GET /tela/health` and `GET /tela/v1/videos/{id}` polls alone let the idle window expire.

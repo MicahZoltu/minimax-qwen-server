@@ -18,6 +18,7 @@ import {
 } from "../src/constants.ts";
 import { MAX_REQUEST_INPUTS } from "../src/tela-request.ts";
 import {
+	enqueueJob,
 	grantSession,
 	immediateSleep,
 	jsonRecord,
@@ -274,43 +275,48 @@ describe("health", () => {
 		expect(requireRecord(body.residency, "residency")).toEqual({ model: "ref2va" });
 	});
 
-	test("reports loading while an instance is coming up and keeps failure and absence distinct from teardown", async () => {
-		harness.provisioner.record = makeInstanceRecord({ status: "booting" });
-		const booting = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(booting.status).toBe("loading");
-		expect(booting.ready).toBe(false);
+	test("reports ok in every instance state, because the queue takes the submission in each", async () => {
+		for (const status of ["absent", "launching", "booting", "tearing-down", "terminated", "error"] as const) {
+			harness.provisioner.record = status === "absent" ? null : makeInstanceRecord({ status });
+			const body = await jsonRecord(await facade.handle(authed("/health"), context));
+			expect(body.status).toBe("ok");
+			expect(body.ready).toBe(true);
+			expect(body.abi_version).toBe(0);
+			expect(requireRecord(body.residency, "residency")).toEqual({});
+			expect(Number.isFinite(requireNumber(body.jobs_queued, "jobs_queued"))).toBe(true);
+		}
+		// The engine probe is a round trip to the instance, so no state without a ready instance pays for one.
 		expect(harness.engine.calls).toBe(0);
-
-		harness.provisioner.record = makeInstanceRecord({ status: "tearing-down" });
-		const draining = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(draining.ready).toBe(false);
-		expect(draining.status).not.toBe("ok");
-
-		harness.provisioner.record = makeInstanceRecord({ status: "error" });
-		const failed = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(failed.ready).toBe(false);
-		expect(failed.status).not.toBe(draining.status);
-		expect(failed.status).not.toBe("ok");
-
-		harness.provisioner.record = null;
-		const absent = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(absent.ready).toBe(false);
-		expect(absent.status).not.toBe(draining.status);
-		expect(absent.status).not.toBe("ok");
 	});
 
-	test("counts queued jobs and stays loading when the engine probe fails", async () => {
+	test("counts queued jobs and stays ok when the engine probe fails", async () => {
 		harness.engine.healthResult = null;
 		await createVideo();
 		const body = await jsonRecord(await facade.handle(authed("/health"), context));
-		expect(body.status).toBe("loading");
-		expect(body.ready).toBe(false);
+		expect(body.status).toBe("ok");
+		expect(body.ready).toBe(true);
 		expect(body.abi_version).toBe(0);
 		expect(body.jobs_queued).toBe(1);
 		// The count is the caller's own queued work, so another bearer holder learns nothing about this job.
 		const other = await jsonRecord(await facade.handle(withSecret("bob-secret", "/health"), context));
 		expect(other.jobs_queued).toBe(0);
 		expect(requireRecord(body.residency, "residency")).toEqual({});
+	});
+
+	test("reports draining while the queue is at its depth cap, the one state that refuses a submission", async () => {
+		const full = makeContext(store, { constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		enqueueJob(store, otherId);
+		const res = await facade.handle(authed("/health"), full.context);
+		expect(res.status).toBe(200);
+		const body = await jsonRecord(res);
+		expect(body.status).toBe("draining");
+		expect(body.ready).toBe(false);
+		expect(body.jobs_queued).toBe(0);
+		expect(Number.isInteger(requireNumber(body.abi_version, "abi_version"))).toBe(true);
+		// The same cap is what refuses the submission, so the word and the refusal cannot disagree.
+		const rejected = await facade.handle(postVideo(), full.context);
+		expect(rejected.status).toBe(429);
+		expect(requireRecord((await jsonRecord(rejected)).error, "error").code).toBe("queue_full");
 	});
 });
 

@@ -113,9 +113,9 @@ describe("buildApp wiring", () => {
 		);
 		expect(tela.status).toBe(200);
 		expect(tela.headers.get("access-control-allow-origin")).toBe("*");
+		// With no instance running the queue still takes a submission and the dispatcher provisions one, so the façade reports itself as accepting work.
 		const health = await jsonRecord(tela);
-		expect(health).toMatchObject({ ready: false });
-		expect(health.status).not.toBe("ok");
+		expect(health).toMatchObject({ status: "ok", ready: true });
 
 		const unauthorized = await app.handle(new Request(`https://localhost/${TELA_MODEL}/health`));
 		expect(unauthorized.status).toBe(401);

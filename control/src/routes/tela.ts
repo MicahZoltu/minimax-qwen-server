@@ -7,7 +7,7 @@ import { TELA_MODEL } from "../model-identity.ts";
 import { json, matchRoute, readTextLimited, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
 import { parseTelaRequest } from "../tela-request.ts";
-import type { EngineHealth, InstanceStatus, Job, JobStatus, User } from "../types.ts";
+import type { Job, JobStatus, User } from "../types.ts";
 import {
 	bearerToken,
 	cancelJob,
@@ -198,13 +198,13 @@ async function getHealth(
 	ctx: AppContext,
 	user: User,
 ): Promise<Response> {
-	const status = ctx.provisioner.current()?.status ?? "absent";
-	const engine = status === "ready" ? await ctx.engine.health() : null;
-	const telaStatus = healthStatus(status, engine);
+	// The client submits only while the status reads ok, so ok covers every state in which the queue takes the job: the dispatcher provisions an instance for an absent, terminated or errored one and waits out a boot for a launching or booting one. A queue at its depth cap is the only refusal the submission route makes out of control-plane state rather than the caller's own, so that is the draining state, and the façade always answers this poll, so loading is never emitted.
+	const status = queueAtCapacity(ctx) ? "draining" : "ok";
+	const engine = ctx.provisioner.current()?.status === "ready" ? await ctx.engine.health() : null;
 	return json(
 		{
-			status: telaStatus,
-			ready: telaStatus === "ok",
+			status,
+			ready: status === "ok",
 			// The count is the caller's own queued work: the whole queue's depth would let one bearer holder watch every other user's submissions.
 			jobs_queued: ctx.queue.list({ ownerUserId: user.id, status: "queued" }).length,
 			residency: engine?.residency ?? {},
@@ -214,14 +214,9 @@ async function getHealth(
 	);
 }
 
-function healthStatus(
-	status: InstanceStatus | "absent",
-	engine: EngineHealth | null,
-): "ok" | "loading" | "draining" | "unavailable" {
-	if (status === "launching" || status === "booting") return "loading";
-	if (status === "ready") return engine !== null && engine.ok ? "ok" : "loading";
-	if (status === "tearing-down") return "draining";
-	return "unavailable";
+// The health poll and the submission route read one rule: a queue at its depth cap is the only refusal a poll can see out of control-plane state, so the word the client receives is the answer a submission would get.
+function queueAtCapacity(ctx: AppContext): boolean {
+	return ctx.queue.depth() >= ctx.constants.queue.maxDepth;
 }
 
 async function createVideo(
@@ -231,7 +226,7 @@ async function createVideo(
 	user: User,
 	bodyReads: BodyReadSlots,
 ): Promise<Response> {
-	if (ctx.queue.depth() >= ctx.constants.queue.maxDepth) {
+	if (queueAtCapacity(ctx)) {
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
 	const body = await admittedBodyRead(ctx, req, bodyReads, user.id);
