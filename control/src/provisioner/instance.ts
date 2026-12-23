@@ -17,7 +17,7 @@ import {
 	MassedValidationError,
 	isMassedError,
 } from "../massed/types.ts";
-import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
+import { isSshError, resolveSshUser, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	GpuSku,
@@ -344,7 +344,7 @@ export class InstanceProvisioner implements Provisioner {
 			ip: instance.ip,
 			osBooted: instance.osBooted,
 			active: instance.active,
-			sshUser: instance.username,
+			sshUser: this.retainedSshUser(instance.username),
 		});
 		if (updated.status === "booting" && instance.osBooted && instance.active && instance.ip !== null) {
 			return this.awaitReady();
@@ -657,7 +657,7 @@ export class InstanceProvisioner implements Provisioner {
 				ip: instance.ip,
 				osBooted: instance.osBooted,
 				active: instance.active,
-				sshUser: instance.username,
+				sshUser: this.retainedSshUser(instance.username),
 			});
 			if (instance.osBooted && instance.active && instance.ip !== null) return "booted";
 			if (this.clock() >= deadline) return "timeout";
@@ -800,6 +800,11 @@ export class InstanceProvisioner implements Provisioner {
 		return false;
 	}
 
+	// A response that omits the login user keeps the one an earlier response reported, because forgetting it would send the next SSH connection to the configured fallback user that an Ubuntu image refuses.
+	private retainedSshUser(reported: string | null): string | null {
+		return reported ?? this.record?.sshUser ?? null;
+	}
+
 	private sshTarget(): SshTarget {
 		const record = this.record;
 		if (record === null || record.ip === null) {
@@ -811,7 +816,7 @@ export class InstanceProvisioner implements Provisioner {
 		}
 		return {
 			host: record.ip,
-			user: this.constants.ssh.user,
+			user: resolveSshUser(record.sshUser, this.constants.ssh.user),
 			port: this.constants.ssh.port,
 			privateKeyPath,
 		};

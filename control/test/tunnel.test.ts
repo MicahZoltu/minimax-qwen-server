@@ -89,9 +89,9 @@ class FakeSpawner implements ProcessSpawner {
 	}
 }
 
-function manager(spawner: FakeSpawner): TunnelManager {
+function manager(spawner: FakeSpawner, target: SshTarget = TARGET): TunnelManager {
 	return new TunnelManager({
-		target: TARGET,
+		target,
 		security: SECURITY,
 		tunnels: TUNNELS,
 		spawner,
@@ -127,6 +127,14 @@ describe("TunnelManager.start", () => {
 		expect(forward[forward.indexOf("-L") + 1]).toBe("127.0.0.1:8765:127.0.0.1:8765");
 		expect(forward.at(-1)).toBe("root@127.0.0.1");
 		expect(await tunnels.start("tela")).toMatchObject({ localPort: 8765 });
+	});
+
+	test("opens the master and the forward as the login user the instance reports", async () => {
+		const spawner = new FakeSpawner();
+		const tunnels = manager(spawner, { ...TARGET, user: "Ubuntu" });
+		await tunnels.start("tela");
+		expect(spawner.argvFor("-M").at(-1)).toBe("Ubuntu@127.0.0.1");
+		expect(spawner.argvFor("-L").at(-1)).toBe("Ubuntu@127.0.0.1");
 	});
 
 	test("is idempotent for an already-open tunnel", async () => {

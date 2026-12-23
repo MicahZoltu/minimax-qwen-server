@@ -169,6 +169,16 @@ describe("MassedClient instances", () => {
 		expect(instance?.product).toEqual({ name: "", priceHr: 0, finalPriceHr: 0 });
 	});
 
+	test("maps the login user the image reports and leaves an omitted one unknown", async () => {
+		const withUser = { ...defaultInstance("ubuntu"), username: "Ubuntu" };
+		const withoutUser: Record<string, unknown> = { ...defaultInstance("anonymous") };
+		delete withoutUser.username;
+		mock.always("GET", "/instance", { body: { runningInstances: [withUser, withoutUser] } });
+		const client = makeClient();
+		const instances = await client.listInstances();
+		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
+	});
+
 	test("getInstance returns the mapped instance", async () => {
 		mock.instances = [defaultInstance("abc")];
 		const client = makeClient();

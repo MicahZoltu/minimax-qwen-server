@@ -17,6 +17,7 @@ fi
 source "$HOST_ROOT/state.sh"
 source "$HOST_ROOT/disk.sh"
 source "$HOST_ROOT/health.sh"
+source "$HOST_ROOT/containers.sh"
 
 if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
 	printf 'usage: WORK_DIR must be an absolute path (got: %s)\n' "$WORK_DIR" >&2
@@ -70,7 +71,16 @@ fail() {
 	exit "$code"
 }
 
-if ! mkdir -p "$HOST_STATE_DIR" "$WORK_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_DIR"; then
+# The work root sits directly under a root-owned /, so it is created through the privileged runner and handed to this user; everything below it is then created unprivileged, which keeps every later payload write root-free.
+ensure_work_dirs() {
+	if [ ! -d "$WORK_DIR" ] || [ ! -w "$WORK_DIR" ]; then
+		privileged mkdir -p "$WORK_DIR" || return 1
+		privileged chown "$(id -un):$(id -gn)" "$WORK_DIR" || return 1
+	fi
+	mkdir -p "$HOST_STATE_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_DIR"
+}
+
+if ! ensure_work_dirs; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
@@ -81,9 +91,8 @@ ensure_pkg() {
 	if command -v "$cmd" >/dev/null 2>&1; then
 		return 0
 	fi
-	command -v sudo >/dev/null 2>&1 || return 1
-	sudo apt-get update || return 1
-	sudo apt-get install -y "$pkg" || return 1
+	privileged apt-get update || return 1
+	privileged apt-get install -y "$pkg" || return 1
 }
 
 # Sourcing /etc/os-release is the only way to learn the release; it is read once here and reused for both the apt codename and the Docker package version suffix.
@@ -105,50 +114,40 @@ ubuntu_apt_suffix() {
 }
 
 install_docker() {
-	command -v sudo >/dev/null 2>&1 || return 1
-	sudo apt-get update || return 1
-	sudo apt-get install -y ca-certificates curl gnupg || return 1
-	sudo install -m 0755 -d /etc/apt/keyrings || return 1
+	privileged apt-get update || return 1
+	privileged apt-get install -y ca-certificates curl gnupg || return 1
+	privileged install -m 0755 -d /etc/apt/keyrings || return 1
 	if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
-		curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg || return 1
+		curl -fsSL https://download.docker.com/linux/ubuntu/gpg | privileged gpg --dearmor -o /etc/apt/keyrings/docker.gpg || return 1
 	fi
 	local arch codename suffix values version_id
 	arch="$(dpkg --print-architecture)" || return 1
 	values="$(os_release_values)" || return 1
 	version_id="${values%% *}"
 	codename="${values#* }"
-	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$arch" "$codename" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null || return 1
-	sudo apt-get update || return 1
+	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$arch" "$codename" | privileged tee /etc/apt/sources.list.d/docker.list >/dev/null || return 1
+	privileged apt-get update || return 1
 	suffix="$(ubuntu_apt_suffix "$version_id" "$codename")"
-	sudo apt-get install -y \
+	privileged apt-get install -y \
 		"docker-ce=${DOCKER_CE_VERSION}${suffix}" \
 		"docker-ce-cli=${DOCKER_CE_CLI_VERSION}${suffix}" \
 		"containerd.io=${CONTAINERD_VERSION}${suffix}" \
 		"docker-buildx-plugin=${DOCKER_BUILDX_VERSION}${suffix}" \
 		"docker-compose-plugin=${DOCKER_COMPOSE_VERSION}${suffix}" || return 1
 	if ! id -nG "$(id -un)" | grep -qw docker; then
-		sudo usermod -aG docker "$(id -un)" || true
+		privileged usermod -aG docker "$(id -un)" || true
 	fi
 	return 0
 }
 
 ensure_docker_daemon() {
-	if docker info >/dev/null 2>&1; then
+	if docker_cmd info >/dev/null 2>&1; then
 		return 0
 	fi
-	sudo systemctl start docker >/dev/null 2>&1 || true
-	if docker info >/dev/null 2>&1; then
-		return 0
-	fi
-	if [ "${HOST_DOCKER_GROUP_REEXEC:-0}" != 1 ] \
-		&& command -v sg >/dev/null 2>&1 \
-		&& id -nG "$(id -un)" 2>/dev/null | grep -qw docker; then
-		export HOST_DOCKER_GROUP_REEXEC=1
-		exec sg docker -c "exec bash $(printf '%q' "$HOST_ROOT/bootstrap.sh")"
-	fi
-	if sudo docker info >/dev/null 2>&1; then
-		docker() { sudo docker "$@"; }
-		export -f docker
+	privileged systemctl start docker >/dev/null 2>&1 || true
+	# Installing docker or starting its daemon changes whether this user reaches the socket at all, so the runner is chosen again before the next probe.
+	HOST_DOCKER_VIA="$(docker_runner)"
+	if docker_cmd info >/dev/null 2>&1; then
 		return 0
 	fi
 	return 1
@@ -156,17 +155,16 @@ ensure_docker_daemon() {
 
 configure_docker_data_root() {
 	local current daemon merged
-	current="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)"
+	current="$(docker_cmd info -f '{{.DockerRootDir}}' 2>/dev/null || true)"
 	if [ "$current" = "$WORK_DIR/docker" ]; then
 		return 0
 	fi
 	mkdir -p "$WORK_DIR/docker" || return 1
 	ensure_pkg jq || return 1
-	command -v sudo >/dev/null 2>&1 || return 1
 	daemon=/etc/docker/daemon.json
 	merged="$(mktemp)" || return 1
-	if sudo test -f "$daemon"; then
-		sudo cat "$daemon" >"$merged" 2>/dev/null || printf '{}' >"$merged"
+	if privileged test -f "$daemon"; then
+		privileged cat "$daemon" >"$merged" 2>/dev/null || printf '{}' >"$merged"
 	else
 		printf '{}' >"$merged"
 	fi
@@ -177,28 +175,27 @@ configure_docker_data_root() {
 		rm -f "$merged" "$merged.new"
 		return 1
 	fi
-	if ! sudo install -m 0644 "$merged.new" "$daemon"; then
+	if ! privileged install -m 0644 "$merged.new" "$daemon"; then
 		rm -f "$merged" "$merged.new"
 		return 1
 	fi
 	rm -f "$merged" "$merged.new"
-	sudo systemctl restart docker || return 1
+	privileged systemctl restart docker || return 1
 	return 0
 }
 
 install_nvidia_toolkit() {
-	command -v sudo >/dev/null 2>&1 || return 1
-	curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || return 1
-	curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null || return 1
-	sudo apt-get update || return 1
-	sudo apt-get install -y "nvidia-container-toolkit=${NVIDIA_CONTAINER_TOOLKIT_VERSION}" || return 1
+	curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | privileged gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || return 1
+	curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | privileged tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null || return 1
+	privileged apt-get update || return 1
+	privileged apt-get install -y "nvidia-container-toolkit=${NVIDIA_CONTAINER_TOOLKIT_VERSION}" || return 1
 	return 0
 }
 
 configure_nvidia_runtime() {
 	command -v nvidia-ctk >/dev/null 2>&1 || return 1
-	sudo nvidia-ctk runtime configure --runtime=docker || return 1
-	sudo systemctl restart docker || return 1
+	privileged nvidia-ctk runtime configure --runtime=docker || return 1
+	privileged systemctl restart docker || return 1
 	return 0
 }
 
@@ -216,13 +213,13 @@ harden_ssh() {
 		return 0
 	fi
 	local conf=/etc/ssh/sshd_config.d/00-key-only.conf
-	sudo mkdir -p /etc/ssh/sshd_config.d || return 1
-	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee "$conf" >/dev/null || return 1
-	if ! sudo sshd -t 2>/dev/null; then
-		sudo rm -f "$conf"
+	privileged mkdir -p /etc/ssh/sshd_config.d || return 1
+	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | privileged tee "$conf" >/dev/null || return 1
+	if ! privileged sshd -t 2>/dev/null; then
+		privileged rm -f "$conf"
 		return 1
 	fi
-	sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd 2>/dev/null || true
+	privileged systemctl reload ssh 2>/dev/null || privileged systemctl reload sshd 2>/dev/null || true
 	return 0
 }
 
@@ -341,8 +338,9 @@ fetch_hf_models() {
 	return 0
 }
 
+# sudo resets the environment, so the token travels by value: `-e HF_TOKEN` would read the docker client's own environment, which the privileged runner has already cleared.
 pull_tela_models() {
-	docker run --rm -v "$MODEL_DIR:$TELA_MODELS" -e HF_TOKEN "$TELA_IMAGE" pull ref2va --yes
+	docker_cmd run --rm -v "$MODEL_DIR:$TELA_MODELS" -e "HF_TOKEN=$HF_TOKEN" "$TELA_IMAGE" pull ref2va --yes
 }
 
 fetch_tela_image() {
@@ -407,7 +405,7 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 ensure_docker_daemon || fail "$EXIT_PREFLIGHT" preflight "docker daemon unreachable"
 configure_docker_data_root || fail "$EXIT_PREFLIGHT" preflight "docker data-root configuration failed"
-if ! docker info 2>/dev/null | grep -qi nvidia; then
+if ! docker_cmd info 2>/dev/null | grep -qi nvidia; then
 	if ! command -v nvidia-ctk >/dev/null 2>&1; then
 		install_nvidia_toolkit || fail "$EXIT_PREFLIGHT" preflight "nvidia container toolkit install failed"
 	fi
@@ -438,8 +436,8 @@ step load-image
 
 check_disk "$EXIT_IMAGE" load-image
 
-docker load -i "$IMAGE_DIR/$TELA_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "tela docker load failed"
-docker image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $TELA_IMAGE not present after load"
+docker_cmd load -i "$IMAGE_DIR/$TELA_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "tela docker load failed"
+docker_cmd image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $TELA_IMAGE not present after load"
 
 check_disk "$EXIT_IMAGE" load-image
 

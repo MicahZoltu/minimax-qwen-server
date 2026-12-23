@@ -113,7 +113,7 @@ DOCKER_AVAILABLE=false
 DOCKER_RUNTIME=""
 if command -v docker >/dev/null 2>&1; then
 	DOCKER_AVAILABLE=true
-	if docker info 2>/dev/null | grep -qi nvidia; then
+	if docker_cmd info 2>/dev/null | grep -qi nvidia; then
 		DOCKER_RUNTIME=nvidia
 	fi
 fi

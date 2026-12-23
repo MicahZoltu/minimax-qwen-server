@@ -61,14 +61,16 @@ class FakeHub implements InstanceEventSink {
 
 class FakeSsh implements SshTransport {
 	connectCalls = 0;
+	targets: SshTarget[] = [];
 	execCalls: string[] = [];
 	upCalls: string[] = [];
 	trueThrows = false;
 	statusQueue: ExecResult[] = [];
 	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
 
-	async connect(_target: SshTarget): Promise<void> {
+	async connect(target: SshTarget): Promise<void> {
 		this.connectCalls += 1;
+		this.targets.push(target);
 	}
 
 	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
@@ -528,6 +530,45 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+	});
+});
+
+describe("InstanceProvisioner SSH login user", () => {
+	test("connects as the login user Massed reports for the instance", async () => {
+		massed.instance = massedInstance({ username: "Ubuntu" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(record.sshUser).toBe("Ubuntu");
+		expect(ssh.targets.length).toBeGreaterThan(0);
+		expect(ssh.targets.every((target) => target.user === "Ubuntu")).toBe(true);
+	});
+
+	test("falls back to the configured user when Massed reports none", async () => {
+		massed.instance = massedInstance({ username: null });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(record.sshUser).toBeNull();
+		expect(ssh.targets.every((target) => target.user === "root")).toBe(true);
+	});
+
+	test("keeps the reported login user when a later response omits it", async () => {
+		massed.instance = massedInstance({ username: "Ubuntu" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.instance = massedInstance({ username: null });
+
+		const record = await provisioner.refresh();
+
+		expect(record.sshUser).toBe("Ubuntu");
 	});
 });
 

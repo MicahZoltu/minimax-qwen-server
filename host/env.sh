@@ -4,6 +4,18 @@
 HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export HOST_ROOT
 
+# Massed's Ubuntu images log in as a non-root user that is outside the docker group and has passwordless sudo, so every privileged command in the payload goes through this one runner: it runs the command directly when this process is already root and otherwise through non-interactive sudo, which fails at once rather than prompting on a connection that has no terminal.
+privileged() {
+	if [ "$(id -u)" -eq 0 ]; then
+		"$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		sudo -n "$@"
+	else
+		printf 'host: %s requires root and sudo is not installed\n' "${1:-command}" >&2
+		return 127
+	fi
+}
+
 export WORK_DIR=/scratch
 export HOST_STATE_DIR="$WORK_DIR/state"
 export STATE_FILE="$HOST_STATE_DIR/host.env"

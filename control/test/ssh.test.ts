@@ -3,6 +3,7 @@ import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
 	SshCliTransport,
 	SshError,
+	resolveSshUser,
 	type CommandRunner,
 	type CommandSpec,
 	type SshTransportOptions,
@@ -82,6 +83,16 @@ describe("SshCliTransport.exec", () => {
 		expect(argv.at(-1)).toBe("hostname");
 	});
 
+	test("connects as the login user the instance reports", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+		await ssh.connect({ ...TARGET, user: "Ubuntu" });
+		await ssh.exec("hostname");
+		const argv = runner.spec(0).argv;
+		expect(argv).toContain("Ubuntu@127.0.0.1");
+		expect(argv.some((arg) => arg.startsWith("root@"))).toBe(false);
+	});
+
 	test("falls back to accept-new when no known-hosts file is configured", async () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(
@@ -145,6 +156,17 @@ describe("SshCliTransport.exec", () => {
 		await expect(ssh.connect({ ...TARGET, privateKeyPath: "" })).rejects.toThrow(
 			/private key/,
 		);
+	});
+});
+
+describe("resolveSshUser", () => {
+	test("prefers the user Massed reports for the instance", () => {
+		expect(resolveSshUser("Ubuntu", "root")).toBe("Ubuntu");
+	});
+
+	test("falls back to the configured user when the record carries none", () => {
+		expect(resolveSshUser(null, "root")).toBe("root");
+		expect(resolveSshUser("   ", "root")).toBe("root");
 	});
 });
 

@@ -48,7 +48,7 @@ export interface MassedInstanceWire {
 	uuid: string;
 	name: string;
 	ip: string | null;
-	username: string;
+	username: string | null;
 	password: string | number | null;
 	status: string;
 	os_booted: boolean | number;
@@ -338,7 +338,7 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	const uuid = value.uuid;
 	const name = value.name;
 	const ip = value.ip;
-	const username = value.username;
+	const username = decodeInstanceUsername(value.username, where);
 	const status = value.status;
 	const osBooted = value.os_booted;
 	const active = value.active;
@@ -346,7 +346,6 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	if (!isString(uuid)) throw invalidPayload(`${where}.uuid must be a string`);
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
-	if (!isString(username)) throw invalidPayload(`${where}.username must be a string`);
 	if (!isString(status)) throw invalidPayload(`${where}.status must be a string`);
 	if (!isBoolean(osBooted) && !isFiniteNumber(osBooted)) {
 		throw invalidPayload(`${where}.os_booted must be a boolean or number`);
@@ -368,6 +367,13 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 		image: decodeInstanceImage(value.image, `${where}.image`),
 		product: decodeInstanceProduct(value.product, `${where}.product`),
 	};
+}
+
+// The API reports the login user of the instance image, which an Ubuntu image sets to a non-root account; a response that omits it leaves the login user unknown so the record still decodes and the caller falls back to the configured user.
+function decodeInstanceUsername(value: unknown, where: string): string | null {
+	if (value === undefined || value === null) return null;
+	if (!isString(value)) throw invalidPayload(`${where}.username must be a string or null`);
+	return value;
 }
 
 function decodeInstancePassword(value: unknown): string | number | null {

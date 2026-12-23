@@ -43,7 +43,7 @@ import {
 import { DbQueueStore } from "./queue/store.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
-import { BunCommandRunner, isSshError, SshCliTransport, SshError, defaultSleep } from "./remote/ssh.ts";
+import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { isPlainError } from "./routes/settings.ts";
@@ -182,7 +182,7 @@ class TunnelController implements TunnelControllerLike {
 		}
 		const target: SshTarget = {
 			host: record.ip,
-			user: record.sshUser ?? this.constants.ssh.user,
+			user: resolveSshUser(record.sshUser, this.constants.ssh.user),
 			port: this.constants.ssh.port,
 			privateKeyPath,
 		};

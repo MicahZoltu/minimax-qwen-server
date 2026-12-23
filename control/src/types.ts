@@ -63,7 +63,7 @@ export interface MassedInstance {
 	uuid: string;
 	name: string;
 	ip: string | null;
-	username: string;
+	username: string | null;
 	status: string;
 	osBooted: boolean;
 	active: boolean;

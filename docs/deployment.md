@@ -10,6 +10,7 @@ CI builds the image and the host pulls it from GitHub Container Registry; the ho
 - A TLS-terminating reverse proxy (nginx or Caddy) with a certificate for the public hostname, forwarding to the control service over the stack network.
 - DNS for that hostname.
 - A Massed Compute account with billing configured, a full-access API token, and one registered SSH key whose private key you paste into the control plane.
+- A Massed launch image whose reported login user is `root` or has passwordless `sudo`: the control plane SSHes as the user Massed reports for the instance, and the host payload runs its privileged steps through `sudo -n` when that user is not root.
 - GHCR credentials with `read:packages` so the host can pull the image.
 
 No secret is needed at build or start time: the Massed token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files under `/secrets`.

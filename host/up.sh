@@ -30,7 +30,7 @@ assert_running() {
 	sleep 3
 	if ! container_running "$ctr"; then
 		printf 'ERROR: container %s is not running; last log lines:\n' "$ctr" >&2
-		docker logs --tail 40 "$ctr" >&2 2>&1 || true
+		docker_cmd logs --tail 40 "$ctr" >&2 2>&1 || true
 		exit 1
 	fi
 }
@@ -41,7 +41,7 @@ start_tela() {
 		exit 1
 	fi
 	remove_container
-	docker run -d --name "$TELA_CONTAINER" \
+	docker_cmd run -d --name "$TELA_CONTAINER" \
 		--gpus "device=${GPU_ID}" \
 		-p "127.0.0.1:${TELA_PORT}:80" \
 		-e "TELA_MODELS=$TELA_MODELS" \

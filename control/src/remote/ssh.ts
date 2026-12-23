@@ -54,6 +54,12 @@ export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+// Massed reports the login user per instance image, and an Ubuntu image refuses root, so a record that carries a user uses it and the configured user is only the fallback for a record whose user is unknown; a blank value counts as unknown.
+export function resolveSshUser(reported: string | null, fallback: string): string {
+	const trimmed = reported?.trim() ?? "";
+	return trimmed.length > 0 ? trimmed : fallback;
+}
+
 export function sshSecurityArgs(options: SshSecurityOptions): string[] {
 	const args = [
 		"-o",
