@@ -3,6 +3,7 @@ import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
 	SshCliTransport,
 	SshError,
+	hostScriptCommand,
 	resolveSshUser,
 	type CommandRunner,
 	type CommandSpec,
@@ -167,6 +168,20 @@ describe("resolveSshUser", () => {
 	test("falls back to the configured user when the record carries none", () => {
 		expect(resolveSshUser(null, "root")).toBe("root");
 		expect(resolveSshUser("   ", "root")).toBe("root");
+	});
+});
+
+describe("hostScriptCommand", () => {
+	test("runs a host script through an explicit shell with its arguments", () => {
+		expect(hostScriptCommand("/opt/tela-control/host/status.sh", ["--json"])).toBe(
+			"bash '/opt/tela-control/host/status.sh' '--json'",
+		);
+	});
+
+	test("quotes a script path and an argument that carry shell characters", () => {
+		expect(hostScriptCommand("/opt/it's here/up.sh", ["model;rm -rf /"])).toBe(
+			"bash '/opt/it'\\''s here/up.sh' 'model;rm -rf /'",
+		);
 	});
 });
 

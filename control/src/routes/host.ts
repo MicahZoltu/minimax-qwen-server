@@ -1,30 +1,39 @@
 import { relative, sep } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { AppContext } from "../context.ts";
 import type { ResolvedSecrets } from "../launch-secrets.ts";
 import { json, resolveStaticPath, type FileAccess, type Router } from "../router.ts";
+import { createTar, type TarEntry } from "../tar.ts";
 import { bearerToken, errorResponse, isErrnoException } from "./shared.ts";
 
-async function addTree(
-	entries: Record<string, Blob>,
+const HOST_SCRIPT_MODE = 0o755;
+const PAYLOAD_FILE_MODE = 0o644;
+
+async function collectEntries(
 	root: string,
 	prefix: string,
 	files: FileAccess,
-): Promise<void> {
-	if (!files.exists(root)) return;
+): Promise<TarEntry[]> {
+	if (!files.exists(root)) return [];
+	const entries: TarEntry[] = [];
 	for (const file of files.listFiles(root)) {
-		entries[`${prefix}/${relative(root, file).split(sep).join("/")}`] = new Blob([
-			await files.readFile(file),
-		]);
+		const name = `${prefix}/${relative(root, file).split(sep).join("/")}`;
+		entries.push({
+			name,
+			bytes: await files.readFile(file),
+			mode: name.endsWith(".sh") ? HOST_SCRIPT_MODE : PAYLOAD_FILE_MODE,
+		});
 	}
+	return entries;
 }
 
+// The archive records the mode the repository gives the host scripts, because the control plane runs them straight from the extracted payload.
 async function buildHostPayload(
 	hostDir: string,
 	files: FileAccess,
 ): Promise<Uint8Array> {
-	const entries: Record<string, Blob> = {};
-	await addTree(entries, hostDir, "host", files);
-	return new Bun.Archive(entries, { compress: "gzip" }).bytes();
+	const entries = await collectEntries(hostDir, "host", files);
+	return gzipSync(createTar(entries));
 }
 
 function resolveLaunch(ctx: AppContext, req: Request): ResolvedSecrets | null {

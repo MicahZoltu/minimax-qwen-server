@@ -358,7 +358,7 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
@@ -406,8 +406,8 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -472,8 +472,8 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
@@ -490,7 +490,7 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -541,7 +541,7 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
@@ -579,7 +579,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(ssh.execCalls).toEqual([
-			"'/opt/tela-control/host/teardown.sh'",
+			"bash '/opt/tela-control/host/teardown.sh'",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});

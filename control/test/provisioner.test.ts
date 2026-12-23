@@ -380,6 +380,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.readyAt).not.toBeNull();
 		expect(record.ip).toBe("203.0.113.10");
 		expect(hub.statuses()).toEqual(["launching", "booting", "ready"]);
+		expect(ssh.execCalls).toContain("bash '/opt/tela-control/host/status.sh' '--json'");
 
 		const spec = massed.launchCalls[0];
 		if (spec === undefined) throw new Error("no launch was recorded");
@@ -520,6 +521,40 @@ describe("InstanceProvisioner launch sequence", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
+	});
+
+	test("keeps polling while a freshly launched instance is not listed yet", async () => {
+		massed.getInstanceResponses.push(null, null, massedInstance());
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(record.uuid).toBe("uuid-1");
+	});
+
+	test("marks an instance that is never listed as gone once the registration grace expires", async () => {
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
+		expect(massed.terminateCalls).toHaveLength(0);
+	});
+
+	test("treats an instance that vanishes after it was listed as gone", async () => {
+		massed.getInstanceResponses.push(
+			massedInstance({ osBooted: false, ip: null }),
+			null,
+		);
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
 	});
 
 	test("treats a not-found instance during boot as gone", async () => {
@@ -717,7 +752,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
-		expect(ssh.upCalls).toEqual(["'/opt/tela-control/host/up.sh' 'tela'"]);
+		expect(ssh.upCalls).toEqual(["bash '/opt/tela-control/host/up.sh' 'tela'"]);
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {

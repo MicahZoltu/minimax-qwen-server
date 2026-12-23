@@ -17,7 +17,13 @@ import {
 	MassedValidationError,
 	isMassedError,
 } from "../massed/types.ts";
-import { isSshError, resolveSshUser, shellQuote, type Sleep } from "../remote/ssh.ts";
+import {
+	hostScriptCommand,
+	isSshError,
+	resolveSshUser,
+	shellQuote,
+	type Sleep,
+} from "../remote/ssh.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
 	GpuSku,
@@ -103,6 +109,9 @@ const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 
+// Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long before it counts as gone.
+const REGISTRATION_GRACE_MS = 60_000;
+
 export interface LaunchCommandOptions {
 	payloadDir: string;
 	bootstrapScript: string;
@@ -125,7 +134,7 @@ export function buildLaunchCommand(
 		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
 	const inner =
-		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec bash ${shellQuote(bootstrap)}`;
+		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec ${hostScriptCommand(bootstrap)}`;
 	const prefix = Object.entries(env)
 		.map(([key, value]) => `${key}=${shellQuote(value)}`)
 		.join(" ");
@@ -638,6 +647,9 @@ export class InstanceProvisioner implements Provisioner {
 	private async pollBoot(): Promise<"booted" | "timeout" | "gone"> {
 		const uuid = this.requireUuid();
 		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
+		// An instance Massed has never listed is still registering rather than gone, so an empty answer is retried until the registration grace runs out; after a first sighting, absence is a real failure.
+		const registrationDeadline = Math.min(deadline, this.clock() + REGISTRATION_GRACE_MS);
+		let observed = false;
 		for (;;) {
 			let instance: MassedInstance | null;
 			try {
@@ -652,7 +664,13 @@ export class InstanceProvisioner implements Provisioner {
 				await this.sleep(this.pollIntervalMs);
 				continue;
 			}
-			if (instance === null || !instance.active) return "gone";
+			if (instance === null || !instance.active) {
+				if (observed || this.clock() >= registrationDeadline) return "gone";
+				this.log.debug("instance not listed yet; will retry", { uuid });
+				await this.sleep(this.pollIntervalMs);
+				continue;
+			}
+			observed = true;
 			this.persist({
 				ip: instance.ip,
 				osBooted: instance.osBooted,
@@ -715,7 +733,7 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async readHostState(): Promise<HostState> {
 		const script = hostScriptPath(this.constants.host.payloadDir, this.constants.host.statusScript);
-		const result = await this.ssh.exec(`${shellQuote(script)} --json`, {
+		const result = await this.ssh.exec(hostScriptCommand(script, ["--json"]), {
 			timeoutMs: STATUS_TIMEOUT_MS,
 		});
 		if (result.code !== 0) {
@@ -757,7 +775,7 @@ export class InstanceProvisioner implements Provisioner {
 					this.constants.host.upScript,
 				);
 				await this.ssh.exec(
-					`${shellQuote(upScript)} ${shellQuote(model.name)}`,
+					hostScriptCommand(upScript, [model.name]),
 					{ timeoutMs: CONTAINER_RECOVER_TIMEOUT_MS },
 				);
 			} catch (error) {

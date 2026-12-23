@@ -1,7 +1,7 @@
 import { isHostStatusError, parseHostState } from "../host-status.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { SshError, isSshError, shellQuote } from "../remote/ssh.ts";
+import { SshError, hostScriptCommand, isSshError } from "../remote/ssh.ts";
 import type {
 	Admission,
 	AdmissionResult,
@@ -56,7 +56,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 	}
 
 	async guard(): Promise<GuardReport> {
-		const result = await this.transport.exec(`${shellQuote(this.scriptPath())} --guard`, {
+		const result = await this.transport.exec(hostScriptCommand(this.scriptPath(), ["--guard"]), {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) {
@@ -67,7 +67,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 	}
 
 	async status(): Promise<HostStatusReport> {
-		const result = await this.transport.exec(`${shellQuote(this.scriptPath())} --json`, {
+		const result = await this.transport.exec(hostScriptCommand(this.scriptPath(), ["--json"]), {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) throw new SshError(`status.sh failed with exit ${result.code}`);

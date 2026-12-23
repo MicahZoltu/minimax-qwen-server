@@ -54,6 +54,11 @@ export function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+// Host payload scripts run through an explicit shell: the executable bit can be lost on the way to the instance, and an unexecutable script fails every call with exit 126.
+export function hostScriptCommand(path: string, args: readonly string[] = []): string {
+	return ["bash", shellQuote(path), ...args.map((arg) => shellQuote(arg))].join(" ");
+}
+
 // Massed reports the login user per instance image, and an Ubuntu image refuses root, so a record that carries a user uses it and the configured user is only the fallback for a record whose user is unknown; a blank value counts as unknown.
 export function resolveSshUser(reported: string | null, fallback: string): string {
 	const trimmed = reported?.trim() ?? "";

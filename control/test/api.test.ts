@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
 import { MAX_MEDIA_BYTES } from "../src/constants.ts";
@@ -1563,6 +1564,15 @@ describe("host payload routes", () => {
 		const retried = await context.router.handle(hostRequest("/host/payload.tar.gz"));
 		expect(retried.status).toBe(200);
 		expect(retried.headers.get("content-type")).toBe("application/gzip");
+	});
+
+	test("records the host scripts as executable in the payload archive", async () => {
+		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
+		const archive = gunzipSync(new Uint8Array(await res.arrayBuffer()));
+		const decoder = new TextDecoder();
+
+		expect(decoder.decode(archive.subarray(0, 100)).replace(/\0.*$/, "")).toBe("host/bootstrap.sh");
+		expect(decoder.decode(archive.subarray(100, 108))).toBe("0000755\0");
 	});
 
 	test("serves no individual host script outside the payload archive", async () => {

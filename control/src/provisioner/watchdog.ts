@@ -3,7 +3,7 @@ import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { MassedNotFoundError } from "../massed/types.ts";
-import { isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
+import { hostScriptCommand, isSshError, type Sleep } from "../remote/ssh.ts";
 import type {
 	ActivityKind,
 	ExclusiveGate,
@@ -333,7 +333,7 @@ export class IdleWatchdog implements Watchdog {
 				if (!force && this.hasWork()) return false;
 			}
 			try {
-				const result = await ssh.exec(shellQuote(script), { timeoutMs });
+				const result = await ssh.exec(hostScriptCommand(script), { timeoutMs });
 				if (result.code === 0) return true;
 			} catch (error) {
 				if (!isSshError(error)) throw error;
