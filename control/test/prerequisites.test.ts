@@ -48,10 +48,6 @@ class ProbeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.keysResult;
 	}
-	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
-		return { id: "k", name, publicKey };
-	}
-	async deleteSshKey(): Promise<void> {}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
 		if (this.tokenError !== null) throw this.tokenError;
 		return { valid: this.tokenValid, scope: "full-access" };

@@ -35,7 +35,7 @@ EOF
 COPY control/ /app/control/
 COPY host/ /app/host/
 
-# Build-time validation gate: run the same checks CI runs, then drop node_modules because `bun run start` executes src/index.ts directly.
+# Build-time validation gate: run the typecheck and the test suite, then drop node_modules because `bun run start` executes src/index.ts directly.
 RUN <<-EOF
 	set -eux
 	bun run typecheck

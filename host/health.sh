@@ -10,6 +10,10 @@ engine_health_probe() {
 }
 
 # The readiness rule the control plane's admission check reads from the same document: the engine answers with a status of ok.
+engine_health_body_ready() {
+	grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"${1-}"
+}
+
 engine_health_ready() {
-	engine_health_probe | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+	engine_health_body_ready "$(engine_health_probe)"
 }

@@ -72,11 +72,12 @@ is_nonnegative_integer() {
 	return 0
 }
 
+# The guard answers its two refusals with different exit codes, 3 when nvidia-smi gave no usable memory reading and 1 when the GPU is over the warn threshold, so the control plane's admission reason names the failure that happened instead of reporting an unreadable GPU as hot VRAM. The control plane reads code 3 as GUARD_PROBE_FAILED_EXIT in control/src/queue/admission.ts.
 guard_check() {
 	local used="$1"
 	if ! is_nonnegative_integer "$used"; then
 		printf 'WARN: GPU %s memory usage unavailable; refusing work\n' "$GPU_ID" >&2
-		return 1
+		return 3
 	fi
 	if [ "$used" -gt "$GPU_WARN_MB" ]; then
 		printf 'WARN: GPU %s at %s MiB > %s MiB\n' "$GPU_ID" "$used" "$GPU_WARN_MB" >&2

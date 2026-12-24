@@ -1,6 +1,10 @@
 **/.git
 **/node_modules
 
+# Local media samples and run artifacts sit at the context root and are never part of the image.
+/quality-tests
+/.orchestration
+
 # Runtime data directories live at the context root and under control/.
 # They are anchored to those locations because source directories are also named models and outputs (control/src/models and control/src/outputs), and an unanchored match would drop them from the build context.
 /data

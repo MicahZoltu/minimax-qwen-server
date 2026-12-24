@@ -31,6 +31,36 @@ describe("host env agreement", () => {
 	});
 });
 
+// The readiness decision for the engine's health document, which `status.sh` reports to the control plane's admission check, so a table of bodies exercises it without an engine.
+function engineHealthReady(body: string): boolean {
+	const result = spawnSync(
+		"bash",
+		["-c", 'set -euo pipefail; source "$1/host/health.sh"; engine_health_body_ready "$2"', "_", REPO_ROOT, body],
+		{ encoding: "utf8" },
+	);
+	expect(result.stderr).toBe("");
+	return result.status === 0;
+}
+
+describe("host engine readiness predicate", () => {
+	const cases: Array<[name: string, body: string, ready: boolean]> = [
+		["an ok status beside other fields", '{"status":"ok","ready":true,"models":[]}', true],
+		["an ok status with spaces around the colon", '{"ready":true,"status" :  "ok"}', true],
+		["a loading status", '{"status":"loading","ready":false}', false],
+		["a draining status", '{"status":"draining","ready":false}', false],
+		["an ok value beside the status key", '{"status":"starting","detail":"ok","ok":true}', false],
+		["a status key spelled differently", '{"model_status":"ok","ready":true}', false],
+		["a body that stops at the status key", '{"status":', false],
+		["an empty body", "", false],
+	];
+
+	for (const [name, body, ready] of cases) {
+		test(`${name} is ${ready ? "ready" : "not ready"}`, () => {
+			expect(engineHealthReady(body)).toBe(ready);
+		});
+	}
+});
+
 type FakeAccount = {
 	name: string;
 	uid: number;
@@ -157,5 +187,31 @@ owner_as root`);
 owner_as() { ( HOST_LOGIN_USER="$1"; login_user_owner ); printf "|"; }
 owner_as builder`);
 		expect(out).toBe("|");
+	});
+});
+
+// The guard's exit code is the only place the host says why it refused a job, so a stub nvidia-smi on PATH drives the real status script through both refusals.
+function guardExit(output: string): { code: number | null; stderr: string } {
+	const bin = mkdtempSync(join(tmpdir(), "host-guard-bin-"));
+	try {
+		writeFileSync(join(bin, "nvidia-smi"), `#!/usr/bin/env bash\nprintf '%s\\n' '${output}'\n`, { mode: 0o755 });
+		const result = spawnSync("bash", [join(REPO_ROOT, "host", "status.sh"), "--guard"], {
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+		});
+		return { code: result.status, stderr: result.stderr };
+	} finally {
+		rmSync(bin, { recursive: true, force: true });
+	}
+}
+
+describe("host guard refusals", () => {
+	test("answers an unreadable memory probe and a hot GPU with distinct exit codes", () => {
+		const unreadable = guardExit("N/A");
+		expect(unreadable.code).toBe(3);
+		expect(unreadable.stderr).toContain("memory usage unavailable");
+		const hot = guardExit("95000");
+		expect(hot.code).toBe(1);
+		expect(hot.stderr).toContain("95000");
 	});
 });

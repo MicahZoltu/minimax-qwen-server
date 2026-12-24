@@ -5,7 +5,6 @@ import {
 	type SshKeyWire,
 	type TokenValidationWire,
 	type VmImageWire,
-	isRecord,
 } from "../src/massed/types.ts";
 import { defineFetch, toRequest } from "./fakes.ts";
 
@@ -158,32 +157,9 @@ export class MockMassed {
 			route("POST", "/instance/restart", () => ({ status: 202, body: { response: [] } })),
 			route("POST", "/instance/terminate", () => ({ status: 202, body: { response: {} } })),
 			route("GET", "/ssh-keys", () => ({ body: { sshKeys: this.sshKeys } })),
-			route("POST", "/ssh-keys", (request) => {
-				const body = isRecord(request.body) ? request.body : null;
-				const key: SshKeyWire = {
-					id: `key-${this.sshKeys.length + 1}`,
-					name: typeof body?.name === "string" ? body.name : "",
-					public_key: typeof body?.publicKey === "string" ? body.publicKey : "",
-				};
-				this.sshKeys.push(key);
-				return {
-					status: 200,
-					body: { sshKey: { id: key.id, name: key.name } },
-				};
-			}),
-			route("DELETE", "/ssh-keys/:id", () => ({ status: 200, body: { result: {} } })),
 			route("POST", "/account/token/validation", () => ({
 				status: this.tokenValidation.status,
 				body: this.tokenValidation.body,
-			})),
-			route("GET", "/account/billing", () => ({
-				body: {
-					billingMethod: "creditcard",
-					rechargeThresholdCents: 1000,
-					rechargeThreshold: 10,
-					rechargeAmountCents: 2000,
-					rechargeAmount: 20,
-				},
 			})),
 		);
 	}

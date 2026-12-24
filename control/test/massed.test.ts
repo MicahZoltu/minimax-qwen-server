@@ -469,33 +469,17 @@ describe("MassedClient launch, restart, terminate", () => {
 });
 
 describe("MassedClient ssh keys", () => {
-	test("lists, adds, and deletes keys", async () => {
+	test("lists registered keys", async () => {
 		const client = makeClient();
 		expect(await client.listSshKeys()).toEqual([
 			{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" },
 		]);
-		const added = await client.addSshKey("laptop", "ssh-ed25519 BBBB");
-		expect(added.name).toBe("laptop");
-		expect(added.publicKey).toBe("ssh-ed25519 BBBB");
-		expect(mock.sshKeys.map((key) => key.name)).toEqual(["control", "laptop"]);
-		await client.deleteSshKey("key-1");
-		const last = mock.requests.at(-1);
-		expect(last?.method).toBe("DELETE");
-		expect(last?.path).toBe("/ssh-keys/key-1");
 	});
 
 	test("rejects a malformed ssh key list with a typed error", async () => {
 		mock.always("GET", "/ssh-keys", { body: { sshKeys: [{ id: 1, name: "control" }] } });
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.listSshKeys());
-		expect(err).toBeInstanceOf(MassedApiError);
-		expect(err.code).toBe("invalid_response");
-	});
-
-	test("rejects a malformed add-key response with a typed error", async () => {
-		mock.always("POST", "/ssh-keys", { body: { sshKey: 5 } });
-		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.addSshKey("laptop", "ssh-ed25519 BBBB"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
@@ -751,35 +735,4 @@ describe("BillingClient", () => {
 			reason: "Massed does not expose an account balance endpoint",
 		});
 	});
-
-	test("billingConfigured reads the live recharge settings", async () => {
-		const billing = new MassedBillingClient({
-			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
-			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {} },
-		});
-		expect(await billing.billingConfigured()).toBe(true);
-	});
-
-	test("billingConfigured is false without an http config", async () => {
-		expect(await new MassedBillingClient().billingConfigured()).toBe(false);
-	});
-
-	test("billingConfigured is false when the endpoint fails", async () => {
-		mock.fail("GET", "/account/billing", 503, { message: "upstream", code: "upstream_error" });
-		const billing = new MassedBillingClient({
-			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
-			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {}, maxAttempts: 1 },
-		});
-		expect(await billing.billingConfigured()).toBe(false);
-	});
-
-	test("billingConfigured is false for a malformed payload", async () => {
-		mock.always("GET", "/account/billing", { body: { billing: "nope" } });
-		const billing = new MassedBillingClient({
-			config: { baseUrl: BASE_URL, token: "user-uuid.api-key" },
-			deps: { fetch: mock.fetch, random: () => 1, sleep: async () => {}, maxAttempts: 1 },
-		});
-		expect(await billing.billingConfigured()).toBe(false);
-	});
-
 });

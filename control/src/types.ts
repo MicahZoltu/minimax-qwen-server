@@ -44,8 +44,6 @@ export interface GpuSku {
 	name: string;
 	priceCentsPerHour: number;
 	specs: {
-		gpu?: string;
-		vramGb?: number;
 		vcpu: number;
 		ramGb: number;
 		localDiskGb: number;
@@ -95,8 +93,6 @@ export interface MassedClient {
 	restart(uuids: string[]): Promise<void>;
 	terminate(uuids: string[]): Promise<void>;
 	listSshKeys(): Promise<SshKey[]>;
-	addSshKey(name: string, publicKey: string): Promise<SshKey>;
-	deleteSshKey(id: string): Promise<void>;
 	validateToken(): Promise<{
 		valid: boolean;
 		scope: "full-access" | "read-only" | "unknown";
@@ -107,7 +103,6 @@ export interface BillingClient {
 	balance(): Promise<
 		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
 	>;
-	billingConfigured(): Promise<boolean>;
 }
 
 export interface LaunchOptions {
@@ -198,7 +193,7 @@ export interface Admission {
 
 export type AdmissionResult =
 	| { ok: true }
-	| { ok: false; reason: "vram" | "model-down" | "instance-down"; detail: string };
+	| { ok: false; reason: "vram" | "model-down" | "instance-down" | "gpu-probe-failed" | "status-probe-failed"; detail: string };
 
 export interface ModelAdapter {
 	readonly model: ModelId;

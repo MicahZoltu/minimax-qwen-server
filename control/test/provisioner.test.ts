@@ -164,10 +164,6 @@ class FakeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.sshKeysResult;
 	}
-	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
-		return { id: "new", name, publicKey };
-	}
-	async deleteSshKey(): Promise<void> {}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
 		return { valid: true, scope: "full-access" };
 	}
@@ -177,7 +173,7 @@ function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
 		name: "gpu_1x_pro_6000_blackwell",
 		priceCentsPerHour: 362,
-		specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+		specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
 		...overrides,
@@ -188,7 +184,7 @@ function pro6000LowStorage(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
 		name: "gpu_1x_pro_6000_blackwell_low_storage",
 		priceCentsPerHour: 219,
-		specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 350 },
+		specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
 		...overrides,

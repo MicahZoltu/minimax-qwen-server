@@ -72,11 +72,12 @@ export const controlConstants: ControlConstants = {
 	massed: {
 		baseUrl: "https://vm.massedcompute.com/api/v1",
 		regionName: "any",
-		// The low-storage SKU has the same GPU and price with ample disk for the engine and its models (about 75 GB of the 350 GB), so it is tried first and the large-disk machines stay free for workloads that need them.
+		// The low-storage SKU runs the same GPU on the smaller disk, which makes it the cheaper of the two, and its 350 GB still has room for the engine and the ~70.8 GB of models, so it is tried first and the large-disk product is the fallback.
 		productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 		instanceNamePrefix: "tela-control",
 		launchTimeoutSec: 300,
 	},
+	// A measured cold boot takes 371 s from launch to ready, the ~310 s fetch of the ~70.8 GB of seven files `TELA_HF_DOWNLOADS` lists in host/env.sh included, but the host's own ceiling is higher: that fetch plus its 1200 s `HEALTH_TIMEOUT_SEC` plus about 60 s of preflight and docker reaches ~1570 s before the host reports a failed boot, so a fetch only twice as slow as measured would still be inside that ceiling while a shorter control-plane wait killed an instance that was still inside its own budget; 2400 s leaves real headroom over both.
 	provision: { bootTimeoutSec: 2400, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
 	watchdog: { idleMinutes: 20, reminderMinutes: [15, 10, 5], pollIntervalSec: 30 },
 	queue: { maxDepth: 1000, defaultTimeoutSec: 3600, maxAttempts: 5 },

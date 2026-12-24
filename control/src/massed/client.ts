@@ -13,7 +13,6 @@ import {
 	decodeLaunchResponse,
 	decodeRunningInstance,
 	decodeRunningInstances,
-	decodeSshKeyEnvelope,
 	decodeSshKeys,
 	decodeTokenValidation,
 	decodeVmImages,
@@ -116,20 +115,6 @@ export class MassedHttpClient implements MassedClient {
 		return wire.map((key) => toSshKey(key));
 	}
 
-	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
-		const wire = await this.http.requestDecoded(
-			"POST",
-			"/ssh-keys",
-			decodeSshKeyEnvelope,
-			{ name, publicKey },
-		);
-		return toSshKey(wire, publicKey);
-	}
-
-	async deleteSshKey(id: string): Promise<void> {
-		await this.http.request("DELETE", `/ssh-keys/${encodeURIComponent(id)}`);
-	}
-
 	async validateToken(): Promise<TokenValidation> {
 		const wire = await this.http.requestDecoded(
 			"POST",
@@ -219,13 +204,13 @@ function toNumber(value: number | string | undefined): number {
 	return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : 0;
 }
 
-function toSshKey(wire: SshKeyWire, fallbackPublicKey = ""): SshKey {
+function toSshKey(wire: SshKeyWire): SshKey {
 	const publicKey =
 		typeof wire.public_key === "string" && wire.public_key.length > 0
 			? wire.public_key
-			: typeof wire.publicKey === "string" && wire.publicKey.length > 0
+			: typeof wire.publicKey === "string"
 				? wire.publicKey
-				: fallbackPublicKey;
+				: "";
 	return { id: wire.id, name: wire.name, publicKey };
 }
 

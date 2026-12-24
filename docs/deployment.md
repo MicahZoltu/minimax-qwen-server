@@ -3,13 +3,14 @@
 The control plane is a Bun service that speaks plain HTTP and runs behind a TLS-terminating reverse proxy; never expose it directly to the public internet.
 Everything runs in containers: the image carries the service and the `host/` payload it pushes to the transient GPU instance.
 CI builds the image and the host pulls it from GitHub Container Registry; the host needs no build tooling.
+On a Massed Ubuntu host the login user is not in the `docker` group, so the `docker` commands below need `sudo` there.
 
 ## What the operator provides
 
 - A Docker Swarm host, single node is fine, with network access to pull from `ghcr.io`.
 - A TLS-terminating reverse proxy (nginx or Caddy) with a certificate for the public hostname, forwarding to the control service over the stack network.
 - DNS for that hostname.
-- A Massed Compute account with billing configured, a full-access API token, and one registered SSH key whose private key you paste into the control plane.
+- A Massed Compute account with billing configured (Massed exposes no balance endpoint, so the prerequisite probe does not check it), a full-access API token, and one registered SSH key whose private key you paste into the control plane as PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
 - A Massed launch image whose reported login user is `root` or has passwordless `sudo`: the control plane SSHes as the user Massed reports for the instance, and the host payload runs its privileged steps through `sudo -n` when that user is not root.
 - GHCR credentials with `read:packages` so the host can pull the image.
 
@@ -20,7 +21,7 @@ No secret is needed at build or start time: the Massed token, the SSH private ke
 `.github/workflows/build-control-image.yml` builds `control/Dockerfile` from the repository root and pushes `ghcr.io/<owner>/<repo>`.
 A push to `main` publishes `sha-<short-sha>` and `latest`; a `v<digits>` tag publishes `sha-<short-sha>` and that exact tag; a pull request builds without pushing, and a manual run publishes when its ref is `main` and only builds otherwise.
 Pin a deploy to a `sha-<short-sha>` tag or a digest rather than `latest`.
-The build is also the validation gate: it runs `bun run typecheck` and `bun test` before the image is accepted.
+The build is also the validation gate: the `RUN` block in `control/Dockerfile` runs `bun run typecheck` and `bun test`, and the workflow itself runs no test step.
 The base image is pinned by digest, and the apt packages come from a Debian snapshot whose `InRelease` digests the Dockerfile verifies.
 
 To reproduce the CI image locally:
@@ -47,7 +48,7 @@ To change the engine version, bump `TELA_IMAGE` and `TELA_IMAGE_TARBALL` in `hos
 
 ## Runtime images and models
 
-The instance downloads its own model weights on every boot because there is no persistent volume: `tela pull ref2va --yes` fills `$MODEL_DIR` with the reference-to-video stack (~51.5 GB) and three Ideogram 4.6 files (~18 GB) come from Hugging Face using the `hfToken` secret.
+The instance fetches its own model weights on every boot because there is no persistent volume: `host/bootstrap.sh` `fetch_hf_models` downloads the seven files `TELA_HF_DOWNLOADS` in `host/env.sh` lists into `$MODEL_DIR` with `hf download` using the `hfToken` secret — the four reference-to-video files from `Comfy-Org/MiniMax-H3` (51.5 GB) that the one checkpoint `host/up.sh` launches the engine with loads, and the three Ideogram 4.6 files from `ideogram-ai/Ideogram-4.6-dev-Comfy` (about 18 GB) that hold the image-generation models, about 70 GB in all. The façade routes video only for now, so no request loads the Ideogram files yet.
 `host/env.sh` owns the model download pins; change them there, not in a doc.
 
 ## Deploy on the Swarm host
@@ -68,6 +69,7 @@ The container contract is fixed in the image: non-root `bun` user, listen `0.0.0
 | `/secrets` | `massed.token`, `ssh_key`, `hf_token` |
 
 Both volumes outlive the container, so the durable control-plane state is the whole of `/data` and `/secrets`; back up `control.sqlite` while the service is stopped.
+With no job running and the queue empty, the idle watchdog (`watchdog` in `control/src/constants.ts`) polls every 30 s, reminds at 15, 10, and 5 minutes idle, and terminates the instance at 20 minutes idle.
 
 ## Reverse proxy
 
@@ -177,4 +179,4 @@ Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be r
 - **A migration runs on start.** A new image migrates `control.sqlite` in place, migrations are immutable, and there is no down migration; back up the database before deploying if you may need the old one.
 - **Terminating the instance destroys everything on it.** `POST /api/instance/terminate` waits for the in-flight job, tears the host down, and terminates; queued jobs stay queued for the next instance, media already collected under `/data/outputs` survives, and anything uncollected does not.
 - **Revoking a Tela secret cannot be undone.** Issue a new link instead.
-- **Booting an instance re-downloads the model weights.** The engine is unavailable until that finishes, and the launch fails as a boot timeout if it outlasts `provision.bootTimeoutSec` in `control/src/constants.ts`.
+- **Booting an instance re-downloads the model weights.** The engine is unavailable until that finishes, and two timeouts bound the boot: on the instance, `wait_healthy` in `host/bootstrap.sh` gives the engine `HEALTH_TIMEOUT_SEC` (1200 s in `host/env.sh`) after the model fetch and fails the step when it runs out; on the control plane, `provision.bootTimeoutSec` (2400 s in `control/src/constants.ts`, set from a measured cold boot of 371 s from launch to ready, 310 s of it the ~70.8 GB fetch of all seven files, but held above the host's own ~1570 s ceiling — that fetch plus its 1200 s `HEALTH_TIMEOUT_SEC` plus about 60 s of preflight and docker — so 2400 s leaves real headroom over both) bounds each wait for Massed to report the instance booted and for the host to report ready, and `provision.sshTimeoutSec` (300 s) bounds each SSH reachability window. A wait that outlasts its window terminates the instance and marks the launch failed.

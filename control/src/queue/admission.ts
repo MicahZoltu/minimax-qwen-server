@@ -11,10 +11,12 @@ import type {
 	Job,
 } from "../types.ts";
 
-export interface GuardReport {
-	ok: boolean;
-	detail: string;
-}
+// A guard refusal carries the failure behind it rather than folding every refusal into hot VRAM, so an operator can tell VRAM pressure, an unreadable GPU probe, and a probe that never answered apart.
+export type GuardRefusalReason = "vram" | "gpu-probe-failed" | "status-probe-failed";
+
+export type GuardReport =
+	| { ok: true; detail: string }
+	| { ok: false; reason: GuardRefusalReason; detail: string };
 
 export interface HostStatusReport {
 	ready: boolean;
@@ -40,6 +42,17 @@ export interface SshHostStatusOptions {
 
 const DEFAULT_GUARD_TIMEOUT_MS = 30_000;
 
+// host/status.sh guard_check answers its two refusals with their own exit codes: 1 when the GPU is over its warn threshold and 3 when nvidia-smi gave no usable memory reading.
+const GUARD_VRAM_HOT_EXIT = 1;
+const GUARD_PROBE_FAILED_EXIT = 3;
+
+// A code outside the guard's two refusals was produced by the transport rather than by guard_check — ssh reports a dropped connection as 255 and the command runner reports a timeout as 124 — so those name a failed status probe instead of reporting a probe that never answered as VRAM pressure.
+function guardRefusalReason(code: number): GuardRefusalReason {
+	if (code === GUARD_VRAM_HOT_EXIT) return "vram";
+	if (code === GUARD_PROBE_FAILED_EXIT) return "gpu-probe-failed";
+	return "status-probe-failed";
+}
+
 export class SshHostStatusProvider implements HostStatusProvider {
 	private readonly transport: GuardTransport;
 	private readonly statusScript: string | (() => string);
@@ -61,7 +74,11 @@ export class SshHostStatusProvider implements HostStatusProvider {
 		});
 		if (result.code !== 0) {
 			const detail = result.stderr.trim();
-			return { ok: false, detail: detail.length > 0 ? detail : `guard exit ${result.code}` };
+			return {
+				ok: false,
+				reason: guardRefusalReason(result.code),
+				detail: detail.length > 0 ? detail : `guard exit ${result.code}`,
+			};
 		}
 		return { ok: true, detail: "" };
 	}
@@ -97,7 +114,7 @@ export class HostAdmission implements Admission {
 		try {
 			const guard = await this.provider.guard();
 			if (!guard.ok) {
-				return { ok: false, reason: "vram", detail: guard.detail };
+				return { ok: false, reason: guard.reason, detail: guard.detail };
 			}
 			const status = await this.provider.status();
 			if (!status.ready) {

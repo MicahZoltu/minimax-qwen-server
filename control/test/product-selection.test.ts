@@ -6,7 +6,7 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
 		name: "gpu_1x_pro_6000_blackwell",
 		priceCentsPerHour: 362,
-		specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+		specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
 		...overrides,

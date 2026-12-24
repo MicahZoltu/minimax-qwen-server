@@ -7,7 +7,7 @@ import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import type { HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
+import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
 import type { ControlConstants } from "../src/constants.ts";
@@ -145,7 +145,7 @@ export class FakeMassed implements MassedClient {
 		{
 			name: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
-			specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 750 },
+			specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 			regionsWithCapacityAvailable: ["any"],
 			capacityAvailable: true,
 		},
@@ -172,10 +172,6 @@ export class FakeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return [];
 	}
-	async addSshKey(name: string, publicKey: string): Promise<SshKey> {
-		return { id: "key", name, publicKey };
-	}
-	async deleteSshKey(): Promise<void> {}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
 		this.validateTokenCalls += 1;
 		return { valid: true, scope: "full-access" };
@@ -189,14 +185,10 @@ export class FakeBilling implements BillingClient {
 		status: "unavailable",
 		reason: "Massed does not expose an account balance endpoint",
 	};
-	billingConfiguredResult = true;
 	async balance(): Promise<
 		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
 	> {
 		return this.balanceResult;
-	}
-	async billingConfigured(): Promise<boolean> {
-		return this.billingConfiguredResult;
 	}
 }
 
@@ -303,7 +295,7 @@ export class FakeHostStatus implements HostStatusProvider {
 		],
 	};
 	statusFailure: Error | null = null;
-	async guard(): Promise<{ ok: boolean; detail: string }> {
+	async guard(): Promise<GuardReport> {
 		return { ok: true, detail: "" };
 	}
 	async status(): Promise<HostStatusReport> {

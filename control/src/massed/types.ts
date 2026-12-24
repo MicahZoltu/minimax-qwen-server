@@ -83,14 +83,6 @@ export interface TokenValidationWire {
 	scopes?: string[];
 }
 
-export interface BillingInfoWire {
-	billingMethod?: string;
-	rechargeThresholdCents?: number;
-	rechargeThreshold?: number;
-	rechargeAmountCents?: number;
-	rechargeAmount?: number;
-}
-
 export interface MassedHttpConfig {
 	baseUrl: string;
 	token: string | null;
@@ -449,12 +441,6 @@ export function decodeSshKeys(body: unknown): SshKeyWire[] {
 	return candidate.map((entry, index) => decodeSshKey(entry, `sshKeys[${index}]`));
 }
 
-export function decodeSshKeyEnvelope(body: unknown): SshKeyWire {
-	const candidate = unwrapEnvelope(body, "sshKey");
-	if (!isRecord(candidate)) throw invalidPayload("sshKey must be an object");
-	return decodeSshKey(candidate, "sshKey");
-}
-
 function decodeSshKey(value: unknown, where: string): SshKeyWire {
 	if (!isRecord(value)) throw invalidPayload(`${where} must be an object`);
 	const id = value.id;
@@ -491,23 +477,6 @@ export function decodeTokenValidation(body: unknown): TokenValidationWire {
 			scopes.push(scope);
 		}
 		decoded.scopes = scopes;
-	}
-	return decoded;
-}
-
-export function decodeBillingInfo(body: unknown): BillingInfoWire {
-	const candidate = unwrapEnvelope(body, "billing");
-	if (!isRecord(candidate)) throw invalidPayload("billing info must be an object");
-	const decoded: BillingInfoWire = {};
-	if (candidate.billingMethod !== undefined) {
-		if (!isString(candidate.billingMethod)) throw invalidPayload("billing info.billingMethod must be a string");
-		decoded.billingMethod = candidate.billingMethod;
-	}
-	for (const key of ["rechargeThresholdCents", "rechargeThreshold", "rechargeAmountCents", "rechargeAmount"] as const) {
-		const value = candidate[key];
-		if (value === undefined) continue;
-		if (!isFiniteNumber(value)) throw invalidPayload(`billing info.${key} must be a number`);
-		decoded[key] = value;
 	}
 	return decoded;
 }

@@ -58,6 +58,19 @@ function readyReport(overrides: Partial<HostStatusReport> = {}): HostStatusRepor
 	};
 }
 
+// An admission that answers the guard command with this result, so a test drives the provider's exit-code mapping through the code path the queue uses.
+function admissionOfGuardResult(result: ExecResult): HostAdmission {
+	return new HostAdmission(
+		new SshHostStatusProvider({
+			transport: {
+				exec: async (command: string): Promise<ExecResult> =>
+					command.includes("--guard") ? result : { code: 0, stdout: "{}", stderr: "" },
+			},
+			statusScript: "status.sh",
+		}),
+	);
+}
+
 // A host that answers the status script with this document and exit zero.
 function statusOf(stdout: string): Promise<HostStatusReport> {
 	const provider = new SshHostStatusProvider({
@@ -77,7 +90,10 @@ describe("host admission", () => {
 
 	test("refuses on a hot GPU with the guard detail", async () => {
 		const admission = new HostAdmission(
-			provider({ ok: false, detail: "GPU 0 at 100352 MiB > 98304 MiB" }, readyReport()),
+			provider(
+				{ ok: false, reason: "vram", detail: "GPU 0 at 100352 MiB > 98304 MiB" },
+				readyReport(),
+			),
 		);
 		const result = await admission.admit(makeJob());
 		expect(result.ok).toBe(false);
@@ -87,6 +103,41 @@ describe("host admission", () => {
 		}
 	});
 
+	test("reports a guard that could not read the GPU as a failed probe, not as hot vram", async () => {
+		const admission = admissionOfGuardResult({
+			code: 3,
+			stdout: "",
+			stderr: "WARN: GPU 0 memory usage unavailable; refusing work\n",
+		});
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toBe("gpu-probe-failed");
+			expect(result.detail).toContain("memory usage unavailable");
+		}
+	});
+
+	test("reports a dropped ssh connection as a failed status probe, not as hot vram", async () => {
+		const admission = admissionOfGuardResult({
+			code: 255,
+			stdout: "",
+			stderr: "ssh: connect to host 203.0.113.10 port 22: Connection timed out\n",
+		});
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toBe("status-probe-failed");
+			expect(result.detail).toContain("Connection timed out");
+		}
+	});
+
+	test("reports a timed-out guard command as a failed status probe, not as hot vram", async () => {
+		const admission = admissionOfGuardResult({ code: 124, stdout: "", stderr: "" });
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toBe("status-probe-failed");
+	});
+
 	test("refuses when the host is not ready", async () => {
 		const admission = new HostAdmission(
 			provider({ ok: true, detail: "" }, readyReport({ ready: false })),
@@ -94,6 +145,24 @@ describe("host admission", () => {
 		const result = await admission.admit(makeJob());
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toBe("instance-down");
+	});
+
+	test("refuses as vram when the guard passed but the host status reports not admitting", async () => {
+		const admission = new HostAdmission(
+			provider({ ok: true, detail: "" }, readyReport({ guardOk: false, admit: false })),
+		);
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toBe("vram");
+	});
+
+	test("refuses as model-down when the host status carries no entry for the model", async () => {
+		const admission = new HostAdmission(
+			provider({ ok: true, detail: "" }, readyReport({ models: [] })),
+		);
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toBe("model-down");
 	});
 
 	test("refuses when the target model health is not ok", async () => {
@@ -144,7 +213,7 @@ describe("ssh host status provider", () => {
 			},
 		};
 		const provider = new SshHostStatusProvider({ transport, statusScript: "/host/status.sh" });
-		expect(await provider.guard()).toEqual({ ok: false, detail: "WARN: hot" });
+		expect(await provider.guard()).toEqual({ ok: false, reason: "vram", detail: "WARN: hot" });
 		expect(calls).toEqual(["bash '/host/status.sh' '--guard'"]);
 	});
 

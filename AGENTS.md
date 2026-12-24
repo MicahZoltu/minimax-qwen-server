@@ -296,6 +296,8 @@ export function runAnalysis(dependencies: { parseConfiguration: () => Configurat
 
 Tests must run purely in-memory. Do not make network requests, touch the filesystem (including temporary directories), spawn subprocesses, or depend on external services. Use fakes for every external dependency (network clients, timers, storage, randomness, subprocesses). The goal is fast iteration: every test should run in milliseconds.
 
+The one exception is `control/test/host-env.test.ts`, which exercises the `host/*.sh` shell functions through `bash` in a temporary directory it removes.
+
 Integration against real external services is a separate concern handled outside the unit-test run, never in the test suite.
 
 ---
