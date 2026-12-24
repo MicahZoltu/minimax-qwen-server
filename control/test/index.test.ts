@@ -7,8 +7,10 @@ import { Logger } from "../src/logger.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { COOKIE_NAME } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
+import { ProvisionError } from "../src/provisioner/instance.ts";
 import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
 import { SseHub } from "../src/sse.ts";
+import type { InstanceRecord } from "../src/types.ts";
 import {
 	FakeAdapters,
 	FakeAdmission,
@@ -235,15 +237,84 @@ describe("buildApp wiring", () => {
 		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
 	});
 
-	test("refreshes a live instance on boot but not when absent", async () => {
+	test("recovers a live instance when asked and leaves an absent one alone", async () => {
 		const absent = makeDeps();
-		await buildApp(absent.deps);
+		const absentApp = await buildApp(absent.deps);
+		await absentApp.recoverInstance();
 		expect(absent.provisioner.refreshCalls).toBe(0);
 
 		const live = makeDeps();
 		live.provisioner.record = makeInstanceRecord();
-		await buildApp(live.deps);
+		const liveApp = await buildApp(live.deps);
+		// The recovery waits for the caller to ask, so the listener can bind before a slow refresh starts.
+		expect(live.provisioner.refreshCalls).toBe(0);
+		await liveApp.recoverInstance();
 		expect(live.provisioner.refreshCalls).toBe(1);
+	});
+
+	test("does not wait for an instance refresh before the app is ready", async () => {
+		const built = makeDeps();
+		built.provisioner.record = makeInstanceRecord();
+		let release: (record: InstanceRecord) => void = () => {};
+		built.provisioner.refresh = () => {
+			built.provisioner.refreshCalls += 1;
+			return new Promise<InstanceRecord>((resolve) => {
+				release = resolve;
+			});
+		};
+
+		const app = await buildApp(built.deps);
+		const recovery = app.recoverInstance();
+
+		expect(built.provisioner.refreshCalls).toBe(1);
+		release(built.provisioner.record);
+		await recovery;
+	});
+
+	test("logs a failed boot recovery with its detail", async () => {
+		const lines: string[] = [];
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		built.provisioner.record = makeInstanceRecord();
+		built.provisioner.refresh = () =>
+			Promise.reject(new ProvisionError("boot", "instance never registered with Massed"));
+
+		const app = await buildApp(built.deps);
+		await app.recoverInstance();
+
+		const line = lines.find((entry) => entry.includes("instance refresh on boot failed"));
+		if (line === undefined) throw new Error("no boot recovery log line");
+		expect(line).toContain("\"level\":\"warn\"");
+		expect(line).toContain("instance never registered with Massed");
+	});
+
+	test("logs a defect from the current-instance read instead of rejecting", async () => {
+		const lines: string[] = [];
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		built.provisioner.current = () => {
+			throw new TypeError("current defect");
+		};
+
+		const app = await buildApp(built.deps);
+		await expect(app.recoverInstance()).resolves.toBeUndefined();
+
+		const line = lines.find((entry) => entry.includes("instance refresh on boot failed unexpectedly"));
+		if (line === undefined) throw new Error("no boot recovery log line");
+		expect(line).toContain("current defect");
+	});
+
+	test("logs an unexpected boot recovery defect with its detail instead of rejecting", async () => {
+		const lines: string[] = [];
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		built.provisioner.record = makeInstanceRecord();
+		built.provisioner.refresh = () => Promise.reject(new TypeError("recovery defect"));
+
+		const app = await buildApp(built.deps);
+		await expect(app.recoverInstance()).resolves.toBeUndefined();
+
+		const line = lines.find((entry) => entry.includes("instance refresh on boot failed unexpectedly"));
+		if (line === undefined) throw new Error("no boot recovery log line");
+		expect(line).toContain("\"level\":\"error\"");
+		expect(line).toContain("recovery defect");
 	});
 });
 

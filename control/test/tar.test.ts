@@ -83,4 +83,15 @@ describe("createTar", () => {
 			/unusable segment/,
 		);
 	});
+
+	test("refuses a mode carrying bits above permission bits", () => {
+		expect(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode: 0o100755 }])).toThrow(
+			/permission bits/,
+		);
+		for (const mode of [-1, 1.5]) {
+			expect(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode }])).toThrow(
+				/permission bits/,
+			);
+		}
+	});
 });

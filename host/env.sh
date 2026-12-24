@@ -56,6 +56,9 @@ export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
 
+# Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo rather than keeping a second list; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved.
+HOST_INJECTED_NAMES=(ARTIFACT_BASE_URL CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY)
+
 # The first launch after a fresh deployment has no instance record to report a login user from, so the payload falls back to the account Massed injected its launch key into: a regular account (uid at least 1000, never the 65534 nobody) whose authorized_keys is non-empty. The newest key file wins, because that is the key written at this launch, and byte order on the account name settles a tie between two files written within the same second.
 discover_login_user() {
 	local passwd="${1:-/etc/passwd}" account _password uid _gid _gecos home _shell keys mtime

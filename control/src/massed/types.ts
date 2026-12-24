@@ -1,3 +1,5 @@
+import { redactText } from "../redaction.ts";
+
 export interface GpuSpecsWire {
 	vcpu_count: number;
 	memory_gib: number;
@@ -22,10 +24,6 @@ export interface GpuInventoryEntryWire {
 
 export type GpuInventoryWire = Record<string, GpuInventoryEntryWire>;
 
-export interface GpuInventoryEnvelopeWire {
-	gpu_inventory: GpuInventoryWire;
-}
-
 export interface VmImageWire {
 	vm_image_id: number;
 	vm_image_name: string;
@@ -49,21 +47,11 @@ export interface MassedInstanceWire {
 	name: string;
 	ip: string | null;
 	username: string | null;
-	password: string | number | null;
 	status: string;
 	os_booted: boolean | number;
 	active: boolean | number;
-	command_startup: string | null;
 	image: string | MassedInstanceImageWire;
 	product: MassedInstanceProductWire | null;
-}
-
-export interface RunningInstancesEnvelopeWire {
-	runningInstances: MassedInstanceWire[];
-}
-
-export interface RunningInstanceEnvelopeWire {
-	runningInstance: MassedInstanceWire | null;
 }
 
 export interface LaunchSpecWire {
@@ -86,19 +74,6 @@ export interface SshKeyWire {
 	name: string;
 	public_key?: string;
 	publicKey?: string;
-}
-
-export interface SshKeysEnvelopeWire {
-	sshKeys: SshKeyWire[];
-}
-
-export interface SshKeyEnvelopeWire {
-	sshKey: SshKeyWire;
-}
-
-export interface NewSshKeyWire {
-	name: string;
-	publicKey: string;
 }
 
 export interface TokenValidationWire {
@@ -168,14 +143,12 @@ export class MassedDecodeError extends MassedError {}
 export class MassedApiError extends MassedError {
 	readonly status: number;
 	readonly code: string | null;
-	readonly body: string | null;
 
-	constructor(status: number, code: string | null, message: string, body: string | null = null) {
+	constructor(status: number, code: string | null, message: string) {
 		super(message);
 		this.name = new.target.name;
 		this.status = status;
 		this.code = code;
-		this.body = body;
 	}
 
 	get retryable(): boolean {
@@ -200,26 +173,25 @@ export function createMassedApiError(
 	status: number,
 	code: string | null,
 	message: string,
-	body: string | null = null,
 ): MassedApiError {
 	switch (status) {
 		case 401:
-			return new MassedAuthError(status, code, message, body);
+			return new MassedAuthError(status, code, message);
 		case 402:
-			return new MassedBillingError(status, code, message, body);
+			return new MassedBillingError(status, code, message);
 		case 403:
-			return new MassedPermissionError(status, code, message, body);
+			return new MassedPermissionError(status, code, message);
 		case 404:
-			return new MassedNotFoundError(status, code, message, body);
+			return new MassedNotFoundError(status, code, message);
 		case 409:
-			return new MassedConflictError(status, code, message, body);
+			return new MassedConflictError(status, code, message);
 		case 422:
-			return new MassedValidationError(status, code, message, body);
+			return new MassedValidationError(status, code, message);
 		case 429:
-			return new MassedRateLimitError(status, code, message, body);
+			return new MassedRateLimitError(status, code, message);
 		default:
-			if (status >= 500) return new MassedUnavailableError(status, code, message, body);
-			return new MassedApiError(status, code, message, body);
+			if (status >= 500) return new MassedUnavailableError(status, code, message);
+			return new MassedApiError(status, code, message);
 	}
 }
 
@@ -321,27 +293,57 @@ function decodeVmImage(value: unknown, index: number): VmImageWire {
 }
 
 export function decodeRunningInstances(body: unknown): MassedInstanceWire[] {
-	const candidate = unwrapEnvelope(body, "runningInstances");
-	if (!Array.isArray(candidate)) throw invalidPayload("runningInstances must be an array");
-	return candidate.map((entry, index) => decodeInstance(entry, `runningInstances[${index}]`));
+	return runningInstanceCandidates(body).map((candidate) =>
+		decodeInstance(candidate.value, candidate.where),
+	);
 }
 
-export function decodeRunningInstance(body: unknown): MassedInstanceWire | null {
-	if (isRecord(body) && Object.hasOwn(body, "runningInstances")) {
-		return decodeSingleRunningInstance(body.runningInstances);
+// The single-instance route answers the same envelope the list route does, so the wanted instance is located by uuid before anything is decoded: a malformed entry the vendor listed beside it cannot fail the lookup of a well-formed wanted instance.
+export function decodeRunningInstance(body: unknown, uuid: string): MassedInstanceWire | null {
+	const match = runningInstanceCandidates(body).find((candidate) => candidateUuid(candidate.value) === uuid);
+	if (match === undefined) return null;
+	return decodeInstance(match.value, match.where);
+}
+
+interface InstanceCandidate {
+	value: unknown;
+	// Where the candidate sits in the response, so a decode error names the key the vendor actually sent.
+	where: string;
+}
+
+// An entry whose uuid is not a string matches no uuid, and the decoder reports that shape when the entry is decoded.
+function candidateUuid(value: unknown): string | null {
+	if (!isRecord(value)) return null;
+	const uuid = value.uuid;
+	return isString(uuid) ? uuid : null;
+}
+
+// The live API answers both instance routes with the same runningInstances envelope, holding the running instances or nothing at all when Massed has not listed the instance, while an older single-instance answer wraps one object in runningInstance or sends the bare instance object; a bare array is the list without an envelope, and an object carrying neither key is an instance answer only when it carries a string uuid.
+function runningInstanceCandidates(body: unknown): InstanceCandidate[] {
+	if (body === null || body === undefined) return [];
+	if (Array.isArray(body)) return listCandidates(body, "instances");
+	if (!isRecord(body)) throw invalidPayload("running instances must be an array or an object");
+	if (Object.hasOwn(body, "runningInstances")) {
+		return listCandidates(instanceListValue(body.runningInstances), "runningInstances");
 	}
-	const candidate = unwrapEnvelope(body, "runningInstance");
-	if (candidate === null) return null;
-	if (!isRecord(candidate)) throw invalidPayload("runningInstance must be an object or null");
-	return decodeInstance(candidate, "runningInstance");
+	if (Object.hasOwn(body, "runningInstance")) {
+		const value = body.runningInstance;
+		if (value === null || value === undefined) return [];
+		return [{ value, where: "runningInstance" }];
+	}
+	if (candidateUuid(body) !== null) return [{ value: body, where: "instance" }];
+	throw invalidPayload("response must carry runningInstances, runningInstance, or an instance with a string uuid");
 }
 
-// The live API answers the single-instance route with the same runningInstances envelope as the list route, holding that one instance or nothing at all when the uuid is not running.
-function decodeSingleRunningInstance(value: unknown): MassedInstanceWire | null {
+function listCandidates(values: readonly unknown[], key: string): InstanceCandidate[] {
+	return values.map((value, index) => ({ value, where: `${key}[${index}]` }));
+}
+
+// An absent or null envelope is an instance Massed has not listed yet rather than a malformed answer.
+function instanceListValue(value: unknown): unknown[] {
+	if (value === null || value === undefined) return [];
 	if (!Array.isArray(value)) throw invalidPayload("runningInstances must be an array");
-	if (value.length === 0) return null;
-	if (value.length > 1) throw invalidPayload(`runningInstances must hold at most one instance, got ${value.length}`);
-	return decodeInstance(value[0], "runningInstances[0]");
+	return value;
 }
 
 function decodeInstance(value: unknown, where: string): MassedInstanceWire {
@@ -353,7 +355,8 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	const status = value.status;
 	const osBooted = value.os_booted;
 	const active = value.active;
-	const commandStartup = decodeInstanceCommandStartup(value.command_startup, where);
+	validateInstanceCommandStartup(value.command_startup, where);
+	validateInstancePassword(value.password, where);
 	if (!isString(uuid)) throw invalidPayload(`${where}.uuid must be a string`);
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
@@ -369,21 +372,18 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 		name,
 		ip,
 		username,
-		password: decodeInstancePassword(value.password),
 		status,
 		os_booted: osBooted,
 		active,
-		command_startup: commandStartup,
 		image: decodeInstanceImage(value.image, `${where}.image`),
 		product: decodeInstanceProduct(value.product, `${where}.product`),
 	};
 }
 
-// An instance launched without a startup command reports command_startup as null, so the field is optional.
-function decodeInstanceCommandStartup(value: unknown, where: string): string | null {
-	if (value === undefined || value === null) return null;
+// An instance launched without a startup command reports command_startup as null, so the field is optional; its value echoes the launch command and its launch token, so the shape is validated and the value is not retained.
+function validateInstanceCommandStartup(value: unknown, where: string): void {
+	if (value === undefined || value === null) return;
 	if (!isString(value)) throw invalidPayload(`${where}.command_startup must be a string or null`);
-	return value;
 }
 
 // The API reports the login user of the instance image, which an Ubuntu image sets to a non-root account; a response that omits it leaves the login user unknown so the record still decodes and the caller falls back to the configured user.
@@ -393,9 +393,12 @@ function decodeInstanceUsername(value: unknown, where: string): string | null {
 	return value;
 }
 
-function decodeInstancePassword(value: unknown): string | number | null {
-	if (isString(value) || isFiniteNumber(value)) return value;
-	return null;
+// The vendor reports the instance login password on the same payload, which nothing here signs in with, so the shape is validated and the value is not retained.
+function validateInstancePassword(value: unknown, where: string): void {
+	if (value === undefined || value === null) return;
+	if (!isString(value) && !isFiniteNumber(value)) {
+		throw invalidPayload(`${where}.password must be a string, number, or null`);
+	}
 }
 
 function decodeInstanceImage(value: unknown, where: string): string | MassedInstanceImageWire {
@@ -436,7 +439,7 @@ export function decodeLaunchResponse(body: unknown): LaunchResponseWire {
 	const response = body.response;
 	if (!isString(response)) throw invalidPayload("launch response.response must be a string");
 	const decoded: LaunchResponseWire = { response };
-	if (isString(body.warning)) decoded.warning = body.warning;
+	if (isString(body.warning)) decoded.warning = redactText(body.warning);
 	return decoded;
 }
 

@@ -1,5 +1,6 @@
 import { parseJsonText } from "../json.ts";
 import type { Logger } from "../logger.ts";
+import { redactText } from "../redaction.ts";
 import {
 	type JsonDecoder,
 	type MassedApiError,
@@ -30,8 +31,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ATTEMPTS = 4;
 const MAX_BACKOFF_MS = 60_000;
 const MAX_RETRY_AFTER_MS = 300_000;
-
-const SECRET_KEY = /token|password|secret|authorization|api[_-]?key|private[_-]?key/i;
+const MAX_ERROR_BODY_EXCERPT_CHARS = 300;
 
 const identityDecoder: JsonDecoder<unknown> = (value) => value;
 
@@ -213,7 +213,6 @@ async function parseBody<T>(response: Response, decode: JsonDecoder<T>): Promise
 			response.status,
 			"invalid_response",
 			`${response.status} response was not valid JSON`,
-			text.slice(0, 2000),
 		);
 	}
 	return decodeAtStatus(decode, parsed.value, response.status);
@@ -238,8 +237,21 @@ function toTransportError(error: unknown): MassedTransportError {
 function toApiError(response: Response, raw: string): MassedApiError {
 	const parsed = parseJsonObject(raw);
 	const code = typeof parsed?.code === "string" ? parsed.code : null;
-	const message = pickMessage(parsed) ?? `${response.status} ${response.statusText}`.trim();
-	return createMassedApiError(response.status, code, message, redactBody(raw));
+	const statusLine = `${response.status} ${response.statusText}`.trim();
+	const flat = pickMessage(parsed);
+	const summary = flat ?? bodyExcerpt(statusLine, raw);
+	const message = redactText(summary);
+	return createMassedApiError(response.status, code, message);
+}
+
+function bodyExcerpt(statusLine: string, raw: string): string {
+	const excerpt = redactText(raw).replace(/\s+/g, " ").trim();
+	if (excerpt.length === 0) return statusLine;
+	const capped =
+		excerpt.length > MAX_ERROR_BODY_EXCERPT_CHARS
+			? `${excerpt.slice(0, MAX_ERROR_BODY_EXCERPT_CHARS)}...`
+			: excerpt;
+	return `${statusLine}: ${capped}`;
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
@@ -256,23 +268,6 @@ function pickMessage(parsed: Record<string, unknown> | null): string | null {
 		if (typeof value === "string" && value.length > 0) return value;
 	}
 	return null;
-}
-
-function redactBody(raw: string): string {
-	const parsed = parseJsonObject(raw);
-	if (parsed === null) return raw.slice(0, 2000);
-	return JSON.stringify(redactValue(parsed, 0));
-}
-
-function redactValue(value: unknown, depth: number): unknown {
-	if (depth > 6) return "[deep]";
-	if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
-	if (!isRecord(value)) return value;
-	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value)) {
-		out[key] = SECRET_KEY.test(key) ? "[redacted]" : redactValue(entry, depth + 1);
-	}
-	return out;
 }
 
 function parseRetryAfter(value: string | null): number | null {

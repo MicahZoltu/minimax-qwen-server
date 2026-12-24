@@ -1,6 +1,7 @@
 import { Logger, errorMessage } from "../logger.ts";
 import { AdapterError, isRetryableError } from "../models/support.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
+import { redactText } from "../redaction.ts";
 import { outputView } from "../sse.ts";
 import type { StagedInputDiscard } from "../staged-inputs.ts";
 import { isTerminalJobStatus } from "../types.ts";
@@ -312,7 +313,7 @@ export class QueueDispatcher implements Dispatcher {
 		}
 		if (status !== "ready") {
 			this.setPhase({ phase: "idle", instance: status });
-			if (status === "absent" || status === "terminated" || status === "error") {
+			if (this.needsProvisioning(status)) {
 				if (this.retryAt !== null && this.clock() < this.retryAt) {
 					this.setPhase({
 						phase: "admission_wait",
@@ -585,12 +586,15 @@ export class QueueDispatcher implements Dispatcher {
 
 	private async complete(run: ActiveRun, status: TerminalJobStatus, error: string | null): Promise<void> {
 		this.release(run);
-		this.store.settle(run.job.id, status, {
-			error,
+		const recorded = this.jobError(error);
+		const settled = this.store.settle(run.job.id, status, {
+			error: recorded,
 			finishedAt: this.nowIso(),
 			...this.terminalPatch(status),
 		});
 		this.active = null;
+		// A refused settle means another writer already finalized the row, so this run does not announce its outcome.
+		if (settled) this.logTerminal(run.job.id, run.job.model, status, recorded);
 		const job = this.store.get(run.job.id);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
@@ -618,8 +622,13 @@ export class QueueDispatcher implements Dispatcher {
 	}
 
 	private async finish(id: string, status: TerminalJobStatus, error: string | null): Promise<void> {
-		this.store.settle(id, status, { error, finishedAt: this.nowIso(), ...this.terminalPatch(status) });
+		const settled = this.store.settle(id, status, {
+			error: this.jobError(error),
+			finishedAt: this.nowIso(),
+			...this.terminalPatch(status),
+		});
 		const job = this.store.get(id);
+		if (settled && job !== null) this.logTerminal(job.id, job.model, status, job.error);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
 		if (job !== null) await this.discardStaged(job);
@@ -649,17 +658,33 @@ export class QueueDispatcher implements Dispatcher {
 		});
 	}
 
+	// Every dispatched job gets a terminal log line here, whether it settles through complete, through finish, or through the attempt-cap settle in applyRequeue; a deliberate cancel logs at info because it is not a failure while a failed job logs at warn.
+	private logTerminal(jobId: string, model: ModelId, status: TerminalJobStatus, error: string | null): void {
+		const fields = { jobId, model, status, error };
+		if (status === "cancelled") {
+			this.log.info("job cancelled", fields);
+		} else {
+			this.log.warn("job did not complete", fields);
+		}
+	}
+
+	// An engine or vendor message can echo a credential and the job error reaches the UI and the Tela error envelope, so it is scrubbed at the one place the dispatcher sets it rather than in the store that persists it.
+	private jobError(error: string | null): string | null {
+		return error === null ? null : redactText(error);
+	}
+
 	// The single attempt-cap decision: a job with no attempts left is failed for good and its staged inputs are released before the outcome is returned, otherwise it returns to the queue for another run.
 	private async applyRequeue(job: Job, error: string | null): Promise<RequeueOutcome> {
 		const attempt = job.attempt + 1;
 		if (attempt >= this.maxAttempts()) {
-			this.store.settle(job.id, "failed", {
+			const settled = this.store.settle(job.id, "failed", {
 				attempt,
 				remoteId: null,
 				finishedAt: this.nowIso(),
-				error: error ?? `attempt cap (${this.maxAttempts()}) reached`,
+				error: this.jobError(error ?? `attempt cap (${this.maxAttempts()}) reached`),
 			});
 			const failed = this.store.get(job.id) ?? job;
+			if (settled) this.logTerminal(failed.id, failed.model, "failed", failed.error);
 			this.emitJob(failed);
 			this.emitQueue();
 			await this.discardStaged(failed);
@@ -672,7 +697,7 @@ export class QueueDispatcher implements Dispatcher {
 			admittedAt: null,
 			startedAt: null,
 			finishedAt: null,
-			error,
+			error: this.jobError(error),
 		});
 		const updated = this.store.get(job.id) ?? job;
 		// The guarded write refuses a job that reached a terminal status, so the caller is told that no retry was scheduled instead of being promised one.
@@ -698,6 +723,11 @@ export class QueueDispatcher implements Dispatcher {
 		if (this.preflighted.has(adapter.model)) return;
 		await adapter.preflight();
 		this.preflighted.add(adapter.model);
+	}
+
+	// A record left booting by an earlier process is only refreshed at startup, so a queued job drives that boot to completion here instead of waiting for an operator to post a launch; a record still launching or tearing down is another writer's work and idles.
+	private needsProvisioning(status: InstanceStatus | "absent"): boolean {
+		return status === "absent" || status === "terminated" || status === "error" || status === "booting";
 	}
 
 	private async ensureInstance(): Promise<void> {

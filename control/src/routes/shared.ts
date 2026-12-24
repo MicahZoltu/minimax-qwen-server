@@ -71,6 +71,11 @@ export function isErrnoException(error: unknown): error is NodeJS.ErrnoException
 	return true;
 }
 
+// The health poll, the session API, and the /tela façade read one rule for the queue depth cap, so the draining word the health poll reports is the refusal a full queue gives a submission.
+export function queueAtCapacity(ctx: AppContext): boolean {
+	return ctx.queue.depth() >= ctx.constants.queue.maxDepth;
+}
+
 // The session API's view of a stored output row: the one output-view builder with the owner's username resolved, so no response reveals where the control plane keeps the media.
 export function toOutputView(store: Store, output: Output): OutputView {
 	return outputView(output, store.username(output.ownerUserId));

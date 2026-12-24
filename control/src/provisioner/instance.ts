@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
@@ -6,7 +7,13 @@ import { isHostStatusError, parseHostState } from "../host-status.ts";
 import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { productRefusalMessage, selectProduct } from "../massed/product-selection.ts";
+import { redactText } from "../redaction.ts";
+import {
+	type ProductSelection,
+	productSelectionRefusal,
+	refusedProduct,
+	selectProduct,
+} from "../massed/product-selection.ts";
 import {
 	MassedApiError,
 	MassedBillingError,
@@ -63,6 +70,7 @@ export type ProvisionFailure =
 
 export class ProvisionError extends Error {
 	readonly kind: ProvisionFailure;
+	// The one answer to whether the next attempt should retry: launch keeps a retryable failure in the launching state and the dispatcher backs off only when it is false.
 	readonly retryable: boolean;
 
 	constructor(
@@ -110,8 +118,9 @@ const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 
-// Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long before it counts as gone.
+// Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long, or for the boot timeout when that is shorter, and that wait is logged once.
 const REGISTRATION_GRACE_MS = 60_000;
+const NOT_LISTED_MESSAGE = "instance not listed yet; waiting for it to register";
 
 export interface LaunchCommandOptions {
 	payloadDir: string;
@@ -238,6 +247,24 @@ function bootDurationSeconds(record: InstanceRecord): number | null {
 	return Math.round((ready - launched) / 1000);
 }
 
+// The row snapshot a serialized body checks after every await: every write advances the revision, so a restart that rewrites the same booting status is still detected, while the watchdog's idle stamp writes without advancing it and leaves the snapshot current.
+interface RecordStamp {
+	uuid: string;
+	status: InstanceStatus;
+	terminatedAt: string | null;
+	revision: number;
+}
+
+// The outcome of one boot poll; a timeout carries the last poll or decode error, so the failure reason names what kept the instance from booting.
+interface BootPoll {
+	outcome: "booted" | "gone" | "unlisted" | "superseded" | "timeout";
+	error: string | null;
+}
+
+function neverBootedReason(error: string | null): string {
+	return error === null ? "instance never booted" : `instance never booted: ${error}`;
+}
+
 export class InstanceProvisioner implements Provisioner {
 	private readonly store: Store;
 	private readonly massed: MassedClient;
@@ -261,6 +288,9 @@ export class InstanceProvisioner implements Provisioner {
 
 	private record: InstanceRecord | null = null;
 	private regionOverride: string | null = null;
+	private serial: Promise<void> = Promise.resolve();
+	private writeRevision = 0;
+	private readonly serialContext = new AsyncLocalStorage<boolean>();
 
 	constructor(deps: ProvisionerDeps) {
 		this.store = deps.store;
@@ -287,6 +317,20 @@ export class InstanceProvisioner implements Provisioner {
 		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
 	}
 
+	// Boot recovery and a provisioning request both drive the one instance record, and every write spreads over whatever that record holds, so they run one at a time: the second starts from the row the first wrote instead of interleaving a second state machine over it. Terminate, restart, and idle marking write outside that queue, so a body re-checks its snapshot against the row after every await instead of writing over another writer's row.
+	// A body calling a serialized method would chain onto its own tail and wait forever for itself, so a reentrant call fails loudly instead of hanging; the call context tells a body's own nested call from an external caller that arrives while the body runs.
+	private serialized<T>(run: () => Promise<T>): Promise<T> {
+		if (this.serialContext.getStore() === true) {
+			return Promise.reject(new Error("serialized provisioner call made from inside a serialized body"));
+		}
+		const result = this.serial.then(() => this.serialContext.run(true, run));
+		this.serial = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
+
 	current(): InstanceRecord | null {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null) return null;
@@ -294,7 +338,23 @@ export class InstanceProvisioner implements Provisioner {
 		return record.status === "terminated" ? null : record;
 	}
 
-	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
+	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
+		return this.serialized(() => this.provisionInstance(opts));
+	}
+
+	markIdle(idleSince: string | null): void {
+		const record = this.record ?? this.store.latestInstance();
+		if (record === null || record.status !== "ready") return;
+		if (record.idleSince === idleSince) return;
+		this.record = record;
+		this.persist({ idleSince }, { advancesRevision: false });
+	}
+
+	refresh(): Promise<InstanceRecord> {
+		return this.serialized(() => this.refreshRecord());
+	}
+
+	private async provisionInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
 		if (opts?.regionName !== undefined && opts.regionName.length > 0) {
 			this.regionOverride = opts.regionName;
 		}
@@ -309,39 +369,43 @@ export class InstanceProvisioner implements Provisioner {
 		return this.launch();
 	}
 
-	markIdle(idleSince: string | null): void {
+	private async refreshRecord(): Promise<InstanceRecord> {
 		const record = this.record ?? this.store.latestInstance();
-		if (record === null || record.status !== "ready") return;
-		if (record.idleSince === idleSince) return;
+		if (record === null || record.uuid.length === 0) return this.provisionInstance();
 		this.record = record;
-		this.persist({ idleSince });
-	}
-
-	async refresh(): Promise<InstanceRecord> {
-		const record = this.record ?? this.store.latestInstance();
-		if (record === null || record.uuid.length === 0) return this.ensureInstance();
-		this.record = record;
-		let instance: MassedInstance | null;
-		try {
-			instance = await this.massed.getInstance(record.uuid);
-		} catch (error) {
-			if (error instanceof MassedNotFoundError) {
-				if (record.status === "tearing-down") {
-					return this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false });
-				}
+		const stamp = this.stampOf(record);
+		let instance = await this.fetchInstance(record.uuid);
+		const settledAfterFetch = this.supersededRecord(stamp);
+		if (settledAfterFetch !== null) return settledAfterFetch;
+		if (instance === null && record.status !== "tearing-down" && this.awaitsFirstListing(record)) {
+			instance = await this.waitForFirstListing(record.uuid, stamp);
+			const settledAfterGrace = this.supersededRecord(stamp);
+			if (settledAfterGrace !== null) return settledAfterGrace;
+		}
+		if (instance === null) {
+			if (record.status === "tearing-down") {
+				return this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false });
+			}
+			if (this.vendorHasListed(record)) {
 				return this.persist({
 					status: "error",
 					active: false,
 					lastError: "instance terminated out-of-band",
 				});
 			}
-			if (!isMassedError(error)) throw error;
-			const cls = classifyMassedError(error);
-			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
+			return this.terminateAndFail("instance never registered with Massed");
 		}
-		if (instance === null || !instance.active) {
+		if (!instance.active) {
 			if (record.status === "tearing-down") {
 				return this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false });
+			}
+			if (record.status === "booting" && !record.osBooted) {
+				return this.persist({
+					ip: instance.ip,
+					osBooted: instance.osBooted,
+					active: instance.active,
+					sshUser: this.retainedSshUser(instance.username),
+				});
 			}
 			return this.persist({
 				status: "error",
@@ -358,16 +422,84 @@ export class InstanceProvisioner implements Provisioner {
 			return terminated;
 		}
 		if (!this.hasTelaApiKey()) return this.launchFresh("tela api key unavailable");
-		const updated = this.persist({
+		return this.persist({
 			ip: instance.ip,
 			osBooted: instance.osBooted,
 			active: instance.active,
 			sshUser: this.retainedSshUser(instance.username),
 		});
-		if (updated.status === "booting" && instance.osBooted && instance.active && instance.ip !== null) {
-			return this.awaitReady();
+	}
+
+	// A record whose instance Massed has never listed yet is still registering, so a refresh waits out the bounded registration grace before settling it.
+	private awaitsFirstListing(record: InstanceRecord): boolean {
+		return record.status === "booting" && !this.vendorHasListed(record);
+	}
+
+	// The one registration grace the refresh and the boot poll share, so the window and the debug line that reports it are read in one place.
+	private registrationGraceMs(): number {
+		return Math.min(REGISTRATION_GRACE_MS, this.constants.provision.bootTimeoutSec * 1000);
+	}
+
+	// A record carrying a vendor-reported address, login user, boot flag, or active flag proves Massed had the instance even before this process polls it.
+	private vendorHasListed(record: InstanceRecord | null): boolean {
+		if (record === null) return false;
+		return record.ip !== null || record.osBooted || record.active || record.sshUser !== null;
+	}
+
+	// The client reports a 404 and an empty envelope alike as null, so absence carries no reason and each caller decides what it means from the observed and vendor-reported facts.
+	private async fetchInstance(uuid: string): Promise<MassedInstance | null> {
+		try {
+			return await this.massed.getInstance(uuid);
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			const cls = classifyMassedError(error);
+			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
 		}
-		return updated;
+	}
+
+	// The loop re-checks the row on every pass, so a record another writer settled stops polling instead of running out the registration grace.
+	private async waitForFirstListing(uuid: string, stamp: RecordStamp): Promise<MassedInstance | null> {
+		const deadline = this.clock() + this.registrationGraceMs();
+		let logged = false;
+		for (;;) {
+			if (this.supersededRecord(stamp) !== null) return null;
+			if (this.clock() >= deadline) return null;
+			if (!logged) {
+				logged = true;
+				this.log.debug(NOT_LISTED_MESSAGE, { uuid });
+			}
+			await this.sleep(this.pollIntervalMs);
+			const instance = await this.fetchInstance(uuid);
+			if (instance !== null) return instance;
+		}
+	}
+
+	private stampOf(record: InstanceRecord): RecordStamp {
+		return {
+			uuid: record.uuid,
+			status: record.status,
+			terminatedAt: record.terminatedAt,
+			revision: this.writeRevision,
+		};
+	}
+
+	// The one guard on a serialized body's snapshot: it re-reads the row after every await, and a row whose uuid, status, terminatedAt, or write revision moved belongs to the writer that settled it, which the body returns instead of writing over it, while an unrelated write such as an idle stamp leaves the snapshot current.
+	private supersededRecord(stamp: RecordStamp): InstanceRecord | null {
+		const current = this.record ?? this.store.latestInstance();
+		if (current === null) return null;
+		const settled =
+			current.uuid !== stamp.uuid ||
+			current.status !== stamp.status ||
+			current.terminatedAt !== stamp.terminatedAt ||
+			this.writeRevision !== stamp.revision;
+		return settled ? current : null;
+	}
+
+	// A serialized body starts from a row this provisioner holds, so a row missing after an await is a defect rather than a state to report.
+	private currentRecord(): InstanceRecord {
+		const record = this.record ?? this.store.latestInstance();
+		if (record === null) throw new ProvisionError("boot", "the instance record disappeared while provisioning");
+		return record;
 	}
 
 	async restart(): Promise<InstanceRecord> {
@@ -375,6 +507,7 @@ export class InstanceProvisioner implements Provisioner {
 		if (record === null || record.uuid.length === 0) {
 			throw new ProvisionError("boot", "no instance to restart");
 		}
+		this.record = record;
 		await this.massed.restart([record.uuid]);
 		this.persist({ status: "booting", readyAt: null, lastError: null });
 		return this.awaitReady();
@@ -383,6 +516,7 @@ export class InstanceProvisioner implements Provisioner {
 	async terminate(reason: string): Promise<void> {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null) return;
+		this.record = record;
 		if (record.uuid.length === 0) {
 			this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false, lastError: reason });
 			return;
@@ -417,11 +551,9 @@ export class InstanceProvisioner implements Provisioner {
 			attempt += 1;
 			if (attempt >= this.maxTeardownAttempts) {
 				this.persist({ status: "tearing-down", lastError: `terminate failed: ${reason}` });
-				throw new ProvisionError(
-					"teardown",
-					`terminate failed after ${attempt} attempts`,
-					{ retryable: true },
-				);
+				throw new ProvisionError("teardown", `terminate failed after ${attempt} attempts`, {
+					retryable: true,
+				});
 			}
 			await this.sleep(this.backoff(attempt));
 		}
@@ -437,9 +569,7 @@ export class InstanceProvisioner implements Provisioner {
 			target = await this.resolveTarget();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
-			// A launch refused for want of capacity stays in the launching state so the next attempt retries it, while a missing product or image pins the instance in error.
-			if (error.kind === "capacity") return this.persist({ status: "launching", lastError: error.message });
-			return this.failRecord(error.message);
+			return this.failLaunch(error);
 		}
 		const sku = target.sku;
 		const imageId = target.imageId;
@@ -456,7 +586,7 @@ export class InstanceProvisioner implements Provisioner {
 			sshKeyName = await this.resolveSshKey();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
-			return this.failRecord(error.message);
+			return this.failLaunch(error);
 		}
 
 		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
@@ -495,7 +625,7 @@ export class InstanceProvisioner implements Provisioner {
 			name: instanceName,
 			status: "booting",
 			launchedAt: this.nowIso(),
-			launchWarning: result.warning ?? null,
+			launchWarning: result.warning !== undefined ? redactText(result.warning) : null,
 			ip: null,
 			osBooted: false,
 			active: false,
@@ -509,21 +639,35 @@ export class InstanceProvisioner implements Provisioner {
 		return this.awaitReady();
 	}
 
+	// A failure the next attempt can survive stays in the launching state so it retries at once, while a missing product, image, or key pins the instance in error.
+	private failLaunch(error: ProvisionError): InstanceRecord {
+		if (error.retryable) return this.persist({ status: "launching", lastError: error.message });
+		return this.failRecord(error.message);
+	}
+
 	private async resolveTarget(): Promise<{ sku: GpuSku; imageId: number }> {
-		const productNames = this.constants.massed.productNames;
-		const selection = selectProduct(await this.readInventory(), productNames);
+		const inventory = await this.readInventory();
+		const selection = selectProduct(inventory, this.constants.massed.productNames);
 		const sku = selection.selected;
 		if (sku === null) {
 			this.log.warn("instance launch refused: no preferred product is launchable", {
 				products: selection.trials,
 			});
-			if (!selection.trials.some((trial) => trial.offered)) {
-				throw new ProvisionError("product", `product not offered: ${productNames.join(", ")}`);
+			if (selection.failure === "none-offered") {
+				throw new ProvisionError("product", productSelectionRefusal(selection));
 			}
-			throw new ProvisionError("capacity", productRefusalMessage(selection.trials));
+			this.persistRefusedProduct(selection);
+			throw new ProvisionError("capacity", productSelectionRefusal(selection), { retryable: true });
 		}
 		const imageId = await this.resolveImageId();
 		return { sku, imageId };
+	}
+
+	// A launch refused for want of capacity leaves the record naming the product that had no capacity, so the refusal shows in /api/instance and the UI and not only in the error text.
+	private persistRefusedProduct(selection: ProductSelection): void {
+		const sku = refusedProduct(selection);
+		if (sku === null) return;
+		this.persist({ productName: sku.name, priceCentsPerHour: sku.priceCentsPerHour });
 	}
 
 	private async readInventory(): Promise<GpuSku[]> {
@@ -551,7 +695,10 @@ export class InstanceProvisioner implements Provisioner {
 			images = await this.massed.images();
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
-			throw new ProvisionError("transport", `images failed: ${errorMessage(error)}`, { cause: error });
+			throw new ProvisionError("transport", `images failed: ${errorMessage(error)}`, {
+				retryable: true,
+				cause: error,
+			});
 		}
 		const match = images.find((entry) => entry.name === imageName);
 		if (match === undefined) throw new ProvisionError("image", `image not found: ${imageName}`);
@@ -619,25 +766,38 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async awaitReady(): Promise<InstanceRecord> {
-		const first = await this.pollBoot();
-		if (first === "gone") return this.failRecord("instance terminated out-of-band");
-		if (first === "timeout") {
+		const stamp = this.stampOf(this.currentRecord());
+		const first = await this.pollBoot(stamp);
+		if (first.outcome === "superseded") return this.currentRecord();
+		if (first.outcome === "gone") return this.failRecord("instance terminated out-of-band");
+		if (first.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
+		if (first.outcome === "timeout") {
 			await this.restartOnce();
-			const second = await this.pollBoot();
-			if (second === "gone") return this.failRecord("instance terminated out-of-band");
-			if (second === "timeout") return this.terminateAndFail("instance never booted");
+			const second = await this.pollBoot(stamp);
+			if (second.outcome === "superseded") return this.currentRecord();
+			if (second.outcome === "gone") return this.failRecord("instance terminated out-of-band");
+			if (second.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
+			if (second.outcome === "timeout") {
+				return this.terminateAndFail(neverBootedReason(second.error ?? first.error));
+			}
 		}
-		if (!(await this.pollSshOnce())) {
+		const ssh = await this.pollSshOnce(stamp);
+		if (ssh === "superseded") return this.currentRecord();
+		if (ssh === "unreachable") {
 			await this.restartOnce();
-			if (!(await this.pollSshOnce())) return this.terminateAndFail("SSH unreachable");
+			const retried = await this.pollSshOnce(stamp);
+			if (retried === "superseded") return this.currentRecord();
+			if (retried === "unreachable") return this.terminateAndFail("SSH unreachable");
 		}
 		try {
 			await this.openTunnels();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
+			const settled = this.supersededRecord(stamp);
+			if (settled !== null) return settled;
 			return this.failRecord(`tunnel setup failed: ${error.message}`);
 		}
-		return this.waitForHealth();
+		return this.waitForHealth(stamp);
 	}
 
 	// No Tela API key means the instance cannot be used, so a caller with a live one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
@@ -663,68 +823,77 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	private async pollBoot(): Promise<"booted" | "timeout" | "gone"> {
+	private async pollBoot(stamp: RecordStamp): Promise<BootPoll> {
 		const uuid = this.requireUuid();
 		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
-		// An instance Massed has never listed is still registering rather than gone, so an empty answer is retried until the registration grace runs out; after a first sighting, absence is a real failure.
-		const registrationDeadline = Math.min(deadline, this.clock() + REGISTRATION_GRACE_MS);
-		let observed = false;
+		// An instance Massed has never listed is still registering rather than gone, so an empty answer or a 404 is retried until the registration grace runs out; after a first sighting, absence is a real failure.
+		const registrationDeadline = this.clock() + this.registrationGraceMs();
+		let observed = this.vendorHasListed(this.record);
 		let notListedLogged = false;
+		let lastError: string | null = null;
 		for (;;) {
+			if (this.supersededRecord(stamp) !== null) return { outcome: "superseded", error: lastError };
 			let instance: MassedInstance | null;
 			try {
 				instance = await this.massed.getInstance(uuid);
 			} catch (error) {
-				if (error instanceof MassedNotFoundError) return "gone";
 				if (!isMassedError(error)) throw error;
-				this.log.warn("getInstance failed during boot; will retry", {
-					error: errorMessage(error),
-				});
-				if (this.clock() >= deadline) return "timeout";
+				lastError = errorMessage(error);
+				this.log.warn("getInstance failed during boot; will retry", { error: lastError });
+				if (this.clock() >= deadline) return { outcome: "timeout", error: lastError };
 				await this.sleep(this.pollIntervalMs);
 				continue;
 			}
-			if (instance === null || !instance.active) {
-				if (observed || this.clock() >= registrationDeadline) return "gone";
+			if (this.supersededRecord(stamp) !== null) return { outcome: "superseded", error: lastError };
+			if (instance === null) {
+				if (observed) return { outcome: "gone", error: lastError };
+				if (this.clock() >= registrationDeadline) return { outcome: "unlisted", error: lastError };
 				if (!notListedLogged) {
 					notListedLogged = true;
-					this.log.debug("instance not listed yet; waiting for it to register", { uuid });
+					this.log.debug(NOT_LISTED_MESSAGE, { uuid });
 				}
 				await this.sleep(this.pollIntervalMs);
 				continue;
 			}
+			// A non-null answer means Massed has listed the instance, even while it is still inactive, so it is never treated as unregistered.
 			observed = true;
-			this.persist({
+			const updated = this.persist({
 				ip: instance.ip,
 				osBooted: instance.osBooted,
 				active: instance.active,
 				sshUser: this.retainedSshUser(instance.username),
 			});
-			if (instance.osBooted && instance.active && instance.ip !== null) return "booted";
-			if (this.clock() >= deadline) return "timeout";
+			// This body's own write advances the row revision, so the stamp moves with it and the next pass checks against the write it just made rather than its start snapshot.
+			Object.assign(stamp, this.stampOf(updated));
+			if (instance.osBooted && instance.active && instance.ip !== null) return { outcome: "booted", error: lastError };
+			if (this.clock() >= deadline) return { outcome: "timeout", error: lastError };
 			await this.sleep(this.pollIntervalMs);
 		}
 	}
 
-	private async pollSshOnce(): Promise<boolean> {
+	private async pollSshOnce(stamp: RecordStamp): Promise<"reachable" | "unreachable" | "superseded"> {
 		const deadline = this.clock() + this.constants.provision.sshTimeoutSec * 1000;
 		for (;;) {
+			if (this.supersededRecord(stamp) !== null) return "superseded";
 			try {
 				await this.ssh.connect(this.sshTarget());
 				const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
-				if (result.code === 0) return true;
+				if (this.supersededRecord(stamp) !== null) return "superseded";
+				if (result.code === 0) return "reachable";
 			} catch (error) {
 				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
 				this.log.debug("ssh probe failed", { error: errorMessage(error) });
 			}
-			if (this.clock() >= deadline) return false;
+			if (this.clock() >= deadline) return "unreachable";
 			await this.sleep(this.pollIntervalMs);
 		}
 	}
 
-	private async waitForHealth(): Promise<InstanceRecord> {
+	private async waitForHealth(stamp: RecordStamp): Promise<InstanceRecord> {
 		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
 		for (;;) {
+			const settledBeforeRead = this.supersededRecord(stamp);
+			if (settledBeforeRead !== null) return settledBeforeRead;
 			let status: HostState | null = null;
 			try {
 				status = await this.readHostState();
@@ -734,10 +903,14 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			if (status !== null) {
 				if (status.phase === "failed") {
+					const settled = this.supersededRecord(stamp);
+					if (settled !== null) return settled;
 					return this.failRecord(status.error ?? "bootstrap failed");
 				}
 				await this.recoverContainers(status);
 				if (status.ready) {
+					const settled = this.supersededRecord(stamp);
+					if (settled !== null) return settled;
 					const ready = this.persist({
 						status: "ready",
 						readyAt: this.nowIso(),
@@ -754,6 +927,8 @@ export class InstanceProvisioner implements Provisioner {
 				}
 			}
 			if (this.clock() >= deadline) {
+				const settled = this.supersededRecord(stamp);
+				if (settled !== null) return settled;
 				return this.terminateAndFail("host never became ready");
 			}
 			await this.sleep(this.pollIntervalMs);
@@ -785,9 +960,14 @@ export class InstanceProvisioner implements Provisioner {
 		};
 	}
 
-	// Massed reports the login user only once the instance exists, so a launch reuses the last reported one and the payload runs as that account, which keeps the state files it writes readable over SSH.
+	// Massed reports the login user only once the instance exists, so a launch reuses the last reported one for the same image, which keeps the state files it writes readable over SSH; a record from another image may name an account that is not the login user there, so the payload falls back to discovering the account that holds the launch key.
 	private knownSshUser(): string | null {
-		return this.record?.sshUser ?? this.store.latestInstance()?.sshUser ?? null;
+		if (this.record !== null && this.record.sshUser !== null) return this.record.sshUser;
+		const previous = this.store.latestInstance();
+		if (previous === null || previous.sshUser === null) return null;
+		if (this.record === null || this.record.imageId === 0) return null;
+		if (previous.imageId !== this.record.imageId) return null;
+		return previous.sshUser;
 	}
 
 	private async recoverContainers(status: HostState): Promise<void> {
@@ -853,9 +1033,10 @@ export class InstanceProvisioner implements Provisioner {
 		return false;
 	}
 
-	// A response that omits the login user keeps the one an earlier response reported, because forgetting it would send the next SSH connection to the configured fallback user that an Ubuntu image refuses.
+	// A response that omits the login user or reports a blank one keeps the user an earlier response reported, because forgetting it would send the next SSH connection to the configured fallback user that an Ubuntu image refuses.
 	private retainedSshUser(reported: string | null): string | null {
-		return reported ?? this.record?.sshUser ?? null;
+		if (reported !== null && reported.trim().length > 0) return reported;
+		return this.record?.sshUser ?? null;
 	}
 
 	private sshTarget(): SshTarget {
@@ -903,11 +1084,23 @@ export class InstanceProvisioner implements Provisioner {
 		return this.persist({ status: "error", lastError: message });
 	}
 
-	private persist(patch: Partial<InstanceRecord>): InstanceRecord {
+	// Every lastError write reaches /api/instance and the UI, and a host or vendor message can echo a secret, so it is scrubbed once here instead of at each writer.
+	// Every write advances the row revision that supersedes an in-flight serialized body; the watchdog's idle stamp passes advancesRevision: false because it leaves the snapshot current.
+	private persist(
+		patch: Partial<InstanceRecord>,
+		options: { advancesRevision?: boolean } = {},
+	): InstanceRecord {
+		const base = this.record;
+		if (base === null) {
+			throw new ProvisionError("boot", "instance write attempted before the provisioner held a record");
+		}
 		const now = this.nowIso();
-		const base = this.record ?? blankRecord(now);
 		const next: InstanceRecord = { ...base, ...patch, updatedAt: now };
+		if (patch.lastError !== undefined && patch.lastError !== null) {
+			next.lastError = redactText(patch.lastError);
+		}
 		this.record = next;
+		if (options.advancesRevision !== false) this.writeRevision += 1;
 		if (next.uuid.length > 0) this.store.upsertInstance(next);
 		if (patch.status !== undefined) this.emitStatus(next.status);
 		return next;

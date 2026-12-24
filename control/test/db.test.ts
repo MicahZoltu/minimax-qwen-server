@@ -319,6 +319,15 @@ describe("jobs", () => {
 		expect(updated?.params).toEqual({ prompt: "changed" });
 	});
 
+	test("persists a job error exactly as the writer supplied it", () => {
+		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: {} });
+		const error = "upstream rejected token=job-secret";
+		store.updateJob(job.id, { error });
+		expect(store.getJob(job.id)?.error).toBe(error);
+		expect(store.moveJob(job.id, "failed", { error })).toBe(true);
+		expect(store.getJob(job.id)?.error).toBe(error);
+	});
+
 	test("reorders queued jobs and keeps positions dense", () => {
 		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });

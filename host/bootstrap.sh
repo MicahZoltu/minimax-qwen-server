@@ -24,11 +24,29 @@ if [ -z "$WORK_DIR" ] || [ "${WORK_DIR#/}" = "$WORK_DIR" ]; then
 	exit "$EXIT_USAGE"
 fi
 
+# Explains why a root payload has no login-user owner to switch to: the login user resolved to root, or no non-root login user was found, or its owner cannot be resolved.
+missing_login_user_reason() {
+	local user
+	user="$(login_user_name)"
+	if [ "${HOST_LOGIN_USER:-}" = "root" ]; then
+		printf 'login user is root'
+		return 0
+	fi
+	if [ -z "$user" ]; then
+		printf 'no non-root login user found'
+		return 0
+	fi
+	printf 'cannot resolve the owner of login user %s' "$user"
+}
+
 # The startup command that starts this payload may run as root while the control plane SSHes in as the instance's login user, so the payload re-runs itself once as that user, which leaves the payload and every later SSH-invoked script working as one owner. A switch that cannot start leaves this process as root, which can still finish the boot; login_user_owner refuses a second switch.
 reexec_as_login_user() {
 	local owner login_user assignments=() name status=0
 	owner="$(login_user_owner)"
 	if [ -z "$owner" ]; then
+		if [ "$(id -u)" -eq 0 ]; then
+			printf 'bootstrap: %s; staying root, so the control plane login user cannot read %s over SSH\n' "$(missing_login_user_reason)" "$STATE_FILE" >&2
+		fi
 		return 0
 	fi
 	login_user="$(login_user_name)"
@@ -43,7 +61,7 @@ reexec_as_login_user() {
 		return 1
 	fi
 	# sudo resets the environment it hands the command, and this payload reads every injected variable by name, so each one travels by value on the env command line; HOST_LOGIN_USER carries the account this process resolved, which the re-run needs to name in its own diagnostics.
-	for name in ARTIFACT_BASE_URL CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY; do
+	for name in "${HOST_INJECTED_NAMES[@]}"; do
 		if [ -n "${!name:-}" ]; then
 			assignments+=("$name=${!name}")
 		fi
@@ -118,6 +136,9 @@ ensure_state_dir_owner() {
 	local owner
 	owner="$(login_user_owner)"
 	if [ -z "$owner" ]; then
+		if [ "$(id -u)" -eq 0 ]; then
+			printf 'bootstrap: %s; leaving %s owned by root, which the control plane login user cannot write over SSH\n' "$(missing_login_user_reason)" "$HOST_STATE_DIR" >&2
+		fi
 		return 0
 	fi
 	chown "$owner" "$HOST_STATE_DIR" || return 1
@@ -183,9 +204,6 @@ install_docker() {
 		"containerd.io=${CONTAINERD_VERSION}${suffix}" \
 		"docker-buildx-plugin=${DOCKER_BUILDX_VERSION}${suffix}" \
 		"docker-compose-plugin=${DOCKER_COMPOSE_VERSION}${suffix}" || return 1
-	if ! id -nG "$(id -un)" | grep -qw docker; then
-		privileged usermod -aG docker "$(id -un)" || true
-	fi
 	return 0
 }
 

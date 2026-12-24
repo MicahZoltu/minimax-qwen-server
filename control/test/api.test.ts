@@ -21,6 +21,7 @@ import {
 	immediateSleep,
 	jsonRecord,
 	makeContext,
+	makeInstanceRecord,
 	makeSettings,
 	requireArray,
 	requireBoolean,
@@ -484,10 +485,11 @@ describe("instance routes", () => {
 		);
 		expect(await availability.json()).toMatchObject({
 			availability: {
-				productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 				productName: "gpu_1x_pro_6000_blackwell",
-				capacityAvailable: true,
+				launchable: true,
 				priceCentsPerHour: 362,
+				refusal: null,
+				inventoryRead: "ok",
 			},
 		});
 
@@ -496,7 +498,6 @@ describe("instance routes", () => {
 
 		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
 		expect(await price.json()).toMatchObject({
-			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			productName: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
 		});
@@ -526,7 +527,7 @@ describe("instance routes", () => {
 		expect(await availability.json()).toMatchObject({
 			availability: {
 				productName: "gpu_1x_pro_6000_blackwell_low_storage",
-				capacityAvailable: true,
+				launchable: true,
 				regionsWithCapacityAvailable: ["eu-central"],
 				priceCentsPerHour: 219,
 			},
@@ -536,6 +537,86 @@ describe("instance routes", () => {
 		expect(await price.json()).toMatchObject({
 			productName: "gpu_1x_pro_6000_blackwell_low_storage",
 			priceCentsPerHour: 219,
+		});
+	});
+
+	test("names every offered product as out of capacity when none has capacity", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell_low_storage",
+				priceCentsPerHour: 219,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
+				regionsWithCapacityAvailable: [],
+				capacityAvailable: false,
+			},
+			{
+				name: "gpu_1x_pro_6000_blackwell",
+				priceCentsPerHour: 362,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
+				regionsWithCapacityAvailable: [],
+				capacityAvailable: false,
+			},
+		];
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+
+		expect(await availability.json()).toMatchObject({
+			availability: {
+				productName: null,
+				launchable: false,
+				refusal:
+					"no capacity for any preferred product: gpu_1x_pro_6000_blackwell_low_storage (no capacity), gpu_1x_pro_6000_blackwell (no capacity)",
+				inventoryRead: "ok",
+			},
+		});
+	});
+
+	test("names the preferred products as not offered when the account has none of them", async () => {
+		harness.massed.inventoryResult = [];
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+
+		expect(await availability.json()).toMatchObject({
+			availability: {
+				productName: null,
+				launchable: false,
+				refusal:
+					"product not offered: gpu_1x_pro_6000_blackwell_low_storage, gpu_1x_pro_6000_blackwell",
+				inventoryRead: "ok",
+			},
+		});
+	});
+
+	test("pairs each reported price with the product it belongs to", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell_low_storage",
+				priceCentsPerHour: 219,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
+				regionsWithCapacityAvailable: ["eu-central"],
+				capacityAvailable: true,
+			},
+		];
+		harness.provisioner.record = makeInstanceRecord();
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+		expect(await availability.json()).toMatchObject({
+			availability: {
+				productName: "gpu_1x_pro_6000_blackwell_low_storage",
+				priceCentsPerHour: 219,
+			},
+		});
+
+		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
+		expect(await price.json()).toEqual({
+			productName: "gpu_1x_pro_6000_blackwell",
+			priceCentsPerHour: 362,
 		});
 	});
 

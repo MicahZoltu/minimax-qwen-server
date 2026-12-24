@@ -29,7 +29,7 @@ export function defaultRuntimeSettings(): RuntimeSettings {
 }
 
 // The URL constructor is the runtime's only URL parser and reports malformed input only by throwing a TypeError, so this single boundary translates that failure into a typed, checkable result; any other exception is a programming error and propagates.
-function tryParseUrl(value: string): URL | null {
+export function tryParseUrl(value: string): URL | null {
 	try {
 		return new URL(value);
 	} catch (error) {

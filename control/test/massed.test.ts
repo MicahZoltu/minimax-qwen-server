@@ -13,6 +13,7 @@ import {
 	MassedTransportError,
 	MassedUnavailableError,
 	MassedValidationError,
+	decodeRunningInstances,
 	type MassedHttpConfig,
 } from "../src/massed/types.ts";
 import type { MassedInstance } from "../src/types.ts";
@@ -53,7 +54,6 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 		status: "running",
 		osBooted: true,
 		active: true,
-		commandStartup: "",
 		image: "tela-runtime",
 		product: { name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 },
 		...overrides,
@@ -151,6 +151,21 @@ describe("MassedClient instances", () => {
 		expect(first?.ip).toBe("203.0.113.10");
 	});
 
+	test("does not retain the login password on the decoded wire", () => {
+		const [wire] = decodeRunningInstances({ runningInstances: [defaultInstance("pw")] });
+		expect(Object.hasOwn(wire ?? {}, "password")).toBe(false);
+	});
+
+	test("rejects a login password that is neither a string, number, nor null", async () => {
+		mock.always("GET", "/instance", {
+			body: { runningInstances: [{ ...defaultInstance("bad-password"), password: { value: "x" } }] },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
 	test("maps a booting instance with null ip and no product", async () => {
 		mock.instances = [
 			{
@@ -179,14 +194,29 @@ describe("MassedClient instances", () => {
 		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
 	});
 
-	test("maps an instance launched without a startup command", async () => {
+	test("tolerates a startup command without retaining it on the domain instance", async () => {
 		mock.always("GET", "/instance", {
-			body: { runningInstances: [{ ...defaultInstance("console"), command_startup: null }] },
+			body: {
+				runningInstances: [
+					{ ...defaultInstance("command"), command_startup: "bash -lc 'HOST_LAUNCH_TOKEN=secret'" },
+					{ ...defaultInstance("no-command"), command_startup: null },
+				],
+			},
 		});
 		const client = makeClient();
-		const instance = (await client.listInstances())[0];
-		expect(instance?.uuid).toBe("console");
-		expect(instance?.commandStartup).toBeNull();
+		const instances = await client.listInstances();
+		expect(instances.map((instance) => instance.uuid)).toEqual(["command", "no-command"]);
+		expect(instances.every((instance) => !Object.hasOwn(instance, "commandStartup"))).toBe(true);
+	});
+
+	test("rejects a startup command that is neither a string nor null", async () => {
+		mock.always("GET", "/instance", {
+			body: { runningInstances: [{ ...defaultInstance("bad-command"), command_startup: 7 }] },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
 	});
 
 	test("getInstance decodes the runningInstances array the live API answers with", async () => {
@@ -225,6 +255,22 @@ describe("MassedClient instances", () => {
 		expect(await client.getInstance("missing")).toBeNull();
 	});
 
+	test("getInstance decodes the bare array body the list route accepts", async () => {
+		mock.always("GET", "/instance/:uuid", { body: [defaultInstance("bare")] });
+		mock.always("GET", "/instance", { body: [defaultInstance("bare")] });
+		const client = makeClient();
+		expect((await client.getInstance("bare"))?.uuid).toBe("bare");
+		expect((await client.listInstances()).map((instance) => instance.uuid)).toEqual(["bare"]);
+	});
+
+	test("reads a null runningInstances envelope as an instance that is not listed yet", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: null } });
+		mock.always("GET", "/instance", { body: { runningInstances: null } });
+		const client = makeClient();
+		expect(await client.getInstance("missing")).toBeNull();
+		expect(await client.listInstances()).toEqual([]);
+	});
+
 	test("getInstance maps 404 to null", async () => {
 		mock.fail("GET", "/instance/:uuid", 404, { message: "instance not found", code: "not_found" });
 		const client = makeClient({ maxAttempts: 1 });
@@ -246,22 +292,80 @@ describe("MassedClient instances", () => {
 		expect(err.code).toBe("invalid_response");
 	});
 
-	test("rejects a malformed single instance with a typed error", async () => {
-		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [{ uuid: 1 }] } });
+	test("rejects a malformed wanted instance with a typed error", async () => {
+		mock.always("GET", "/instance/:uuid", {
+			body: { runningInstances: [{ ...defaultInstance("abc"), status: 7 }] },
+		});
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.getInstance("abc"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
 
-	test("rejects a single-instance answer holding more than one instance", async () => {
+	test("finds a well-formed wanted instance beside a malformed sibling entry", async () => {
+		mock.always("GET", "/instance/:uuid", {
+			body: { runningInstances: [{ uuid: 1 }, defaultInstance("wanted")] },
+		});
+		const client = makeClient();
+		expect((await client.getInstance("wanted"))?.uuid).toBe("wanted");
+	});
+
+	test("reads a list whose entries carry no readable uuid as not listing the instance", async () => {
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [{ uuid: 1 }] } });
+		const client = makeClient({ maxAttempts: 1 });
+		expect(await client.getInstance("abc")).toBeNull();
+	});
+
+	test("accepts a bare instance object carrying a string uuid", async () => {
+		mock.always("GET", "/instance/:uuid", { body: defaultInstance("bare-object") });
+		mock.always("GET", "/instance", { body: defaultInstance("bare-object") });
+		const client = makeClient();
+		expect((await client.getInstance("bare-object"))?.uuid).toBe("bare-object");
+		expect((await client.listInstances()).map((instance) => instance.uuid)).toEqual(["bare-object"]);
+	});
+
+	test("rejects an object carrying neither an envelope nor a string uuid", async () => {
+		mock.always("GET", "/instance", { body: { detail: "unexpected" } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("rejects a bare object whose uuid is not a string", async () => {
+		mock.always("GET", "/instance", { body: { uuid: 7 } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
+
+	test("names a malformed bare instance at the instance label", async () => {
+		mock.always("GET", "/instance", {
+			body: { ...defaultInstance("broken"), status: 7 },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.listInstances());
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.message).toContain("instance.status");
+	});
+
+	test("selects the requested instance from a list holding more than one", async () => {
 		mock.always("GET", "/instance/:uuid", {
 			body: { runningInstances: [defaultInstance("a"), defaultInstance("b")] },
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.getInstance("a"));
-		expect(err).toBeInstanceOf(MassedApiError);
-		expect(err.code).toBe("invalid_response");
+		expect((await client.getInstance("a"))?.uuid).toBe("a");
+		expect((await client.getInstance("b"))?.uuid).toBe("b");
+		expect(await client.getInstance("missing")).toBeNull();
+	});
+
+	test("returns null when the only listed instance carries another uuid", async () => {
+		mock.always("GET", "/instance/:uuid", {
+			body: { runningInstances: [defaultInstance("other")] },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		expect(await client.getInstance("wanted")).toBeNull();
 	});
 });
 
@@ -296,6 +400,21 @@ describe("MassedClient launch, restart, terminate", () => {
 			regionName: "any",
 		});
 		expect(result).toEqual({ uuid: "instance-uuid-1", warning: "quota exceeded" });
+	});
+
+	test("redacts a vendor launch warning that echoes the startup command", async () => {
+		mock.launch.body = {
+			response: "instance-uuid-1",
+			warning: "rejected HOST_LAUNCH_TOKEN='launch-secret' bash -lc bootstrap",
+		};
+		const client = makeClient();
+		const result = await client.launch({
+			imageId: 7,
+			productName: "gpu_1x_pro_6000_blackwell",
+			regionName: "any",
+		});
+		expect(result.warning).not.toContain("launch-secret");
+		expect(result.warning).toContain("[redacted]");
 	});
 
 	test("does not retry a launch on a retryable status", async () => {
@@ -479,16 +598,48 @@ describe("MassedClient error mapping", () => {
 		});
 	}
 
-	test("redacts credential-shaped fields in the error body", async () => {
+	test("redacts a vendor message that echoes the launch command", async () => {
 		mock.fail("GET", "/images", 422, {
-			message: "bad",
+			message: "rejected command: HOST_LAUNCH_TOKEN='launch-secret' bash -lc 'set -euo pipefail'",
 			code: "validation_error",
-			password: "hunter2",
 		});
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.images());
-		expect(err.body).not.toContain("hunter2");
-		expect(err.body).toContain("[redacted]");
+		expect(err.message).not.toContain("launch-secret");
+		expect(err.message).toContain("[redacted]");
+	});
+
+	test("surfaces nested, array, and raw vendor error bodies in the message", async () => {
+		const bodies = [
+			{ status: 422, body: { error: { message: "nested detail" } }, expected: "nested detail" },
+			{ status: 422, body: { errors: [{ message: "array detail" }] }, expected: "array detail" },
+			{ status: 502, rawBody: "upstream plain text failure", expected: "upstream plain text failure" },
+			{ status: 502, rawBody: "<html>\n  <body>proxy error</body>\n</html>", expected: "proxy error" },
+		];
+		for (const entry of bodies) {
+			mock.reset();
+			mock.always("GET", "/images", {
+				status: entry.status,
+				...(entry.rawBody === undefined ? { body: entry.body } : { rawBody: entry.rawBody }),
+			});
+			const client = makeClient({ maxAttempts: 1 });
+			const err = await capture(client.images());
+			expect(err.message).toContain(String(entry.status));
+			expect(err.message).toContain(entry.expected);
+		}
+	});
+
+	test("caps and redacts the fallback error body excerpt", async () => {
+		mock.always("GET", "/images", {
+			status: 422,
+			rawBody: `token=secret-body-token ${"x".repeat(2000)}`,
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.images());
+		expect(err.message).toContain("422");
+		expect(err.message).not.toContain("secret-body-token");
+		expect(err.message).toContain("[redacted]");
+		expect(err.message.length).toBeLessThan(450);
 	});
 });
 

@@ -1,3 +1,4 @@
+import { redactFields, redactText } from "./redaction.ts";
 import type { LogLevel } from "./types.ts";
 
 export type LogFields = Record<string, unknown>;
@@ -11,11 +12,6 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 	error: 40,
 };
 
-const REDACTED = "[redacted]";
-
-// Massed echoes an instance's startup command back, and that command embeds HOST_LAUNCH_TOKEN, so any field naming it carries a secret.
-const SECRET_KEY = /token|password|secret|authorization|cookie|api[_-]?key|private[_-]?key|command[_-]?startup/i;
-
 export function parseLogLevel(value: string | undefined): LogLevel {
 	if (value === "debug" || value === "info" || value === "warn" || value === "error") {
 		return value;
@@ -25,22 +21,6 @@ export function parseLogLevel(value: string | undefined): LogLevel {
 
 export function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function redactValue(value: unknown, depth: number): unknown {
-	if (depth > 6) return "[deep]";
-	if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
-	if (value instanceof Error) return errorMessage(value);
-	if (!isRecord(value)) return value;
-	const out: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value)) {
-		out[key] = SECRET_KEY.test(key) ? REDACTED : redactValue(entry, depth + 1);
-	}
-	return out;
 }
 
 export class Logger {
@@ -63,11 +43,12 @@ export class Logger {
 		const record: Record<string, unknown> = {
 			ts: new Date().toISOString(),
 			level,
-			message,
+			message: redact ? redactText(message) : message,
 		};
 		if (fields !== undefined) {
-			for (const [key, value] of Object.entries(fields)) {
-				record[key] = redact && SECRET_KEY.test(key) ? REDACTED : redactValue(value, 0);
+			const output = redact ? redactFields(fields) : fields;
+			for (const [key, value] of Object.entries(output)) {
+				record[key] = value;
 			}
 		}
 		this.sink(`${JSON.stringify(record)}\n`);

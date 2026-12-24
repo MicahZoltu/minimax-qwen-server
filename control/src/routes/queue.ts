@@ -14,6 +14,7 @@ import {
 	isRecord,
 	narrowOwnerFilter,
 	notFound,
+	queueAtCapacity,
 	reachesOwner,
 	requireUser,
 	toJobView,
@@ -60,7 +61,7 @@ export function registerQueue(router: Router<AppContext>): void {
 			const detail = parsed.param === null ? parsed.message : `params.request.${parsed.param}: ${parsed.message}`;
 			return badRequest(detail);
 		}
-		if (ctx.queue.depth() >= ctx.constants.queue.maxDepth) {
+		if (queueAtCapacity(ctx)) {
 			return json({ error: "queue is full" }, 429);
 		}
 		const user = requireUser(info);

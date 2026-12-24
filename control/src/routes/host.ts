@@ -27,7 +27,8 @@ async function collectEntries(
 	return entries;
 }
 
-// The archive records the mode the repository gives the host scripts, because the control plane runs them straight from the extracted payload.
+// The archive records 0755 for every host script and 0644 for the rest of the payload.
+// Every host script is invoked through bash, so a lost mode cannot break a boot.
 async function buildHostPayload(
 	hostDir: string,
 	files: FileAccess,

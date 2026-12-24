@@ -67,7 +67,6 @@ export interface MassedInstance {
 	status: string;
 	osBooted: boolean;
 	active: boolean;
-	commandStartup: string | null;
 	image: string;
 	product: { name: string; priceHr: number; finalPriceHr: number };
 }

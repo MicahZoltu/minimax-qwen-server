@@ -1,9 +1,9 @@
 import type { AppContext } from "../context.ts";
-import { selectProduct } from "../massed/product-selection.ts";
+import { productSelectionRefusal, selectProduct, type ProductSelection } from "../massed/product-selection.ts";
 import { isMassedError } from "../massed/types.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { body, json, type Router } from "../router.ts";
-import type { GpuSku, InstanceView } from "../types.ts";
+import type { InstanceView } from "../types.ts";
 import { badRequest, computeSpendCents, conflict, deriveInstance, touch } from "./shared.ts";
 
 function derivedFor(ctx: AppContext): "busy" | "idle" | null {
@@ -20,25 +20,32 @@ function currentView(ctx: AppContext): InstanceView {
 	return toInstanceView(ctx.provisioner.current(), derivedFor(ctx));
 }
 
+// The inventory is a live vendor read, so a failed one leaves the preferred product unknown rather than failing the request that reports it.
+async function preferredSelection(ctx: AppContext): Promise<ProductSelection | null> {
+	try {
+		return selectProduct(await ctx.massed.inventory(), ctx.constants.massed.productNames);
+	} catch (error) {
+		if (!isMassedError(error)) throw error;
+		return null;
+	}
+}
+
 export function registerInstance(router: Router<AppContext>): void {
 	router.add("GET", "/api/instance", (_req, _params, ctx) => json(currentView(ctx)));
 
 	router.add("GET", "/api/instance/availability", async (_req, _params, ctx) => {
-		const record = ctx.provisioner.current();
-		const productNames = ctx.constants.massed.productNames;
-		let sku: GpuSku | null = null;
-		try {
-			sku = selectProduct(await ctx.massed.inventory(), productNames).selected;
-		} catch (error) {
-			if (!isMassedError(error)) throw error;
-		}
+		const selection = await preferredSelection(ctx);
+		const sku = selection === null ? null : selection.selected;
 		return json({
 			availability: {
-				productNames,
 				productName: sku?.name ?? null,
-				capacityAvailable: sku !== null,
+				launchable: sku !== null,
 				regionsWithCapacityAvailable: sku?.regionsWithCapacityAvailable ?? [],
-				priceCentsPerHour: record?.priceCentsPerHour ?? sku?.priceCentsPerHour ?? null,
+				priceCentsPerHour: sku?.priceCentsPerHour ?? null,
+				// The refusal is the message the prerequisite probe and a failed launch report, so the screen names the reason no product is launchable instead of leaving an offered account and a busy one looking alike.
+				refusal: selection === null || sku !== null ? null : productSelectionRefusal(selection),
+				// A failed read runs no selection, so it reports no refusal: naming the read here is what tells an operator a vendor outage apart from an account with no preferred product offered.
+				inventoryRead: selection === null ? "failed" : "ok",
 			},
 		});
 	});
@@ -51,21 +58,18 @@ export function registerInstance(router: Router<AppContext>): void {
 
 	router.add("GET", "/api/instance/price", async (_req, _params, ctx) => {
 		const record = ctx.provisioner.current();
-		const productNames = ctx.constants.massed.productNames;
-		let productName = record !== null && record.productName.length > 0 ? record.productName : null;
-		let priceCentsPerHour = record?.priceCentsPerHour ?? null;
-		if (productName === null || priceCentsPerHour === null) {
-			try {
-				const sku = selectProduct(await ctx.massed.inventory(), productNames).selected;
-				if (sku !== null) {
-					productName ??= sku.name;
-					priceCentsPerHour ??= sku.priceCentsPerHour;
-				}
-			} catch (error) {
-				if (!isMassedError(error)) throw error;
-			}
+		if (record !== null && record.productName.length > 0) {
+			return json({
+				productName: record.productName,
+				priceCentsPerHour: record.priceCentsPerHour,
+			});
 		}
-		return json({ productNames, productName, priceCentsPerHour });
+		const selection = await preferredSelection(ctx);
+		const sku = selection === null ? null : selection.selected;
+		return json({
+			productName: sku?.name ?? null,
+			priceCentsPerHour: sku?.priceCentsPerHour ?? null,
+		});
 	});
 
 	router.add(

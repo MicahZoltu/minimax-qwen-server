@@ -1,6 +1,6 @@
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
-import { productRefusalMessage, selectProduct } from "../massed/product-selection.ts";
+import { productSelectionRefusal, selectProduct } from "../massed/product-selection.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
@@ -53,19 +53,17 @@ export async function runPrerequisiteProbe(
 
 	items.push(
 		await probe("product", async () => {
-			const productNames = deps.constants.massed.productNames;
-			const inventory = await massed.inventory();
-			const selection = selectProduct(inventory, productNames);
+			const selection = selectProduct(await massed.inventory(), deps.constants.massed.productNames);
 			if (selection.selected !== null) {
 				return {
 					ok: true,
 					detail: `${selection.selected.name} offered, capacity available`,
 				};
 			}
-			if (!selection.trials.some((trial) => trial.offered)) {
-				return { ok: false, detail: `product not offered: ${productNames.join(", ")}` };
-			}
-			return { ok: false, detail: productRefusalMessage(selection.trials) };
+			const detail = productSelectionRefusal(selection);
+			// A preferred product offered with no capacity is a self-clearing condition the launch path retries, so only a product Massed does not offer at all fails the configuration.
+			if (selection.failure === "no-capacity") return { ok: true, detail };
+			return { ok: false, detail };
 		}),
 	);
 

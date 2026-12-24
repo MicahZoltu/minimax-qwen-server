@@ -17,7 +17,7 @@ import { createContext, type AppContext, type DispatcherHandle } from "./context
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
-import { Logger, parseLogLevel } from "./logger.ts";
+import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import {
@@ -121,6 +121,8 @@ export interface App {
 	start(): void;
 	stop(): Promise<void>;
 	tick(): Promise<void>;
+	// Boot recovery is queued ahead of any provisioning request and returns without waiting for the refresh: an instance refresh can poll through the registration grace, and the control plane answers requests while it runs.
+	recoverInstance(): Promise<void>;
 }
 
 class TunnelController implements TunnelControllerLike {
@@ -508,17 +510,12 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			}
 		})
 		.catch((error) => {
-			if (!isMassedError(error)) throw error;
-			logger.warn("startup prerequisite probe failed", { error: error.message });
+			if (isMassedError(error)) {
+				logger.warn("startup prerequisite probe failed", { error: errorMessage(error) });
+				return;
+			}
+			logger.error("startup prerequisite probe failed unexpectedly", { error: errorMessage(error) });
 		});
-	if (provisioner.current() !== null) {
-		try {
-			await provisioner.refresh();
-		} catch (err) {
-			if (!(err instanceof ProvisionError)) throw err;
-			logger.warn("instance refresh on boot failed", { error: err.message });
-		}
-	}
 
 	const tela = createTelaFacade();
 	const handle = async (req: Request, clientIp = "unknown"): Promise<Response> => {
@@ -546,6 +543,20 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		}
 	};
 
+	// A background failure is logged with its detail rather than rethrown: an unexpected error here must not reach the process-exit handler and kill a serving control plane.
+	const recoverInstance = async (): Promise<void> => {
+		try {
+			if (provisioner.current() === null) return;
+			await provisioner.refresh();
+		} catch (error) {
+			if (error instanceof ProvisionError) {
+				logger.warn("instance refresh on boot failed", { error: errorMessage(error) });
+				return;
+			}
+			logger.error("instance refresh on boot failed unexpectedly", { error: errorMessage(error) });
+		}
+	};
+
 	return {
 		context,
 		handle,
@@ -568,6 +579,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			await tunnels.closeAll();
 		},
 		tick,
+		recoverInstance,
 	};
 }
 
@@ -610,6 +622,8 @@ export async function main(): Promise<void> {
 		fetch,
 		now: Date.now,
 	});
+	// Boot recovery takes the serialized slot before the dispatcher can provision onto a ready row left over from the previous process, and it is not awaited so the listener binds while the refresh polls.
+	void app.recoverInstance();
 	app.start();
 	const server = Bun.serve({
 		hostname: LISTEN_HOST,

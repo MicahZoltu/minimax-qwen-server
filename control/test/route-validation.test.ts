@@ -135,13 +135,20 @@ describe("host status error classification", () => {
 });
 
 describe("instance availability error classification", () => {
-	test("reports unavailable capacity for a typed massed failure", async () => {
+	test("reports a failed vendor inventory read instead of a product refusal", async () => {
 		harness.massed.inventory = async () => {
 			throw new MassedTransportError("inventory down");
 		};
 		const res = await context.router.handle(authed("/api/instance/availability"));
 		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({ availability: { capacityAvailable: false } });
+		expect(await res.json()).toMatchObject({
+			availability: {
+				productName: null,
+				launchable: false,
+				refusal: null,
+				inventoryRead: "failed",
+			},
+		});
 	});
 
 	test("propagates a programming error instead of masking it", async () => {

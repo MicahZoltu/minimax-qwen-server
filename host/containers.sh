@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by down.sh, status.sh, teardown.sh, and up.sh so the container has one owner; env.sh supplies the container name, the stop timeout, and the privileged runner.
 
-# The docker socket belongs to root and the docker group, and Massed's Ubuntu images log in as a user outside that group, so every docker call goes through docker_cmd: the runner is decided once when this file is sourced, which is what keeps a pipeline or a command substitution from re-probing the daemon for the same answer.
+# The docker socket belongs to root and the docker group, and Massed's Ubuntu images log in as a user outside that group, so every docker call goes through docker_cmd: the runner is decided when this file is sourced and again by bootstrap once docker is installed or its daemon started, which is what keeps a pipeline or a command substitution from re-probing the daemon for the same answer.
 docker_runner() {
 	if [ "$(id -u)" -eq 0 ] || docker info >/dev/null 2>&1; then
 		printf 'direct'

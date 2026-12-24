@@ -3,13 +3,16 @@ import { hashPassword, hashToken } from "../auth.ts";
 import type { AppContext } from "../context.ts";
 import type { UserPatch } from "../db.ts";
 import { body, json, type Router } from "../router.ts";
+import { tryParseUrl } from "../settings.ts";
 import type { User } from "../types.ts";
 import { badRequest, conflict, notFound, requireUser, userView } from "./shared.ts";
 
 function mintTelaLink(ctx: AppContext, userId: number): string | null {
 	const secret = randomBytes(32).toString("base64url");
 	if (ctx.store.setTelaSecret(userId, hashToken(secret)) === null) return null;
-	const origin = new URL(ctx.settings.web.publicOrigin);
+	const origin = tryParseUrl(ctx.settings.web.publicOrigin);
+	// The settings store validates the origin before it serves it, so an unparsable one here is a defect rather than a missing user.
+	if (origin === null) throw new Error("settings.web.publicOrigin is not a valid URL");
 	return `${origin.protocol}//${secret}@${origin.host}/tela`;
 }
 

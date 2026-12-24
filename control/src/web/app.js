@@ -266,7 +266,13 @@ function renderCost(availability, balance) {
 	if (availability && availability.availability) {
 		const a = availability.availability;
 		dl.appendChild(make("dt", null, "Capacity"));
-		dl.appendChild(make("dd", a.capacityAvailable ? "ok" : "bad", a.capacityAvailable ? "available" : "unavailable"));
+		dl.appendChild(make("dd", a.launchable ? "ok" : "bad", a.launchable ? "available" : "unavailable"));
+		// A failed vendor inventory read carries no product refusal, so the screen names the read instead of showing an unexplained "unavailable".
+		const refusal = a.refusal || (a.inventoryRead === "failed" ? "vendor inventory read failed" : "");
+		if (refusal) {
+			dl.appendChild(make("dt", null, "Refusal"));
+			dl.appendChild(make("dd", "bad", refusal));
+		}
 		if (a.productName) {
 			dl.appendChild(make("dt", null, "Product"));
 			dl.appendChild(make("dd", null, a.productName));

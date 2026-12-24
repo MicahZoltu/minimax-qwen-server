@@ -157,9 +157,11 @@ class FakeInstance implements InstanceState {
 	exclusive(): boolean {
 		return this.exclusiveFlag;
 	}
+	// The provisioning path leaves the record at the status it returns, so the next tick reads the record the fake instance now holds.
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.provisionCalls += 1;
 		if (this.ensureError !== null) throw this.ensureError;
+		this.value = this.ensureStatus;
 		return makeInstanceRecord({ status: this.ensureStatus });
 	}
 }
@@ -380,15 +382,31 @@ describe("dispatcher state machine", () => {
 		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });
 		enqueue("tela");
-		instance.value = "booting";
+		instance.value = "tearing-down";
 		await dispatcher.pump();
 		expect(tracker.events).toEqual([]);
 		expect(store.depth()).toBe(1);
 		expect(admission.calls).toBe(0);
+		expect(instance.provisionCalls).toBe(0);
 
 		instance.value = "absent";
 		await dispatcher.pump();
 		expect(instance.provisionCalls).toBe(1);
+	});
+
+	test("drives a stale booting record to ready when a job is queued", async () => {
+		const plan = new Map<string, JobStatus[]>();
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("tela");
+		plan.set(a, ["completed"]);
+		instance.value = "booting";
+
+		await drain(dispatcher);
+
+		expect(instance.provisionCalls).toBe(1);
+		expect(tracker.events).toEqual([`submit:${a}`, `collect:${a}`]);
+		expect(store.get(a)?.status).toBe("completed");
 	});
 
 	test("pauses admission while an exclusive lifecycle op runs", async () => {
@@ -634,24 +652,34 @@ describe("dispatcher retry classification", () => {
 
 	test("fails a job at the attempt cap instead of retrying forever", async () => {
 		let now = 1_000_000;
+		const lines: string[] = [];
 		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: adapterError("service unavailable", 503),
 		});
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
-			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 2 } },
+			{
+				clock: () => now,
+				config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 2 },
+				logger: new Logger("debug", (line) => lines.push(line)),
+			},
 		);
 		const a = enqueue("tela");
 
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("queued");
 		expect(store.get(a)?.attempt).toBe(1);
+		expect(lines.filter((line) => line.includes("job did not complete"))).toHaveLength(0);
 
 		now += 1000;
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("failed");
 		expect(store.get(a)?.attempt).toBe(2);
 		expect(store.get(a)?.error).toContain("service unavailable");
+		// A job the attempt cap settles is terminal, so it gets the same terminal log line a completion or a cancel gets.
+		const terminal = lines.filter((line) => line.includes("job did not complete"));
+		expect(terminal).toHaveLength(1);
+		expect(terminal[0]).toContain(a);
 	});
 
 	test("fails a terminal submit failure", async () => {
@@ -664,6 +692,47 @@ describe("dispatcher retry classification", () => {
 		await dispatcher.pump();
 		expect(store.get(a)?.status).toBe("failed");
 		expect(store.get(a)?.error).toBe("bad parameters");
+	});
+
+	test("redacts a secret-shaped job error before persisting and emitting it", async () => {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
+			submitError: new AdapterError("upstream rejected token=job-secret", {
+				status: 422,
+				retryable: false,
+			}),
+		});
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("tela");
+
+		await dispatcher.pump();
+
+		const job = store.get(a);
+		expect(job?.status).toBe("failed");
+		expect(job?.error).not.toContain("job-secret");
+		expect(job?.error).toContain("[redacted]");
+		const event = hub.events
+			.filter((entry): entry is Extract<SseEvent, { type: "job.updated" }> => entry.type === "job.updated")
+			.at(-1);
+		expect(event?.error).not.toContain("job-secret");
+		expect(event?.error).toContain("[redacted]");
+	});
+
+	test("redacts a secret-shaped error before requeueing the job", async () => {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
+			submitError: new AdapterError("upstream rejected token=job-secret", {
+				status: 503,
+				retryable: true,
+			}),
+		});
+		const dispatcher = makeDispatcher({ get: () => adapter }, { config: { maxAttempts: 2 } });
+		const a = enqueue("tela");
+
+		await dispatcher.pump();
+
+		const job = store.get(a);
+		expect(job?.status).toBe("queued");
+		expect(job?.error).not.toContain("job-secret");
+		expect(job?.error).toContain("[redacted]");
 	});
 
 	test("a terminal failure spends the attempt budget and releases the job's staged inputs", async () => {
@@ -1409,5 +1478,49 @@ describe("dispatcher lifecycle logs", () => {
 		if (completed === undefined) throw new Error("no completion log line");
 		expect(completed).toContain(a);
 		expect(completed).toContain("out.png");
+	});
+
+	test("logs the terminal outcome of a job that fails instead of completing", async () => {
+		const lines: string[] = [];
+		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
+			submitError: new AdapterError("upstream rejected the request", { status: 422, retryable: false }),
+		});
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{ logger: new Logger("info", (line) => lines.push(line)) },
+		);
+		const a = enqueue("tela");
+
+		await dispatcher.pump();
+
+		expect(store.get(a)?.status).toBe("failed");
+		const ended = lines.find((line) => line.includes("job did not complete"));
+		if (ended === undefined) throw new Error("no terminal log line");
+		expect(ended).toContain(a);
+		expect(ended).toContain("failed");
+		expect(ended).toContain("upstream rejected the request");
+		expect(ended).toContain("\"level\":\"warn\"");
+	});
+
+	test("logs a deliberate cancel at info rather than as a warning", async () => {
+		const lines: string[] = [];
+		const plan = new Map<string, JobStatus[]>();
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{ logger: new Logger("info", (line) => lines.push(line)) },
+		);
+		const a = enqueue("tela");
+		plan.set(a, ["running", "running"]);
+		await dispatcher.pump();
+		expect(dispatcher.cancel(a)).toBe("stopping");
+		await dispatcher.pump();
+
+		expect(store.get(a)?.status).toBe("cancelled");
+		const ended = lines.find((line) => line.includes("job cancelled"));
+		if (ended === undefined) throw new Error("no cancellation log line");
+		expect(ended).toContain("\"level\":\"info\"");
+		expect(ended).toContain(a);
+		expect(lines.some((line) => line.includes("\"level\":\"warn\""))).toBe(false);
 	});
 });

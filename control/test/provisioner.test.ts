@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
-import { Logger } from "../src/logger.ts";
+import { Logger, errorMessage } from "../src/logger.ts";
 import {
 	MassedBillingError,
 	MassedNotFoundError,
@@ -23,6 +23,7 @@ import type {
 	ExecResult,
 	GpuSku,
 	HostState,
+	InstanceRecord,
 	LaunchSpec,
 	MassedClient,
 	MassedInstance,
@@ -201,9 +202,34 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 		status: "running",
 		osBooted: true,
 		active: true,
-		commandStartup: "",
 		image: "tela-runtime",
 		product: { name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 },
+		...overrides,
+	};
+}
+
+function seededRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
+	return {
+		uuid: "uuid-1",
+		name: "tela-control-test",
+		productName: "gpu_1x_pro_6000_blackwell",
+		region: "any",
+		imageId: 7,
+		ip: "203.0.113.10",
+		sshUser: null,
+		status: "ready",
+		osBooted: true,
+		active: true,
+		degraded: false,
+		priceCentsPerHour: 362,
+		launchWarning: null,
+		launchedAt: "2026-01-01T00:00:00.000Z",
+		readyAt: "2026-01-01T00:05:00.000Z",
+		idleSince: null,
+		terminatedAt: null,
+		lastError: null,
+		createdAt: "2026-01-01T00:00:00.000Z",
+		updatedAt: "2026-01-01T00:05:00.000Z",
 		...overrides,
 	};
 }
@@ -447,6 +473,30 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
+	test("names the refused product on the record when capacity is unavailable", async () => {
+		massed.inventoryResult = [pro6000LowStorage({ capacityAvailable: false })];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("launching");
+		expect(record.productName).toBe("gpu_1x_pro_6000_blackwell_low_storage");
+		expect(record.priceCentsPerHour).toBe(219);
+	});
+
+	test("stays launching when the inventory read fails with a transport error", async () => {
+		massed.inventory = async () => {
+			throw new MassedTransportError("inventory down");
+		};
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("launching");
+		expect(record.lastError).toContain("inventory failed");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
 	test("fails when no SSH key is registered", async () => {
 		massed.sshKeysResult = [];
 		const provisioner = makeProvisioner();
@@ -546,14 +596,26 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.uuid).toBe("uuid-1");
 	});
 
-	test("marks an instance that is never listed as gone once the registration grace expires", async () => {
+	test("terminates and names an instance that is never listed once the registration grace expires", async () => {
 		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("out-of-band");
-		expect(massed.terminateCalls).toHaveLength(0);
+		expect(record.lastError).toContain("instance never registered with Massed");
+		expect(record.lastError).not.toContain("out-of-band");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("tolerates a not-found terminate for an instance that never registered", async () => {
+		massed.terminateErrors.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("instance never registered with Massed");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 
 	test("treats an instance that vanishes after it was listed as gone", async () => {
@@ -569,8 +631,23 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.lastError).toContain("out-of-band");
 	});
 
-	test("treats a not-found instance during boot as gone", async () => {
+	test("waits out the registration grace for a not-found answer before the instance was ever listed", async () => {
 		massed.getInstanceResponses.push(
+			new MassedNotFoundError(404, "not_found", "gone"),
+		);
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("instance never registered with Massed");
+		expect(record.lastError).not.toContain("out-of-band");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("treats a not-found answer after the instance was listed as gone", async () => {
+		massed.getInstanceResponses.push(
+			massedInstance({ osBooted: false, active: false, ip: null }),
 			new MassedNotFoundError(404, "not_found", "gone"),
 		);
 		const provisioner = makeProvisioner();
@@ -639,10 +716,10 @@ describe("InstanceProvisioner product preference", () => {
 		if (refusal === undefined) throw new Error("no refusal log line");
 		expect(refusal).toContain("\"level\":\"warn\"");
 		expect(refusal).toContain(
-			"{\"productName\":\"gpu_1x_pro_6000_blackwell_low_storage\",\"offered\":true,\"capacityAvailable\":false}",
+			"{\"productName\":\"gpu_1x_pro_6000_blackwell_low_storage\",\"offered\":true,\"capacityAvailable\":false",
 		);
 		expect(refusal).toContain(
-			"{\"productName\":\"gpu_1x_pro_6000_blackwell\",\"offered\":false,\"capacityAvailable\":false}",
+			"{\"productName\":\"gpu_1x_pro_6000_blackwell\",\"offered\":false,\"capacityAvailable\":false",
 		);
 	});
 });
@@ -683,6 +760,36 @@ describe("InstanceProvisioner SSH login user", () => {
 		const record = await provisioner.refresh();
 
 		expect(record.sshUser).toBe("Ubuntu");
+	});
+
+	test("keeps the reported login user when a later response reports a blank one", async () => {
+		massed.instance = massedInstance({ username: "Ubuntu" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.instance = massedInstance({ username: "" });
+
+		const record = await provisioner.refresh();
+
+		expect(record.sshUser).toBe("Ubuntu");
+	});
+
+	test("does not carry the login user of an instance launched on another image", async () => {
+		massed.instance = massedInstance({ username: "Ubuntu" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const first = makeProvisioner();
+		await first.ensureInstance();
+		await first.terminate("test relaunch");
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const second = makeProvisioner({ massed: { ...makeSettings().massed, imageId: 9, imageName: null } });
+
+		const record = await second.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		const command = massed.launchCalls[1]?.command ?? "";
+		expect(command).not.toContain("HOST_LOGIN_USER='Ubuntu'");
+		expect(command).toContain("HOST_LOGIN_USER='root'");
 	});
 
 	test("carries the last reported login user into the next launch command", async () => {
@@ -804,6 +911,19 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 
+	test("names the last poll error in the reason when the instance never boots", async () => {
+		massed.getInstance = async () => {
+			throw new MassedTransportError("vendor payload unreadable");
+		};
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("instance never booted");
+		expect(record.lastError).toContain("vendor payload unreadable");
+	});
+
 	test("restarts once then terminates and errors when SSH is unreachable", async () => {
 		massed.instance = massedInstance();
 		ssh.trueThrows = true;
@@ -830,6 +950,16 @@ describe("InstanceProvisioner failure modes", () => {
 		const record = await provisioner.ensureInstance();
 		expect(record.status).toBe("ready");
 		expect(ssh.upCalls).toEqual(["bash '/opt/tela-control/host/up.sh' 'tela'"]);
+	});
+
+	test("terminate persists its writes for a provisioner that has never read the row", async () => {
+		db.upsertInstance(seededRecord({ status: "ready" }));
+		const provisioner = makeProvisioner();
+
+		await provisioner.terminate("manual");
+
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 	});
 
 	test("terminate retries after a failure and confirms termination", async () => {
@@ -899,13 +1029,26 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(provisioner.current()).toBeNull();
 	});
 
+	test("confirms a not-found instance on the lookup without another terminate round", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		massed.getInstanceResponses.push(null);
+
+		await provisioner.terminate("manual");
+
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
 	test("refresh marks a tearing-down record terminated when Massed reports not found", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const first = makeProvisioner();
 		const ready = await first.ensureInstance();
 		db.upsertInstance({ ...ready, status: "tearing-down" });
-		massed.getInstanceResponses.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
+		massed.getInstanceResponses.push(null);
 
 		const restarted = makeProvisioner();
 		const record = await restarted.refresh();
@@ -931,6 +1074,237 @@ describe("InstanceProvisioner failure modes", () => {
 		await expect(provisioner.refresh()).rejects.toThrow("refresh bug");
 	});
 
+	test("stops at the registration grace and logs the wait once for a record Massed never listed", async () => {
+		const lines: string[] = [];
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		const provisioner = makeProvisioner({}, undefined, new Logger("debug", (line) => lines.push(line)));
+		constants.provision.bootTimeoutSec = 120;
+		const startedAt = clock.now;
+
+		const record = await provisioner.refresh();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("instance never registered with Massed");
+		expect(clock.now - startedAt).toBe(60_000);
+		const waiting = lines.filter((line) => line.includes("instance not listed yet; waiting for it to register"));
+		expect(waiting).toHaveLength(1);
+		expect(waiting[0]).toContain("uuid-1");
+	});
+
+	test("fails loudly when a serialized body calls another serialized method", async () => {
+		let provisioner: InstanceProvisioner | null = null;
+		const outcome: { nested: string | null } = { nested: null };
+		massed.inventory = async () => {
+			if (provisioner !== null) {
+				outcome.nested = await provisioner.refresh().then(
+					() => "resolved",
+					(error: unknown) => errorMessage(error),
+				);
+			}
+			return [pro6000()];
+		};
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(outcome.nested).toBe("serialized provisioner call made from inside a serialized body");
+	});
+
+	test("queues a second call that arrives while a serialized body is running", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		const provisioner = makeProvisioner();
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let entered: () => void = () => {};
+		const enteredPromise = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let calls = 0;
+		massed.getInstance = async (uuid) => {
+			calls += 1;
+			if (calls === 1) {
+				entered();
+				await gate;
+			}
+			return massedInstance({ uuid });
+		};
+
+		const first = provisioner.refresh();
+		await enteredPromise;
+		const second = provisioner.refresh();
+		release();
+		const [firstRecord, secondRecord] = await Promise.all([first, second]);
+
+		expect(firstRecord.ip).toBe("203.0.113.10");
+		expect(secondRecord.ip).toBe("203.0.113.10");
+		expect(calls).toBe(2);
+	});
+
+	test("waits for an in-flight boot recovery before provisioning instead of interleaving over the record", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		const provisioner = makeProvisioner();
+
+		const recovery = provisioner.refresh();
+		const submission = provisioner.ensureInstance();
+		const [recovered, ensured] = await Promise.all([recovery, submission]);
+
+		expect(recovered.lastError).toContain("instance never registered with Massed");
+		expect(ensured.lastError).toContain("instance never registered with Massed");
+		expect(massed.terminateCalls).toEqual([["uuid-1"], ["uuid-1"]]);
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("refresh terminates a record Massed never listed and leaves it clearable by a later launch", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		const restarted = makeProvisioner();
+
+		const record = await restarted.refresh();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("instance never registered with Massed");
+		expect(record.terminatedAt).not.toBeNull();
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(massed.restartCalls).toEqual([]);
+		expect(ssh.connectCalls).toBe(0);
+		expect(tunnels.opened).toEqual([]);
+
+		massed.launchResults.push({ uuid: "uuid-2" });
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const launched = await restarted.ensureInstance();
+
+		expect(launched.status).toBe("ready");
+		expect(launched.uuid).toBe("uuid-2");
+		expect(massed.launchCalls).toHaveLength(1);
+	});
+
+	test("refresh abandons its snapshot when a terminate lands during the registration grace", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		let provisioner: InstanceProvisioner | null = null;
+		let terminated = false;
+		clock.sleep = async (ms: number) => {
+			clock.now += ms;
+			if (!terminated && provisioner !== null) {
+				terminated = true;
+				await provisioner.terminate("manual terminate");
+			}
+		};
+		provisioner = makeProvisioner();
+
+		const record = await provisioner.refresh();
+
+		expect(record.status).toBe("terminated");
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("refresh syncs a booted instance without running the provisioning pipeline", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
+		);
+		massed.instance = massedInstance();
+		const restarted = makeProvisioner();
+
+		const record = await restarted.refresh();
+
+		expect(record.status).toBe("booting");
+		expect(record.osBooted).toBe(true);
+		expect(record.ip).toBe("203.0.113.10");
+		expect(massed.terminateCalls).toEqual([]);
+		expect(ssh.connectCalls).toBe(0);
+		expect(tunnels.opened).toEqual([]);
+	});
+
+	test("keeps a listed instance that is still inactive polling through the registration grace", async () => {
+		const provisioner = makeProvisioner();
+		constants.provision.bootTimeoutSec = 120;
+		const startedAt = clock.now;
+		massed.getInstance = async (uuid) => {
+			if (clock.now - startedAt < 70_000) {
+				return massedInstance({ uuid, active: false, osBooted: false, ip: null });
+			}
+			return massedInstance({ uuid });
+		};
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(massed.terminateCalls).toEqual([]);
+		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("uses the record's vendor-reported address to classify a vanished instance as gone", async () => {
+		db.upsertInstance(
+			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: "203.0.113.10" }),
+		);
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
+		expect(record.lastError).not.toContain("never registered");
+		expect(massed.terminateCalls).toEqual([]);
+	});
+
+	test("redacts a launch failure message before persisting it as lastError", async () => {
+		massed.inventory = async () => {
+			throw new MassedTransportError("token=inventory-secret");
+		};
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.lastError).toContain("inventory failed");
+		expect(record.lastError).not.toContain("inventory-secret");
+		expect(record.lastError).toContain("[redacted]");
+	});
+
+	test("redacts a terminate failure reason before persisting it", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new MassedTransportError("still failing"));
+
+		await expect(provisioner.terminate("manual token=teardown-secret")).rejects.toThrow(/terminate failed/);
+
+		const record = db.getInstance("uuid-1");
+		expect(record?.lastError).toContain("terminate failed");
+		expect(record?.lastError).not.toContain("teardown-secret");
+	});
+
+	test("redacts the launch warning before persisting it", async () => {
+		massed.launchResults.push({
+			uuid: "uuid-1",
+			warning: "quota warning: HOST_LAUNCH_TOKEN='launch-secret' bash -lc bootstrap",
+		});
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.launchWarning).not.toContain("launch-secret");
+		expect(record.launchWarning).toContain("[redacted]");
+	});
+
 	test("refresh marks an out-of-band termination as error", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -940,6 +1314,134 @@ describe("InstanceProvisioner failure modes", () => {
 		const record = await provisioner.refresh();
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+	});
+});
+
+describe("InstanceProvisioner supersede guard", () => {
+	test("refuses the ready write when another path terminates the record during the health poll", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		const readStatus = ssh.exec.bind(ssh);
+		ssh.exec = async (command, opts) => {
+			const result = await readStatus(command, opts);
+			if (command.includes("status")) await provisioner.terminate("manual terminate");
+			return result;
+		};
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("terminated");
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(db.getInstance("uuid-1")?.readyAt).toBeNull();
+	});
+
+	test("stops polling for a record a terminate settled during the registration grace", async () => {
+		db.upsertInstance(
+			seededRecord({
+				uuid: "uuid-1",
+				status: "booting",
+				osBooted: false,
+				active: false,
+				ip: null,
+				readyAt: null,
+			}),
+		);
+		let reads = 0;
+		massed.getInstance = async () => {
+			reads += 1;
+			return null;
+		};
+		let provisioner: InstanceProvisioner | null = null;
+		let terminated = false;
+		clock.sleep = async (ms: number) => {
+			clock.now += ms;
+			if (terminated || provisioner === null) return;
+			terminated = true;
+			await provisioner.terminate("manual terminate");
+		};
+		provisioner = makeProvisioner();
+		constants.provision.bootTimeoutSec = 120;
+
+		const record = await provisioner.refresh();
+
+		expect(record.status).toBe("terminated");
+		expect(reads).toBeLessThan(5);
+	});
+
+	test("restarting a booting record supersedes an in-flight serialized body", async () => {
+		db.upsertInstance(
+			seededRecord({
+				uuid: "uuid-1",
+				status: "booting",
+				osBooted: false,
+				active: false,
+				ip: "203.0.113.10",
+				readyAt: null,
+				lastError: null,
+			}),
+		);
+		const provisioner = makeProvisioner();
+		let releaseRefresh: () => void = () => {};
+		const refreshGate = new Promise<void>((resolve) => {
+			releaseRefresh = resolve;
+		});
+		let refreshEntered: () => void = () => {};
+		const refreshEnteredPromise = new Promise<void>((resolve) => {
+			refreshEntered = resolve;
+		});
+		let releaseRestartPoll: () => void = () => {};
+		const restartPollGate = new Promise<void>((resolve) => {
+			releaseRestartPoll = resolve;
+		});
+		let restartPollEntered: () => void = () => {};
+		const restartPollEnteredPromise = new Promise<void>((resolve) => {
+			restartPollEntered = resolve;
+		});
+		let calls = 0;
+		massed.getInstance = async (uuid) => {
+			calls += 1;
+			if (calls === 1) {
+				refreshEntered();
+				await refreshGate;
+				return massedInstance({ uuid, ip: "198.51.100.99", osBooted: false, active: true });
+			}
+			restartPollEntered();
+			await restartPollGate;
+			return massedInstance({ uuid });
+		};
+
+		const refreshing = provisioner.refresh();
+		await refreshEnteredPromise;
+		const restarting = provisioner.restart();
+		await restartPollEnteredPromise;
+		releaseRefresh();
+		const refreshed = await refreshing;
+
+		expect(refreshed.status).toBe("booting");
+		expect(refreshed.ip).toBe("203.0.113.10");
+		expect(db.getInstance("uuid-1")?.ip).toBe("203.0.113.10");
+
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		releaseRestartPoll();
+		const restarted = await restarting;
+		expect(restarted.status).toBe("ready");
+		expect(restarted.ip).toBe("203.0.113.10");
+	});
+
+	test("keeps the vendor state it fetched when the watchdog stamps the idle time mid-poll", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready", ip: null, idleSince: null }));
+		const provisioner = makeProvisioner();
+		massed.getInstance = async (uuid) => {
+			provisioner.markIdle("2026-01-01T00:10:00.000Z");
+			return massedInstance({ uuid });
+		};
+
+		const record = await provisioner.refresh();
+
+		expect(record.status).toBe("ready");
+		expect(record.idleSince).toBe("2026-01-01T00:10:00.000Z");
+		expect(record.ip).toBe("203.0.113.10");
 	});
 });
 

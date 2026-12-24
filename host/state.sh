@@ -45,8 +45,8 @@ signal_status() {
 	local tmp="$STATUS_FILE.tmp.$$"
 	rm -f "$STATUS_FILE" 2>/dev/null || true
 	if bash "$HOST_ROOT/status.sh" --json >"$tmp" 2>/dev/null; then
-		if [ -s "$tmp" ]; then
-			mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
+		if [ -s "$tmp" ] && mv -f "$tmp" "$STATUS_FILE" 2>/dev/null; then
+			hand_state_file_to_login_user "$STATUS_FILE" || true
 		else
 			rm -f "$tmp"
 		fi

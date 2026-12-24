@@ -106,3 +106,56 @@ describe("host login user discovery", () => {
 		expect(discovered).toBe("");
 	});
 });
+
+// The login-user resolvers consult only `id` and the discovery rule, so the test substitutes both rather than needing a second account on the machine.
+function runLoginUserScript(script: string): string {
+	const result = spawnSync(
+		"bash",
+		["-c", `set -euo pipefail; source "$1/host/env.sh"; ${script}`, "_", REPO_ROOT],
+		{ encoding: "utf8" },
+	);
+	expect(result.stderr).toBe("");
+	expect(result.status).toBe(0);
+	return result.stdout;
+}
+
+// Only root and builder exist here; any other injected name fails to resolve, so login_user_name falls back to discovery.
+const FAKE_ACCOUNTS = `id() {
+	case "$*" in
+	"-u") printf "0" ;;
+	"-u -- builder") printf "1001" ;;
+	"-g -- builder") printf "1001" ;;
+	*) return 1 ;;
+	esac
+}
+DISCOVERED=builder
+discover_login_user() { printf "%s" "$DISCOVERED"; }
+login_name_as() { ( HOST_LOGIN_USER="$1"; login_user_name ); printf "|"; }
+owner_as() { ( HOST_LOGIN_USER="$1"; login_user_owner ); printf "|"; }
+`;
+
+describe("host login user selection", () => {
+	test("accepts an injected non-root account and falls back to discovery for root or an unknown name", () => {
+		const out = runLoginUserScript(`${FAKE_ACCOUNTS}
+DISCOVERED=discovered
+login_name_as builder
+login_name_as root
+login_name_as ghost`);
+		expect(out).toBe("builder|discovered|discovered|");
+	});
+
+	test("resolves the owner of a resolved login user while this process is root", () => {
+		const out = runLoginUserScript(`${FAKE_ACCOUNTS}
+owner_as builder
+DISCOVERED=
+owner_as root`);
+		expect(out).toBe("1001:1001||");
+	});
+
+	test("leaves the owner empty for a payload already running as a login user", () => {
+		const out = runLoginUserScript(`id() { case "$*" in "-u") printf "1000" ;; *) return 1 ;; esac; }
+owner_as() { ( HOST_LOGIN_USER="$1"; login_user_owner ); printf "|"; }
+owner_as builder`);
+		expect(out).toBe("|");
+	});
+});

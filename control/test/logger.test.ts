@@ -64,6 +64,19 @@ describe("Logger", () => {
 		expect(lines()[0]).not.toContain("HOST_LAUNCH_TOKEN");
 	});
 
+	test("redacts secret-shaped text inside string values under ordinary keys", () => {
+		const { logger, lines } = capture();
+		logger.info("request", {
+			url: "https://vendor.test/launch?token=abc123",
+			nested: { note: "connected with Bearer top-secret" },
+		});
+		const record = parseLine(requireString(lines()[0], "log line"));
+		expect(record.url).toBe("https://vendor.test/launch?token=[redacted]");
+		const nested = requireRecord(record.nested, "nested");
+		expect(nested.note).not.toContain("top-secret");
+		expect(nested.note).toContain("[redacted]");
+	});
+
 	test("serializes Error values as messages", () => {
 		const { logger, lines } = capture();
 		logger.error("failed", { err: new Error("boom") });
@@ -82,6 +95,15 @@ describe("Logger", () => {
 		const record = parseLine(requireString(captured[0], "credential log line"));
 		expect(record.password).toBe("generated-secret");
 		expect(record.username).toBe("admin");
+	});
+
+	test("credential logs leave a secret-shaped value unscrubbed", () => {
+		const { logger, lines } = capture();
+		logger.credential("admin password generated", {
+			password: "token=operator-chosen-value",
+		});
+		const record = parseLine(requireString(lines()[0], "credential log line"));
+		expect(record.password).toBe("token=operator-chosen-value");
 	});
 });
 

@@ -1,9 +1,10 @@
-// A ustar encoder for the host payload. Bun.Archive records every file entry as 0644, which drops the executable bit the host scripts need, so the archive is written here where the mode is explicit.
+// A ustar encoder for the host payload. Bun.Archive records every file entry as 0644, which drops the executable bit, so the archive is written here where the mode is explicit.
 
 const BLOCK_SIZE = 512;
 const NAME_MAX = 100;
 const PREFIX_MAX = 155;
 const END_OF_ARCHIVE_BLOCKS = 2;
+const MODE_BITS = 0o7777;
 
 export interface TarEntry {
 	name: string;
@@ -33,6 +34,12 @@ function writeOctalField(header: Uint8Array, offset: number, width: number, valu
 	header[offset + width - 1] = 0;
 }
 
+function validateMode(mode: number): void {
+	if (!Number.isInteger(mode) || mode < 0 || mode > MODE_BITS) {
+		throw new Error(`tar entry mode is not permission bits: ${mode}`);
+	}
+}
+
 function splitName(name: string): { prefix: string; name: string } {
 	if (name.length === 0 || name.startsWith("/")) {
 		throw new Error(`tar entry name is not relative: ${name}`);
@@ -57,6 +64,7 @@ function splitName(name: string): { prefix: string; name: string } {
 function headerFor(entry: TarEntry): Uint8Array {
 	const header = new Uint8Array(BLOCK_SIZE);
 	const split = splitName(entry.name);
+	validateMode(entry.mode);
 	writeText(header, 0, split.name);
 	writeOctalField(header, 100, 8, entry.mode);
 	writeOctalField(header, 108, 8, 0);

@@ -63,7 +63,13 @@ export function defaultInventory(): GpuInventoryWire {
 	};
 }
 
-export function defaultInstance(uuid = "instance-uuid-1"): MassedInstanceWire {
+// The vendor payload carries the startup command and the login password it echoes back, which the decoder validates and never retains.
+export type MockInstancePayload = MassedInstanceWire & {
+	command_startup: string | null;
+	password: string | number | null;
+};
+
+export function defaultInstance(uuid = "instance-uuid-1"): MockInstancePayload {
 	return {
 		uuid,
 		name: "tela-control-test",

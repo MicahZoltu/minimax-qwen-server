@@ -65,7 +65,7 @@ export class MassedHttpClient implements MassedClient {
 			const wire = await this.http.requestDecoded(
 				"GET",
 				`/instance/${encodeURIComponent(uuid)}`,
-				decodeRunningInstance,
+				(value) => decodeRunningInstance(value, uuid),
 			);
 			if (wire === null) return null;
 			return toInstance(wire);
@@ -195,7 +195,6 @@ function toInstance(wire: MassedInstanceWire): MassedInstance {
 		status: wire.status,
 		osBooted: toBool(wire.os_booted),
 		active: toBool(wire.active),
-		commandStartup: wire.command_startup,
 		image: toImageName(wire.image),
 		product: {
 			name: product?.name ?? "",

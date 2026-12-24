@@ -87,6 +87,35 @@ describe("startup prerequisite probe", () => {
 		expect(failing).toEqual(["token", "product", "image", "ssh-key"]);
 	});
 
+	test("names the missing capacity without failing the configuration when every offered product is full", async () => {
+		const massed = new ProbeMassed();
+		massed.inventoryResult = [sku({ capacityAvailable: false })];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const product = report.items.find((item) => item.name === "product");
+		expect(product?.ok).toBe(true);
+		expect(product?.detail).toContain("no capacity for any preferred product");
+	});
+
+	test("reports the preferred products as not offered when Massed offers none of them", async () => {
+		const massed = new ProbeMassed();
+		massed.inventoryResult = [sku({ name: "other" })];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const product = report.items.find((item) => item.name === "product");
+		expect(product?.ok).toBe(false);
+		expect(product?.detail).toContain("product not offered");
+		expect(product?.detail).not.toContain("no capacity");
+	});
+
 	test("classifies a massed failure as a failed prerequisite item", async () => {
 		const massed = new ProbeMassed();
 		massed.tokenError = new MassedTransportError("network down");

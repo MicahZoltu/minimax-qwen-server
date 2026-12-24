@@ -16,6 +16,7 @@ import {
 	isRecord,
 	openOutputStream,
 	outputDownloadHeaders,
+	queueAtCapacity,
 	reachesOwner,
 	resolveOutputForContent,
 } from "./shared.ts";
@@ -198,7 +199,7 @@ async function getHealth(
 	ctx: AppContext,
 	user: User,
 ): Promise<Response> {
-	// The client submits only while the status reads ok, so ok covers every state in which the queue takes the job: the dispatcher provisions an instance for an absent, terminated or errored one and waits out a boot for a launching or booting one. A queue at its depth cap is the only refusal the submission route makes out of control-plane state rather than the caller's own, so that is the draining state, and the façade always answers this poll, so loading is never emitted.
+	// The client submits only while the status reads ok, so ok covers every state in which the queue takes the job: the dispatcher provisions an instance for an absent, terminated or errored one and waits out a boot for a launching or booting one. A queue at its depth cap is a refusal the submission route makes out of control-plane state, so that is the draining state, and the façade always answers this poll, so loading is never emitted.
 	const status = queueAtCapacity(ctx) ? "draining" : "ok";
 	const engine = ctx.provisioner.current()?.status === "ready" ? await ctx.engine.health() : null;
 	return json(
@@ -212,11 +213,6 @@ async function getHealth(
 		},
 		200,
 	);
-}
-
-// The health poll and the submission route read one rule: a queue at its depth cap is the only refusal a poll can see out of control-plane state, so the word the client receives is the answer a submission would get.
-function queueAtCapacity(ctx: AppContext): boolean {
-	return ctx.queue.depth() >= ctx.constants.queue.maxDepth;
 }
 
 async function createVideo(
