@@ -66,6 +66,7 @@ class FakeSsh implements SshTransport {
 	execCalls: string[] = [];
 	upCalls: string[] = [];
 	trueThrows = false;
+	trueResult: ExecResult | null = null;
 	statusQueue: ExecResult[] = [];
 	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
 
@@ -78,6 +79,7 @@ class FakeSsh implements SshTransport {
 		this.execCalls.push(command);
 		if (command === "true") {
 			if (this.trueThrows) throw new SshError("ssh connection refused");
+			if (this.trueResult !== null) return this.trueResult;
 			return { code: 0, stdout: "", stderr: "" };
 		}
 		if (command.includes("status")) {
@@ -933,6 +935,27 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.lastError).toContain("SSH unreachable");
 		expect(massed.restartCalls).toEqual([["uuid-1"]]);
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("logs one SSH-unreachable warning per probe window with the reason it failed, not one per attempt", async () => {
+		massed.instance = massedInstance();
+		ssh.trueResult = {
+			code: 255,
+			stdout: "",
+			stderr: 'Load key "/keys/id_ed25519": error in libcrypto\nroot@203.0.113.10: Permission denied (publickey).',
+		};
+		const lines: string[] = [];
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("SSH unreachable");
+		const probes = ssh.execCalls.filter((command) => command === "true").length;
+		const warnings = lines.filter((line) => line.includes("SSH unreachable"));
+		expect(probes).toBeGreaterThan(warnings.length);
+		expect(warnings).toHaveLength(2);
+		for (const warning of warnings) expect(warning).toContain("error in libcrypto");
 	});
 
 	test("recovers a crashed container through up.sh before ready", async () => {

@@ -1,6 +1,6 @@
 import type { AppContext } from "../context.ts";
 import { MODEL_IDS } from "../model-identity.ts";
-import { json, type Router } from "../router.ts";
+import { json, requestUrl, type Router } from "../router.ts";
 import type { OutputFilter, OutputState } from "../types.ts";
 import {
 	badRequest,
@@ -24,7 +24,7 @@ const STATES: readonly OutputState[] = ["copying", "available", "lost"];
 
 export function registerOutputs(router: Router<AppContext>): void {
 	router.add("GET", "/api/outputs", (req, _params, ctx, info) => {
-		const url = new URL(req.url);
+		const url = requestUrl(req.url);
 		const filter: OutputFilter = {};
 		const model = url.searchParams.get("model");
 		if (model !== null) {

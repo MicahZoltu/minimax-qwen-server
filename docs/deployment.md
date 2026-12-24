@@ -41,6 +41,7 @@ docker save -o "$TELA_IMAGE_TARBALL" "$TELA_IMAGE"
 ```
 
 Confirm the built image's Tela commit matches the `f00096a` tag in `TELA_IMAGE`, then stage the tarball in the control plane's artifact directory `paths.artifacts`, which is `/data/artifacts` on the `control-data` volume; a helper container is the simplest way to write it into the volume.
+Write it as uid and gid `1000` — the image's `bun` user, which the service runs as — since a helper container that writes `/data` as root leaves the volume root-owned and the service then dies on start with `SQLiteError: unable to open database file`.
 `GET /artifacts/{name}` serves the file to the instance on launch and `host/bootstrap.sh` runs `docker load` on it.
 To change the engine version, bump `TELA_IMAGE` and `TELA_IMAGE_TARBALL` in `host/env.sh` together, update the checkout commit above, rebuild the control image so the new payload carries them, and stage the new tarball.
 

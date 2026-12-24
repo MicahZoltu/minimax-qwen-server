@@ -4,7 +4,7 @@ import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { json, matchRoute, readTextLimited, splitPath } from "../router.ts";
+import { json, matchRoute, readTextLimited, requestUrl, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
 import { parseTelaRequest } from "../tela-request.ts";
 import type { Job, JobStatus, User } from "../types.ts";
@@ -125,7 +125,7 @@ async function dispatch(
 	routes: readonly TelaRoute[],
 ): Promise<Response> {
 	if (req.method === "OPTIONS") return new Response(null, { status: 200 });
-	const segments = splitPath(new URL(req.url).pathname);
+	const segments = splitPath(requestUrl(req.url).pathname);
 	if (segments[0] !== TELA_MODEL) return notFoundEnvelope();
 	const user = authenticate(req, ctx);
 	if (user === null) {

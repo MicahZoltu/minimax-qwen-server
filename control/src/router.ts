@@ -3,12 +3,14 @@ import type { AuthUser } from "./auth.ts";
 import { readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
 import { parseJsonText } from "./json.ts";
 import { confinePath } from "./path-guard.ts";
+import { tryParseUrl } from "./settings.ts";
 
 export const COOKIE_NAME = "control_session";
 export const CSRF_HEADER = "x-control-csrf";
 
 const CSRF_VALUE = "1";
 export const MAX_ROUTER_BODY_BYTES = 1024 * 1024;
+const PLACEHOLDER_ORIGIN = "http://control.invalid";
 const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
 
 export interface AuthGate {
@@ -173,6 +175,16 @@ export function resolveClientIp(req: Request, socketIp: string, trustProxy: bool
 	return socketIp;
 }
 
+// A request with no Host header arrives with an origin-form target ("/") as its URL, which the URL constructor rejects as an absolute URL; callers read only the path and query, so the target is parsed under a placeholder origin instead of failing the request.
+export function requestUrl(url: string): URL {
+	const parsed = tryParseUrl(url);
+	if (parsed !== null) return parsed;
+	const rooted = url.startsWith("/") ? url : `/${url}`;
+	const absolute = tryParseUrl(`${PLACEHOLDER_ORIGIN}${rooted}`);
+	if (absolute !== null) return absolute;
+	return requestUrl("/");
+}
+
 export function resolveStaticPath(root: string, pathname: string): string | null {
 	const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
 	return confinePath(root, join(root, rel));
@@ -266,8 +278,7 @@ export class Router<C extends RouterContext = RouterContext> {
 	}
 
 	async handle(req: Request, socketIp = "unknown"): Promise<Response> {
-		const url = new URL(req.url);
-		const pathname = url.pathname;
+		const pathname = requestUrl(req.url).pathname;
 		const info: RequestInfo = {
 			clientIp: resolveClientIp(req, socketIp, this.trustProxy),
 			user: null,

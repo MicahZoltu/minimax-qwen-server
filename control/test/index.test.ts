@@ -126,6 +126,21 @@ describe("buildApp wiring", () => {
 		expect(healthz.status).toBe(200);
 	});
 
+	test("serves a request that arrived without a Host header", async () => {
+		const files = new FakeFileAccess();
+		files.files.set(join(WEB_DIR, "index.html"), new TextEncoder().encode("<html>app</html>"));
+		const { deps } = makeDeps({ files });
+		const app = await buildApp(deps);
+		// Bun hands a request with no Host header to the fetch handler with the origin-form target as its url, which the Request constructor cannot build, so an ordinary request carries it instead.
+		const req = new Request("https://localhost/");
+		Object.defineProperty(req, "url", { value: "/" });
+
+		const res = await app.handle(req);
+
+		expect(res.status).toBe(200);
+		expect(await res.text()).toContain("app");
+	});
+
 	test("marks running jobs interrupted on boot", async () => {
 		const user = store.createUser({ username: "member", passwordHash: "h" });
 		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });

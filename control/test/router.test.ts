@@ -9,6 +9,7 @@ import {
 	json,
 	MAX_ROUTER_BODY_BYTES,
 	readTextLimited,
+	requestUrl,
 	resolveClientIp,
 	resolveStaticPath,
 	Router,
@@ -327,12 +328,49 @@ describe("static serving", () => {
 		expect(spa.headers.get("content-type")).toContain("text/html");
 	});
 
+	test("serves the web root for a request that arrived without a Host header", async () => {
+		const files = new FakeFileAccess();
+		files.files.set(
+			join(WEB_DIR, "index.html"),
+			new TextEncoder().encode("<html><body>app</body></html>"),
+		);
+		const router = buildRouter(null, false, files);
+		// Bun hands a request with no Host header to the fetch handler with the origin-form target as its url, which the Request constructor cannot build, so an ordinary request carries it instead.
+		const req = new Request("https://localhost/");
+		Object.defineProperty(req, "url", { value: "/" });
+
+		const res = await router.handle(req);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get("content-type")).toContain("text/html");
+		expect(await res.text()).toContain("app");
+	});
+
 	test("rejects static traversal outside the web root", () => {
 		expect(resolveStaticPath(WEB_DIR, "/../secret.txt")).toBeNull();
 		expect(resolveStaticPath(WEB_DIR, "/../../etc/passwd")).toBeNull();
 		const encoded = resolveStaticPath(WEB_DIR, "/..%2f..%2fetc%2fpasswd");
 		expect(encoded).not.toBeNull();
 		expect(encoded?.startsWith(WEB_DIR)).toBe(true);
+	});
+});
+
+describe("request target", () => {
+	test("reads the path and query of an absolute request url", () => {
+		const url = requestUrl("https://control.example/api/jobs?status=queued");
+		expect(url.pathname).toBe("/api/jobs");
+		expect(url.searchParams.get("status")).toBe("queued");
+	});
+
+	test("reads the path and query of an origin-form target", () => {
+		expect(requestUrl("/").pathname).toBe("/");
+		const url = requestUrl("/api/jobs?status=queued");
+		expect(url.pathname).toBe("/api/jobs");
+		expect(url.searchParams.get("status")).toBe("queued");
+	});
+
+	test("keeps an unparsable target inside the path", () => {
+		expect(requestUrl("http://[invalid").pathname).toBe("/http://[invalid");
 	});
 });
 

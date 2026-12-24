@@ -46,6 +46,7 @@ import type {
 	Provisioner,
 	Settings,
 	SseEvent,
+	ExecResult,
 	SshKey,
 	SshTarget,
 	SshTransport,
@@ -263,6 +264,12 @@ interface BootPoll {
 
 function neverBootedReason(error: string | null): string {
 	return error === null ? "instance never booted" : `instance never booted: ${error}`;
+}
+
+// OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed.
+function sshProbeReason(result: ExecResult): string {
+	const detail = result.stderr.trim();
+	return detail.length > 0 ? `ssh probe exit ${result.code}: ${detail}` : `ssh probe exit ${result.code}`;
 }
 
 export class InstanceProvisioner implements Provisioner {
@@ -873,16 +880,27 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async pollSshOnce(stamp: RecordStamp): Promise<"reachable" | "unreachable" | "superseded"> {
 		const deadline = this.clock() + this.constants.provision.sshTimeoutSec * 1000;
+		let warned = false;
 		for (;;) {
 			if (this.supersededRecord(stamp) !== null) return "superseded";
+			let failure: string | null = null;
 			try {
 				await this.ssh.connect(this.sshTarget());
 				const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
 				if (this.supersededRecord(stamp) !== null) return "superseded";
 				if (result.code === 0) return "reachable";
+				failure = sshProbeReason(result);
 			} catch (error) {
 				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
-				this.log.debug("ssh probe failed", { error: errorMessage(error) });
+				failure = errorMessage(error);
+			}
+			if (failure !== null) {
+				this.log.debug("ssh probe failed", { error: failure });
+				// The window probes on every poll interval, so one line per streak keeps the reason visible while SSH stays unreachable without burying it under an attempt per poll.
+				if (!warned) {
+					warned = true;
+					this.log.warn("SSH unreachable; will keep probing", { error: failure });
+				}
 			}
 			if (this.clock() >= deadline) return "unreachable";
 			await this.sleep(this.pollIntervalMs);

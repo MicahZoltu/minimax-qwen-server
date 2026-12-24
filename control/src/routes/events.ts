@@ -1,5 +1,5 @@
 import type { AppContext } from "../context.ts";
-import type { Router } from "../router.ts";
+import { requestUrl, type Router } from "../router.ts";
 import type { SseEventView } from "../sse.ts";
 import { narrowOwnerFilter, parseOwnerFilter, requireUser, type OwnerFilter } from "./shared.ts";
 
@@ -28,7 +28,7 @@ function scopedEventView(ctx: AppContext, scope: OwnerFilter): SseEventView {
 export function registerEvents(router: Router<AppContext>): void {
 	router.add("GET", "/api/events", (req, _params, ctx, info) => {
 		const signedIn = requireUser(info);
-		const owner = parseOwnerFilter(ctx.store, new URL(req.url).searchParams.get("owner"));
+		const owner = parseOwnerFilter(ctx.store, requestUrl(req.url).searchParams.get("owner"));
 		return ctx.sse.stream(req, scopedEventView(ctx, narrowOwnerFilter(signedIn, owner)));
 	});
 }

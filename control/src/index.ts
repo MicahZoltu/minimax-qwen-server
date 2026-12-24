@@ -54,7 +54,7 @@ import { removeJobOutputs } from "./outputs/removal.ts";
 import { TELA_MODEL } from "./model-identity.ts";
 import { confinePath } from "./path-guard.ts";
 import { createStagedInputDiscarder, pruneUnreferencedStagedInputs, stagedInputParamsWriter } from "./staged-inputs.ts";
-import type { FileAccess } from "./router.ts";
+import { requestUrl, type FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
 import type {
 	Admission,
@@ -519,7 +519,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
 	const tela = createTelaFacade();
 	const handle = async (req: Request, clientIp = "unknown"): Promise<Response> => {
-		const pathname = new URL(req.url).pathname;
+		const pathname = requestUrl(req.url).pathname;
 		if (isTelaPath(pathname)) return tela.handle(req, context);
 		return context.router.handle(req, clientIp);
 	};

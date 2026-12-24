@@ -1,6 +1,6 @@
 import type { AppContext } from "../context.ts";
 import { MODEL_IDS } from "../model-identity.ts";
-import { json, type Router } from "../router.ts";
+import { json, requestUrl, type Router } from "../router.ts";
 import type { Job, JobFilter, JobStatus } from "../types.ts";
 import {
 	badRequest,
@@ -50,7 +50,7 @@ function jobLogLines(job: Job): LogLine[] {
 
 export function registerJobs(router: Router<AppContext>): void {
 	router.add("GET", "/api/jobs", (req, _params, ctx, info) => {
-		const url = new URL(req.url);
+		const url = requestUrl(req.url);
 		const filter: JobFilter = {};
 		const status = url.searchParams.get("status");
 		if (status !== null) {

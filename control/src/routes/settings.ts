@@ -1,7 +1,7 @@
 import type { AppContext } from "../context.ts";
 import { isMassedError } from "../massed/types.ts";
 import { body, json, type Router } from "../router.ts";
-import { isSecretName, SECRET_NAMES } from "../secrets.ts";
+import { isSecretName, SECRET_NAMES, secretValueProblem } from "../secrets.ts";
 import { validateRuntimeSettings } from "../settings.ts";
 import type { RuntimeSettings } from "../types.ts";
 import { badRequest } from "./shared.ts";
@@ -76,6 +76,8 @@ export function registerSettings(router: Router<AppContext>): void {
 			const payload = await body(req);
 			const value = typeof payload?.value === "string" ? payload.value : "";
 			if (value.length === 0) return badRequest("value is required");
+			const problem = secretValueProblem(name, value);
+			if (problem !== null) return badRequest(problem);
 			ctx.secrets.write(name, value);
 			reprobeInBackground(ctx);
 			return json({ ok: true });

@@ -15,6 +15,11 @@ import type { RuntimeSettings, Settings } from "../src/types.ts";
 import { makeSettings } from "./fakes.ts";
 
 const SECRETS_DIR = "/control-test/secrets";
+const SSH_PRIVATE_KEY = [
+	"-----BEGIN OPENSSH PRIVATE KEY-----",
+	"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+	"-----END OPENSSH PRIVATE KEY-----",
+].join("\n");
 const PUBLIC_ORIGIN_ERROR = /settings\.web\.publicOrigin must be an absolute http or https origin/;
 
 class FlakyKvStore implements SettingsKvStore {
@@ -247,7 +252,7 @@ describe("mergeSettings", () => {
 		const runtime: RuntimeSettings = defaultRuntimeSettings();
 		const secrets = new MemorySecretsStore();
 		secrets.write("massedToken", "token");
-		secrets.write("sshPrivateKey", "key");
+		secrets.write("sshPrivateKey", SSH_PRIVATE_KEY);
 
 		const settings = mergeSettings(runtime, secrets, SECRETS_DIR);
 		expect(settings.web.publicOrigin).toBe("http://localhost");

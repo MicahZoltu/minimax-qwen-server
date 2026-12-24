@@ -2067,6 +2067,27 @@ describe("settings and secrets routes", () => {
 		expect(secrets.has("massedToken")).toBe(false);
 	});
 
+	test("rejects a pasted SSH private key that is not a key and normalises the newline of one that is", async () => {
+		const rejected = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/sshPrivateKey", {
+				value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpublic",
+			}),
+		);
+		expect(rejected.status).toBe(400);
+		expect(secrets.has("sshPrivateKey")).toBe(false);
+
+		const key = [
+			"-----BEGIN OPENSSH PRIVATE KEY-----",
+			"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+			"-----END OPENSSH PRIVATE KEY-----",
+		].join("\n");
+		const saved = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/sshPrivateKey", { value: key }),
+		);
+		expect(saved.status).toBe(200);
+		expect(secrets.read("sshPrivateKey")).toBe(`${key}\n`);
+	});
+
 	test("forbids non-admins", async () => {
 		const res = await local.context.router.handle(authed(MEMBER_TOKEN, "/api/settings"));
 		expect(res.status).toBe(403);
