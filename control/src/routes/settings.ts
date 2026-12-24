@@ -11,6 +11,26 @@ export function isPlainError(error: unknown): error is Error {
 	return error instanceof Error && error.constructor === Error;
 }
 
+const ENVELOPE_KEY = "runtime";
+const BARE_KEYS = ["web", "massed"];
+
+// PUT /api/settings takes the bare {web, massed} document the admin UI sends and the {"runtime": {...}} envelope GET returns; any other top-level key is refused instead of ignored, so a mis-shaped write cannot answer 200 while leaving the settings at their previous values.
+function unwrapSettingsPatch(payload: Record<string, unknown>): unknown {
+	const keys = Object.keys(payload);
+	if (keys.includes(ENVELOPE_KEY)) {
+		const extra = keys.find((key) => key !== ENVELOPE_KEY);
+		if (extra !== undefined) {
+			throw new Error(`settings has an unexpected top-level key "${extra}" alongside "${ENVELOPE_KEY}"`);
+		}
+		return payload[ENVELOPE_KEY];
+	}
+	const unexpected = keys.find((key) => !BARE_KEYS.includes(key));
+	if (unexpected !== undefined) {
+		throw new Error(`settings has an unexpected top-level key "${unexpected}"`);
+	}
+	return payload;
+}
+
 function secretStatus(ctx: AppContext): Record<string, boolean> {
 	const status: Record<string, boolean> = {};
 	for (const name of SECRET_NAMES) status[name] = ctx.secrets.has(name);
@@ -24,13 +44,21 @@ function reprobeInBackground(ctx: AppContext): void {
 	});
 }
 
+type SettingsPatchResult =
+	| { kind: "ok"; patch: unknown }
+	| { kind: "invalid"; message: string };
+
 // The settings validator reports invalid input only by throwing a plain Error, so this boundary turns that failure into a message; validating before persisting keeps a storage write failure out of the validation path so it still propagates.
-function validateSettingsPatch(patch: unknown, defaults: RuntimeSettings): string | null {
+function validateSettingsPatch(
+	payload: Record<string, unknown>,
+	defaults: RuntimeSettings,
+): SettingsPatchResult {
 	try {
+		const patch = unwrapSettingsPatch(payload);
 		validateRuntimeSettings(patch, defaults);
-		return null;
+		return { kind: "ok", patch };
 	} catch (error) {
-		if (isPlainError(error)) return error.message;
+		if (isPlainError(error)) return { kind: "invalid", message: error.message };
 		throw error;
 	}
 }
@@ -51,9 +79,9 @@ export function registerSettings(router: Router<AppContext>): void {
 			if (payload === null || typeof payload !== "object") {
 				return badRequest("settings body must be an object");
 			}
-			const invalid = validateSettingsPatch(payload, ctx.settingsStore.runtime());
-			if (invalid !== null) return badRequest(invalid);
-			const runtime = ctx.settingsStore.update(payload);
+			const validated = validateSettingsPatch(payload, ctx.settingsStore.runtime());
+			if (validated.kind === "invalid") return badRequest(validated.message);
+			const runtime = ctx.settingsStore.update(validated.patch);
 			reprobeInBackground(ctx);
 			return json({ runtime });
 		},

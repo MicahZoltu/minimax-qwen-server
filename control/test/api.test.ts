@@ -2027,6 +2027,46 @@ describe("settings and secrets routes", () => {
 		expect(bad.status).toBe(400);
 	});
 
+	test("applies a write sent back in the runtime envelope GET returns", async () => {
+		const get = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings"));
+		const envelope = await jsonRecord(get);
+		const runtime = requireRecord(envelope.runtime, "runtime");
+		requireRecord(runtime.web, "web").publicOrigin = "https://control.example";
+		requireRecord(runtime.massed, "massed").imageId = 7;
+
+		const res = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", envelope),
+		);
+		expect(res.status).toBe(200);
+		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
+		expect(settingsStore.runtime().massed.imageId).toBe(7);
+	});
+
+	test("rejects a write whose top-level key is neither web, massed, nor the runtime envelope", async () => {
+		const before = settingsStore.runtime();
+		const unknown = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+				watchdog: { idleMinutes: 5 },
+			}),
+		);
+		expect(unknown.status).toBe(400);
+		const unknownMessage = requireString((await jsonRecord(unknown)).error, "error");
+		expect(unknownMessage).toContain('"watchdog"');
+		expect(settingsStore.runtime()).toEqual(before);
+
+		const mixed = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				runtime: { massed: { imageId: 7 } },
+				massed: { imageId: 7 },
+			}),
+		);
+		expect(mixed.status).toBe(400);
+		const mixedMessage = requireString((await jsonRecord(mixed)).error, "error");
+		expect(mixedMessage).toContain('"massed"');
+		expect(settingsStore.runtime()).toEqual(before);
+	});
+
 	test("lists, sets, and deletes secrets without ever returning values", async () => {
 		const initial = await local.context.router.handle(
 			authed(SETTINGS_ADMIN, "/api/settings/secrets"),
