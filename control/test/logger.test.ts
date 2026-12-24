@@ -55,6 +55,15 @@ describe("Logger", () => {
 		expect(record.username).toBe("alice");
 	});
 
+	test("redacts the echoed startup command that carries the launch token", () => {
+		const { logger, lines } = capture();
+		logger.warn("instance", { command_startup: "CONTROL_URL=x HOST_LAUNCH_TOKEN=abc" });
+		logger.warn("instance", { commandStartup: "CONTROL_URL=x HOST_LAUNCH_TOKEN=abc" });
+		expect(parseLine(requireString(lines()[0], "log line")).command_startup).toBe("[redacted]");
+		expect(parseLine(requireString(lines()[1], "log line")).commandStartup).toBe("[redacted]");
+		expect(lines()[0]).not.toContain("HOST_LAUNCH_TOKEN");
+	});
+
 	test("serializes Error values as messages", () => {
 		const { logger, lines } = capture();
 		logger.error("failed", { err: new Error("boom") });

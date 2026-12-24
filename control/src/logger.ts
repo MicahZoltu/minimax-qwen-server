@@ -13,7 +13,8 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
 
 const REDACTED = "[redacted]";
 
-const SECRET_KEY = /token|password|secret|authorization|cookie|api[_-]?key|private[_-]?key/i;
+// Massed echoes an instance's startup command back, and that command embeds HOST_LAUNCH_TOKEN, so any field naming it carries a secret.
+const SECRET_KEY = /token|password|secret|authorization|cookie|api[_-]?key|private[_-]?key|command[_-]?startup/i;
 
 export function parseLogLevel(value: string | undefined): LogLevel {
 	if (value === "debug" || value === "info" || value === "warn" || value === "error") {

@@ -483,7 +483,12 @@ describe("instance routes", () => {
 			authed(MEMBER_TOKEN, "/api/instance/availability"),
 		);
 		expect(await availability.json()).toMatchObject({
-			availability: { productName: "gpu_1x_pro_6000_blackwell", capacityAvailable: true, priceCentsPerHour: 362 },
+			availability: {
+				productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
+				productName: "gpu_1x_pro_6000_blackwell",
+				capacityAvailable: true,
+				priceCentsPerHour: 362,
+			},
 		});
 
 		const balance = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/balance"));
@@ -491,8 +496,46 @@ describe("instance routes", () => {
 
 		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
 		expect(await price.json()).toMatchObject({
+			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			productName: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
+		});
+	});
+
+	test("reports the first preferred product with capacity as the usable one", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell",
+				priceCentsPerHour: 362,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
+				regionsWithCapacityAvailable: ["us-west"],
+				capacityAvailable: false,
+			},
+			{
+				name: "gpu_1x_pro_6000_blackwell_low_storage",
+				priceCentsPerHour: 219,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
+				regionsWithCapacityAvailable: ["eu-central"],
+				capacityAvailable: true,
+			},
+		];
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+		expect(await availability.json()).toMatchObject({
+			availability: {
+				productName: "gpu_1x_pro_6000_blackwell_low_storage",
+				capacityAvailable: true,
+				regionsWithCapacityAvailable: ["eu-central"],
+				priceCentsPerHour: 219,
+			},
+		});
+
+		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
+		expect(await price.json()).toMatchObject({
+			productName: "gpu_1x_pro_6000_blackwell_low_storage",
+			priceCentsPerHour: 219,
 		});
 	});
 

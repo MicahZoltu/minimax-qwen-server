@@ -1,7 +1,7 @@
 import { TELA_MODEL } from "./model-identity.ts";
 import type { SshTunnels } from "./types.ts";
 
-// The largest Tela request body the façade accepts. It follows from the 64 MiB of decoded media one request may carry below: base64 inflates those bytes by a third, and the params allowance adds another 256 KiB, so a full request is just over 85 MiB and the rest is headroom for the data-URI prefixes and the JSON around them. The engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`) must not be lower, which `control/test/host-env.test.ts` checks.
+// The largest Tela request body the façade accepts. It follows from the 64 MiB of decoded media one request may carry below: base64 inflates those bytes by a third, and the params allowance adds another 256 KiB, so a full request is just over 85 MiB and the rest is headroom for the data-URI prefixes and the JSON around them. The engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`) must not be lower, which control/test/host-env.test.ts checks.
 export const MAX_TELA_BODY_BYTES = 96 * 1024 * 1024;
 
 // A job keeps its request for as long as its row exists and re-serializes it into every queue event, so the params one request may store are capped far below the body a reference frame may fill.
@@ -27,7 +27,7 @@ export interface ControlConstants {
 	massed: {
 		baseUrl: string;
 		regionName: string;
-		productName: string;
+		productNames: readonly string[];
 		instanceNamePrefix: string;
 		launchTimeoutSec: number;
 	};
@@ -72,7 +72,8 @@ export const controlConstants: ControlConstants = {
 	massed: {
 		baseUrl: "https://vm.massedcompute.com/api/v1",
 		regionName: "any",
-		productName: "gpu_1x_pro_6000_blackwell",
+		// The low-storage SKU has the same GPU and price with ample disk for the engine and its models (about 75 GB of the 350 GB), so it is tried first and the large-disk machines stay free for workloads that need them.
+		productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 		instanceNamePrefix: "tela-control",
 		launchTimeoutSec: 300,
 	},

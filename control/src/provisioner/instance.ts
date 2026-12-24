@@ -6,6 +6,7 @@ import { isHostStatusError, parseHostState } from "../host-status.ts";
 import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
+import { productRefusalMessage, selectProduct } from "../massed/product-selection.ts";
 import {
 	MassedApiError,
 	MassedBillingError,
@@ -431,16 +432,17 @@ export class InstanceProvisioner implements Provisioner {
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
 
-		let sku: GpuSku;
-		let imageId: number;
+		let target: { sku: GpuSku; imageId: number };
 		try {
-			const target = await this.resolveTarget();
-			sku = target.sku;
-			imageId = target.imageId;
+			target = await this.resolveTarget();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
+			// A launch refused for want of capacity stays in the launching state so the next attempt retries it, while a missing product or image pins the instance in error.
+			if (error.kind === "capacity") return this.persist({ status: "launching", lastError: error.message });
 			return this.failRecord(error.message);
 		}
+		const sku = target.sku;
+		const imageId = target.imageId;
 
 		this.persist({
 			productName: sku.name,
@@ -448,13 +450,6 @@ export class InstanceProvisioner implements Provisioner {
 			imageId,
 			priceCentsPerHour: sku.priceCentsPerHour,
 		});
-
-		if (!sku.capacityAvailable) {
-			return this.persist({
-				status: "launching",
-				lastError: `no capacity for ${sku.name}`,
-			});
-		}
 
 		let sshKeyName: string;
 		try {
@@ -468,7 +463,7 @@ export class InstanceProvisioner implements Provisioner {
 		const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
 		const spec: LaunchSpec = {
 			imageId,
-			productName: this.constants.massed.productName,
+			productName: sku.name,
 			regionName,
 			instanceName,
 			command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
@@ -483,7 +478,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.log.info("instance launch requested", {
 			name: instanceName,
 			region: regionName,
-			product: this.constants.massed.productName,
+			product: sku.name,
 		});
 
 		let result: { uuid: string; warning?: string };
@@ -515,9 +510,25 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private async resolveTarget(): Promise<{ sku: GpuSku; imageId: number }> {
-		let inventory: GpuSku[];
+		const productNames = this.constants.massed.productNames;
+		const selection = selectProduct(await this.readInventory(), productNames);
+		const sku = selection.selected;
+		if (sku === null) {
+			this.log.warn("instance launch refused: no preferred product is launchable", {
+				products: selection.trials,
+			});
+			if (!selection.trials.some((trial) => trial.offered)) {
+				throw new ProvisionError("product", `product not offered: ${productNames.join(", ")}`);
+			}
+			throw new ProvisionError("capacity", productRefusalMessage(selection.trials));
+		}
+		const imageId = await this.resolveImageId();
+		return { sku, imageId };
+	}
+
+	private async readInventory(): Promise<GpuSku[]> {
 		try {
-			inventory = await this.massed.inventory();
+			return await this.massed.inventory();
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
 			throw new ProvisionError("transport", `inventory failed: ${errorMessage(error)}`, {
@@ -525,12 +536,6 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-		const sku = inventory.find((entry) => entry.name === this.constants.massed.productName);
-		if (sku === undefined) {
-			throw new ProvisionError("product", `product not offered: ${this.constants.massed.productName}`);
-		}
-		const imageId = await this.resolveImageId();
-		return { sku, imageId };
 	}
 
 	private async resolveImageId(): Promise<number> {

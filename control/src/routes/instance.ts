@@ -1,8 +1,9 @@
 import type { AppContext } from "../context.ts";
+import { selectProduct } from "../massed/product-selection.ts";
 import { isMassedError } from "../massed/types.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { body, json, type Router } from "../router.ts";
-import type { InstanceView } from "../types.ts";
+import type { GpuSku, InstanceView } from "../types.ts";
 import { badRequest, computeSpendCents, conflict, deriveInstance, touch } from "./shared.ts";
 
 function derivedFor(ctx: AppContext): "busy" | "idle" | null {
@@ -24,27 +25,20 @@ export function registerInstance(router: Router<AppContext>): void {
 
 	router.add("GET", "/api/instance/availability", async (_req, _params, ctx) => {
 		const record = ctx.provisioner.current();
-		let capacityAvailable = false;
-		let regionsWithCapacityAvailable: string[] = [];
-		let priceCentsPerHour = record?.priceCentsPerHour ?? null;
+		const productNames = ctx.constants.massed.productNames;
+		let sku: GpuSku | null = null;
 		try {
-			const inventory = await ctx.massed.inventory();
-			const sku = inventory.find((entry) => entry.name === ctx.constants.massed.productName);
-			if (sku !== undefined) {
-				capacityAvailable = sku.capacityAvailable;
-				regionsWithCapacityAvailable = [...sku.regionsWithCapacityAvailable];
-				if (priceCentsPerHour === null) priceCentsPerHour = sku.priceCentsPerHour;
-			}
+			sku = selectProduct(await ctx.massed.inventory(), productNames).selected;
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
-			capacityAvailable = false;
 		}
 		return json({
 			availability: {
-				productName: ctx.constants.massed.productName,
-				capacityAvailable,
-				regionsWithCapacityAvailable,
-				priceCentsPerHour,
+				productNames,
+				productName: sku?.name ?? null,
+				capacityAvailable: sku !== null,
+				regionsWithCapacityAvailable: sku?.regionsWithCapacityAvailable ?? [],
+				priceCentsPerHour: record?.priceCentsPerHour ?? sku?.priceCentsPerHour ?? null,
 			},
 		});
 	});
@@ -57,18 +51,21 @@ export function registerInstance(router: Router<AppContext>): void {
 
 	router.add("GET", "/api/instance/price", async (_req, _params, ctx) => {
 		const record = ctx.provisioner.current();
+		const productNames = ctx.constants.massed.productNames;
+		let productName = record !== null && record.productName.length > 0 ? record.productName : null;
 		let priceCentsPerHour = record?.priceCentsPerHour ?? null;
-		if (priceCentsPerHour === null) {
+		if (productName === null || priceCentsPerHour === null) {
 			try {
-				const inventory = await ctx.massed.inventory();
-				const sku = inventory.find((entry) => entry.name === ctx.constants.massed.productName);
-				priceCentsPerHour = sku?.priceCentsPerHour ?? null;
+				const sku = selectProduct(await ctx.massed.inventory(), productNames).selected;
+				if (sku !== null) {
+					productName ??= sku.name;
+					priceCentsPerHour ??= sku.priceCentsPerHour;
+				}
 			} catch (error) {
 				if (!isMassedError(error)) throw error;
-				priceCentsPerHour = null;
 			}
 		}
-		return json({ productName: ctx.constants.massed.productName, priceCentsPerHour });
+		return json({ productNames, productName, priceCentsPerHour });
 	});
 
 	router.add(

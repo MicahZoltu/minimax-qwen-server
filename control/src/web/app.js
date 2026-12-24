@@ -267,6 +267,10 @@ function renderCost(availability, balance) {
 		const a = availability.availability;
 		dl.appendChild(make("dt", null, "Capacity"));
 		dl.appendChild(make("dd", a.capacityAvailable ? "ok" : "bad", a.capacityAvailable ? "available" : "unavailable"));
+		if (a.productName) {
+			dl.appendChild(make("dt", null, "Product"));
+			dl.appendChild(make("dd", null, a.productName));
+		}
 		if (a.regionsWithCapacityAvailable && a.regionsWithCapacityAvailable.length) {
 			dl.appendChild(make("dt", null, "Regions"));
 			dl.appendChild(make("dd", null, a.regionsWithCapacityAvailable.join(", ")));

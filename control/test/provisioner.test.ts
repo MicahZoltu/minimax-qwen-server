@@ -181,6 +181,17 @@ function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 	};
 }
 
+function pro6000LowStorage(overrides: Partial<GpuSku> = {}): GpuSku {
+	return {
+		name: "gpu_1x_pro_6000_blackwell_low_storage",
+		priceCentsPerHour: 219,
+		specs: { gpu: "RTX PRO 6000 Blackwell", vramGb: 96, vcpu: 16, ramGb: 180, localDiskGb: 350 },
+		regionsWithCapacityAvailable: ["any"],
+		capacityAvailable: true,
+		...overrides,
+	};
+}
+
 function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
 	return {
 		uuid: "uuid-1",
@@ -247,7 +258,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 		massed: {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
-			productName: "gpu_1x_pro_6000_blackwell",
+			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
@@ -568,6 +579,71 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+	});
+});
+
+describe("InstanceProvisioner product preference", () => {
+	test("launches the first preferred product that has capacity", async () => {
+		massed.inventoryResult = [pro6000(), pro6000LowStorage()];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(massed.launchCalls[0]?.productName).toBe("gpu_1x_pro_6000_blackwell_low_storage");
+		expect(record.productName).toBe("gpu_1x_pro_6000_blackwell_low_storage");
+		expect(record.priceCentsPerHour).toBe(219);
+	});
+
+	test("falls back to the next preferred product when the first has no capacity", async () => {
+		massed.inventoryResult = [pro6000LowStorage({ capacityAvailable: false }), pro6000()];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(massed.launchCalls[0]?.productName).toBe("gpu_1x_pro_6000_blackwell");
+		expect(record.productName).toBe("gpu_1x_pro_6000_blackwell");
+		expect(record.priceCentsPerHour).toBe(362);
+	});
+
+	test("stays launching with every product named when none has capacity", async () => {
+		massed.inventoryResult = [
+			pro6000LowStorage({ capacityAvailable: false }),
+			pro6000({ capacityAvailable: false }),
+		];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("launching");
+		expect(record.lastError).toContain("gpu_1x_pro_6000_blackwell_low_storage (no capacity)");
+		expect(record.lastError).toContain("gpu_1x_pro_6000_blackwell (no capacity)");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("logs a capacity refusal with the products tried and their capacity state", async () => {
+		const lines: string[] = [];
+		massed.inventoryResult = [pro6000LowStorage({ capacityAvailable: false })];
+		const provisioner = makeProvisioner(
+			{},
+			undefined,
+			new Logger("info", (line) => lines.push(line)),
+		);
+
+		await provisioner.ensureInstance();
+
+		const refusal = lines.find((line) => line.includes("instance launch refused"));
+		if (refusal === undefined) throw new Error("no refusal log line");
+		expect(refusal).toContain("\"level\":\"warn\"");
+		expect(refusal).toContain(
+			"{\"productName\":\"gpu_1x_pro_6000_blackwell_low_storage\",\"offered\":true,\"capacityAvailable\":false}",
+		);
+		expect(refusal).toContain(
+			"{\"productName\":\"gpu_1x_pro_6000_blackwell\",\"offered\":false,\"capacityAvailable\":false}",
+		);
 	});
 });
 

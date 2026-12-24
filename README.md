@@ -1,6 +1,6 @@
 # Tela control plane
 
-A Bun service on an always-on host that provisions one transient Massed Compute `gpu_1x_pro_6000_blackwell` instance on demand, runs the Tela engine on that GPU, and terminates the instance when it goes idle.
+A Bun service on an always-on host that provisions one transient Massed Compute `gpu_1x_pro_6000_blackwell_low_storage` instance on demand, falling back to `gpu_1x_pro_6000_blackwell` when the low-storage SKU has no capacity, runs the Tela engine on that GPU, and terminates the instance when it goes idle.
 Users submit through a queue-backed `/tela` HTTP façade: every submission becomes a queue job with an owner, and the control plane collects the resulting mp4 before the instance can be torn down.
 
 ## Repository layout

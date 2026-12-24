@@ -1,5 +1,6 @@
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
+import { productRefusalMessage, selectProduct } from "../massed/product-selection.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
@@ -52,15 +53,19 @@ export async function runPrerequisiteProbe(
 
 	items.push(
 		await probe("product", async () => {
+			const productNames = deps.constants.massed.productNames;
 			const inventory = await massed.inventory();
-			const sku = inventory.find((entry) => entry.name === deps.constants.massed.productName);
-			if (sku === undefined) {
-				return { ok: false, detail: `product not offered: ${deps.constants.massed.productName}` };
+			const selection = selectProduct(inventory, productNames);
+			if (selection.selected !== null) {
+				return {
+					ok: true,
+					detail: `${selection.selected.name} offered, capacity available`,
+				};
 			}
-			return {
-				ok: true,
-				detail: sku.capacityAvailable ? "offered, capacity available" : "offered, no capacity",
-			};
+			if (!selection.trials.some((trial) => trial.offered)) {
+				return { ok: false, detail: `product not offered: ${productNames.join(", ")}` };
+			}
+			return { ok: false, detail: productRefusalMessage(selection.trials) };
 		}),
 	);
 
