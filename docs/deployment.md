@@ -166,11 +166,15 @@ An account created this way is not forced to change its password — `mustChange
 
 - **What it cannot do.** Every admin route answers `403 forbidden`: `POST /api/instance/launch`, `POST /api/instance/restart`, `POST /api/instance/terminate`, `GET` and `PUT /api/settings`, every `/api/settings/secrets` route, `POST /api/prerequisites`, and the `/api/users` routes other than a user's own Tela link. A non-admin therefore cannot launch the instance directly, and the UI hides the Settings tab and the instance buttons for it.
 - **What it can do.** It queues a job with `POST /api/queue` or through its own Tela link, which `POST /api/users/me/tela-secret` mints; a non-empty queue is what makes the dispatcher provision and launch the shared instance, so the first submission starts the instance with no admin action.
-- **What it can still see.** The shared instance summary (`GET /api/instance`, with availability, balance, and price), the status snapshot (`GET /api/status`), and its own jobs and logs (`GET /api/jobs`, `GET /api/jobs/{id}/log`); the queue and output lists show a non-admin only its own jobs and outputs.
+- **What it can still see.** The shared instance summary (`GET /api/instance`), the availability, balance, and price reads (`GET /api/instance/availability`, `GET /api/instance/balance`, `GET /api/instance/price`), the status snapshot (`GET /api/status`), and its own jobs and logs (`GET /api/jobs`, `GET /api/jobs/{id}/log`); the queue and output lists show a non-admin only its own jobs and outputs.
 
-## Two readings that are not faults
+The status snapshot carries the prerequisite report under `prerequisites`: each item's `name`, `ok`, and `detail`, where a detail names configured state such as the image id and the SSH key name. The Dashboard lists those item rows and the Logs tab prints the whole snapshot as raw JSON, so a non-admin reads the same prerequisite report an admin does.
+
+## Dashboard readings that are not faults
 
 - **The token prerequisite row reads `scope unknown`.** The token validated, and Massed reports no full-access or read-only scope, so the probe reports the token as ok with the detail `scope unknown (Massed reports no full-access or read-only scope)`. A token Massed refuses reads `token rejected by Massed` instead.
+- **The SSH-key prerequisite row reads `no SSH key name configured`.** That is the probe reporting a setting the operator has not made yet rather than a failed check: `massed.sshKeyName` has no default and nothing chooses one, and "Massed key, runtime settings, and secrets" gives the value it takes and the listing it comes from.
+- **The Balance row reads `Massed does not expose an account balance endpoint`.** Massed serves no balance endpoint, so `GET /api/instance/balance` answers that reason as an unavailable balance whatever the account holds, and "What the operator provides" states that the prerequisite probe therefore does not check it.
 - **The first page load logs a `401` from `GET /api/auth/session`.** That route needs a session cookie, so before sign-in it answers `401 unauthorized` and the browser logs the failed request; the page reads any non-OK answer from it as "no session" and shows the sign-in form, which makes the 401 the expected answer on a first visit.
 
 ## Massed key, runtime settings, and secrets
