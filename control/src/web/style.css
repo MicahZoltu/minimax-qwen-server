@@ -13,6 +13,9 @@
 
 * { box-sizing: border-box; }
 
+/* Author display declarations outrank the browser's [hidden] rule, so the hidden attribute needs importance rather than specificity to stay authoritative. */
+[hidden] { display: none !important; }
+
 body {
 	margin: 0;
 	background: var(--bg);
