@@ -1,5 +1,13 @@
 const CSRF_HEADER = "x-control-csrf";
 
+// The page is served from wherever a reverse proxy mounts it, and the proxy strips that mount point before the request reaches the server, so every address the page requests resolves against the page's own URL; that resolution lands in the page's directory only when the document URL ends with a slash.
+const pageBaseUrl = new URL("./", document.baseURI);
+
+// This is the one place a server address becomes a URL: stripping leading slashes keeps a path from rooting itself at the domain root, which is the form that breaks whenever the page is not mounted there.
+function apiUrl(path) {
+	return new URL(path.replace(/^\/+/, ""), pageBaseUrl).href;
+}
+
 const state = {
 	user: null,
 	connected: false,
@@ -83,7 +91,7 @@ function api(path, options) {
 		headers["Content-Type"] = "application/json";
 		init.body = JSON.stringify(opts.json);
 	}
-	return fetch(path, init).then(function (res) {
+	return fetch(apiUrl(path), init).then(function (res) {
 		if (res.status === 401 && !opts.public) {
 			handleUnauthorized();
 			throw new Error("Session expired");
@@ -203,7 +211,7 @@ function refreshAll() {
 }
 
 function loadInstance() {
-	return api("/api/instance").then(function (data) {
+	return api("api/instance").then(function (data) {
 		setError("instanceError", "");
 		state.instance = data;
 		renderInstance(data);
@@ -214,8 +222,8 @@ function loadInstance() {
 
 function loadCost() {
 	return Promise.all([
-		api("/api/instance/availability").catch(function () { return null; }),
-		api("/api/instance/balance").catch(function () { return null; })
+		api("api/instance/availability").catch(function () { return null; }),
+		api("api/instance/balance").catch(function () { return null; })
 	]).then(function (results) {
 		renderCost(results[0], results[1]);
 	});
@@ -295,7 +303,7 @@ function renderCost(availability, balance) {
 }
 
 function loadQueue() {
-	return api("/api/queue").then(function (data) {
+	return api("api/queue").then(function (data) {
 		setError("queueError", "");
 		state.queue = itemsOf(data, "jobs");
 		renderQueue();
@@ -354,19 +362,19 @@ function renderQueue() {
 
 function moveJob(id, position) {
 	if (position < 0) return Promise.resolve();
-	return api("/api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: position } })
+	return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: position } })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
 
 function bumpJob(id) {
-	return api("/api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
+	return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
 
 function cancelJob(id) {
-	return api("/api/queue/" + encodeURIComponent(id), { method: "DELETE" })
+	return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
@@ -377,7 +385,7 @@ function loadOutputs() {
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
-	return api("/api/outputs" + (query ? "?" + query : "")).then(function (data) {
+	return api("api/outputs" + (query ? "?" + query : "")).then(function (data) {
 		setError("outputsError", "");
 		state.outputs = itemsOf(data, "outputs");
 		renderOutputs();
@@ -413,7 +421,7 @@ function renderOutputs() {
 			preview.appendChild(view);
 			preview.appendChild(document.createTextNode(" "));
 			const dl = make("a", null, "Download");
-			dl.href = "/api/outputs/" + output.id + "/content";
+			dl.href = apiUrl("api/outputs/" + output.id + "/content");
 			dl.setAttribute("download", "");
 			preview.appendChild(dl);
 		}
@@ -427,7 +435,7 @@ function openPreview(output) {
 	$("previewTitle").textContent = output.filename + " \u00b7 " + output.owner;
 	const content = $("previewContent");
 	clear(content);
-	const url = "/api/outputs/" + output.id + "/content";
+	const url = apiUrl("api/outputs/" + output.id + "/content");
 	if ((output.mime || "").startsWith("video/")) {
 		const video = make("video");
 		video.controls = true;
@@ -456,7 +464,7 @@ function closePreview() {
 }
 
 function loadJobs() {
-	return api("/api/jobs").then(function (data) {
+	return api("api/jobs").then(function (data) {
 		state.jobs = itemsOf(data, "jobs");
 		const select = $("logJobSelect");
 		const current = select.value;
@@ -472,7 +480,7 @@ function loadJobs() {
 }
 
 function loadStatus() {
-	return api("/api/status").then(function (data) {
+	return api("api/status").then(function (data) {
 		setError("statusError", "");
 		$("statusView").textContent = JSON.stringify(data, null, 2);
 		renderPrerequisites(data.prerequisites);
@@ -501,7 +509,7 @@ function loadJobLog() {
 		view.textContent = "";
 		return Promise.resolve();
 	}
-	return api("/api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
+	return api("api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
 		const lines = itemsOf(data, "lines");
 		view.textContent = lines.map(function (line) {
 			return (line.ts || "") + " [" + line.stream + "] " + line.line;
@@ -513,7 +521,7 @@ function loadJobLog() {
 
 function connectEvents() {
 	if (state.eventSource) state.eventSource.close();
-	const source = new EventSource("/api/events");
+	const source = new EventSource(apiUrl("api/events"));
 	state.eventSource = source;
 	source.onopen = function () { setConnection(true); };
 	source.onerror = function () { setConnection(false); };
@@ -549,27 +557,27 @@ function connectEvents() {
 
 function launchInstance() {
 	setError("instanceError", "");
-	return api("/api/instance/launch", { method: "POST", json: {} })
+	return api("api/instance/launch", { method: "POST", json: {} })
 		.then(loadInstance)
 		.catch(function (err) { setError("instanceError", err.message); });
 }
 
 function restartInstance() {
 	setError("instanceError", "");
-	return api("/api/instance/restart", { method: "POST" })
+	return api("api/instance/restart", { method: "POST" })
 		.then(loadInstance)
 		.catch(function (err) { setError("instanceError", err.message); });
 }
 
 function terminateInstance() {
 	setError("instanceError", "");
-	return api("/api/instance/terminate", { method: "POST", json: {} })
+	return api("api/instance/terminate", { method: "POST", json: {} })
 		.then(function () { notice("Termination requested."); return loadInstance(); })
 		.catch(function (err) { setError("instanceError", err.message); });
 }
 
 function logout() {
-	api("/api/auth/logout", { method: "POST" }).catch(function (err) {
+	api("api/auth/logout", { method: "POST" }).catch(function (err) {
 		console.error("logout failed", err);
 	}).then(showLogin);
 }
@@ -579,7 +587,7 @@ function onLogin(event) {
 	const button = $("loginForm").querySelector("button[type=submit]");
 	setError("loginError", "");
 	button.disabled = true;
-	api("/api/auth/login", {
+	api("api/auth/login", {
 		method: "POST",
 		public: true,
 		json: { username: $("username").value, password: $("password").value }
@@ -605,7 +613,7 @@ function onChangePassword(event) {
 		setError("changeError", "New password must be at least 8 characters.");
 		return;
 	}
-	api("/api/auth/change-password", {
+	api("api/auth/change-password", {
 		method: "POST",
 		json: { currentPassword: $("currentPassword").value, newPassword: next }
 	}).then(function (data) {
@@ -642,7 +650,7 @@ function collectSettings() {
 }
 
 function loadSecrets() {
-	return api("/api/settings/secrets").then(function (data) {
+	return api("api/settings/secrets").then(function (data) {
 		const status = data.secrets || {};
 		["massedToken", "sshPrivateKey", "hfToken"].forEach(function (name) {
 			const node = $("secretStatus-" + name);
@@ -664,7 +672,7 @@ function showTelaLink(link) {
 }
 
 function loadTelaLinks() {
-	return api("/api/users").then(function (data) {
+	return api("api/users").then(function (data) {
 		setError("telaLinksError", "");
 		state.telaUsers = itemsOf(data, "users");
 		renderTelaLinks();
@@ -707,7 +715,7 @@ function renderTelaLinks() {
 }
 
 function rotateTelaSecret(id) {
-	return api("/api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
+	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
 		.then(function (data) {
 			showTelaLink(data.link);
 			notice("Link created; copy it now, it will not be shown again.");
@@ -719,7 +727,7 @@ function rotateTelaSecret(id) {
 }
 
 function revokeTelaSecret(id) {
-	return api("/api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
+	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
 		.then(function () {
 			hideTelaLink();
 			notice("Link revoked.");
@@ -748,7 +756,7 @@ function copyTelaLink() {
 
 function loadSettings() {
 	hideTelaLink();
-	return api("/api/settings").then(function (data) {
+	return api("api/settings").then(function (data) {
 		setError("settingsError", "");
 		renderSettings(data.runtime);
 		return Promise.all([loadSecrets(), loadTelaLinks()]);
@@ -760,7 +768,7 @@ function loadSettings() {
 function saveSettings(event) {
 	event.preventDefault();
 	setError("settingsError", "");
-	return api("/api/settings", { method: "PUT", json: collectSettings() })
+	return api("api/settings", { method: "PUT", json: collectSettings() })
 		.then(function (data) {
 			notice("Settings saved.");
 			if (data && data.runtime) renderSettings(data.runtime);
@@ -773,7 +781,7 @@ function saveSettings(event) {
 function recheckPrerequisites() {
 	const result = $("recheckResult");
 	result.textContent = "checking\u2026";
-	return api("/api/prerequisites", { method: "POST" })
+	return api("api/prerequisites", { method: "POST" })
 		.then(function (data) {
 			renderPrerequisites(data.prerequisites);
 			result.textContent = data.prerequisites && data.prerequisites.ok ? "all ok" : "some checks failed";
@@ -792,7 +800,7 @@ function saveSecret(name) {
 		setError("settingsError", "Enter a value for " + name + ".");
 		return Promise.resolve();
 	}
-	return api("/api/settings/secrets/" + name, { method: "PUT", json: { value: value } })
+	return api("api/settings/secrets/" + name, { method: "PUT", json: { value: value } })
 		.then(function () {
 			input.value = "";
 			notice(name + " saved.");
@@ -804,7 +812,7 @@ function saveSecret(name) {
 }
 
 function deleteSecret(name) {
-	return api("/api/settings/secrets/" + name, { method: "DELETE" })
+	return api("api/settings/secrets/" + name, { method: "DELETE" })
 		.then(function () {
 			notice(name + " deleted.");
 			return loadSecrets();
@@ -815,7 +823,7 @@ function deleteSecret(name) {
 }
 
 function checkSession() {
-	return fetch("/api/auth/session", { credentials: "same-origin" }).then(function (res) {
+	return fetch(apiUrl("api/auth/session"), { credentials: "same-origin" }).then(function (res) {
 		return readJson(res).then(function (data) {
 			if (res.ok && data && data.user) {
 				state.user = data.user;
