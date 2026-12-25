@@ -36,7 +36,6 @@ import type {
 	Tunnel,
 	TunnelHandle,
 	TunnelName,
-	VmImage,
 } from "../src/types.ts";
 
 class FakeClock {
@@ -112,7 +111,6 @@ class FakeTunnel implements Tunnel {
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [pro6000()];
-	imagesResult: VmImage[] = [{ id: 7, name: "tela-runtime" }];
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
@@ -128,9 +126,6 @@ class FakeMassed implements MassedClient {
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
-	}
-	async images(): Promise<VmImage[]> {
-		return this.imagesResult;
 	}
 	async listInstances(): Promise<MassedInstance[]> {
 		if (this.listInstancesError !== null) throw this.listInstancesError;
@@ -168,8 +163,8 @@ class FakeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.sshKeysResult;
 	}
-	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
-		return { valid: true, scope: "full-access" };
+	async validateToken(): Promise<{ valid: boolean }> {
+		return { valid: true };
 	}
 }
 
@@ -283,8 +278,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
 			token: null,
-			imageId: null,
-			imageName: "tela-runtime",
 			sshKeyName: "control",
 		},
 		ssh: { privateKeyPath: "/keys/id_ed25519" },
@@ -299,6 +292,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
+			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
@@ -436,7 +430,7 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		const spec = massed.launchCalls[0];
 		if (spec === undefined) throw new Error("no launch was recorded");
-		expect(spec.imageId).toBe(7);
+		expect(spec.imageId).toBe(184);
 		expect(spec.productName).toBe("gpu_1x_pro_6000_blackwell");
 		expect(spec.regionName).toBe("any");
 		expect(spec.sshKeys).toEqual(["control"]);
@@ -451,16 +445,6 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(stored?.status).toBe("ready");
 	});
 
-	test("resolves the image by id without listing images", async () => {
-		massed.instance = massedInstance();
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({
-			massed: { ...makeSettings().massed, imageId: 9, imageName: null },
-		});
-		await provisioner.ensureInstance();
-		expect(massed.launchCalls[0]?.imageId).toBe(9);
-	});
-
 	test("fails when the product is not offered", async () => {
 		massed.inventoryResult = [pro6000({ name: "other" })];
 		const provisioner = makeProvisioner();
@@ -468,14 +452,6 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("product not offered");
 		expect(massed.launchCalls).toHaveLength(0);
-	});
-
-	test("fails when the image name does not resolve", async () => {
-		massed.imagesResult = [{ id: 1, name: "other" }];
-		const provisioner = makeProvisioner();
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("image not found");
 	});
 
 	test("settles the record in error when capacity is unavailable", async () => {
@@ -806,20 +782,25 @@ describe("InstanceProvisioner SSH login user", () => {
 		expect(record.sshUser).toBe("Ubuntu");
 	});
 
-	test("does not carry the login user of an instance launched on another image", async () => {
-		massed.instance = massedInstance({ username: "Ubuntu" });
+	test("does not carry the login user of a stored instance launched on another image", async () => {
+		// A record stored by a build that launched on a different image keeps that image id, which is what tells this launch the login user it names may not exist on this image.
+		db.upsertInstance(
+			seededRecord({
+				uuid: "uuid-old",
+				imageId: 9,
+				sshUser: "Ubuntu",
+				status: "terminated",
+				terminatedAt: "2026-01-01T00:10:00.000Z",
+			}),
+		);
+		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const first = makeProvisioner();
-		await first.ensureInstance();
-		await first.terminate("test relaunch");
-		massed.launchResults.push({ uuid: "uuid-2" });
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const second = makeProvisioner({ massed: { ...makeSettings().massed, imageId: 9, imageName: null } });
+		const provisioner = makeProvisioner();
 
-		const record = await second.ensureInstance();
+		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		const command = massed.launchCalls[1]?.command ?? "";
+		const command = massed.launchCalls[0]?.command ?? "";
 		expect(command).not.toContain("HOST_LOGIN_USER='Ubuntu'");
 		expect(command).toContain("HOST_LOGIN_USER='root'");
 	});

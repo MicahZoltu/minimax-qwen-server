@@ -4,7 +4,6 @@ import {
 	type MassedInstanceWire,
 	type SshKeyWire,
 	type TokenValidationWire,
-	type VmImageWire,
 } from "../src/massed/types.ts";
 import { defineFetch, toRequest } from "./fakes.ts";
 
@@ -88,7 +87,6 @@ export class MockMassed {
 	readonly requests: MockRequestRecord[] = [];
 
 	inventory: GpuInventoryWire = defaultInventory();
-	images: VmImageWire[] = [{ vm_image_id: 7, vm_image_name: "tela-runtime" }];
 	instances: MassedInstanceWire[] = [];
 	sshKeys: SshKeyWire[] = [{ id: "key-1", name: "control", public_key: "ssh-ed25519 AAAA" }];
 	launch: { status: number; body: LaunchResponseWire } = {
@@ -98,6 +96,19 @@ export class MockMassed {
 	tokenValidation: { status: number; body: TokenValidationWire } = {
 		status: 200,
 		body: { message: "Valid Token" },
+	};
+	billing: { status: number; body: unknown } = {
+		status: 200,
+		body: {
+			billingMethod: "card",
+			rechargeThresholdCents: 1000,
+			rechargeThreshold: 10,
+			rechargeAmountCents: 5000,
+			rechargeAmount: 50,
+			balanceCents: 2500,
+			balance: 25,
+			balanceError: null,
+		},
 	};
 
 	readonly fetch: typeof fetch = defineFetch(async (input, init) =>
@@ -144,7 +155,6 @@ export class MockMassed {
 	private installDefaults(): void {
 		this.defaults.push(
 			route("GET", "/gpu-inventory", () => ({ body: { gpu_inventory: this.inventory } })),
-			route("GET", "/images", () => ({ body: { images: this.images } })),
 			route("GET", "/instance", () => ({ body: { runningInstances: this.instances } })),
 			route("GET", "/instance/:uuid", (request) => {
 				const found = this.instances.find((entry) => entry.uuid === request.params.uuid);
@@ -160,6 +170,10 @@ export class MockMassed {
 			route("POST", "/account/token/validation", () => ({
 				status: this.tokenValidation.status,
 				body: this.tokenValidation.body,
+			})),
+			route("GET", "/account/billing", () => ({
+				status: this.billing.status,
+				body: this.billing.body,
 			})),
 		);
 	}

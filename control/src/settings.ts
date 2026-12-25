@@ -24,7 +24,7 @@ export interface RuntimeSettingsStore extends SettingsProvider {
 export function defaultRuntimeSettings(): RuntimeSettings {
 	return {
 		web: { publicOrigin: "http://localhost" },
-		massed: { imageId: null, imageName: null, sshKeyName: null },
+		massed: { sshKeyName: null },
 	};
 }
 
@@ -45,9 +45,6 @@ function isHttpsUrl(value: string): boolean {
 
 export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 	const warnings: string[] = [];
-	if (settings.massed.imageId === null && settings.massed.imageName === null) {
-		warnings.push("settings.massed.imageId and settings.massed.imageName are unset; choose the launch image in the admin UI");
-	}
 	if (settings.massed.sshKeyName === null) {
 		warnings.push("settings.massed.sshKeyName is unset; select the Massed SSH key in the admin UI");
 	}
@@ -73,19 +70,6 @@ function requireString(value: unknown, where: string): string {
 	return value;
 }
 
-function requireNumber(value: unknown, where: string): number {
-	if (typeof value !== "number" || !Number.isFinite(value)) {
-		throw new Error(`${where} must be a finite number`);
-	}
-	return value;
-}
-
-function requireInt(value: unknown, where: string): number {
-	const n = requireNumber(value, where);
-	if (!Number.isInteger(n)) throw new Error(`${where} must be an integer`);
-	return n;
-}
-
 // Downstream code concatenates "<publicOrigin>/host/..." and "<publicOrigin>/artifacts/...", so the value must be the exact origin; parsed.origin drops a trailing slash and any path, query, or fragment, so comparing against it rejects all of those.
 function isExactHttpOrigin(origin: string): boolean {
 	const parsed = tryParseUrl(origin);
@@ -105,11 +89,6 @@ function optionalString(value: unknown, where: string): string | null {
 	return requireString(value, where);
 }
 
-function optionalInt(value: unknown, where: string): number | null {
-	if (value === null || value === undefined) return null;
-	return requireInt(value, where);
-}
-
 function deepMerge(base: unknown, patch: unknown): unknown {
 	if (!isRecord(patch)) return patch;
 	if (!isRecord(base)) return patch;
@@ -120,6 +99,7 @@ function deepMerge(base: unknown, patch: unknown): unknown {
 	return merged;
 }
 
+// The document is rebuilt field by field, so a stored row keeps the keys this build still reads and any key it no longer carries is dropped rather than rejected.
 export function validateRuntimeSettings(input: unknown, defaults: RuntimeSettings): RuntimeSettings {
 	const raw = requireRecord(deepMerge(defaults, input), "settings");
 	const web = requireRecord(raw.web, "settings.web");
@@ -129,8 +109,6 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 		publicOrigin: requirePublicOrigin(web.publicOrigin, "settings.web.publicOrigin"),
 	};
 	const massedSettings: MassedRuntimeSettings = {
-		imageId: optionalInt(massed.imageId, "settings.massed.imageId"),
-		imageName: optionalString(massed.imageName, "settings.massed.imageName"),
 		sshKeyName: optionalString(massed.sshKeyName, "settings.massed.sshKeyName"),
 	};
 
@@ -140,11 +118,7 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 export function runtimeFromSettings(settings: Settings): RuntimeSettings {
 	return {
 		web: { publicOrigin: settings.web.publicOrigin },
-		massed: {
-			imageId: settings.massed.imageId,
-			imageName: settings.massed.imageName,
-			sshKeyName: settings.massed.sshKeyName,
-		},
+		massed: { sshKeyName: settings.massed.sshKeyName },
 	};
 }
 

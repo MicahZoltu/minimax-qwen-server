@@ -10,8 +10,8 @@ On a Massed Ubuntu host the login user is not in the `docker` group, so the `doc
 - A Docker Swarm host, single node is fine, with network access to pull from `ghcr.io`.
 - A TLS-terminating reverse proxy (nginx or Caddy) with a certificate for the public hostname, forwarding to the control service over the stack network.
 - DNS for that hostname.
-- A Massed Compute account with billing configured (Massed exposes no balance endpoint, so the prerequisite probe does not check it), a full-access API token, and one registered SSH key whose private key you paste into the control plane as PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
-- A Massed launch image whose reported login user is `root` or has passwordless `sudo`: the control plane SSHes as the user Massed reports for the instance, and the host payload runs its privileged steps through `sudo -n` when that user is not root.
+- A Massed Compute account with billing configured and a full-access API token that also has the account's "View billing" permission, which the dashboard's account balance read needs (without that permission the balance row reads as unavailable with the reason), and one registered SSH key whose private key you paste into the control plane as PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
+- No launch-image setting: `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers"), which carries the NVIDIA drivers the host payload preflight requires and whose login user `Ubuntu` has passwordless `sudo`, so the control plane SSHes as the user Massed reports for the instance and the host payload runs its privileged steps through `sudo -n`; changing the image means editing that constant and re-deploying the control plane.
 - GHCR credentials with `read:packages` so the host can pull the image.
 
 No secret is needed at build or start time: the Massed token, the SSH private key, and the Hugging Face token are entered in the admin UI and stored as files under `/secrets`.
@@ -172,9 +172,8 @@ The status snapshot carries the prerequisite report under `prerequisites`: each 
 
 ## Dashboard readings that are not faults
 
-- **The token prerequisite row reads `scope unknown`.** The token validated, and Massed reports no full-access or read-only scope, so the probe reports the token as ok with the detail `scope unknown (Massed reports no full-access or read-only scope)`. A token Massed refuses reads `token rejected by Massed` instead.
 - **The SSH-key prerequisite row reads `no SSH key name configured`.** That is the probe reporting a setting the operator has not made yet rather than a failed check: `massed.sshKeyName` has no default and nothing chooses one, and "Massed key, runtime settings, and secrets" gives the value it takes and the listing it comes from.
-- **The Balance row reads `Massed does not expose an account balance endpoint`.** Massed serves no balance endpoint, so `GET /api/instance/balance` answers that reason as an unavailable balance whatever the account holds, and "What the operator provides" states that the prerequisite probe therefore does not check it.
+- **The Balance row shows a reason instead of an amount.** The balance is Massed's `balanceCents` from `GET /account/billing`, and a read that cannot fill it in answers as unavailable with the reason: the payload's own `balanceError` when the account balance could not be read, the missing "View billing" permission when Massed answers `403`, or the transport or decode failure when the read itself fails. An unknown balance is never shown as `$0.00`, and the Session spend row beside it is computed locally from the instance record rather than reported by Massed.
 - **The first page load logs a `401` from `GET /api/auth/session`.** That route needs a session cookie, so before sign-in it answers `401 unauthorized` and the browser logs the failed request; the page reads any non-OK answer from it as "no session" and shows the sign-in form, which makes the 401 the expected answer on a first visit.
 
 ## Massed key, runtime settings, and secrets
@@ -185,17 +184,18 @@ Generate a dedicated key pair, register the public half in the Massed console, a
 ssh-keygen -t ed25519 -a 100 -C "control-plane" -f ~/.ssh/massed_control
 ```
 
-The admin Settings tab edits the four runtime settings, which live in SQLite:
+The admin Settings tab edits the two runtime settings, which live in SQLite:
 
 | Setting | Meaning |
 | --- | --- |
 | `web.publicOrigin` | The exact external HTTPS origin. |
-| `massed.imageId` or `massed.imageName` | The Massed launch image; the two are mutually exclusive and neither has a default. |
 | `massed.sshKeyName` | The name you gave the key above in the Massed console. |
 
-To find a value the image and key settings accept, read the same listings the provisioner reads.
-`GET https://vm.massedcompute.com/api/v1/images` with the account token as `Authorization: Bearer <token>` answers one entry per image carrying `vm_image_id` and `vm_image_name`: put a `vm_image_id` in `massed.imageId`, or a `vm_image_name` in `massed.imageName` and let the probe and the launch resolve it.
-`GET https://vm.massedcompute.com/api/v1/ssh-keys` on the same API lists the registered keys and their `name`, which is what `massed.sshKeyName` takes; until that setting is set the SSH-key row reads `no SSH key name configured`.
+The launch image is not one of them: `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers"), which carries the NVIDIA drivers the host payload preflight requires, so every launch uses it and changing it means editing that constant and re-deploying the control plane.
+The image prerequisite row reports that built-in id, and a `runtime.settings` row stored by an earlier build keeps working: its image keys are simply dropped when the document is re-validated.
+
+To find a value the key setting accepts, read the same listing the provisioner reads.
+`GET https://vm.massedcompute.com/api/v1/ssh-keys` with the account token as `Authorization: Bearer <token>` lists the registered keys and their `name`, which is what `massed.sshKeyName` takes; until that setting is set the SSH-key row reads `no SSH key name configured`.
 Settings offers no picker over the registered keys and the launch path does not prompt for a key name: the Massed launch API takes a key name, and the control plane refuses to choose one for the operator even when a key is registered, so `massed.sshKeyName` must be set explicitly to a `name` from that `/ssh-keys` listing.
 
 The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/{name}`), stored as mode-`0600` files under `/secrets`.

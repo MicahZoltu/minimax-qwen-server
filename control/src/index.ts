@@ -326,7 +326,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	};
 	const httpDeps = { fetch: deps.fetch, sleep: defaultSleep, random: Math.random };
 	const massed = deps.massed ?? createMassedClient(massedConfig, logger, httpDeps);
-	const billing = deps.billing ?? createBillingClient();
+	const billing = deps.billing ?? createBillingClient(massedConfig, logger, httpDeps);
 	const ssh =
 		deps.ssh ??
 		new SshCliTransport({

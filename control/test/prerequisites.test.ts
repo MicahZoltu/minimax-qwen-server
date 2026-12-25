@@ -1,13 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MassedTransportError } from "../src/massed/types.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
-import type {
-	GpuSku,
-	MassedClient,
-	MassedInstance,
-	SshKey,
-	VmImage,
-} from "../src/types.ts";
+import type { GpuSku, MassedClient, MassedInstance, SshKey } from "../src/types.ts";
 import { makeConstants, makeSettings } from "./fakes.ts";
 
 function sku(overrides: Partial<GpuSku> = {}): GpuSku {
@@ -24,16 +18,11 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
-	tokenScope: "full-access" | "read-only" | "unknown" = "full-access";
 	inventoryResult: GpuSku[] = [sku()];
-	imagesResult: VmImage[] = [{ id: 7, name: "tela-runtime" }];
 	keysResult: SshKey[] = [{ id: "k1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
-	}
-	async images(): Promise<VmImage[]> {
-		return this.imagesResult;
 	}
 	async listInstances(): Promise<MassedInstance[]> {
 		return [];
@@ -49,9 +38,9 @@ class ProbeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.keysResult;
 	}
-	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
+	async validateToken(): Promise<{ valid: boolean }> {
 		if (this.tokenError !== null) throw this.tokenError;
-		return { valid: this.tokenValid, scope: this.tokenScope };
+		return { valid: this.tokenValid };
 	}
 }
 
@@ -67,11 +56,21 @@ describe("startup prerequisite probe", () => {
 		expect(report.items.map((item) => item.name)).toEqual(["token", "product", "image", "ssh-key"]);
 	});
 
+	test("reports the built-in launch image without any image setting", async () => {
+		const report = await runPrerequisiteProbe({
+			massed: new ProbeMassed(),
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const image = report.items.find((item) => item.name === "image");
+		expect(image).toEqual({ name: "image", ok: true, detail: "imageId 184" });
+	});
+
 	test("reports the failing prerequisites without throwing", async () => {
 		const massed = new ProbeMassed();
 		massed.tokenValid = false;
 		massed.inventoryResult = [sku({ name: "other" })];
-		massed.imagesResult = [];
 		massed.keysResult = [];
 		const report = await runPrerequisiteProbe({
 			massed,
@@ -81,7 +80,7 @@ describe("startup prerequisite probe", () => {
 		});
 		expect(report.ok).toBe(false);
 		const failing = report.items.filter((item) => !item.ok).map((item) => item.name);
-		expect(failing).toEqual(["token", "product", "image", "ssh-key"]);
+		expect(failing).toEqual(["token", "product", "ssh-key"]);
 	});
 
 	test("names the missing capacity without failing the configuration when every offered product is full", async () => {
@@ -113,19 +112,15 @@ describe("startup prerequisite probe", () => {
 		expect(product?.detail).not.toContain("no capacity");
 	});
 
-	test("reports an unknown scope as ok rather than a failed prerequisite", async () => {
-		const massed = new ProbeMassed();
-		massed.tokenScope = "unknown";
+	test("reports a validated token as ok", async () => {
 		const report = await runPrerequisiteProbe({
-			massed,
+			massed: new ProbeMassed(),
 			settings: makeSettings(),
 			constants: makeConstants(),
 			clock: () => 0,
 		});
 		const token = report.items.find((item) => item.name === "token");
-		expect(token?.ok).toBe(true);
-		expect(token?.detail).toContain("scope unknown");
-		expect(report.ok).toBe(true);
+		expect(token).toEqual({ name: "token", ok: true, detail: "token validated" });
 	});
 
 	test("classifies a massed failure as a failed prerequisite item", async () => {

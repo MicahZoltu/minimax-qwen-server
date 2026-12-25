@@ -18,6 +18,7 @@ import { isTerminalJobStatus } from "../src/types.ts";
 import type {
 	Admission,
 	AdmissionResult,
+	BillingBalance,
 	BillingClient,
 	CancelOutcome,
 	EngineHealth,
@@ -43,7 +44,6 @@ import type {
 	Tunnel,
 	TunnelHandle,
 	TunnelName,
-	VmImage,
 	Watchdog,
 	WatchdogDecision,
 } from "../src/types.ts";
@@ -72,8 +72,6 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
 			token: null,
-			imageId: null,
-			imageName: "tela-runtime",
 			sshKeyName: "control",
 		},
 		ssh: { privateKeyPath: "/keys/id_ed25519" },
@@ -88,6 +86,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
+			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},
@@ -155,9 +154,6 @@ export class FakeMassed implements MassedClient {
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
 	}
-	async images(): Promise<VmImage[]> {
-		return [{ id: 7, name: "tela-runtime" }];
-	}
 	async listInstances(): Promise<MassedInstance[]> {
 		return [];
 	}
@@ -172,22 +168,15 @@ export class FakeMassed implements MassedClient {
 	async listSshKeys(): Promise<SshKey[]> {
 		return [];
 	}
-	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
+	async validateToken(): Promise<{ valid: boolean }> {
 		this.validateTokenCalls += 1;
-		return { valid: true, scope: "full-access" };
+		return { valid: true };
 	}
 }
 
 export class FakeBilling implements BillingClient {
-	balanceResult:
-		| { status: "available"; cents: number }
-		| { status: "unavailable"; reason: string } = {
-		status: "unavailable",
-		reason: "Massed does not expose an account balance endpoint",
-	};
-	async balance(): Promise<
-		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
-	> {
+	balanceResult: BillingBalance = { status: "unavailable", reason: "no account balance in this test" };
+	async balance(): Promise<BillingBalance> {
 		return this.balanceResult;
 	}
 }

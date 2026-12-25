@@ -39,7 +39,7 @@ describe("loadConfig", () => {
 		expect(config.paths).toEqual(resolvePaths(ROOT));
 		expect(config.runtime).toEqual({
 			web: { publicOrigin: "http://localhost" },
-			massed: { imageId: null, imageName: null, sshKeyName: null },
+			massed: { sshKeyName: null },
 		});
 	});
 });

@@ -52,11 +52,6 @@ export interface GpuSku {
 	capacityAvailable: boolean;
 }
 
-export interface VmImage {
-	id: number;
-	name: string;
-}
-
 export interface MassedInstance {
 	uuid: string;
 	name: string;
@@ -86,23 +81,22 @@ export interface SshKey {
 
 export interface MassedClient {
 	inventory(): Promise<GpuSku[]>;
-	images(): Promise<VmImage[]>;
 	listInstances(): Promise<MassedInstance[]>;
 	getInstance(uuid: string): Promise<MassedInstance | null>;
 	launch(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }>;
 	restart(uuids: string[]): Promise<void>;
 	terminate(uuids: string[]): Promise<void>;
 	listSshKeys(): Promise<SshKey[]>;
-	validateToken(): Promise<{
-		valid: boolean;
-		scope: "full-access" | "read-only" | "unknown";
-	}>;
+	validateToken(): Promise<{ valid: boolean }>;
 }
 
+// A balance the vendor cannot report is unavailable with its reason rather than zero, so no caller can render an unknown amount as an amount.
+export type BillingBalance =
+	| { status: "available"; cents: number }
+	| { status: "unavailable"; reason: string };
+
 export interface BillingClient {
-	balance(): Promise<
-		{ status: "available"; cents: number } | { status: "unavailable"; reason: string }
-	>;
+	balance(): Promise<BillingBalance>;
 }
 
 export interface LaunchOptions {
@@ -495,8 +489,6 @@ export interface WebRuntimeSettings {
 }
 
 export interface MassedRuntimeSettings {
-	imageId: number | null;
-	imageName: string | null;
 	sshKeyName: string | null;
 }
 

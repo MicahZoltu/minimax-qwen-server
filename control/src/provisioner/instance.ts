@@ -51,7 +51,6 @@ import type {
 	SshTarget,
 	SshTransport,
 	Tunnel,
-	VmImage,
 } from "../types.ts";
 
 export type ProvisionFailure =
@@ -61,7 +60,6 @@ export type ProvisionFailure =
 	| "conflict"
 	| "capacity"
 	| "product"
-	| "image"
 	| "ssh-key"
 	| "boot"
 	| "ssh"
@@ -579,15 +577,14 @@ export class InstanceProvisioner implements Provisioner {
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
 
-		let target: { sku: GpuSku; imageId: number };
+		let sku: GpuSku;
 		try {
-			target = await this.resolveTarget();
+			sku = await this.resolveTarget();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
 			return this.failRecord(error.message);
 		}
-		const sku = target.sku;
-		const imageId = target.imageId;
+		const imageId = this.constants.massed.launchImageId;
 
 		this.persist({
 			productName: sku.name,
@@ -654,7 +651,7 @@ export class InstanceProvisioner implements Provisioner {
 		return this.awaitReady();
 	}
 
-	private async resolveTarget(): Promise<{ sku: GpuSku; imageId: number }> {
+	private async resolveTarget(): Promise<GpuSku> {
 		const inventory = await this.readInventory();
 		const selection = selectProduct(inventory, this.constants.massed.productNames);
 		const sku = selection.selected;
@@ -668,8 +665,7 @@ export class InstanceProvisioner implements Provisioner {
 			this.persistRefusedProduct(selection);
 			throw new ProvisionError("capacity", productSelectionRefusal(selection), { retryable: true });
 		}
-		const imageId = await this.resolveImageId();
-		return { sku, imageId };
+		return sku;
 	}
 
 	// A launch refused for want of capacity leaves the record naming the product that had no capacity, so the refusal shows in /api/instance and the UI and not only in the error text.
@@ -689,29 +685,6 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-	}
-
-	private async resolveImageId(): Promise<number> {
-		const imageId = this.settings.massed.imageId;
-		const imageName = this.settings.massed.imageName;
-		if (imageId !== null && imageName !== null) {
-			throw new ProvisionError("image", "imageId and imageName are mutually exclusive");
-		}
-		if (imageId !== null) return imageId;
-		if (imageName === null) throw new ProvisionError("image", "no image configured");
-		let images: VmImage[];
-		try {
-			images = await this.massed.images();
-		} catch (error) {
-			if (!isMassedError(error)) throw error;
-			throw new ProvisionError("transport", `images failed: ${errorMessage(error)}`, {
-				retryable: true,
-				cause: error,
-			});
-		}
-		const match = images.find((entry) => entry.name === imageName);
-		if (match === undefined) throw new ProvisionError("image", `image not found: ${imageName}`);
-		return match.id;
 	}
 
 	private async resolveSshKey(): Promise<string> {

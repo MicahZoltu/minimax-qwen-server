@@ -218,6 +218,7 @@ function makeConstants(): ControlConstants {
 			baseUrl: "https://vm.example/api/v1",
 			regionName: "any",
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
+			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
 			launchTimeoutSec: 300,
 		},

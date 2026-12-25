@@ -56,7 +56,7 @@ describe("DbSettingsStore", () => {
 		const settingsStore = makeStore();
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "http://localhost" },
-			massed: { imageId: null, imageName: null, sshKeyName: null },
+			massed: { sshKeyName: null },
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(settingsStore.runtime()));
 
@@ -68,27 +68,26 @@ describe("DbSettingsStore", () => {
 		const settingsStore = makeStore();
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example" },
-			massed: { imageId: 7, imageName: null, sshKeyName: "control" },
+			massed: { sshKeyName: "control" },
 		});
 		expect(next.web.publicOrigin).toBe("https://control.example");
-		expect(next.massed.imageId).toBe(7);
 		expect(next.massed.sshKeyName).toBe("control");
 
 		const reopened = makeStore();
 		expect(reopened.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(reopened.runtime().massed.imageId).toBe(7);
+		expect(reopened.runtime().massed.sshKeyName).toBe("control");
 	});
 
 	test("ignores removed and unknown fields when updating", () => {
 		const settingsStore = makeStore();
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example", sessionHours: 2 },
-			massed: { imageName: "runtime", inventoryPollSec: 60 },
+			massed: { imageId: 7, imageName: "runtime", sshKeyName: "control", inventoryPollSec: 60 },
 			watchdog: { idleMinutes: 5 },
 		});
 		expect(next).toEqual({
 			web: { publicOrigin: "https://control.example" },
-			massed: { imageId: null, imageName: "runtime", sshKeyName: null },
+			massed: { sshKeyName: "control" },
 		});
 	});
 
@@ -112,7 +111,9 @@ describe("DbSettingsStore", () => {
 		const storedBefore = kv.getKv(SETTINGS_KV_KEY);
 
 		kv.failWrites = true;
-		expect(() => settingsStore.update({ massed: { imageId: 7 } })).toThrow("kv write failed");
+		expect(() => settingsStore.update({ massed: { sshKeyName: "control" } })).toThrow(
+			"kv write failed",
+		);
 
 		expect(settingsStore.runtime()).toEqual(previous);
 		expect(kv.getKv(SETTINGS_KV_KEY)).toBe(storedBefore);
@@ -127,7 +128,7 @@ describe("stored legacy settings", () => {
 				baseUrl: "https://vm.example/api/v1",
 				productName: "gpu_1x_pro_6000_blackwell",
 				imageId: 7,
-				imageName: null,
+				imageName: "tela-runtime",
 				sshKeyName: "control",
 			},
 			queue: { concurrency: 1, maxDepth: 1000 },
@@ -137,7 +138,7 @@ describe("stored legacy settings", () => {
 		const settingsStore = makeStore();
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "https://control.example" },
-			massed: { imageId: 7, imageName: null, sshKeyName: "control" },
+			massed: { sshKeyName: "control" },
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(legacy));
 	});
@@ -153,9 +154,8 @@ describe("stored legacy settings", () => {
 describe("validateRuntimeSettings", () => {
 	test("merges a partial patch over the defaults", () => {
 		const defaults = defaultRuntimeSettings();
-		const validated = validateRuntimeSettings({ massed: { imageName: "runtime" } }, defaults);
-		expect(validated.massed.imageName).toBe("runtime");
-		expect(validated.massed.imageId).toBeNull();
+		const validated = validateRuntimeSettings({ massed: { sshKeyName: "control" } }, defaults);
+		expect(validated.massed.sshKeyName).toBe("control");
 		expect(validated.web.publicOrigin).toBe(defaults.web.publicOrigin);
 	});
 
@@ -190,34 +190,11 @@ describe("validateRuntimeSettings", () => {
 			expect(() => validateRuntimeSettings(patch, defaults)).toThrow(PUBLIC_ORIGIN_ERROR);
 		}
 	});
-
-	test("rejects a non-integer image id", () => {
-		const defaults = defaultRuntimeSettings();
-		expect(() => validateRuntimeSettings({ massed: { imageId: 1.5 } }, defaults)).toThrow(
-			/settings\.massed\.imageId/,
-		);
-	});
 });
 
 describe("unconfiguredSettingsWarnings", () => {
 	test("reports no warnings for a fully configured install", () => {
 		expect(unconfiguredSettingsWarnings(makeSettings())).toEqual([]);
-	});
-
-	test("warns when the launch image is unset", () => {
-		const settings: Settings = makeSettings();
-		settings.massed.imageId = null;
-		settings.massed.imageName = null;
-		const warnings = unconfiguredSettingsWarnings(settings);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toMatch(/settings\.massed\.imageId and settings\.massed\.imageName/);
-	});
-
-	test("does not warn when an image id is set", () => {
-		const settings: Settings = makeSettings();
-		settings.massed.imageId = 42;
-		settings.massed.imageName = null;
-		expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
 	});
 
 	test("warns when the SSH key name is unset", () => {
@@ -242,7 +219,7 @@ describe("runtimeFromSettings", () => {
 		const runtime = runtimeFromSettings(makeSettings());
 		expect(runtime).toEqual({
 			web: { publicOrigin: "https://control.example:8443" },
-			massed: { imageId: null, imageName: "tela-runtime", sshKeyName: "control" },
+			massed: { sshKeyName: "control" },
 		});
 	});
 });

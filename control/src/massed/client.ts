@@ -5,7 +5,6 @@ import type {
 	MassedClient,
 	MassedInstance,
 	SshKey,
-	VmImage,
 } from "../types.ts";
 import { MassedHttp, type MassedHttpDeps } from "./http.ts";
 import {
@@ -15,7 +14,6 @@ import {
 	decodeRunningInstances,
 	decodeSshKeys,
 	decodeTokenValidation,
-	decodeVmImages,
 	type GpuInventoryEntryWire,
 	isRecord,
 	type LaunchSpecWire,
@@ -29,7 +27,6 @@ import {
 
 export interface TokenValidation {
 	valid: boolean;
-	scope: "full-access" | "read-only" | "unknown";
 }
 
 export class MassedHttpClient implements MassedClient {
@@ -44,14 +41,6 @@ export class MassedHttpClient implements MassedClient {
 	async inventory(): Promise<GpuSku[]> {
 		const wire = await this.http.requestDecoded("GET", "/gpu-inventory", decodeGpuInventory);
 		return Object.values(wire).map(toGpuSku);
-	}
-
-	async images(): Promise<VmImage[]> {
-		const wire = await this.http.requestDecoded("GET", "/images", decodeVmImages);
-		return wire.map((image) => ({
-			id: image.vm_image_id,
-			name: image.vm_image_name,
-		}));
 	}
 
 	async listInstances(): Promise<MassedInstance[]> {
@@ -122,7 +111,7 @@ export class MassedHttpClient implements MassedClient {
 			decodeTokenValidation,
 			{},
 		);
-		return { valid: isTokenValid(wire), scope: parseScope(wire) };
+		return { valid: isTokenValid(wire) };
 	}
 }
 
@@ -223,18 +212,4 @@ function isTokenValid(wire: TokenValidationWire): boolean {
 		return false;
 	}
 	return message.includes("valid");
-}
-
-function parseScope(wire: TokenValidationWire): "full-access" | "read-only" | "unknown" {
-	const candidates: string[] = [];
-	if (typeof wire.scope === "string") candidates.push(wire.scope);
-	if (Array.isArray(wire.scopes)) {
-		for (const scope of wire.scopes) {
-			if (typeof scope === "string") candidates.push(scope);
-		}
-	}
-	const joined = candidates.join(" ").toLowerCase();
-	if (joined.includes("full")) return "full-access";
-	if (joined.includes("read")) return "read-only";
-	return "unknown";
 }

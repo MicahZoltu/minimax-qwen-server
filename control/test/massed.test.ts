@@ -16,7 +16,7 @@ import {
 	decodeRunningInstances,
 	type MassedHttpConfig,
 } from "../src/massed/types.ts";
-import type { MassedInstance } from "../src/types.ts";
+import type { BillingBalance, MassedInstance } from "../src/types.ts";
 import { immediateSleep, neverSleep } from "./fakes.ts";
 import { MockMassed, defaultInstance } from "./mock-massed.ts";
 
@@ -60,7 +60,7 @@ function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance
 	};
 }
 
-describe("MassedClient inventory and images", () => {
+describe("MassedClient inventory", () => {
 	test("maps the live enveloped inventory to GpuSku", async () => {
 		const client = makeClient();
 		const skus = await client.inventory();
@@ -94,23 +94,18 @@ describe("MassedClient inventory and images", () => {
 		expect(sku?.capacityAvailable).toBe(false);
 	});
 
-	test("maps the live enveloped images to VmImage", async () => {
-		const client = makeClient();
-		expect(await client.images()).toEqual([{ id: 7, name: "tela-runtime" }]);
-	});
-
 	test("maps an empty 2xx body to a typed MassedApiError", async () => {
-		mock.always("GET", "/images", { status: 200 });
+		mock.always("GET", "/ssh-keys", { status: 200 });
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.images());
+		const err = await capture(client.listSshKeys());
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
 
 	test("maps a non-JSON 2xx body to a typed MassedApiError", async () => {
-		mock.always("GET", "/images", { rawBody: "<html>nope</html>" });
+		mock.always("GET", "/ssh-keys", { rawBody: "<html>nope</html>" });
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.images());
+		const err = await capture(client.listSshKeys());
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
@@ -121,16 +116,6 @@ describe("MassedClient inventory and images", () => {
 		});
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.inventory());
-		expect(err).toBeInstanceOf(MassedApiError);
-		expect(err.code).toBe("invalid_response");
-	});
-
-	test("rejects a malformed images payload with a typed error", async () => {
-		mock.always("GET", "/images", {
-			body: { images: [{ vm_image_id: "seven", vm_image_name: "tela-runtime" }] },
-		});
-		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.images());
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
@@ -486,39 +471,27 @@ describe("MassedClient ssh keys", () => {
 });
 
 describe("MassedClient token validation", () => {
-	test("parses the live {message: 'Valid Token'} with unknown scope", async () => {
+	test("reads the live {message: 'Valid Token'} as valid", async () => {
 		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: true, scope: "unknown" });
+		expect(await client.validateToken()).toEqual({ valid: true });
 	});
 
-	test("parses a scope when the response carries one", async () => {
-		mock.tokenValidation.body = { message: "Valid Token", scope: "read-only" };
-		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: true, scope: "read-only" });
-	});
-
-	test("parses a scopes array", async () => {
-		mock.tokenValidation.body = { message: "Valid Token", scopes: ["read-only"] };
-		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: true, scope: "read-only" });
-	});
-
-	test("treats an invalid token message as invalid with unknown scope", async () => {
+	test("treats an invalid token message as invalid", async () => {
 		mock.tokenValidation.body = { message: "Invalid Token" };
 		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: false, scope: "unknown" });
+		expect(await client.validateToken()).toEqual({ valid: false });
 	});
 
 	test("does not treat 'Token validation failed' as valid", async () => {
 		mock.tokenValidation.body = { message: "Token validation failed" };
 		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: false, scope: "unknown" });
+		expect(await client.validateToken()).toEqual({ valid: false });
 	});
 
 	test("honours an explicit valid boolean", async () => {
 		mock.tokenValidation.body = { valid: true };
 		const client = makeClient();
-		expect(await client.validateToken()).toEqual({ valid: true, scope: "unknown" });
+		expect(await client.validateToken()).toEqual({ valid: true });
 	});
 
 	test("rejects a malformed token validation payload with a typed error", async () => {
@@ -554,7 +527,7 @@ describe("MassedClient transport", () => {
 			undefined,
 			{ fetch: mock.fetch, random: () => 1, sleep: async () => {} },
 		);
-		expect(await client.images()).toHaveLength(1);
+		expect(await client.listSshKeys()).toHaveLength(1);
 	});
 });
 
@@ -571,9 +544,9 @@ describe("MassedClient error mapping", () => {
 
 	for (const [status, expected] of cases) {
 		test(`maps ${status} to ${expected.name} with code and message`, async () => {
-			mock.fail("GET", "/images", status, { message: `status ${status}`, code: `code_${status}` });
+			mock.fail("GET", "/ssh-keys", status, { message: `status ${status}`, code: `code_${status}` });
 			const client = makeClient({ maxAttempts: 1 });
-			const err = await capture(client.images());
+			const err = await capture(client.listSshKeys());
 			expect(err).toBeInstanceOf(expected);
 			expect(err.status).toBe(status);
 			expect(err.code).toBe(`code_${status}`);
@@ -583,12 +556,12 @@ describe("MassedClient error mapping", () => {
 	}
 
 	test("redacts a vendor message that echoes the launch command", async () => {
-		mock.fail("GET", "/images", 422, {
+		mock.fail("GET", "/ssh-keys", 422, {
 			message: "rejected command: HOST_LAUNCH_TOKEN='launch-secret' bash -lc 'set -euo pipefail'",
 			code: "validation_error",
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.images());
+		const err = await capture(client.listSshKeys());
 		expect(err.message).not.toContain("launch-secret");
 		expect(err.message).toContain("[redacted]");
 	});
@@ -602,24 +575,24 @@ describe("MassedClient error mapping", () => {
 		];
 		for (const entry of bodies) {
 			mock.reset();
-			mock.always("GET", "/images", {
+			mock.always("GET", "/ssh-keys", {
 				status: entry.status,
 				...(entry.rawBody === undefined ? { body: entry.body } : { rawBody: entry.rawBody }),
 			});
 			const client = makeClient({ maxAttempts: 1 });
-			const err = await capture(client.images());
+			const err = await capture(client.listSshKeys());
 			expect(err.message).toContain(String(entry.status));
 			expect(err.message).toContain(entry.expected);
 		}
 	});
 
 	test("caps and redacts the fallback error body excerpt", async () => {
-		mock.always("GET", "/images", {
+		mock.always("GET", "/ssh-keys", {
 			status: 422,
 			rawBody: `token=secret-body-token ${"x".repeat(2000)}`,
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.images());
+		const err = await capture(client.listSshKeys());
 		expect(err.message).toContain("422");
 		expect(err.message).not.toContain("secret-body-token");
 		expect(err.message).toContain("[redacted]");
@@ -631,13 +604,13 @@ describe("MassedClient retry and backoff", () => {
 	test("retries a 429 with exponential backoff and succeeds", async () => {
 		const sleeps: number[] = [];
 		let calls = 0;
-		mock.override("GET", "/images", () => {
+		mock.override("GET", "/ssh-keys", () => {
 			calls += 1;
 			if (calls <= 2) return { status: 429, body: { message: "slow down", code: "rate_limited" } };
-			return { status: 200, body: mock.images };
+			return { status: 200, body: { sshKeys: mock.sshKeys } };
 		});
 		const client = makeClient({ sleep: async (ms) => void sleeps.push(ms) });
-		expect(await client.images()).toHaveLength(1);
+		expect(await client.listSshKeys()).toHaveLength(1);
 		expect(calls).toBe(3);
 		expect(sleeps).toEqual([1000, 2000]);
 	});
@@ -645,49 +618,49 @@ describe("MassedClient retry and backoff", () => {
 	test("honours Retry-After on a 429", async () => {
 		const sleeps: number[] = [];
 		let calls = 0;
-		mock.override("GET", "/images", () => {
+		mock.override("GET", "/ssh-keys", () => {
 			calls += 1;
 			if (calls === 1) {
 				return { status: 429, body: { message: "slow down" }, headers: { "retry-after": "3" } };
 			}
-			return { status: 200, body: mock.images };
+			return { status: 200, body: { sshKeys: mock.sshKeys } };
 		});
 		const client = makeClient({ sleep: async (ms) => void sleeps.push(ms) });
-		expect(await client.images()).toHaveLength(1);
+		expect(await client.listSshKeys()).toHaveLength(1);
 		expect(sleeps).toEqual([3000]);
 	});
 
 	test("retries a 503 then succeeds", async () => {
 		const sleeps: number[] = [];
 		let calls = 0;
-		mock.override("GET", "/images", () => {
+		mock.override("GET", "/ssh-keys", () => {
 			calls += 1;
 			if (calls === 1) return { status: 503, body: { message: "upstream", code: "upstream_error" } };
-			return { status: 200, body: mock.images };
+			return { status: 200, body: { sshKeys: mock.sshKeys } };
 		});
 		const client = makeClient({ sleep: async (ms) => void sleeps.push(ms) });
-		expect(await client.images()).toHaveLength(1);
+		expect(await client.listSshKeys()).toHaveLength(1);
 		expect(sleeps).toEqual([1000]);
 	});
 
 	test("does not retry a terminal 422", async () => {
 		const sleeps: number[] = [];
 		let calls = 0;
-		mock.override("GET", "/images", () => {
+		mock.override("GET", "/ssh-keys", () => {
 			calls += 1;
 			return { status: 422, body: { message: "bad", code: "validation_error" } };
 		});
 		const client = makeClient({ sleep: async (ms) => void sleeps.push(ms) });
-		await expect(client.images()).rejects.toBeInstanceOf(MassedValidationError);
+		await expect(client.listSshKeys()).rejects.toBeInstanceOf(MassedValidationError);
 		expect(calls).toBe(1);
 		expect(sleeps).toEqual([]);
 	});
 
 	test("stops retrying after the attempt cap", async () => {
 		const sleeps: number[] = [];
-		mock.override("GET", "/images", () => ({ status: 429, body: { message: "slow down" } }));
+		mock.override("GET", "/ssh-keys", () => ({ status: 429, body: { message: "slow down" } }));
 		const client = makeClient({ maxAttempts: 3, sleep: async (ms) => void sleeps.push(ms) });
-		await expect(client.images()).rejects.toBeInstanceOf(MassedRateLimitError);
+		await expect(client.listSshKeys()).rejects.toBeInstanceOf(MassedRateLimitError);
 		expect(sleeps).toEqual([1000, 2000]);
 	});
 });
@@ -723,16 +696,64 @@ describe("MassedClient transport failures", () => {
 	});
 });
 
+function unavailableReasonOf(result: BillingBalance): string {
+	if (result.status !== "unavailable") {
+		throw new Error(`expected an unavailable balance, got ${result.status}`);
+	}
+	return result.reason;
+}
+
+function makeBilling(deps: Partial<MassedHttpDeps> = {}): MassedBillingClient {
+	return new MassedBillingClient(
+		{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
+		{ fetch: mock.fetch, random: () => 1, sleep: async () => {}, ...deps },
+	);
+}
+
 describe("BillingClient", () => {
-	test("balance is unavailable with a reason", async () => {
-		const billing = new MassedBillingClient();
-		expect(await billing.balance()).toEqual({
-			status: "unavailable",
-			reason: "Massed does not expose an account balance endpoint",
-		});
-		expect(await createBillingClient().balance()).toEqual({
-			status: "unavailable",
-			reason: "Massed does not expose an account balance endpoint",
-		});
+	test("reports the balance cents the account billing payload carries", async () => {
+		const billing = makeBilling();
+		expect(await billing.balance()).toEqual({ status: "available", cents: 2500 });
+	});
+
+	test("reports unavailable with the vendor reason when the payload carries no balance", async () => {
+		mock.billing.body = { balanceCents: null, balanceError: "billing provider unreachable" };
+		const billing = makeBilling();
+		expect(unavailableReasonOf(await billing.balance())).toBe("billing provider unreachable");
+	});
+
+	test("reports unavailable rather than zero when the payload carries neither a balance nor a reason", async () => {
+		mock.billing.body = { balanceCents: null, balanceError: null };
+		const billing = makeBilling();
+		expect(unavailableReasonOf(await billing.balance())).toBe("Massed reported no account balance");
+	});
+
+	test("names the missing View billing permission when Massed answers 403", async () => {
+		mock.billing = { status: 403, body: { message: "Forbidden", code: "forbidden" } };
+		const billing = makeBilling({ maxAttempts: 1 });
+		const reason = unavailableReasonOf(await billing.balance());
+		expect(reason).toContain("View billing");
+		expect(reason).toContain("Forbidden");
+	});
+
+	test("reports the transport failure when the read cannot reach Massed", async () => {
+		mock.always("GET", "/account/billing", { networkError: "connection refused" });
+		const billing = makeBilling({ maxAttempts: 1 });
+		expect(unavailableReasonOf(await billing.balance())).toContain("connection refused");
+	});
+
+	test("reports a malformed billing payload as unavailable instead of zero", async () => {
+		mock.billing.body = { balanceCents: "twenty five", balanceError: null };
+		const billing = makeBilling({ maxAttempts: 1 });
+		expect(unavailableReasonOf(await billing.balance())).toContain("balanceCents");
+	});
+
+	test("createBillingClient reads the same account billing payload", async () => {
+		const billing = createBillingClient(
+			{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
+			undefined,
+			{ fetch: mock.fetch, random: () => 1, sleep: async () => {} },
+		);
+		expect(await billing.balance()).toEqual({ status: "available", cents: 2500 });
 	});
 });

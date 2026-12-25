@@ -117,13 +117,19 @@ async function createdJobId(response: Response): Promise<string> {
 	return requireString(job.id, "job id");
 }
 
-// The status snapshot carries one prerequisite item per check, so a test names the image row it reads instead of matching the whole report.
-function imageItemOf(prerequisites: unknown): { ok: boolean; detail: string } {
+// The status snapshot carries one prerequisite item per check, so a test names the row it reads instead of matching the whole report.
+function prerequisiteItemOf(
+	prerequisites: unknown,
+	name: string,
+): { ok: boolean; detail: string } {
 	const report = requireRecord(prerequisites, "prerequisites");
 	const items = requireArray(report.items, "items").map((item) => requireRecord(item, "item"));
-	const image = items.find((item) => item.name === "image");
-	if (image === undefined) throw new Error("expected an image prerequisite item");
-	return { ok: requireBoolean(image.ok, "image ok"), detail: requireString(image.detail, "image detail") };
+	const found = items.find((item) => item.name === name);
+	if (found === undefined) throw new Error(`expected a ${name} prerequisite item`);
+	return {
+		ok: requireBoolean(found.ok, `${name} ok`),
+		detail: requireString(found.detail, `${name} detail`),
+	};
 }
 
 async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
@@ -505,6 +511,13 @@ describe("instance routes", () => {
 
 		const balance = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/balance"));
 		expect(await balance.json()).toMatchObject({ balance: { status: "unavailable" }, spendCents: null });
+
+		harness.billing.balanceResult = { status: "available", cents: 2500 };
+		const funded = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/balance"));
+		expect(await funded.json()).toMatchObject({
+			balance: { status: "available", cents: 2500 },
+			spendCents: null,
+		});
 
 		const price = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance/price"));
 		expect(await price.json()).toMatchObject({
@@ -2061,13 +2074,13 @@ describe("settings and secrets routes", () => {
 		grantSession(store, admin.id, SETTINGS_ADMIN);
 	});
 
-	test("returns the four runtime settings for admins", async () => {
+	test("returns the runtime settings for admins", async () => {
 		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings"));
 		expect(res.status).toBe(200);
 		const data = await jsonRecord(res);
 		expect(requireRecord(data.runtime, "runtime")).toEqual({
 			web: { publicOrigin: "http://localhost" },
-			massed: { imageId: null, imageName: null, sshKeyName: null },
+			massed: { sshKeyName: null },
 		});
 	});
 
@@ -2075,12 +2088,12 @@ describe("settings and secrets routes", () => {
 		const ok = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
 				web: { publicOrigin: "https://control.example" },
-				massed: { imageId: 7 },
+				massed: { sshKeyName: "control" },
 			}),
 		);
 		expect(ok.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(settingsStore.runtime().massed.imageId).toBe(7);
+		expect(settingsStore.runtime().massed.sshKeyName).toBe("control");
 
 		const bad = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
@@ -2095,14 +2108,14 @@ describe("settings and secrets routes", () => {
 		const envelope = await jsonRecord(get);
 		const runtime = requireRecord(envelope.runtime, "runtime");
 		requireRecord(runtime.web, "web").publicOrigin = "https://control.example";
-		requireRecord(runtime.massed, "massed").imageId = 7;
+		requireRecord(runtime.massed, "massed").sshKeyName = "control";
 
 		const res = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", envelope),
 		);
 		expect(res.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(settingsStore.runtime().massed.imageId).toBe(7);
+		expect(settingsStore.runtime().massed.sshKeyName).toBe("control");
 	});
 
 	test("rejects a write whose top-level key is neither web, massed, nor the runtime envelope", async () => {
@@ -2120,8 +2133,8 @@ describe("settings and secrets routes", () => {
 
 		const mixed = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
-				runtime: { massed: { imageId: 7 } },
-				massed: { imageId: 7 },
+				runtime: { massed: { sshKeyName: "control" } },
+				massed: { sshKeyName: "control" },
 			}),
 		);
 		expect(mixed.status).toBe(400);
@@ -2231,7 +2244,7 @@ describe("settings and secrets routes", () => {
 	test("re-probes automatically after settings and secrets are written", async () => {
 		const beforeSettings = local.massed.validateTokenCalls;
 		const settingsRes = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { imageName: "runtime" } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { sshKeyName: "control" } }),
 		);
 		expect(settingsRes.status).toBe(200);
 		await waitFor(() => local.context.prerequisites.current() !== null);
@@ -2253,12 +2266,12 @@ describe("settings and secrets routes", () => {
 			}),
 		);
 		expect(primed.status).toBe(200);
-		expect(imageItemOf((await jsonRecord(primed)).prerequisites)).toEqual({
+		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "no image configured",
+			detail: "no SSH key name configured",
 		});
 
-		// The vendor image listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
+		// The vendor key listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
 		let listingReached: () => void = () => {};
 		const listing = new Promise<void>((resolve) => {
 			listingReached = resolve;
@@ -2267,23 +2280,23 @@ describe("settings and secrets routes", () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		local.massed.images = async () => {
+		local.massed.listSshKeys = async () => {
 			listingReached();
 			await gate;
-			return [{ id: 7, name: "tela-runtime" }];
+			return [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
 		};
 
 		const saved = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { imageName: "tela-runtime" } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { sshKeyName: "control" } }),
 		);
 		expect(saved.status).toBe(200);
 		const read = local.context.router.handle(authed(SETTINGS_ADMIN, "/api/status"));
 		await listing;
 		release();
 
-		expect(imageItemOf((await jsonRecord(await read)).prerequisites)).toEqual({
+		expect(prerequisiteItemOf((await jsonRecord(await read)).prerequisites, "ssh-key")).toEqual({
 			ok: true,
-			detail: "imageId 7",
+			detail: "control",
 		});
 	});
 });

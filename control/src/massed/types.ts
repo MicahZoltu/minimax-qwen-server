@@ -24,12 +24,6 @@ export interface GpuInventoryEntryWire {
 
 export type GpuInventoryWire = Record<string, GpuInventoryEntryWire>;
 
-export interface VmImageWire {
-	vm_image_id: number;
-	vm_image_name: string;
-	vm_image_description?: string;
-}
-
 export interface MassedInstanceImageWire {
 	id?: number;
 	name?: string;
@@ -79,8 +73,12 @@ export interface SshKeyWire {
 export interface TokenValidationWire {
 	valid?: boolean;
 	message?: string;
-	scope?: string;
-	scopes?: string[];
+}
+
+// The account billing payload also carries recharge settings and a decimal `balance` whose unit the vendor does not document, so only the integer `balanceCents` and the reason an unreadable balance carries are decoded.
+export interface AccountBillingWire {
+	balanceCents: number | null;
+	balanceError: string | null;
 }
 
 export interface MassedHttpConfig {
@@ -267,23 +265,6 @@ function decodeGpuRegions(
 	return regions;
 }
 
-export function decodeVmImages(body: unknown): VmImageWire[] {
-	const candidate = unwrapEnvelope(body, "images");
-	if (!Array.isArray(candidate)) throw invalidPayload("images must be an array");
-	return candidate.map((entry, index) => decodeVmImage(entry, index));
-}
-
-function decodeVmImage(value: unknown, index: number): VmImageWire {
-	if (!isRecord(value)) throw invalidPayload(`images[${index}] must be an object`);
-	const id = value.vm_image_id;
-	const name = value.vm_image_name;
-	if (!isFiniteNumber(id)) throw invalidPayload(`images[${index}].vm_image_id must be a number`);
-	if (!isString(name)) throw invalidPayload(`images[${index}].vm_image_name must be a string`);
-	const image: VmImageWire = { vm_image_id: id, vm_image_name: name };
-	if (isString(value.vm_image_description)) image.vm_image_description = value.vm_image_description;
-	return image;
-}
-
 export function decodeRunningInstances(body: unknown): MassedInstanceWire[] {
 	return runningInstanceCandidates(body).map((candidate) =>
 		decodeInstance(candidate.value, candidate.where),
@@ -465,18 +446,22 @@ export function decodeTokenValidation(body: unknown): TokenValidationWire {
 		if (!isString(candidate.message)) throw invalidPayload("token validation.message must be a string");
 		decoded.message = candidate.message;
 	}
-	if (candidate.scope !== undefined) {
-		if (!isString(candidate.scope)) throw invalidPayload("token validation.scope must be a string");
-		decoded.scope = candidate.scope;
-	}
-	if (candidate.scopes !== undefined) {
-		if (!Array.isArray(candidate.scopes)) throw invalidPayload("token validation.scopes must be an array of strings");
-		const scopes: string[] = [];
-		for (const scope of candidate.scopes) {
-			if (!isString(scope)) throw invalidPayload("token validation.scopes must be an array of strings");
-			scopes.push(scope);
-		}
-		decoded.scopes = scopes;
-	}
 	return decoded;
+}
+
+export function decodeAccountBilling(body: unknown): AccountBillingWire {
+	const candidate = unwrapEnvelope(body, "billing");
+	if (!isRecord(candidate)) throw invalidPayload("account billing must be an object");
+	const rawCents = candidate.balanceCents;
+	if (rawCents !== undefined && rawCents !== null && !isFiniteNumber(rawCents)) {
+		throw invalidPayload("account billing.balanceCents must be a number or null");
+	}
+	const rawError = candidate.balanceError;
+	if (rawError !== undefined && rawError !== null && !isString(rawError)) {
+		throw invalidPayload("account billing.balanceError must be a string or null");
+	}
+	return {
+		balanceCents: typeof rawCents === "number" ? rawCents : null,
+		balanceError: typeof rawError === "string" ? rawError : null,
+	};
 }

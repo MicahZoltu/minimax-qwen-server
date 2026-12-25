@@ -651,20 +651,15 @@ function onChangePassword(event) {
 
 function renderSettings(settings) {
 	$("setPublicOrigin").value = settings.web.publicOrigin;
-	$("setMassedImageId").value = settings.massed.imageId === null || settings.massed.imageId === undefined ? "" : settings.massed.imageId;
-	$("setMassedImageName").value = settings.massed.imageName || "";
 	$("setMassedSshKeyName").value = settings.massed.sshKeyName || "";
 }
 
 function collectSettings() {
-	const imageId = $("setMassedImageId").value.trim();
 	return {
 		web: {
 			publicOrigin: $("setPublicOrigin").value.trim()
 		},
 		massed: {
-			imageId: imageId === "" ? null : Number(imageId),
-			imageName: $("setMassedImageName").value.trim() || null,
 			sshKeyName: $("setMassedSshKeyName").value.trim() || null
 		}
 	};

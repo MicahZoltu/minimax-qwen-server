@@ -47,11 +47,7 @@ export async function runPrerequisiteProbe(
 		await probe("token", async () => {
 			const result = await massed.validateToken();
 			if (!result.valid) return { ok: false, detail: "token rejected by Massed" };
-			// Massed's validation response carries no scope field and does not fix what a reported scope is called, so "unknown" covers both an unreported scope and one naming neither full access nor read-only; that is the normal case, and a bare "unknown" reads as a failure the probe does not report.
-			if (result.scope === "unknown") {
-				return { ok: true, detail: "scope unknown (Massed reports no full-access or read-only scope)" };
-			}
-			return { ok: true, detail: `scope ${result.scope}` };
+			return { ok: true, detail: "token validated" };
 		}),
 	);
 
@@ -71,19 +67,12 @@ export async function runPrerequisiteProbe(
 		}),
 	);
 
+	// The launch image is built in rather than a setting, so this row reports the pinned image and can never fail for want of one.
 	items.push(
-		await probe("image", async () => {
-			const { imageId, imageName } = settings.massed;
-			if (imageId !== null && imageName !== null) {
-				return { ok: false, detail: "imageId and imageName are mutually exclusive" };
-			}
-			if (imageId !== null) return { ok: true, detail: `imageId ${imageId}` };
-			if (imageName === null) return { ok: false, detail: "no image configured" };
-			const images = await massed.images();
-			const match = images.find((entry) => entry.name === imageName);
-			if (match === undefined) return { ok: false, detail: `image not found: ${imageName}` };
-			return { ok: true, detail: `imageId ${match.id}` };
-		}),
+		await probe("image", async () => ({
+			ok: true,
+			detail: `imageId ${deps.constants.massed.launchImageId}`,
+		})),
 	);
 
 	items.push(

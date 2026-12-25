@@ -28,6 +28,7 @@ export interface ControlConstants {
 		baseUrl: string;
 		regionName: string;
 		productNames: readonly string[];
+		launchImageId: number;
 		instanceNamePrefix: string;
 		launchTimeoutSec: number;
 	};
@@ -74,6 +75,8 @@ export const controlConstants: ControlConstants = {
 		regionName: "any",
 		// The low-storage SKU runs the same GPU on the smaller disk, which makes it the cheaper of the two, and its 350 GB still has room for the engine and the ~70.8 GB of models, so it is tried first and the large-disk product is the fallback.
 		productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
+		// Massed's own preconfigured image, "Ubuntu Server 24.04 w/ Drivers": the host preflight fails without the NVIDIA drivers it carries, and a bare Ubuntu 24.04 base image has none, so the launch image is pinned here rather than left to a setting an operator has to get right.
+		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
 		launchTimeoutSec: 300,
 	},
