@@ -1,4 +1,4 @@
-import { toAuthUser } from "../auth.ts";
+import { MIN_PASSWORD_LENGTH, toAuthUser } from "../auth.ts";
 import {
 	body,
 	clearSessionCookie,
@@ -74,7 +74,7 @@ export function registerAuth(router: Router<AppContext>): void {
 			const result = await ctx.auth.changePassword(user.id, currentPassword, newPassword);
 			if ("error" in result) {
 				if (result.error === "weak") {
-					return badRequest("new password must be at least 8 characters");
+					return badRequest(`new password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 				}
 				return errorResponse("current password is incorrect", 401);
 			}

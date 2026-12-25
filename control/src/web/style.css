@@ -117,6 +117,8 @@ main > .panel.active { display: block; }
 .form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; }
 .form-grid .wide { grid-column: 1 / -1; }
+/* A label lays its control out full width to stretch a text input, which would blow a tick-box up to the width of the column. */
+.form-grid input[type="checkbox"] { align-self: flex-start; }
 
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }

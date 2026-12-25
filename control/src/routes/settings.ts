@@ -63,11 +63,37 @@ function validateSettingsPatch(
 	}
 }
 
+interface SshKeyListing {
+	sshKeys: Array<{ id: string; name: string }>;
+	sshKeysRead: "ok" | "failed";
+}
+
+// The dropdown that picks massed.extraSshKeyName offers the account's keys, which is a live vendor read, so a failed read reports itself as failed rather than emptying the list without a word or failing the request that draws the settings panel.
+async function sshKeyListing(ctx: AppContext): Promise<SshKeyListing> {
+	try {
+		const keys = await ctx.massed.listSshKeys();
+		return {
+			sshKeys: keys.map((key) => ({ id: key.id, name: key.name })),
+			sshKeysRead: "ok",
+		};
+	} catch (error) {
+		if (!isMassedError(error)) throw error;
+		return { sshKeys: [], sshKeysRead: "failed" };
+	}
+}
+
 export function registerSettings(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/api/settings",
 		(_req, _params, ctx) => json({ runtime: ctx.settingsStore.runtime() }),
+		{ admin: true },
+	);
+
+	router.add(
+		"GET",
+		"/api/settings/ssh-keys",
+		async (_req, _params, ctx) => json(await sshKeyListing(ctx)),
 		{ admin: true },
 	);
 

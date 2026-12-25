@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { hashPassword, hashToken } from "../auth.ts";
+import { hashPassword, hashToken, weakPasswordMessage } from "../auth.ts";
 import type { AppContext } from "../context.ts";
 import type { UserPatch } from "../db.ts";
 import { body, json, type Router } from "../router.ts";
@@ -47,6 +47,8 @@ export function registerUsers(router: Router<AppContext>): void {
 			if (username.trim().length === 0 || password.length === 0) {
 				return badRequest("username and password are required");
 			}
+			const weak = weakPasswordMessage(password);
+			if (weak !== null) return badRequest(weak);
 			if (ctx.store.getUserByUsername(username.trim()) !== null) {
 				return conflict("username already exists");
 			}
@@ -111,6 +113,8 @@ export function registerUsers(router: Router<AppContext>): void {
 			const payload = await body(req);
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			if (password.length === 0) return badRequest("password is required");
+			const weak = weakPasswordMessage(password);
+			if (weak !== null) return badRequest(weak);
 			ctx.store.updateUser(id, { passwordHash: await hashPassword(password) });
 			return json({ ok: true });
 		},

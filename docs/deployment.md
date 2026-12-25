@@ -147,11 +147,12 @@ docker service logs control_control | grep "initial admin password"
 ```
 
 Log in as `admin`; the account is flagged `mustChangePassword`, so every authenticated route except `POST /api/auth/logout`, `GET /api/auth/session`, and `POST /api/auth/change-password` is rejected until you change the password, and a Tela link minted for such an account is refused the same way.
-There is no user form in the UI: create further accounts with `POST /api/users` as `{username, password, isAdmin}`, and disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
+The top bar's "Change password" button opens that same form for a voluntary change at any time after sign-in, where the form carries Cancel and returns to the app; a forced change offers no way past it.
+Create further accounts in Settings -> Users with a username, a password of at least 8 characters, and an administrator box that stays unticked for a normal user, or over the API with `POST /api/users` as `{username, password, isAdmin}`, which holds the password to the same minimum as `POST /api/users/{id}/password` and the change-password route; disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
 
 ## A user who queues without administering
 
-Create the restricted account with `POST /api/users` as an admin session, sending `{username, password, isAdmin: false}` with the `x-control-csrf: 1` header; only `"isAdmin": true` makes an admin, so omitting the field gives the same non-admin account.
+Create the restricted account in Settings -> Users with the administrator box unticked, or with `POST /api/users` as an admin session, sending `{username, password, isAdmin: false}` with the `x-control-csrf: 1` header; only `"isAdmin": true` makes an admin, so omitting the field gives the same non-admin account.
 With the admin session's `control_session` cookie copied from the browser's developer tools, that call is:
 
 ```bash
@@ -184,7 +185,7 @@ A launch attaches the name `tela-control`, which is what lets the control plane 
 The kv row `control.ssh-key-public-line` in `control.sqlite` holds the public line of the key the control plane generated, which is how a later boot tells its own key from one an operator pasted: a stored `ssh_key` the control plane did not generate — a key pasted before this behavior, or one in a format it cannot read — is left exactly as it is and is never registered or overwritten.
 
 Your own SSH key is optional and is for reaching the instance yourself when you need to troubleshoot.
-Register it in the Massed console or with `POST https://vm.massedcompute.com/api/v1/ssh-keys` as `{name, publicKey}` using the account token as `Authorization: Bearer <token>`, set `massed.extraSshKeyName` to that key's `name`, and every launch attaches it beside the control plane's key.
+Register it in the Massed console or with `POST https://vm.massedcompute.com/api/v1/ssh-keys` as `{name, publicKey}` using the account token as `Authorization: Bearer <token>`, pick it in Settings -> Secrets from the "SSH key to attach to every instance" dropdown, which sets `massed.extraSshKeyName` to that key's `name`, and every launch attaches it beside the control plane's key.
 A stored key of your own needs that setting: the control plane attaches no key it cannot name, so the SSH-key prerequisite row reports a stored key it did not generate until `massed.extraSshKeyName` names it.
 
 The admin Settings tab edits the two runtime settings, which live in SQLite:
@@ -192,14 +193,15 @@ The admin Settings tab edits the two runtime settings, which live in SQLite:
 | Setting | Meaning |
 | --- | --- |
 | `web.publicOrigin` | The exact external HTTPS origin. |
-| `massed.extraSshKeyName` | Optional. The Massed name of your own SSH key to attach to every instance; empty attaches none. |
+| `massed.extraSshKeyName` | Optional. The Massed name of your own SSH key to attach to every instance, chosen in Settings -> Secrets from the account's registered keys; the empty "attach no extra key" choice attaches none. |
 
 The launch image is not one of them: `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers"), which carries the NVIDIA drivers the host payload preflight requires, so every launch uses it and changing it means editing that constant and re-deploying the control plane.
 The image prerequisite row reports that built-in id, and a `runtime.settings` row stored by an earlier build keeps working: its image keys are simply dropped when the document is re-validated.
 
 `GET https://vm.massedcompute.com/api/v1/ssh-keys` with the account token as `Authorization: Bearer <token>` lists the registered keys and their `name`, and that listing is what every key name is checked against: a launch attaches the control plane's own name plus `massed.extraSshKeyName` only when Massed lists each of them, and the SSH-key prerequisite row reports whichever name the listing is missing.
+The Settings dropdown offers that same listing through `GET /api/settings/ssh-keys`, and a read that fails leaves the saved name as the only key on offer with a line saying the listing could not be read.
 
-The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/{name}`), stored as mode-`0600` files under `/secrets`; `sshPrivateKey` is normally written by the control plane itself, and a pasted value must be PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
+The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/{name}`), stored as mode-`0600` files under `/secrets`; `sshPrivateKey` is normally written by the control plane itself and is optional to supply, and a pasted value must be PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
 The service reads them at use time and never writes them to the database or the logs: the only response that carries any of the three is the launch hand-off `GET /host/secrets`, which hands the instance `HF_TOKEN` for its model download and `TELA_API_KEY` for its engine.
 The per-launch engine key it generates for the instance (`TELA_API_KEY`) is not one of the three; the service keeps it under `control.tela-api-key.<session-id>` in the `kv` table of `control.sqlite` so a restarted control plane can still reach the instance it launched.
 That `kv` table also holds the runtime settings (`runtime.settings`), the control plane's own session id (`control.session-id`), and the public line of the SSH key it generated (`control.ssh-key-public-line`).
@@ -210,7 +212,7 @@ That `kv` table also holds the runtime settings (`runtime.settings`), the contro
 A Tela link is one user's credential for the façade: `https://<secret>@<host>/tela`, and the same secret is the bearer secret for `/tela/*`.
 Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be recovered after the response that created it.
 
-- An admin creates or rotates another user's link in Settings -> Tela links, or with `POST /api/users/{id}/tela-secret`, which returns `201` with the link.
+- An admin creates or rotates another user's link in Settings -> Tela links, which also lists every account with its role and whether it is disabled, or with `POST /api/users/{id}/tela-secret`, which returns `201` with the link.
 - A user manages their own link with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`; an admin revokes with `DELETE /api/users/{id}/tela-secret`.
 - Rotating or revoking invalidates the previous secret at once, and disabling or deleting a user clears its secret, so re-enabling that account needs a new link.
 

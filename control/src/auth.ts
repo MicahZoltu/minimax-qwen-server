@@ -66,8 +66,18 @@ export function toAuthUser(user: User): AuthUser {
 
 const ADMIN_USERNAME = "admin";
 
+export const MIN_PASSWORD_LENGTH = 8;
+
 export function generatePassword(): string {
 	return randomBytes(18).toString("base64url");
+}
+
+// The admin password routes and the self change-password path read this one rule, so a password an admin sets on another account is held to the same minimum as one a user sets on their own.
+export function weakPasswordMessage(password: string): string | null {
+	if (password.length < MIN_PASSWORD_LENGTH) {
+		return `password must be at least ${MIN_PASSWORD_LENGTH} characters`;
+	}
+	return null;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -172,7 +182,7 @@ export class Auth {
 		currentPassword: string,
 		newPassword: string,
 	): Promise<{ ok: true } | { error: "invalid" | "weak" }> {
-		if (newPassword.length < 8) return { error: "weak" };
+		if (weakPasswordMessage(newPassword) !== null) return { error: "weak" };
 		const user = this.store.getUser(userId);
 		if (user === null || user.disabled) return { error: "invalid" };
 		const valid = await this.withSlot(() => verifyPassword(currentPassword, user.passwordHash));

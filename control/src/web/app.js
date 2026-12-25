@@ -1,5 +1,8 @@
 const CSRF_HEADER = "x-control-csrf";
 
+// The server refuses anything shorter on the change-password and create-user routes, so the forms say so before the round trip.
+const MIN_PASSWORD_LENGTH = 8;
+
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
 
@@ -17,6 +20,8 @@ const state = {
 	outputs: [],
 	jobs: [],
 	telaUsers: [],
+	sshKeys: [],
+	runtime: null,
 	instance: null,
 	noticeTimer: null,
 	lastFocused: null
@@ -99,7 +104,7 @@ function api(path, options) {
 		return readJson(res).then(function (data) {
 			if (!res.ok) {
 				const message = data && typeof data.error === "string" ? data.error : "HTTP " + res.status;
-				if (res.status === 403 && message === "password change required") showChange();
+				if (res.status === 403 && message === "password change required") showChange(true);
 				throw new Error(message);
 			}
 			return data;
@@ -150,10 +155,16 @@ function showLogin() {
 	setConnection(false);
 }
 
-function showChange() {
+function showChange(forced) {
 	$("loginView").hidden = true;
 	$("changeView").hidden = false;
 	$("appView").hidden = true;
+	// A forced change is the only way forward, so it offers no way back to the app; a voluntary one is entered from the app and returns there.
+	$("changeSubtitle").textContent = forced
+		? "You must set a new password before continuing."
+		: "Choose a new password for this account.";
+	$("changeCancel").hidden = forced;
+	setError("changeError", "");
 	if (state.eventSource) {
 		state.eventSource.close();
 		state.eventSource = null;
@@ -163,7 +174,7 @@ function showChange() {
 
 function showApp() {
 	if (state.user && state.user.mustChangePassword) {
-		showChange();
+		showChange(true);
 		return Promise.resolve();
 	}
 	$("loginView").hidden = true;
@@ -622,6 +633,13 @@ function onLogin(event) {
 	});
 }
 
+function clearChangeForm() {
+	$("currentPassword").value = "";
+	$("newPassword").value = "";
+	$("confirmPassword").value = "";
+	setError("changeError", "");
+}
+
 function onChangePassword(event) {
 	event.preventDefault();
 	setError("changeError", "");
@@ -630,39 +648,73 @@ function onChangePassword(event) {
 		setError("changeError", "New passwords do not match.");
 		return;
 	}
-	if (next.length < 8) {
-		setError("changeError", "New password must be at least 8 characters.");
+	if (next.length < MIN_PASSWORD_LENGTH) {
+		setError("changeError", "New password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
 		return;
 	}
+	// The route answers 401 for a wrong current password, so this call does not read that answer as an expired session.
 	api("api/auth/change-password", {
 		method: "POST",
+		public: true,
 		json: { currentPassword: $("currentPassword").value, newPassword: next }
 	}).then(function (data) {
 		if (data && data.user) state.user = data.user;
 		else if (state.user) state.user.mustChangePassword = false;
-		$("currentPassword").value = "";
-		$("newPassword").value = "";
-		$("confirmPassword").value = "";
+		clearChangeForm();
 		return showApp();
 	}).catch(function (err) {
 		setError("changeError", err.message);
 	});
 }
 
-function renderSettings(settings) {
-	$("setPublicOrigin").value = settings.web.publicOrigin;
-	$("setMassedSshKeyName").value = settings.massed.sshKeyName || "";
+function cancelPasswordChange() {
+	clearChangeForm();
+	return showApp();
 }
 
+function renderSettings(settings) {
+	state.runtime = settings;
+	$("setPublicOrigin").value = settings.web.publicOrigin;
+	renderSshKeyOptions();
+}
+
+function renderSshKeyOptions() {
+	const select = $("setExtraSshKeyName");
+	const current = state.runtime && state.runtime.massed ? state.runtime.massed.extraSshKeyName || "" : select.value;
+	clear(select);
+	select.appendChild(option("", "attach no extra key"));
+	state.sshKeys.forEach(function (key) {
+		select.appendChild(option(key.name, key.name));
+	});
+	// A saved name the account no longer registers stays offered, so the select shows what is stored and saving does not silently drop it.
+	const registered = state.sshKeys.some(function (key) { return key.name === current; });
+	if (current && !registered) select.appendChild(option(current, current + " (not registered)"));
+	select.value = current;
+}
+
+// PUT /api/settings writes the whole runtime document, so either form's save sends the public origin and the SSH key name together.
 function collectSettings() {
 	return {
 		web: {
 			publicOrigin: $("setPublicOrigin").value.trim()
 		},
 		massed: {
-			sshKeyName: $("setMassedSshKeyName").value.trim() || null
+			extraSshKeyName: $("setExtraSshKeyName").value || null
 		}
 	};
+}
+
+function loadSshKeys() {
+	return api("api/settings/ssh-keys").then(function (data) {
+		setError("sshKeysError", "");
+		state.sshKeys = itemsOf(data, "sshKeys");
+		if (data.sshKeysRead === "failed") {
+			setError("sshKeysError", "The Massed SSH key listing could not be read; only a key already saved is offered.");
+		}
+		renderSshKeyOptions();
+	}).catch(function (err) {
+		setError("sshKeysError", err.message);
+	});
 }
 
 function loadSecrets() {
@@ -703,7 +755,7 @@ function renderTelaLinks() {
 	if (!state.telaUsers.length) {
 		const tr = make("tr");
 		const td = make("td", "muted", "No users.");
-		td.colSpan = 3;
+		td.colSpan = 5;
 		tr.appendChild(td);
 		body.appendChild(tr);
 		return;
@@ -711,6 +763,8 @@ function renderTelaLinks() {
 	state.telaUsers.forEach(function (user) {
 		const tr = make("tr");
 		tr.appendChild(make("td", null, user.username));
+		tr.appendChild(make("td", null, user.isAdmin ? "administrator" : "user"));
+		tr.appendChild(make("td", user.disabled ? "muted" : null, user.disabled ? "disabled" : "active"));
 		const hasLink = Boolean(user.telaSecretCreatedAt);
 		tr.appendChild(make("td", hasLink ? "ok" : "muted", hasLink ? "set" : "none"));
 		const actions = make("td");
@@ -728,6 +782,37 @@ function renderTelaLinks() {
 		tr.appendChild(actions);
 		body.appendChild(tr);
 	});
+}
+
+function onCreateUser(event) {
+	event.preventDefault();
+	setError("createUserError", "");
+	const username = $("newUsername").value.trim();
+	const password = $("newUserPassword").value;
+	if (!username) {
+		setError("createUserError", "Enter a username.");
+		return Promise.resolve();
+	}
+	if (password.length < MIN_PASSWORD_LENGTH) {
+		setError("createUserError", "Password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
+		return Promise.resolve();
+	}
+	return api("api/users", {
+		method: "POST",
+		json: { username: username, password: password, isAdmin: $("newUserIsAdmin").checked }
+	}).then(function () {
+		clearCreateUserForm();
+		notice("User created.");
+		return loadTelaLinks();
+	}).catch(function (err) {
+		setError("createUserError", err.message);
+	});
+}
+
+function clearCreateUserForm() {
+	$("newUsername").value = "";
+	$("newUserPassword").value = "";
+	$("newUserIsAdmin").checked = false;
 }
 
 function rotateTelaSecret(id) {
@@ -775,7 +860,7 @@ function loadSettings() {
 	return api("api/settings").then(function (data) {
 		setError("settingsError", "");
 		renderSettings(data.runtime);
-		return Promise.all([loadSecrets(), loadTelaLinks()]);
+		return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
 	}).catch(function (err) {
 		setError("settingsError", err.message);
 	});
@@ -857,6 +942,10 @@ function wire() {
 	$("loginForm").addEventListener("submit", onLogin);
 	$("changeForm").addEventListener("submit", onChangePassword);
 	$("settingsForm").addEventListener("submit", saveSettings);
+	$("extraSshKeyForm").addEventListener("submit", saveSettings);
+	$("createUserForm").addEventListener("submit", onCreateUser);
+	$("changePasswordBtn").addEventListener("click", function () { showChange(false); });
+	$("changeCancel").addEventListener("click", cancelPasswordChange);
 	$("refreshSettings").addEventListener("click", loadSettings);
 	$("recheckPrereqs").addEventListener("click", recheckPrerequisites);
 	document.querySelectorAll("[data-secret-save]").forEach(function (button) {

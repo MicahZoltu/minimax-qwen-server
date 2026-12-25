@@ -23,7 +23,7 @@
 	<div id="changeView" class="view login-view" hidden>
 		<form id="changeForm" class="login-card" autocomplete="off">
 			<h1>Change password</h1>
-			<p class="muted">You must set a new password before continuing.</p>
+			<p id="changeSubtitle" class="muted">You must set a new password before continuing.</p>
 			<label for="currentPassword">Current password</label>
 			<input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required>
 			<label for="newPassword">New password</label>
@@ -31,6 +31,7 @@
 			<label for="confirmPassword">Confirm new password</label>
 			<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
 			<button type="submit">Update password</button>
+			<button id="changeCancel" type="button" class="ghost" hidden>Cancel</button>
 			<p id="changeError" class="inline-error" aria-live="polite" hidden></p>
 		</form>
 	</div>
@@ -48,6 +49,7 @@
 			<div class="topbar-actions">
 				<span id="connection" class="conn conn-off" role="status" aria-live="polite">connecting</span>
 				<span id="whoami" class="muted"></span>
+				<button id="changePasswordBtn" type="button" class="ghost">Change password</button>
 				<button id="logoutBtn" type="button" class="ghost">Log out</button>
 			</div>
 		</header>
@@ -134,7 +136,6 @@
 					<label class="wide">Public origin
 						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
 					</label>
-					<label>Registered SSH key <input id="setMassedSshKeyName" type="text" placeholder="required"></label>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
 
@@ -146,7 +147,7 @@
 				</div>
 
 				<div class="subhead">Secrets</div>
-				<p class="muted">Values are written to the mounted secrets volume and never returned by the API.</p>
+				<p class="muted">Values are written to the mounted secrets volume and never returned by the API. The control plane generates and registers its own SSH key on first boot, so <span class="mono">sshPrivateKey</span> is optional: paste a key of your own only to use one you already hold, and name its Massed registration below.</p>
 				<div class="table-wrap">
 					<table>
 						<thead><tr><th>Secret</th><th>Status</th><th>New value</th><th>Actions</th></tr></thead>
@@ -181,6 +182,15 @@
 						</tbody>
 					</table>
 				</div>
+				<form id="extraSshKeyForm" class="form-grid">
+					<label class="wide">SSH key to attach to every instance
+						<select id="setExtraSshKeyName">
+							<option value="">attach no extra key</option>
+						</select>
+					</label>
+					<div class="button-row"><button type="submit" class="small">Save SSH key</button></div>
+				</form>
+				<div id="sshKeysError" class="inline-error" hidden></div>
 
 				<div class="subhead">Tela links</div>
 				<div id="telaLinkResult" hidden>
@@ -190,9 +200,21 @@
 				<div id="telaLinksError" class="inline-error" hidden></div>
 				<div class="table-wrap">
 					<table>
-						<thead><tr><th>User</th><th>Link</th><th>Actions</th></tr></thead>
+						<thead><tr><th>User</th><th>Role</th><th>State</th><th>Link</th><th>Actions</th></tr></thead>
 						<tbody id="telaLinksBody"></tbody>
 					</table>
+				</div>
+
+				<div class="admin-only">
+					<div class="subhead">Users</div>
+					<p class="muted">The Tela links table lists every account with its role and state. A new account is a normal user unless the administrator box is ticked, and its password needs at least 8 characters.</p>
+					<div id="createUserError" class="inline-error" hidden></div>
+					<form id="createUserForm" class="form-grid">
+						<label>Username <input id="newUsername" type="text" autocomplete="off" required></label>
+						<label>Password <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></label>
+						<label>Administrator <input id="newUserIsAdmin" type="checkbox"></label>
+						<div class="button-row"><button type="submit" class="small">Create user</button></div>
+					</form>
 				</div>
 			</section>
 

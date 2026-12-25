@@ -8,6 +8,7 @@ import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { MassedTransportError } from "../src/massed/types.ts";
 import { generateControlKeyPair } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
@@ -305,7 +306,7 @@ describe("user management", () => {
 
 	test("creates, patches, re-passwords, and soft-deletes users", async () => {
 		const created = await context.router.handle(
-			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "pw", isAdmin: false }),
+			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "carol-password", isAdmin: false }),
 		);
 		expect(created.status).toBe(201);
 		const carolId = requireNumber(
@@ -314,7 +315,7 @@ describe("user management", () => {
 		);
 
 		const duplicate = await context.router.handle(
-			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "pw" }),
+			jsonPost(ADMIN_TOKEN, "/api/users", { username: "carol", password: "carol-password" }),
 		);
 		expect(duplicate.status).toBe(409);
 
@@ -329,7 +330,7 @@ describe("user management", () => {
 		expect(await patched.json()).toMatchObject({ user: { disabled: true, isAdmin: true } });
 
 		const password = await context.router.handle(
-			jsonPost(ADMIN_TOKEN, `/api/users/${carolId}/password`, { password: "newpw" }),
+			jsonPost(ADMIN_TOKEN, `/api/users/${carolId}/password`, { password: "carol-new-password" }),
 		);
 		expect(password.status).toBe(200);
 
@@ -349,6 +350,26 @@ describe("user management", () => {
 			}),
 		);
 		expect(missing.status).toBe(404);
+	});
+
+	test("holds a created and a reset password to the same minimum the change-password route enforces", async () => {
+		const shortCreate = await context.router.handle(
+			jsonPost(ADMIN_TOKEN, "/api/users", { username: "erin", password: "short", isAdmin: false }),
+		);
+		expect(shortCreate.status).toBe(400);
+		expect(await shortCreate.json()).toEqual({ error: "password must be at least 8 characters" });
+		expect(store.getUserByUsername("erin")).toBeNull();
+
+		const shortReset = await context.router.handle(
+			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "short" }),
+		);
+		expect(shortReset.status).toBe(400);
+		expect(await shortReset.json()).toEqual({ error: "password must be at least 8 characters" });
+
+		const reset = await context.router.handle(
+			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "member-new-password" }),
+		);
+		expect(reset.status).toBe(200);
 	});
 });
 
@@ -2203,6 +2224,41 @@ describe("settings and secrets routes", () => {
 		);
 		expect(saved.status).toBe(200);
 		expect(secrets.read("sshPrivateKey")).toBe(`${key}\n`);
+	});
+
+	test("lists the registered SSH keys the extra-key dropdown offers", async () => {
+		local.massed.sshKeysResult = [
+			{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
+		];
+
+		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings/ssh-keys"));
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({
+			sshKeys: [
+				{ id: "key-1", name: "tela-control" },
+				{ id: "key-2", name: "laptop" },
+			],
+			sshKeysRead: "ok",
+		});
+
+		const forbidden = await local.context.router.handle(authed(MEMBER_TOKEN, "/api/settings/ssh-keys"));
+		expect(forbidden.status).toBe(403);
+	});
+
+	test("reports a failed SSH key listing instead of failing the request", async () => {
+		local.massed.listSshKeys = async () => {
+			throw new MassedTransportError("connect ECONNREFUSED 203.0.113.9:443");
+		};
+		const failed = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings/ssh-keys"));
+		expect(failed.status).toBe(200);
+		expect(await failed.json()).toEqual({ sshKeys: [], sshKeysRead: "failed" });
+
+		local.massed.listSshKeys = async () => {
+			throw new TypeError("listing bug");
+		};
+		const crashed = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings/ssh-keys"));
+		expect(crashed.status).toBe(500);
 	});
 
 	test("forbids non-admins", async () => {
