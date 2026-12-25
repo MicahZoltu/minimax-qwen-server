@@ -151,6 +151,8 @@ class FakeInstance implements InstanceState {
 	provisionCalls = 0;
 	ensureError: unknown = null;
 	ensureStatus: InstanceStatus = "ready";
+	// The default record carries a uuid, which the provisioner answers from its pending error record without launching again, so a test that needs a fresh launch from a settled error record hands the fake the whole record here.
+	ensureRecord: InstanceRecord | null = null;
 	status(): InstanceStatus | "absent" {
 		return this.value;
 	}
@@ -161,8 +163,9 @@ class FakeInstance implements InstanceState {
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.provisionCalls += 1;
 		if (this.ensureError !== null) throw this.ensureError;
-		this.value = this.ensureStatus;
-		return makeInstanceRecord({ status: this.ensureStatus });
+		const record = this.ensureRecord ?? makeInstanceRecord({ status: this.ensureStatus });
+		this.value = record.status;
+		return record;
 	}
 }
 
@@ -390,6 +393,23 @@ describe("dispatcher state machine", () => {
 		expect(instance.provisionCalls).toBe(0);
 
 		instance.value = "absent";
+		await dispatcher.pump();
+		expect(instance.provisionCalls).toBe(1);
+	});
+
+	test("leaves a launching record to the launch already in flight", async () => {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		enqueue("tela");
+		instance.value = "launching";
+		await dispatcher.pump();
+		expect(tracker.events).toEqual([]);
+		expect(store.depth()).toBe(1);
+		expect(admission.calls).toBe(0);
+		expect(instance.provisionCalls).toBe(0);
+		expect(dispatcher.currentPhase().phase).toBe("idle");
+
+		instance.value = "error";
 		await dispatcher.pump();
 		expect(instance.provisionCalls).toBe(1);
 	});
@@ -924,6 +944,50 @@ describe("dispatcher failure backoff and cleanup", () => {
 
 		await dispatcher.pump();
 		expect(instance.provisionCalls).toBe(1);
+	});
+
+	test("launches again from a settled error record once the backoff elapses", async () => {
+		let now = 1_000_000;
+		const plan = new Map<string, JobStatus[]>();
+		const adapter = new ScriptedAdapter("tela", tracker, plan);
+		const dispatcher = makeDispatcher(
+			{ get: () => adapter },
+			{ clock: () => now, config: { backoffBaseMs: 1000, backoffMaxMs: 8000 } },
+		);
+		const job = enqueue("tela");
+		plan.set(job, ["completed"]);
+		instance.value = "absent";
+		// A launch Massed refuses before it hands out a uuid settles the blank record in error, so the settled record carries no uuid, no name, and no address.
+		instance.ensureRecord = makeInstanceRecord({
+			uuid: "",
+			name: "",
+			productName: "",
+			region: "",
+			imageId: 0,
+			ip: null,
+			sshUser: null,
+			status: "error",
+			osBooted: false,
+			active: false,
+			priceCentsPerHour: null,
+			launchedAt: null,
+			readyAt: null,
+			lastError: "no capacity",
+		});
+
+		await dispatcher.pump();
+		expect(instance.provisionCalls).toBe(1);
+		expect(dispatcher.currentPhase().phase).toBe("admission_wait");
+
+		await dispatcher.pump();
+		expect(instance.provisionCalls).toBe(1);
+
+		now += 1000;
+		instance.ensureRecord = null;
+		instance.ensureStatus = "ready";
+		await drain(dispatcher);
+		expect(instance.provisionCalls).toBe(2);
+		expect(store.get(job)?.status).toBe("completed");
 	});
 
 	test("arms no backoff when the guarded retry write is refused", async () => {

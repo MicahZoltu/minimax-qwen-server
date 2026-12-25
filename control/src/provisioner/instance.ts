@@ -71,7 +71,8 @@ export type ProvisionFailure =
 
 export class ProvisionError extends Error {
 	readonly kind: ProvisionFailure;
-	// The one answer to whether the next attempt should retry: a failed launch settles the record in error either way, and the dispatcher backs off a provision request that failed here only when this is false.
+	// Only the dispatcher catch that wraps a provisioning request reads this, and it reads backwards from the name: a retryable error leaves the dispatcher to retry on its next tick with no pause, while a non-retryable error arms its admission backoff first.
+	// It decides no retry at all: a failed launch settles the record in error whatever this flag says, the dispatcher retries that record on its status alone, and launchWithRetry paces its own attempts by the classification it folds out of the Massed error.
 	readonly retryable: boolean;
 
 	constructor(

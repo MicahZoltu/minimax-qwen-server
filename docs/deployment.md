@@ -129,6 +129,10 @@ control.example {
 
 `request_body` needs Caddy 2.10 or newer; on an older Caddy the service's own caps are the only enforcement.
 
+The web UI has to reach the browser at a URL whose path ends with a slash, because the page resolves every request it makes (its assets, `/api/*`, and the event stream) against its own document URL's directory: a document served at `https://control.example/prefix` hands them all to `https://control.example/` instead of the prefix.
+A mount under a path prefix therefore needs the proxy to redirect `/prefix` to `/prefix/`, and a block that instead forwards `/prefix` itself to the service's `/` returns the page at a slash-less URL and breaks every request the page makes.
+The single-origin blocks above serve the UI at `/`, which already ends with a slash.
+
 A proxy in its own stack joins the network as an external network named `control_control`, which is what `docker stack deploy` names `<stack>_control`.
 Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
 

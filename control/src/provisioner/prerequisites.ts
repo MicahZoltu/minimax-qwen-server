@@ -47,9 +47,9 @@ export async function runPrerequisiteProbe(
 		await probe("token", async () => {
 			const result = await massed.validateToken();
 			if (!result.valid) return { ok: false, detail: "token rejected by Massed" };
-			// Massed's validation response carries no scope field, so an unreported scope is the normal case and a bare "unknown" reads as a failure the probe does not report.
+			// Massed's validation response carries no scope field and does not fix what a reported scope is called, so "unknown" covers both an unreported scope and one naming neither full access nor read-only; that is the normal case, and a bare "unknown" reads as a failure the probe does not report.
 			if (result.scope === "unknown") {
-				return { ok: true, detail: "scope unknown (Massed reports no scope)" };
+				return { ok: true, detail: "scope unknown (Massed reports no full-access or read-only scope)" };
 			}
 			return { ok: true, detail: `scope ${result.scope}` };
 		}),

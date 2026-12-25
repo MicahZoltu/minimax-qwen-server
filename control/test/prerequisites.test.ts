@@ -24,6 +24,7 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
+	tokenScope: "full-access" | "read-only" | "unknown" = "full-access";
 	inventoryResult: GpuSku[] = [sku()];
 	imagesResult: VmImage[] = [{ id: 7, name: "tela-runtime" }];
 	keysResult: SshKey[] = [{ id: "k1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
@@ -50,7 +51,7 @@ class ProbeMassed implements MassedClient {
 	}
 	async validateToken(): Promise<{ valid: boolean; scope: "full-access" | "read-only" | "unknown" }> {
 		if (this.tokenError !== null) throw this.tokenError;
-		return { valid: this.tokenValid, scope: "full-access" };
+		return { valid: this.tokenValid, scope: this.tokenScope };
 	}
 }
 
@@ -110,6 +111,21 @@ describe("startup prerequisite probe", () => {
 		expect(product?.ok).toBe(false);
 		expect(product?.detail).toContain("product not offered");
 		expect(product?.detail).not.toContain("no capacity");
+	});
+
+	test("reports an unknown scope as ok rather than a failed prerequisite", async () => {
+		const massed = new ProbeMassed();
+		massed.tokenScope = "unknown";
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const token = report.items.find((item) => item.name === "token");
+		expect(token?.ok).toBe(true);
+		expect(token?.detail).toContain("scope unknown");
+		expect(report.ok).toBe(true);
 	});
 
 	test("classifies a massed failure as a failed prerequisite item", async () => {

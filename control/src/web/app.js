@@ -1,6 +1,6 @@
 const CSRF_HEADER = "x-control-csrf";
 
-// The page is served from wherever a reverse proxy mounts it, and the proxy strips that mount point before the request reaches the server, so every address the page requests resolves against the page's own URL; that resolution lands in the page's directory only when the document URL ends with a slash.
+// Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
 
 // This is the one place a server address becomes a URL: stripping leading slashes keeps a path from rooting itself at the domain root, which is the form that breaks whenever the page is not mounted there.
