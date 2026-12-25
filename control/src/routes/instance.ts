@@ -1,7 +1,7 @@
 import type { AppContext } from "../context.ts";
 import { productSelectionRefusal, selectProduct, type ProductSelection } from "../massed/product-selection.ts";
 import { isMassedError } from "../massed/types.ts";
-import { toInstanceView } from "../provisioner/instance.ts";
+import { ProvisionError, toInstanceView } from "../provisioner/instance.ts";
 import { body, json, type Router } from "../router.ts";
 import type { InstanceView } from "../types.ts";
 import { badRequest, computeSpendCents, conflict, deriveInstance, touch } from "./shared.ts";
@@ -28,6 +28,12 @@ async function preferredSelection(ctx: AppContext): Promise<ProductSelection | n
 		if (!isMassedError(error)) throw error;
 		return null;
 	}
+}
+
+// Restart and terminate both ask Massed to act on the instance a record names, so a failure the provisioner classified — no instance to restart, a vendor instance that is gone, a teardown that ran out of attempts — is answered with its reason rather than the router's generic 500.
+function provisionFailureResponse(error: unknown): Response | null {
+	if (!(error instanceof ProvisionError)) return null;
+	return conflict(error.message);
 }
 
 export function registerInstance(router: Router<AppContext>): void {
@@ -98,8 +104,14 @@ export function registerInstance(router: Router<AppContext>): void {
 		"/api/instance/restart",
 		async (_req, _params, ctx, info) => {
 			touch(info, "instance-op", ctx.watchdog);
-			const record = await ctx.provisioner.restart();
-			return json({ instance: toInstanceView(record, derivedFor(ctx)) });
+			try {
+				const record = await ctx.provisioner.restart();
+				return json({ instance: toInstanceView(record, derivedFor(ctx)) });
+			} catch (error) {
+				const failure = provisionFailureResponse(error);
+				if (failure !== null) return failure;
+				throw error;
+			}
 		},
 		{ admin: true },
 	);
@@ -109,13 +121,19 @@ export function registerInstance(router: Router<AppContext>): void {
 		"/api/instance/terminate",
 		async (_req, _params, ctx, info) => {
 			touch(info, "instance-op", ctx.watchdog);
-			const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
-			if (outcome.kind === "drain-timeout") {
-				return conflict(`drain timed out: ${outcome.detail}`);
+			try {
+				const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
+				if (outcome.kind === "drain-timeout") {
+					return conflict(`drain timed out: ${outcome.detail}`);
+				}
+				if (outcome.kind === "busy") return conflict(outcome.detail);
+				await ctx.tunnels.closeAll();
+				return json({ ok: true });
+			} catch (error) {
+				const failure = provisionFailureResponse(error);
+				if (failure !== null) return failure;
+				throw error;
 			}
-			if (outcome.kind === "busy") return conflict(outcome.detail);
-			await ctx.tunnels.closeAll();
-			return json({ ok: true });
 		},
 		{ admin: true },
 	);

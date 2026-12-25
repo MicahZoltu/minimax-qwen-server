@@ -14,6 +14,7 @@ import {
 	InstanceProvisioner,
 	type InstanceEventSink,
 	buildLaunchCommand,
+	ProvisionError,
 } from "../src/provisioner/instance.ts";
 import { createLaunchSecrets, type LaunchSecrets } from "../src/launch-secrets.ts";
 import { SshError } from "../src/remote/ssh.ts";
@@ -120,6 +121,7 @@ class FakeMassed implements MassedClient {
 	terminateErrors: Error[] = [];
 	launchCalls: LaunchSpec[] = [];
 	restartCalls: string[][] = [];
+	restartErrors: Error[] = [];
 	terminateCalls: string[][] = [];
 	getInstanceResponses: Array<MassedInstance | null | Error> = [];
 	private readonly terminated = new Set<string>();
@@ -154,6 +156,8 @@ class FakeMassed implements MassedClient {
 	}
 	async restart(uuids: string[]): Promise<void> {
 		this.restartCalls.push(uuids);
+		const error = this.restartErrors.shift();
+		if (error !== undefined) throw error;
 	}
 	async terminate(uuids: string[]): Promise<void> {
 		this.terminateCalls.push(uuids);
@@ -230,6 +234,18 @@ function seededRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 		updatedAt: "2026-01-01T00:05:00.000Z",
 		...overrides,
 	};
+}
+
+// A provisioner operation that refuses to act reports a classified failure, so these tests read the kind and message off the thrown ProvisionError instead of matching a message alone.
+async function provisionFailureOf(operation: Promise<unknown>): Promise<ProvisionError> {
+	const failure: unknown = await operation.then(
+		() => null,
+		(error: unknown) => error,
+	);
+	if (!(failure instanceof ProvisionError)) {
+		throw new Error(`expected a ProvisionError, got ${errorMessage(failure)}`);
+	}
+	return failure;
 }
 
 function readyStatus(): string {
@@ -643,6 +659,7 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+		expect(record.terminatedAt).not.toBeNull();
 	});
 
 	test("waits out the registration grace for a not-found answer before the instance was ever listed", async () => {
@@ -670,6 +687,7 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+		expect(record.terminatedAt).not.toBeNull();
 	});
 });
 
@@ -1051,6 +1069,34 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 	});
 
+	test("refuses to restart a record whose instance it already terminated", async () => {
+		db.upsertInstance(
+			seededRecord({
+				status: "error",
+				terminatedAt: "2026-01-01T00:06:00.000Z",
+				lastError: "instance never registered with Massed",
+			}),
+		);
+		const provisioner = makeProvisioner();
+
+		const failure = await provisionFailureOf(provisioner.restart());
+
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("the instance has been terminated; launch a new one");
+		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("classifies a restart of an instance Massed no longer lists as a conflict", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		const provisioner = makeProvisioner();
+		massed.restartErrors.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
+
+		const failure = await provisionFailureOf(provisioner.restart());
+
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("the vendor instance no longer exists");
+	});
+
 	test("terminate treats MassedNotFoundError as confirmed gone", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -1295,6 +1341,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
 		expect(record.lastError).not.toContain("never registered");
+		expect(record.terminatedAt).not.toBeNull();
 		expect(massed.terminateCalls).toEqual([]);
 	});
 
@@ -1340,7 +1387,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.launchWarning).toContain("[redacted]");
 	});
 
-	test("refresh marks an out-of-band termination as error", async () => {
+	test("refresh marks an out-of-band termination as error and a termination time the dashboard reads as launchable", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
@@ -1349,6 +1396,22 @@ describe("InstanceProvisioner failure modes", () => {
 		const record = await provisioner.refresh();
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
+		expect(record.terminatedAt).not.toBeNull();
+		const failure = await provisionFailureOf(provisioner.restart());
+		expect(failure.kind).toBe("conflict");
+		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("refresh marks an inactive vendor instance as an out-of-band termination with a termination time", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		massed.instance = massedInstance({ active: false });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.refresh();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("out-of-band");
+		expect(record.terminatedAt).not.toBeNull();
 	});
 });
 

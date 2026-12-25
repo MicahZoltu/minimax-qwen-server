@@ -67,6 +67,8 @@ export interface AppContext extends RouterContext {
 	// Both submission paths draw on this one window, so a user cannot enqueue past the cap by switching from the façade to the session route.
 	submissions: SubmissionWindow;
 	reprobe(): Promise<PrerequisiteReport>;
+	// Resolves once the newest queued probe has settled, so a reader that follows a settings write waits for the report that write started instead of reading the snapshot the write invalidated.
+	probeSettled(): Promise<void>;
 	fetch: typeof fetch;
 	now: () => number;
 }
@@ -107,6 +109,20 @@ export function createContext(deps: AppContextDeps): AppContext {
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const submissions = deps.submissions ?? createSubmissionWindow(TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS);
 	let router: Router<AppContext> | null = null;
+	// Probes run one at a time in start order, so a probe a settings write starts reads the settings that write left behind and an earlier probe can never publish its report over a later one's.
+	let queuedProbe: Promise<void> = Promise.resolve();
+	let newestProbe: Promise<PrerequisiteReport> | null = null;
+	const startProbe = (): Promise<PrerequisiteReport> =>
+		runPrerequisiteProbe({
+			massed: deps.massed,
+			settings: deps.settings,
+			constants: deps.constants,
+			settingsProvider: settingsStore,
+			clock: deps.now,
+		}).then((report) => {
+			deps.prerequisites.set(report);
+			return report;
+		});
 	const context: AppContext = {
 		...deps,
 		settingsStore,
@@ -119,16 +135,20 @@ export function createContext(deps: AppContextDeps): AppContext {
 			if (router === null) throw new Error("router is not initialized");
 			return router;
 		},
-		reprobe: async (): Promise<PrerequisiteReport> => {
-			const report = await runPrerequisiteProbe({
-				massed: deps.massed,
-				settings: deps.settings,
-				constants: deps.constants,
-				settingsProvider: settingsStore,
-				clock: deps.now,
-			});
-			deps.prerequisites.set(report);
-			return report;
+		reprobe: (): Promise<PrerequisiteReport> => {
+			const probe = queuedProbe.then(startProbe);
+			// The tail of the chain settles either way, so one probe's failure cannot stop the next one from starting.
+			queuedProbe = probe.then(
+				() => undefined,
+				() => undefined,
+			);
+			newestProbe = probe;
+			return probe;
+		},
+		probeSettled: async (): Promise<void> => {
+			const probe = newestProbe;
+			if (probe === null) return;
+			await probe;
 		},
 		fetch: deps.fetch,
 		now: deps.now,

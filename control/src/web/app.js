@@ -131,14 +131,6 @@ function centsText(cents) {
 	return "$" + (cents / 100).toFixed(2);
 }
 
-function humanMs(ms) {
-	if (ms === null || ms === undefined || Number.isNaN(ms) || ms < 0) return "\u2014";
-	const seconds = Math.floor(ms / 1000);
-	const minutes = Math.floor(seconds / 60);
-	if (minutes > 0) return minutes + "m " + (seconds % 60) + "s";
-	return seconds + "s";
-}
-
 function setConnection(connected) {
 	state.connected = connected;
 	const node = $("connection");
@@ -276,12 +268,14 @@ function renderInstance(view) {
 	applyInstanceActions();
 }
 
-// The server acts only on an instance it holds an id for, so the buttons key on the reported uuid rather than the status word alone; an error with an id can still have a live vendor instance to restart or terminate.
+// The server acts only on an instance it holds an id for and the vendor only on one it has not torn down, so the buttons follow a live instance: a failure record carrying a termination time names an instance that is already gone, so it offers a fresh launch instead of offering restart and terminate for an instance the vendor no longer has.
 function instanceActionVisibility(view) {
 	const status = view && view.status ? view.status : "absent";
 	const hasInstance = Boolean(view && view.uuid);
-	const launchable = status === "absent" || status === "terminated" || (status === "error" && !hasInstance);
-	const manageable = hasInstance && status !== "tearing-down" && status !== "terminated";
+	const terminated = Boolean(view && view.terminatedAt);
+	const live = hasInstance && !terminated;
+	const launchable = status === "absent" || status === "terminated" || terminated || (status === "error" && !hasInstance);
+	const manageable = live && status !== "tearing-down" && status !== "terminated";
 	return { launch: launchable, restart: manageable, terminate: manageable };
 }
 

@@ -29,6 +29,8 @@ export function registerStatus(router: Router<AppContext>): void {
 	);
 
 	router.add("GET", "/api/status", async (_req, _params, ctx) => {
+		// A settings write starts a probe in the background, so this read waits for the newest one: reading the stored report at once would answer with the snapshot that write invalidated.
+		await ctx.probeSettled();
 		const record = ctx.provisioner.current();
 		const running = ctx.queue.list({ status: "running" }).length > 0;
 		const derived = deriveInstance(

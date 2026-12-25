@@ -8,6 +8,7 @@ import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { removeJobOutputs } from "../src/outputs/removal.ts";
@@ -114,6 +115,15 @@ async function createdJobId(response: Response): Promise<string> {
 	const body = await jsonRecord(response);
 	const job = requireRecord(body.job, "job");
 	return requireString(job.id, "job id");
+}
+
+// The status snapshot carries one prerequisite item per check, so a test names the image row it reads instead of matching the whole report.
+function imageItemOf(prerequisites: unknown): { ok: boolean; detail: string } {
+	const report = requireRecord(prerequisites, "prerequisites");
+	const items = requireArray(report.items, "items").map((item) => requireRecord(item, "item"));
+	const image = items.find((item) => item.name === "image");
+	if (image === undefined) throw new Error("expected an image prerequisite item");
+	return { ok: requireBoolean(image.ok, "image ok"), detail: requireString(image.detail, "image detail") };
 }
 
 async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
@@ -375,7 +385,7 @@ describe("tela links", () => {
 
 	test("the minted link takes the scheme of the configured origin", async () => {
 		const plain = makeContext(store, {
-			settings: makeSettings({ web: { publicOrigin: "http://154.54.100.177" } }),
+			settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }),
 		});
 		registerRoutes(plain.context.router);
 		const created = await plain.context.router.handle(
@@ -386,7 +396,7 @@ describe("tela links", () => {
 		);
 		expect(created.status).toBe(201);
 		const link = requireString((await jsonRecord(created)).link, "link");
-		expect(link).toBe(`http://${linkSecret(link)}@154.54.100.177/tela`);
+		expect(link).toBe(`http://${linkSecret(link)}@203.0.113.10/tela`);
 	});
 
 	test("a user rotates and revokes their own link", async () => {
@@ -656,6 +666,59 @@ describe("instance routes", () => {
 		});
 		expect(harness.tunnels.closed).toBe(0);
 		expect(harness.provisioner.terminateCalls).toHaveLength(0);
+	});
+
+	test("reports the termination time of a record whose instance was already torn down", async () => {
+		harness.provisioner.record = makeInstanceRecord({
+			status: "error",
+			terminatedAt: "2026-01-01T00:06:00.000Z",
+			lastError: "instance never registered with Massed",
+		});
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		const view = await jsonRecord(res);
+
+		expect(view.status).toBe("error");
+		expect(view.uuid).toBe("uuid-1");
+		expect(view.terminatedAt).toBe("2026-01-01T00:06:00.000Z");
+	});
+
+	test("answers a restart or terminate of a dead instance with the provisioner's reason instead of a 500", async () => {
+		context.provisioner.restart = async () => {
+			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
+		};
+		context.provisioner.terminate = async () => {
+			throw new ProvisionError("teardown", "terminate failed after 5 attempts");
+		};
+
+		const restarted = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(restarted.status).toBe(409);
+		expect(await restarted.json()).toEqual({ error: "the instance has been terminated; launch a new one" });
+
+		const terminated = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(terminated.status).toBe(409);
+		expect(await terminated.json()).toEqual({ error: "terminate failed after 5 attempts" });
+
+		context.provisioner.restart = async () => {
+			throw new TypeError("restart bug");
+		};
+		const crashed = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(crashed.status).toBe(500);
 	});
 });
 
@@ -2180,6 +2243,48 @@ describe("settings and secrets routes", () => {
 		);
 		expect(secretRes.status).toBe(200);
 		await waitFor(() => local.massed.validateTokenCalls > beforeSecret);
+	});
+
+	test("answers the status read after a settings save with the report that save started", async () => {
+		const primed = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/prerequisites", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(primed.status).toBe(200);
+		expect(imageItemOf((await jsonRecord(primed)).prerequisites)).toEqual({
+			ok: false,
+			detail: "no image configured",
+		});
+
+		// The vendor image listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
+		let listingReached: () => void = () => {};
+		const listing = new Promise<void>((resolve) => {
+			listingReached = resolve;
+		});
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		local.massed.images = async () => {
+			listingReached();
+			await gate;
+			return [{ id: 7, name: "tela-runtime" }];
+		};
+
+		const saved = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { imageName: "tela-runtime" } }),
+		);
+		expect(saved.status).toBe(200);
+		const read = local.context.router.handle(authed(SETTINGS_ADMIN, "/api/status"));
+		await listing;
+		release();
+
+		expect(imageItemOf((await jsonRecord(await read)).prerequisites)).toEqual({
+			ok: true,
+			detail: "imageId 7",
+		});
 	});
 });
 

@@ -169,6 +169,7 @@ export function toInstanceView(
 			launchedAt: null,
 			readyAt: null,
 			idleSince: null,
+			terminatedAt: null,
 			launchWarning: null,
 			lastError: null,
 		};
@@ -184,6 +185,7 @@ export function toInstanceView(
 		launchedAt: record.launchedAt,
 		readyAt: record.readyAt,
 		idleSince: record.idleSince,
+		terminatedAt: record.terminatedAt,
 		launchWarning: record.launchWarning,
 		lastError: record.lastError,
 	};
@@ -395,11 +397,7 @@ export class InstanceProvisioner implements Provisioner {
 				return this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false });
 			}
 			if (this.vendorHasListed(record)) {
-				return this.persist({
-					status: "error",
-					active: false,
-					lastError: "instance terminated out-of-band",
-				});
+				return this.failOutOfBand();
 			}
 			return this.terminateAndFail("instance never registered with Massed");
 		}
@@ -415,11 +413,7 @@ export class InstanceProvisioner implements Provisioner {
 					sshUser: this.retainedSshUser(instance.username),
 				});
 			}
-			return this.persist({
-				status: "error",
-				active: false,
-				lastError: "instance terminated out-of-band",
-			});
+			return this.failOutOfBand();
 		}
 		if (record.status === "tearing-down") {
 			await this.terminate("retry teardown");
@@ -515,8 +509,21 @@ export class InstanceProvisioner implements Provisioner {
 		if (record === null || record.uuid.length === 0) {
 			throw new ProvisionError("boot", "no instance to restart");
 		}
+		// A record carrying a termination time names an instance the control plane already tore down, so a restart is refused here rather than sent to Massed as a request about an instance that no longer exists.
+		if (record.terminatedAt !== null) {
+			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
+		}
 		this.record = record;
-		await this.massed.restart([record.uuid]);
+		try {
+			await this.massed.restart([record.uuid]);
+		} catch (error) {
+			if (!isMassedError(error)) throw error;
+			if (error instanceof MassedNotFoundError) {
+				throw new ProvisionError("conflict", "the vendor instance no longer exists", { cause: error });
+			}
+			const cls = classifyMassedError(error);
+			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
+		}
 		this.persist({ status: "booting", readyAt: null, lastError: null });
 		return this.awaitReady();
 	}
@@ -771,13 +778,13 @@ export class InstanceProvisioner implements Provisioner {
 		const stamp = this.stampOf(this.currentRecord());
 		const first = await this.pollBoot(stamp);
 		if (first.outcome === "superseded") return this.currentRecord();
-		if (first.outcome === "gone") return this.failRecord("instance terminated out-of-band");
+		if (first.outcome === "gone") return this.failOutOfBand();
 		if (first.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
 		if (first.outcome === "timeout") {
 			await this.restartOnce();
 			const second = await this.pollBoot(stamp);
 			if (second.outcome === "superseded") return this.currentRecord();
-			if (second.outcome === "gone") return this.failRecord("instance terminated out-of-band");
+			if (second.outcome === "gone") return this.failOutOfBand();
 			if (second.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
 			if (second.outcome === "timeout") {
 				return this.terminateAndFail(neverBootedReason(second.error ?? first.error));
@@ -1095,6 +1102,16 @@ export class InstanceProvisioner implements Provisioner {
 
 	private failRecord(message: string): InstanceRecord {
 		return this.persist({ status: "error", lastError: message });
+	}
+
+	// The vendor no longer holds the instance the record names, so the record keeps its uuid and its error detail while gaining a termination time: the dashboard then offers Launch instead of Restart and Terminate, and a restart answers a conflict instead of asking Massed about an instance it no longer has.
+	private failOutOfBand(): InstanceRecord {
+		return this.persist({
+			status: "error",
+			terminatedAt: this.nowIso(),
+			active: false,
+			lastError: "instance terminated out-of-band",
+		});
 	}
 
 	// Every lastError write reaches /api/instance and the UI, and a host or vendor message can echo a secret, so it is scrubbed once here instead of at each writer.

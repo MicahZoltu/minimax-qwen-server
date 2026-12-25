@@ -250,6 +250,8 @@ export interface InstanceView {
 	launchedAt: string | null;
 	readyAt: string | null;
 	idleSince: string | null;
+	// A record the control plane tore down keeps its vendor id, so the view carries the termination time that tells a reader the instance behind that id is gone.
+	terminatedAt: string | null;
 	launchWarning: string | null;
 	lastError: string | null;
 }

@@ -41,7 +41,7 @@ docker build -t "$TELA_IMAGE" /tmp/tela
 docker save -o "$TELA_IMAGE_TARBALL" "$TELA_IMAGE"
 ```
 
-Confirm the built image's Tela commit matches the `f00096a` tag in `TELA_IMAGE`, then stage the tarball in the control plane's artifact directory `paths.artifacts`, which is `/data/artifacts` on the `control-data` volume; a helper container is the simplest way to write it into the volume.
+Confirm the built image's Tela commit matches the `f00096a` tag in `TELA_IMAGE`, then stage the tarball in the control plane's artifact directory `paths.artifacts`, which is `/data/artifacts` on the `control-data` volume the stack file declares — `control_control-data` once Swarm prefixes it with the stack name; a helper container is the simplest way to write it into the volume.
 Write it as uid and gid `1000` — the image's `bun` user, which the service runs as — since a helper container that writes `/data` as root leaves the volume root-owned and the service then dies on start with `SQLiteError: unable to open database file`.
 `GET /artifacts/{name}` serves the file to the instance on launch and `host/bootstrap.sh` runs `docker load` on it.
 To change the engine version, bump `TELA_IMAGE` and `TELA_IMAGE_TARBALL` in `host/env.sh` together, update the checkout commit above, rebuild the control image so the new payload carries them, and stage the new tarball.
@@ -55,11 +55,13 @@ The instance fetches its own model weights on every boot because there is no per
 
 ```bash
 echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-username> --password-stdin
-export CONTROL_IMAGE=ghcr.io/<owner>/<repo>:sha-<short-sha>
 docker stack deploy --with-registry-auth -c control/docker-compose.yml control
 ```
 
-The stack file pins the named volumes `control-data` and `control-secrets` with `name:` so Swarm does not prefix them with the stack name, mounts them at `/data` and `/secrets`, joins the attachable `control` overlay network without publishing a host port, caps the container at 2 GiB of memory, and healthchecks `GET /healthz`.
+The stack file names the image by tag and digest on its `image:` line, so a deploy runs exactly that digest and moving to another build means editing that line and deploying again; there is no `CONTROL_IMAGE` substitution to export.
+It mounts the volumes `control-data` and `control-secrets` at `/data` and `/secrets`, and because it declares them without `name:` Swarm prefixes each with the stack name, so they exist as `control_control-data` and `control_control-secrets`.
+It joins the two external overlay networks `traefik` and `internet-access` without publishing a host port, and announces itself on `traefik` through the Traefik labels the file carries: their router rule names the placeholder hostname `diffusion.example.com` and the service port 80, and both are the operator's to change.
+It caps the container at 2 GiB of memory and healthchecks `GET /healthz`.
 `CONTROL_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`) is the only application environment variable.
 The container contract is fixed in the image: non-root `bun` user, listen `0.0.0.0:80`, SQLite at `/data/control.sqlite`, staged inputs at `/data/inputs`, collected media at `/data/outputs`, artifacts at `/data/artifacts`, secrets at `/secrets`.
 
@@ -73,7 +75,7 @@ With no job running and the queue empty, the idle watchdog (`watchdog` in `contr
 
 ## Reverse proxy
 
-nginx on the stack network:
+nginx in another stack, joined to the external `traefik` network the control stack attaches to:
 
 ```nginx
 server {
@@ -84,7 +86,7 @@ server {
 	ssl_certificate_key /etc/letsencrypt/live/control.example/privkey.pem;
 
 	location / {
-		proxy_pass http://control:80;
+		proxy_pass http://control_control:80;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -95,7 +97,7 @@ server {
 	location = /tela/v1/videos {
 		client_max_body_size 96m;
 		proxy_request_buffering off;
-		proxy_pass http://control:80;
+		proxy_pass http://control_control:80;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -123,7 +125,7 @@ control.example {
 		max_size 1MiB
 	}
 
-	reverse_proxy control:80
+	reverse_proxy control_control:80
 }
 ```
 
@@ -133,7 +135,7 @@ The web UI has to reach the browser at a URL whose path ends with a slash, becau
 A mount under a path prefix therefore needs the proxy to redirect `/prefix` to `/prefix/`, and a block that instead forwards `/prefix` itself to the service's `/` returns the page at a slash-less URL and breaks every request the page makes.
 The single-origin blocks above serve the UI at `/`, which already ends with a slash.
 
-A proxy in its own stack joins the network as an external network named `control_control`, which is what `docker stack deploy` names `<stack>_control`.
+A proxy in its own stack joins the stack's external `traefik` network, where the control service answers to `control_control`: that is what `docker stack deploy` names `<stack>_<service>`, and the Swarm service name is what another stack resolves on a shared overlay network.
 Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
 
 ## First-run admin and users
@@ -146,6 +148,30 @@ docker service logs control_control | grep "initial admin password"
 
 Log in as `admin`; the account is flagged `mustChangePassword`, so every authenticated route except `POST /api/auth/logout`, `GET /api/auth/session`, and `POST /api/auth/change-password` is rejected until you change the password, and a Tela link minted for such an account is refused the same way.
 There is no user form in the UI: create further accounts with `POST /api/users` as `{username, password, isAdmin}`, and disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
+
+## A user who queues without administering
+
+Create the restricted account with `POST /api/users` as an admin session, sending `{username, password, isAdmin: false}` with the `x-control-csrf: 1` header; only `"isAdmin": true` makes an admin, so omitting the field gives the same non-admin account.
+With the admin session's `control_session` cookie copied from the browser's developer tools, that call is:
+
+```bash
+curl -sS https://control.example/api/users \
+	-H 'content-type: application/json' \
+	-H 'x-control-csrf: 1' \
+	-H 'cookie: control_session=<admin-session-cookie>' \
+	-d '{"username": "<username>", "password": "<password>", "isAdmin": false}'
+```
+
+An account created this way is not forced to change its password — `mustChangePassword` is false on it — so its first sign-in goes straight to the UI.
+
+- **What it cannot do.** Every admin route answers `403 forbidden`: `POST /api/instance/launch`, `POST /api/instance/restart`, `POST /api/instance/terminate`, `GET` and `PUT /api/settings`, every `/api/settings/secrets` route, `POST /api/prerequisites`, and the `/api/users` routes other than a user's own Tela link. A non-admin therefore cannot launch the instance directly, and the UI hides the Settings tab and the instance buttons for it.
+- **What it can do.** It queues a job with `POST /api/queue` or through its own Tela link, which `POST /api/users/me/tela-secret` mints; a non-empty queue is what makes the dispatcher provision and launch the shared instance, so the first submission starts the instance with no admin action.
+- **What it can still see.** The shared instance summary (`GET /api/instance`, with availability, balance, and price), the status snapshot (`GET /api/status`), and its own jobs and logs (`GET /api/jobs`, `GET /api/jobs/{id}/log`); the queue and output lists show a non-admin only its own jobs and outputs.
+
+## Two readings that are not faults
+
+- **The token prerequisite row reads `scope unknown`.** The token validated, and Massed reports no full-access or read-only scope, so the probe reports the token as ok with the detail `scope unknown (Massed reports no full-access or read-only scope)`. A token Massed refuses reads `token rejected by Massed` instead.
+- **The first page load logs a `401` from `GET /api/auth/session`.** That route needs a session cookie, so before sign-in it answers `401 unauthorized` and the browser logs the failed request; the page reads any non-OK answer from it as "no session" and shows the sign-in form, which makes the 401 the expected answer on a first visit.
 
 ## Massed key, runtime settings, and secrets
 
@@ -163,11 +189,16 @@ The admin Settings tab edits the four runtime settings, which live in SQLite:
 | `massed.imageId` or `massed.imageName` | The Massed launch image; the two are mutually exclusive and neither has a default. |
 | `massed.sshKeyName` | The name you gave the key above in the Massed console. |
 
+To find a value the image and key settings accept, read the same listings the provisioner reads.
+`GET https://vm.massedcompute.com/api/v1/images` with the account token as `Authorization: Bearer <token>` answers one entry per image carrying `vm_image_id` and `vm_image_name`: put a `vm_image_id` in `massed.imageId`, or a `vm_image_name` in `massed.imageName` and let the probe and the launch resolve it.
+`GET https://vm.massedcompute.com/api/v1/ssh-keys` on the same API lists the registered keys and their `name`, which is what `massed.sshKeyName` takes; until that setting is set the SSH-key row reads `no SSH key name configured`.
+Settings offers no picker over the registered keys and the launch path does not prompt for a key name: the Massed launch API takes a key name, and the control plane refuses to choose one for the operator even when a key is registered, so `massed.sshKeyName` must be set explicitly to a `name` from that `/ssh-keys` listing.
+
 The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/{name}`), stored as mode-`0600` files under `/secrets`.
 The service reads them at use time and never writes them to the database or the logs: the only response that carries any of the three is the launch hand-off `GET /host/secrets`, which hands the instance `HF_TOKEN` for its model download and `TELA_API_KEY` for its engine.
 The per-launch engine key it generates for the instance (`TELA_API_KEY`) is not one of the three; the service keeps it under `control.tela-api-key.<session-id>` in the `kv` table of `control.sqlite` so a restarted control plane can still reach the instance it launched.
 That `kv` table also holds the runtime settings (`runtime.settings`) and the control plane's own session id (`control.session-id`).
-`POST /api/prerequisites` (Settings -> "Re-check prerequisites") re-runs the token, product, image, and SSH-key probe; the probe also re-runs automatically after any settings or secret write.
+`POST /api/prerequisites` (Settings -> "Re-check prerequisites") re-runs the token, product, image, and SSH-key probe; the probe also re-runs automatically after any settings or secret write, and the next `GET /api/status` waits for the probe that write started so the dashboard rows show the new settings instead of the report the write invalidated.
 
 ## Tela links
 
@@ -182,5 +213,6 @@ Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be r
 
 - **A migration runs on start.** A new image migrates `control.sqlite` in place, migrations are immutable, and there is no down migration; back up the database before deploying if you may need the old one.
 - **Terminating the instance destroys everything on it.** `POST /api/instance/terminate` waits for the in-flight job, tears the host down, and terminates; queued jobs stay queued for the next instance, media already collected under `/data/outputs` survives, and anything uncollected does not.
+- **A record whose vendor instance was torn down is not restartable.** A record left in `error` with a termination time keeps the vendor id it had, so the dashboard offers Launch for it instead of Restart and Terminate, and `POST /api/instance/restart` answers `409` with its reason rather than asking Massed about an instance that is gone.
 - **Revoking a Tela secret cannot be undone.** Issue a new link instead.
 - **Booting an instance re-downloads the model weights.** The engine is unavailable until that finishes, and two timeouts bound the boot: on the instance, `wait_healthy` in `host/bootstrap.sh` gives the engine `HEALTH_TIMEOUT_SEC` (1200 s in `host/env.sh`) after the model fetch and fails the step when it runs out; on the control plane, `provision.bootTimeoutSec` (2400 s in `control/src/constants.ts`, set from a measured cold boot of 371 s from launch to ready, 310 s of it the ~70.8 GB fetch of all seven files, but held above the host's own ~1570 s ceiling — that fetch plus its 1200 s `HEALTH_TIMEOUT_SEC` plus about 60 s of preflight and docker — so 2400 s leaves real headroom over both) bounds each wait for Massed to report the instance booted and for the host to report ready, and `provision.sshTimeoutSec` (300 s) bounds each SSH reachability window. A wait that outlasts its window terminates the instance and marks the launch failed.
