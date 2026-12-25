@@ -111,7 +111,7 @@ class FakeTunnel implements Tunnel {
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [pro6000()];
-	sshKeysResult: SshKey[] = [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
+	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
 	launchResults: Array<{ uuid: string; warning?: string }> = [];
@@ -160,6 +160,7 @@ class FakeMassed implements MassedClient {
 		if (error !== undefined) throw error;
 		for (const uuid of uuids) this.terminated.add(uuid);
 	}
+	async createSshKey(): Promise<void> {}
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.sshKeysResult;
 	}
@@ -278,9 +279,9 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
 			token: null,
-			sshKeyName: "control",
+			extraSshKeyName: null,
 		},
-		ssh: { privateKeyPath: "/keys/id_ed25519" },
+		ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
 	};
 	return { ...base, ...overrides };
 }
@@ -294,6 +295,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
+			controlKeyName: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -433,7 +435,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.imageId).toBe(184);
 		expect(spec.productName).toBe("gpu_1x_pro_6000_blackwell");
 		expect(spec.regionName).toBe("any");
-		expect(spec.sshKeys).toEqual(["control"]);
+		expect(spec.sshKeys).toEqual(["tela-control"]);
 		expect(spec.command).toContain("curl -fsSL");
 		expect(spec.command).not.toContain("WORK_DIR");
 		expect(spec.command).not.toContain("MODELS_SOURCE");
@@ -503,7 +505,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
-	test("fails when no SSH key is registered", async () => {
+	test("fails when the control-plane SSH key is not registered", async () => {
 		massed.sshKeysResult = [];
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
@@ -823,22 +825,71 @@ describe("InstanceProvisioner SSH login user", () => {
 });
 
 describe("InstanceProvisioner SSH key selection", () => {
-	test("fails with a prerequisite error when no key name is configured", async () => {
+	test("attaches the control-plane key and the operator's extra key", async () => {
+		massed.sshKeysResult = [
+			{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
+		];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner({
-			massed: { ...makeSettings().massed, sshKeyName: null },
+			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
 		});
+
 		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(massed.launchCalls[0]?.sshKeys).toEqual(["tela-control", "laptop"]);
+	});
+
+	test("fails naming the control-plane key when the vendor has not registered it", async () => {
+		massed.sshKeysResult = [];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("no SSH key name configured");
+		expect(record.lastError).toContain("SSH key not registered with Massed: tela-control");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
-	test("fails when the configured key name is not registered", async () => {
-		massed.sshKeysResult = [{ id: "key-1", name: "other", publicKey: "ssh-ed25519 AAAA" }];
-		const provisioner = makeProvisioner();
+	test("fails naming the operator's extra key when the vendor has not registered it", async () => {
+		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
+		const provisioner = makeProvisioner({
+			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
+		});
+
 		const record = await provisioner.ensureInstance();
+
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("not registered");
+		expect(record.lastError).toContain("SSH key not registered with Massed: laptop");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("attaches only the operator's key when the stored private key is the operator's", async () => {
+		massed.sshKeysResult = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 BBBB" }];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({
+			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
+			ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(massed.launchCalls[0]?.sshKeys).toEqual(["laptop"]);
+	});
+
+	test("refuses with the setting name when the stored key is the operator's and no extra key is named", async () => {
+		const provisioner = makeProvisioner({
+			ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("massed.extraSshKeyName");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 });

@@ -1,9 +1,12 @@
+import { CONTROL_KEY_MARKER_KV_KEY } from "./constants.ts";
 import { parseJsonText } from "./json.ts";
+import { controlledPublicKeyLine } from "./provisioner/control-key.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
 	MassedRuntimeSettings,
 	RuntimeSettings,
 	Settings,
+	SshKeyOwner,
 	SshSettings,
 	WebRuntimeSettings,
 } from "./types.ts";
@@ -24,7 +27,7 @@ export interface RuntimeSettingsStore extends SettingsProvider {
 export function defaultRuntimeSettings(): RuntimeSettings {
 	return {
 		web: { publicOrigin: "http://localhost" },
-		massed: { sshKeyName: null },
+		massed: { extraSshKeyName: null },
 	};
 }
 
@@ -45,9 +48,6 @@ function isHttpsUrl(value: string): boolean {
 
 export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 	const warnings: string[] = [];
-	if (settings.massed.sshKeyName === null) {
-		warnings.push("settings.massed.sshKeyName is unset; select the Massed SSH key in the admin UI");
-	}
 	if (!isHttpsUrl(settings.web.publicOrigin)) {
 		warnings.push("settings.web.publicOrigin is not an https URL; set the public origin in the admin UI");
 	}
@@ -109,7 +109,7 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 		publicOrigin: requirePublicOrigin(web.publicOrigin, "settings.web.publicOrigin"),
 	};
 	const massedSettings: MassedRuntimeSettings = {
-		sshKeyName: optionalString(massed.sshKeyName, "settings.massed.sshKeyName"),
+		extraSshKeyName: optionalString(massed.extraSshKeyName, "settings.massed.extraSshKeyName"),
 	};
 
 	return { web: webSettings, massed: massedSettings };
@@ -118,19 +118,26 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 export function runtimeFromSettings(settings: Settings): RuntimeSettings {
 	return {
 		web: { publicOrigin: settings.web.publicOrigin },
-		massed: { sshKeyName: settings.massed.sshKeyName },
+		massed: { extraSshKeyName: settings.massed.extraSshKeyName },
 	};
+}
+
+function sshKeyOwner(privateKeyPem: string | null, recordedControlPublicLine: string | null): SshKeyOwner {
+	if (privateKeyPem === null) return "none";
+	if (controlledPublicKeyLine(privateKeyPem, recordedControlPublicLine) !== null) return "control-plane";
+	return "operator";
 }
 
 export function mergeSettings(
 	runtime: RuntimeSettings,
 	secrets: SecretsStore,
 	secretsDir: string,
+	recordedControlPublicLine: string | null,
 ): Settings {
+	const privateKeyPem = secrets.read("sshPrivateKey");
 	const sshSettings: SshSettings = {
-		privateKeyPath: secrets.has("sshPrivateKey")
-			? secretPath(secretsDir, "sshPrivateKey")
-			: null,
+		privateKeyPath: privateKeyPem === null ? null : secretPath(secretsDir, "sshPrivateKey"),
+		keyOwner: sshKeyOwner(privateKeyPem, recordedControlPublicLine),
 	};
 	return {
 		web: { ...runtime.web },
@@ -172,7 +179,12 @@ export class DbSettingsStore implements RuntimeSettingsStore {
 	}
 
 	get(): Settings {
-		return mergeSettings(this.cache, this.secrets, this.secretsDir);
+		return mergeSettings(
+			this.cache,
+			this.secrets,
+			this.secretsDir,
+			this.store.getKv(CONTROL_KEY_MARKER_KV_KEY),
+		);
 	}
 
 	update(patch: unknown): RuntimeSettings {

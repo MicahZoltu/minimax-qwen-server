@@ -9,6 +9,7 @@ import type {
 	PrerequisiteReport,
 	Settings,
 } from "../types.ts";
+import { sshKeyNamesToAttach, unregisteredSshKeyNames } from "./control-key.ts";
 
 export interface PrerequisiteState {
 	current(): PrerequisiteReport | null;
@@ -75,17 +76,17 @@ export async function runPrerequisiteProbe(
 		})),
 	);
 
+	// The control plane attaches its own generated key plus any extra key the operator named, so this row reports the same names a launch would attach and names the one that is missing.
 	items.push(
 		await probe("ssh-key", async () => {
-			const name = settings.massed.sshKeyName;
-			if (name === null || name.length === 0) {
-				return { ok: false, detail: "no SSH key name configured" };
+			const attachment = sshKeyNamesToAttach(settings, deps.constants);
+			if (attachment.kind === "refusal") return { ok: false, detail: attachment.reason };
+			const registered = await massed.listSshKeys();
+			const missing = unregisteredSshKeyNames(attachment.names, registered);
+			if (missing.length > 0) {
+				return { ok: false, detail: `SSH key not registered: ${missing.join(", ")}` };
 			}
-			const keys = await massed.listSshKeys();
-			if (!keys.some((key) => key.name === name)) {
-				return { ok: false, detail: `SSH key not registered: ${name}` };
-			}
-			return { ok: true, detail: name };
+			return { ok: true, detail: attachment.names.join(", ") };
 		}),
 	);
 

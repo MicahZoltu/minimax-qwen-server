@@ -72,9 +72,9 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 		web: { publicOrigin: "https://control.example:8443" },
 		massed: {
 			token: null,
-			sshKeyName: "control",
+			extraSshKeyName: null,
 		},
-		ssh: { privateKeyPath: "/keys/id_ed25519" },
+		ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
 	};
 	return { ...base, ...overrides };
 }
@@ -88,6 +88,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
+			controlKeyName: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -150,6 +151,9 @@ export class FakeMassed implements MassedClient {
 		},
 	];
 	validateTokenCalls = 0;
+	sshKeysResult: SshKey[] = [];
+	sshKeyCreations: Array<{ name: string; publicKey: string }> = [];
+	createSshKeyError: Error | null = null;
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
@@ -165,8 +169,16 @@ export class FakeMassed implements MassedClient {
 	}
 	async restart(): Promise<void> {}
 	async terminate(): Promise<void> {}
+	async createSshKey(name: string, publicKey: string): Promise<void> {
+		if (this.createSshKeyError !== null) throw this.createSshKeyError;
+		this.sshKeyCreations.push({ name, publicKey });
+		this.sshKeysResult = [
+			...this.sshKeysResult,
+			{ id: `key-${this.sshKeysResult.length + 1}`, name, publicKey },
+		];
+	}
 	async listSshKeys(): Promise<SshKey[]> {
-		return [];
+		return this.sshKeysResult;
 	}
 	async validateToken(): Promise<{ valid: boolean }> {
 		this.validateTokenCalls += 1;

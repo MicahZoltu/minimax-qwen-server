@@ -12,6 +12,7 @@ import {
 	decodeLaunchResponse,
 	decodeRunningInstance,
 	decodeRunningInstances,
+	decodeSshKeyRegistration,
 	decodeSshKeys,
 	decodeTokenValidation,
 	type GpuInventoryEntryWire,
@@ -97,6 +98,13 @@ export class MassedHttpClient implements MassedClient {
 
 	async terminate(uuids: string[]): Promise<void> {
 		await this.http.request("POST", "/instance/terminate", { instanceUuids: uuids });
+	}
+
+	async createSshKey(name: string, publicKey: string): Promise<void> {
+		await this.http.requestDecoded("POST", "/ssh-keys", decodeSshKeyRegistration, {
+			name,
+			publicKey,
+		});
 	}
 
 	async listSshKeys(): Promise<SshKey[]> {

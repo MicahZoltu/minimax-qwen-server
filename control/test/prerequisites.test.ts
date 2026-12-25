@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MassedTransportError } from "../src/massed/types.ts";
+import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
 import type { GpuSku, MassedClient, MassedInstance, SshKey } from "../src/types.ts";
 import { makeConstants, makeSettings } from "./fakes.ts";
@@ -19,7 +19,7 @@ class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
 	inventoryResult: GpuSku[] = [sku()];
-	keysResult: SshKey[] = [{ id: "k1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
+	keysResult: SshKey[] = [{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
@@ -35,6 +35,7 @@ class ProbeMassed implements MassedClient {
 	}
 	async restart(): Promise<void> {}
 	async terminate(): Promise<void> {}
+	async createSshKey(): Promise<void> {}
 	async listSshKeys(): Promise<SshKey[]> {
 		return this.keysResult;
 	}
@@ -65,6 +66,71 @@ describe("startup prerequisite probe", () => {
 		});
 		const image = report.items.find((item) => item.name === "image");
 		expect(image).toEqual({ name: "image", ok: true, detail: "imageId 184" });
+	});
+
+	test("reports the control-plane key and the operator's extra key", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [
+			{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "k2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
+		];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings({
+				massed: { token: null, extraSshKeyName: "laptop" },
+				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+			}),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela-control, laptop" });
+	});
+
+	test("names the unregistered extra key", async () => {
+		const massed = new ProbeMassed();
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings({
+				massed: { token: null, extraSshKeyName: "laptop" },
+				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+			}),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("laptop");
+	});
+
+	test("reports a stored operator key that still needs its Massed key name", async () => {
+		const report = await runPrerequisiteProbe({
+			massed: new ProbeMassed(),
+			settings: makeSettings({
+				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+			}),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("massed.extraSshKeyName");
+	});
+
+	test("reports a vendor permission failure on the key listing as the reason", async () => {
+		const massed = new ProbeMassed();
+		massed.listSshKeys = async () => {
+			throw new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
+		};
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("token lacks ssh key scope");
 	});
 
 	test("reports the failing prerequisites without throwing", async () => {

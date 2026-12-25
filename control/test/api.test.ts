@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { MAX_MEDIA_BYTES } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { generateControlKeyPair } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
@@ -2080,7 +2081,7 @@ describe("settings and secrets routes", () => {
 		const data = await jsonRecord(res);
 		expect(requireRecord(data.runtime, "runtime")).toEqual({
 			web: { publicOrigin: "http://localhost" },
-			massed: { sshKeyName: null },
+			massed: { extraSshKeyName: null },
 		});
 	});
 
@@ -2088,12 +2089,12 @@ describe("settings and secrets routes", () => {
 		const ok = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
 				web: { publicOrigin: "https://control.example" },
-				massed: { sshKeyName: "control" },
+				massed: { extraSshKeyName: "laptop" },
 			}),
 		);
 		expect(ok.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(settingsStore.runtime().massed.sshKeyName).toBe("control");
+		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
 
 		const bad = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
@@ -2108,14 +2109,14 @@ describe("settings and secrets routes", () => {
 		const envelope = await jsonRecord(get);
 		const runtime = requireRecord(envelope.runtime, "runtime");
 		requireRecord(runtime.web, "web").publicOrigin = "https://control.example";
-		requireRecord(runtime.massed, "massed").sshKeyName = "control";
+		requireRecord(runtime.massed, "massed").extraSshKeyName = "laptop";
 
 		const res = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", envelope),
 		);
 		expect(res.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(settingsStore.runtime().massed.sshKeyName).toBe("control");
+		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
 
 	test("rejects a write whose top-level key is neither web, massed, nor the runtime envelope", async () => {
@@ -2133,8 +2134,8 @@ describe("settings and secrets routes", () => {
 
 		const mixed = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
-				runtime: { massed: { sshKeyName: "control" } },
-				massed: { sshKeyName: "control" },
+				runtime: { massed: { extraSshKeyName: "laptop" } },
+				massed: { extraSshKeyName: "laptop" },
 			}),
 		);
 		expect(mixed.status).toBe(400);
@@ -2244,7 +2245,7 @@ describe("settings and secrets routes", () => {
 	test("re-probes automatically after settings and secrets are written", async () => {
 		const beforeSettings = local.massed.validateTokenCalls;
 		const settingsRes = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { sshKeyName: "control" } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { extraSshKeyName: "laptop" } }),
 		);
 		expect(settingsRes.status).toBe(200);
 		await waitFor(() => local.context.prerequisites.current() !== null);
@@ -2259,6 +2260,10 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("answers the status read after a settings save with the report that save started", async () => {
+		// The control plane owns the stored key here, so the ssh-key row waits on the vendor listing the probe reads rather than refusing before it.
+		const pair = generateControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
 		const primed = await local.context.router.handle(
 			authed(SETTINGS_ADMIN, "/api/prerequisites", {
 				method: "POST",
@@ -2268,7 +2273,7 @@ describe("settings and secrets routes", () => {
 		expect(primed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "no SSH key name configured",
+			detail: "SSH key not registered: tela-control",
 		});
 
 		// The vendor key listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
@@ -2283,11 +2288,14 @@ describe("settings and secrets routes", () => {
 		local.massed.listSshKeys = async () => {
 			listingReached();
 			await gate;
-			return [{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" }];
+			return [
+				{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+				{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
+			];
 		};
 
 		const saved = await local.context.router.handle(
-			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { sshKeyName: "control" } }),
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { massed: { extraSshKeyName: "laptop" } }),
 		);
 		expect(saved.status).toBe(200);
 		const read = local.context.router.handle(authed(SETTINGS_ADMIN, "/api/status"));
@@ -2296,7 +2304,7 @@ describe("settings and secrets routes", () => {
 
 		expect(prerequisiteItemOf((await jsonRecord(await read)).prerequisites, "ssh-key")).toEqual({
 			ok: true,
-			detail: "control",
+			detail: "tela-control, laptop",
 		});
 	});
 });

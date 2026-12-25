@@ -181,7 +181,7 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(launch).toBeDefined();
 		if (launch === undefined) throw new Error("launch request was not recorded");
 		const body = launchBody(launch.body);
-		expect(body.sshKeys).toEqual(["control"]);
+		expect(body.sshKeys).toEqual(["tela-control"]);
 		expect(body.command).toContain("CONTROL_URL=");
 		expect(body.command).toContain("bootstrap.sh");
 

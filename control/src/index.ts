@@ -41,6 +41,7 @@ import {
 	type QueuePresenter,
 } from "./queue/dispatcher.ts";
 import { DbQueueStore } from "./queue/store.ts";
+import { ensureControlKey } from "./provisioner/control-key.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
 import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
@@ -499,6 +500,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			password: bootstrap.password,
 		});
 	}
+	// The control plane brings its own SSH key, so a fresh install needs no SSH configuration and no key name setting; a key an operator pasted before this step existed is left exactly as they stored it.
+	await ensureControlKey({
+		keyName: constants.massed.controlKeyName,
+		massed,
+		secrets,
+		kv: store,
+		logger,
+	});
 	// The startup probe is advisory: a failed or rejected probe is surfaced but must not stop the control plane from serving, so the boot continues and the failure is logged.
 	void context
 		.reprobe()

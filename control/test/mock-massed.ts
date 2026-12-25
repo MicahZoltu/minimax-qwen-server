@@ -167,6 +167,19 @@ export class MockMassed {
 			route("POST", "/instance/restart", () => ({ status: 202, body: { response: [] } })),
 			route("POST", "/instance/terminate", () => ({ status: 202, body: { response: {} } })),
 			route("GET", "/ssh-keys", () => ({ body: { sshKeys: this.sshKeys } })),
+			route("POST", "/ssh-keys", (request) => {
+				const registration = sshKeyRegistration(request.body);
+				if (registration === null) {
+					return { status: 422, body: { message: "name and publicKey are required", code: "invalid" } };
+				}
+				const created: SshKeyWire = {
+					id: `key-${this.sshKeys.length + 1}`,
+					name: registration.name,
+					public_key: registration.publicKey,
+				};
+				this.sshKeys = [...this.sshKeys, created];
+				return { status: 201, body: { sshKey: { id: created.id, name: created.name } } };
+			}),
 			route("POST", "/account/token/validation", () => ({
 				status: this.tokenValidation.status,
 				body: this.tokenValidation.body,
@@ -228,6 +241,16 @@ export class MockMassed {
 		}
 		return null;
 	}
+}
+
+// The vendor registers a key from the operator's chosen name and public line, so the mock takes the same body and refuses anything else rather than registering a nameless key.
+function sshKeyRegistration(value: unknown): { name: string; publicKey: string } | null {
+	if (typeof value !== "object" || value === null) return null;
+	if (!("name" in value) || typeof value.name !== "string" || value.name.length === 0) return null;
+	if (!("publicKey" in value) || typeof value.publicKey !== "string" || value.publicKey.length === 0) {
+		return null;
+	}
+	return { name: value.name, publicKey: value.publicKey };
 }
 
 function route(method: string, path: string, handler: MockHandler): Route {

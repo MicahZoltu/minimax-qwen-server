@@ -52,6 +52,7 @@ import type {
 	SshTransport,
 	Tunnel,
 } from "../types.ts";
+import { sshKeyNamesToAttach, unregisteredSshKeyNames } from "./control-key.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -593,9 +594,9 @@ export class InstanceProvisioner implements Provisioner {
 			priceCentsPerHour: sku.priceCentsPerHour,
 		});
 
-		let sshKeyName: string;
+		let sshKeyNames: string[];
 		try {
-			sshKeyName = await this.resolveSshKey();
+			sshKeyNames = await this.resolveSshKeyNames();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
 			return this.failRecord(error.message);
@@ -614,7 +615,7 @@ export class InstanceProvisioner implements Provisioner {
 				env: this.launchEnv(),
 				launchToken,
 			}),
-			sshKeys: [sshKeyName],
+			sshKeys: sshKeyNames,
 		};
 
 		this.log.info("instance launch requested", {
@@ -687,14 +688,12 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	private async resolveSshKey(): Promise<string> {
-		const sshKeyName = this.settings.massed.sshKeyName;
-		if (sshKeyName === null || sshKeyName.length === 0) {
-			throw new ProvisionError("ssh-key", "no SSH key name configured (set massed.sshKeyName)");
-		}
-		let keys: SshKey[];
+	private async resolveSshKeyNames(): Promise<string[]> {
+		const attachment = sshKeyNamesToAttach(this.settings, this.constants);
+		if (attachment.kind === "refusal") throw new ProvisionError("ssh-key", attachment.reason);
+		let registered: SshKey[];
 		try {
-			keys = await this.massed.listSshKeys();
+			registered = await this.massed.listSshKeys();
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
 			throw new ProvisionError("ssh-key", `could not list SSH keys: ${errorMessage(error)}`, {
@@ -702,10 +701,11 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-		if (!keys.some((key) => key.name === sshKeyName)) {
-			throw new ProvisionError("ssh-key", `SSH key not registered with Massed: ${sshKeyName}`);
+		const missing = unregisteredSshKeyNames(attachment.names, registered);
+		if (missing.length > 0) {
+			throw new ProvisionError("ssh-key", `SSH key not registered with Massed: ${missing.join(", ")}`);
 		}
-		return sshKeyName;
+		return attachment.names;
 	}
 
 	private async launchWithRetry(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }> {

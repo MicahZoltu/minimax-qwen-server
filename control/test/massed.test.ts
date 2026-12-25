@@ -468,6 +468,36 @@ describe("MassedClient ssh keys", () => {
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
+
+	test("registers a key under a name and public line the listing then reports", async () => {
+		const client = makeClient();
+		await client.createSshKey("tela-control", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey control-plane");
+		const posted = mock.requests.at(-1);
+		expect(posted?.method).toBe("POST");
+		expect(posted?.path).toBe("/ssh-keys");
+		expect(posted?.body).toEqual({
+			name: "tela-control",
+			publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey control-plane",
+		});
+		const registered = await client.listSshKeys();
+		expect(registered.some((key) => key.name === "tela-control")).toBe(true);
+	});
+
+	test("maps a rejected registration to the permission error it is", async () => {
+		mock.fail("POST", "/ssh-keys", 403, { message: "token lacks ssh key scope", code: "forbidden" });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.createSshKey("tela-control", "ssh-ed25519 AAAA"));
+		expect(err).toBeInstanceOf(MassedPermissionError);
+		expect(err.status).toBe(403);
+	});
+
+	test("rejects a malformed registration answer with a typed error", async () => {
+		mock.always("POST", "/ssh-keys", { status: 201, body: { sshKey: { id: 1, name: "tela-control" } } });
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.createSshKey("tela-control", "ssh-ed25519 AAAA"));
+		expect(err).toBeInstanceOf(MassedApiError);
+		expect(err.code).toBe("invalid_response");
+	});
 });
 
 describe("MassedClient token validation", () => {

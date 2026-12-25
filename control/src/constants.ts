@@ -22,6 +22,9 @@ export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 // Collected outputs share the control-data volume with the database and stay there until the client deletes them, so the bytes one user retains are capped; four gigabytes holds sixteen outputs at the media limit and is returned to the volume as outputs are deleted.
 export const MAX_RETAINED_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024;
 
+// The kv row holding the public line of the private key the control plane generated itself: a later boot compares it against the public line the stored key yields, which is how it tells its own key from one an operator pasted, and it sits outside the settings document so no settings write can claim or drop ownership of a stored key.
+export const CONTROL_KEY_MARKER_KV_KEY = "control.ssh-key-public-line";
+
 export interface ControlConstants {
 	web: { sessionHours: number };
 	massed: {
@@ -30,6 +33,7 @@ export interface ControlConstants {
 		productNames: readonly string[];
 		launchImageId: number;
 		instanceNamePrefix: string;
+		controlKeyName: string;
 		launchTimeoutSec: number;
 	};
 	provision: {
@@ -78,6 +82,8 @@ export const controlConstants: ControlConstants = {
 		// Massed's own preconfigured image, "Ubuntu Server 24.04 w/ Drivers": the host preflight fails without the NVIDIA drivers it carries, and a bare Ubuntu 24.04 base image has none, so the launch image is pinned here rather than left to a setting an operator has to get right.
 		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
+		// A fixed vendor key name of its own, rather than something derived from the instance-name prefix, so the control plane finds and reuses the one key it registered on every later boot and an operator reading the Massed console can see the key came from this tool.
+		controlKeyName: "tela-control",
 		launchTimeoutSec: 300,
 	},
 	// A measured cold boot takes 371 s from launch to ready, the ~310 s fetch of the ~70.8 GB of seven files `TELA_HF_DOWNLOADS` lists in host/env.sh included, but the host's own ceiling is higher: that fetch plus its 1200 s `HEALTH_TIMEOUT_SEC` plus about 60 s of preflight and docker reaches ~1570 s before the host reports a failed boot, so a fetch only twice as slow as measured would still be inside that ceiling while a shorter control-plane wait killed an instance that was still inside its own budget; 2400 s leaves real headroom over both.

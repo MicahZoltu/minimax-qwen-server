@@ -70,6 +70,12 @@ export interface SshKeyWire {
 	publicKey?: string;
 }
 
+// The registration answer names the key the account now holds; the public line itself is not echoed back, so the shape is validated and only the registered identity is kept.
+export interface SshKeyRegistrationWire {
+	id: string;
+	name: string;
+}
+
 export interface TokenValidationWire {
 	valid?: boolean;
 	message?: string;
@@ -432,6 +438,16 @@ function decodeSshKey(value: unknown, where: string): SshKeyWire {
 	if (isString(value.public_key)) key.public_key = value.public_key;
 	if (isString(value.publicKey)) key.publicKey = value.publicKey;
 	return key;
+}
+
+export function decodeSshKeyRegistration(body: unknown): SshKeyRegistrationWire {
+	const candidate = unwrapEnvelope(body, "sshKey");
+	if (!isRecord(candidate)) throw invalidPayload("ssh key registration must carry an sshKey object");
+	const id = candidate.id;
+	const name = candidate.name;
+	if (!isString(id)) throw invalidPayload("sshKey.id must be a string");
+	if (!isString(name)) throw invalidPayload("sshKey.name must be a string");
+	return { id, name };
 }
 
 export function decodeTokenValidation(body: unknown): TokenValidationWire {

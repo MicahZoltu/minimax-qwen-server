@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
+import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
+import { generateControlKeyPair } from "../src/provisioner/control-key.ts";
 import {
 	DbSettingsStore,
 	SETTINGS_KV_KEY,
@@ -56,7 +58,7 @@ describe("DbSettingsStore", () => {
 		const settingsStore = makeStore();
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "http://localhost" },
-			massed: { sshKeyName: null },
+			massed: { extraSshKeyName: null },
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(settingsStore.runtime()));
 
@@ -68,26 +70,26 @@ describe("DbSettingsStore", () => {
 		const settingsStore = makeStore();
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example" },
-			massed: { sshKeyName: "control" },
+			massed: { extraSshKeyName: "laptop" },
 		});
 		expect(next.web.publicOrigin).toBe("https://control.example");
-		expect(next.massed.sshKeyName).toBe("control");
+		expect(next.massed.extraSshKeyName).toBe("laptop");
 
 		const reopened = makeStore();
 		expect(reopened.runtime().web.publicOrigin).toBe("https://control.example");
-		expect(reopened.runtime().massed.sshKeyName).toBe("control");
+		expect(reopened.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
 
 	test("ignores removed and unknown fields when updating", () => {
 		const settingsStore = makeStore();
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example", sessionHours: 2 },
-			massed: { imageId: 7, imageName: "runtime", sshKeyName: "control", inventoryPollSec: 60 },
+			massed: { imageId: 7, imageName: "runtime", extraSshKeyName: "laptop", inventoryPollSec: 60 },
 			watchdog: { idleMinutes: 5 },
 		});
 		expect(next).toEqual({
 			web: { publicOrigin: "https://control.example" },
-			massed: { sshKeyName: "control" },
+			massed: { extraSshKeyName: "laptop" },
 		});
 	});
 
@@ -111,7 +113,7 @@ describe("DbSettingsStore", () => {
 		const storedBefore = kv.getKv(SETTINGS_KV_KEY);
 
 		kv.failWrites = true;
-		expect(() => settingsStore.update({ massed: { sshKeyName: "control" } })).toThrow(
+		expect(() => settingsStore.update({ massed: { extraSshKeyName: "laptop" } })).toThrow(
 			"kv write failed",
 		);
 
@@ -129,7 +131,7 @@ describe("stored legacy settings", () => {
 				productName: "gpu_1x_pro_6000_blackwell",
 				imageId: 7,
 				imageName: "tela-runtime",
-				sshKeyName: "control",
+				extraSshKeyName: "laptop",
 			},
 			queue: { concurrency: 1, maxDepth: 1000 },
 			artifacts: { models: { source: "massed-persistent" } },
@@ -138,7 +140,7 @@ describe("stored legacy settings", () => {
 		const settingsStore = makeStore();
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "https://control.example" },
-			massed: { sshKeyName: "control" },
+			massed: { extraSshKeyName: "laptop" },
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(legacy));
 	});
@@ -154,8 +156,8 @@ describe("stored legacy settings", () => {
 describe("validateRuntimeSettings", () => {
 	test("merges a partial patch over the defaults", () => {
 		const defaults = defaultRuntimeSettings();
-		const validated = validateRuntimeSettings({ massed: { sshKeyName: "control" } }, defaults);
-		expect(validated.massed.sshKeyName).toBe("control");
+		const validated = validateRuntimeSettings({ massed: { extraSshKeyName: "laptop" } }, defaults);
+		expect(validated.massed.extraSshKeyName).toBe("laptop");
 		expect(validated.web.publicOrigin).toBe(defaults.web.publicOrigin);
 	});
 
@@ -197,12 +199,10 @@ describe("unconfiguredSettingsWarnings", () => {
 		expect(unconfiguredSettingsWarnings(makeSettings())).toEqual([]);
 	});
 
-	test("warns when the SSH key name is unset", () => {
+	test("reports no warning for the optional extra SSH key, which is unset by default", () => {
 		const settings: Settings = makeSettings();
-		settings.massed.sshKeyName = null;
-		const warnings = unconfiguredSettingsWarnings(settings);
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toMatch(/settings\.massed\.sshKeyName/);
+		settings.massed.extraSshKeyName = null;
+		expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
 	});
 
 	test("warns when the public origin is not https", () => {
@@ -219,7 +219,7 @@ describe("runtimeFromSettings", () => {
 		const runtime = runtimeFromSettings(makeSettings());
 		expect(runtime).toEqual({
 			web: { publicOrigin: "https://control.example:8443" },
-			massed: { sshKeyName: "control" },
+			massed: { extraSshKeyName: null },
 		});
 	});
 });
@@ -231,16 +231,60 @@ describe("mergeSettings", () => {
 		secrets.write("massedToken", "token");
 		secrets.write("sshPrivateKey", SSH_PRIVATE_KEY);
 
-		const settings = mergeSettings(runtime, secrets, SECRETS_DIR);
+		const settings = mergeSettings(runtime, secrets, SECRETS_DIR, null);
 		expect(settings.web.publicOrigin).toBe("http://localhost");
 		expect(settings.massed.token).toBe("token");
 		expect(settings.ssh.privateKeyPath).toBe("/control-test/secrets/ssh_key");
 	});
 
 	test("leaves absent secrets null", () => {
-		const settings = mergeSettings(defaultRuntimeSettings(), new MemorySecretsStore(), SECRETS_DIR);
+		const settings = mergeSettings(defaultRuntimeSettings(), new MemorySecretsStore(), SECRETS_DIR, null);
 		expect(settings.massed.token).toBeNull();
 		expect(settings.ssh.privateKeyPath).toBeNull();
+		expect(settings.ssh.keyOwner).toBe("none");
+	});
+
+	test("reports the control plane's own key when the stored key matches the recorded public line", () => {
+		const pair = generateControlKeyPair();
+		const secrets = new MemorySecretsStore();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+
+		const settings = mergeSettings(defaultRuntimeSettings(), secrets, SECRETS_DIR, pair.publicKeyLine);
+
+		expect(settings.ssh.keyOwner).toBe("control-plane");
+	});
+
+	test("reports a stored key the control plane did not record as the operator's", () => {
+		const secrets = new MemorySecretsStore();
+		secrets.write("sshPrivateKey", SSH_PRIVATE_KEY);
+
+		const recorded = mergeSettings(defaultRuntimeSettings(), secrets, SECRETS_DIR, null);
+		expect(recorded.ssh.keyOwner).toBe("operator");
+
+		const replaced = mergeSettings(
+			defaultRuntimeSettings(),
+			secrets,
+			SECRETS_DIR,
+			generateControlKeyPair().publicKeyLine,
+		);
+		expect(replaced.ssh.keyOwner).toBe("operator");
+	});
+
+	test("reads the recorded public line from the kv row to decide ownership", () => {
+		const pair = generateControlKeyPair();
+		const secrets = new MemorySecretsStore();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		const settingsStore = new DbSettingsStore(
+			store,
+			secrets,
+			SECRETS_DIR,
+			defaultRuntimeSettings(),
+		);
+		expect(settingsStore.get().ssh.keyOwner).toBe("operator");
+
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+
+		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 	});
 });
 

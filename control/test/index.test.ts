@@ -9,6 +9,7 @@ import { COOKIE_NAME } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
+import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
 import { SseHub } from "../src/sse.ts";
 import type { InstanceRecord } from "../src/types.ts";
 import {
@@ -330,6 +331,52 @@ describe("buildApp wiring", () => {
 		if (line === undefined) throw new Error("no boot recovery log line");
 		expect(line).toContain("\"level\":\"error\"");
 		expect(line).toContain("recovery defect");
+	});
+});
+
+describe("buildApp control-plane SSH key", () => {
+	const OPERATOR_KEY = [
+		"-----BEGIN OPENSSH PRIVATE KEY-----",
+		"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+		"-----END OPENSSH PRIVATE KEY-----",
+	].join("\n");
+
+	test("generates and registers its own key on a first boot", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const built = makeDeps({ massed, secrets });
+
+		await buildApp(built.deps);
+
+		const stored = secrets.read("sshPrivateKey");
+		if (stored === null) throw new Error("expected a generated SSH private key");
+		expect(secretValueProblem("sshPrivateKey", stored)).toBeNull();
+		expect(massed.sshKeyCreations).toHaveLength(1);
+		expect(massed.sshKeyCreations[0]?.name).toBe("tela-control");
+	});
+
+	test("reuses the key it registered on the next boot", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		await buildApp(makeDeps({ massed, secrets }).deps);
+		const stored = secrets.read("sshPrivateKey");
+
+		await buildApp(makeDeps({ massed, secrets }).deps);
+
+		expect(secrets.read("sshPrivateKey")).toBe(stored);
+		expect(massed.sshKeyCreations).toHaveLength(1);
+	});
+
+	test("leaves a stored operator key untouched and registers nothing", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		secrets.write("sshPrivateKey", OPERATOR_KEY);
+		const built = makeDeps({ massed, secrets });
+
+		await buildApp(built.deps);
+
+		expect(secrets.read("sshPrivateKey")).toBe(`${OPERATOR_KEY}\n`);
+		expect(massed.sshKeyCreations).toHaveLength(0);
 	});
 });
 

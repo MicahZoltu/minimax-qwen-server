@@ -86,6 +86,7 @@ export interface MassedClient {
 	launch(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }>;
 	restart(uuids: string[]): Promise<void>;
 	terminate(uuids: string[]): Promise<void>;
+	createSshKey(name: string, publicKey: string): Promise<void>;
 	listSshKeys(): Promise<SshKey[]>;
 	validateToken(): Promise<{ valid: boolean }>;
 }
@@ -489,7 +490,8 @@ export interface WebRuntimeSettings {
 }
 
 export interface MassedRuntimeSettings {
-	sshKeyName: string | null;
+	// An optional key the operator registered with Massed out of band and wants attached to every instance so they can SSH in for troubleshooting; null attaches no extra key.
+	extraSshKeyName: string | null;
 }
 
 export interface MassedSettings extends MassedRuntimeSettings {
@@ -498,8 +500,12 @@ export interface MassedSettings extends MassedRuntimeSettings {
 
 export type SshTunnels = Record<TunnelName, number>;
 
+// Only a private key the control plane generated itself is registered and attached under the control-plane key name; a key the operator supplied is theirs and is attached only when they name it in massed.extraSshKeyName.
+export type SshKeyOwner = "control-plane" | "operator" | "none";
+
 export interface SshSettings {
 	privateKeyPath: string | null;
+	keyOwner: SshKeyOwner;
 }
 
 export interface RuntimeSettings {

@@ -220,6 +220,7 @@ function makeConstants(): ControlConstants {
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
+			controlKeyName: "tela-control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 240, sshTimeoutSec: 300, teardownTimeoutSec: 600 },
