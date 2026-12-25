@@ -462,13 +462,29 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.lastError).toContain("image not found");
 	});
 
-	test("stays launching when capacity is unavailable", async () => {
+	test("settles the record in error when capacity is unavailable", async () => {
 		massed.inventoryResult = [pro6000({ capacityAvailable: false })];
 		const provisioner = makeProvisioner();
 		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("launching");
+		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("no capacity");
 		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("launches on the next request after a failed launch", async () => {
+		massed.inventoryResult = [pro6000({ capacityAvailable: false })];
+		const provisioner = makeProvisioner();
+		const failed = await provisioner.ensureInstance();
+		expect(failed.status).toBe("error");
+
+		massed.inventoryResult = [pro6000()];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(record.uuid).toBe("uuid-1");
+		expect(massed.launchCalls).toHaveLength(1);
 	});
 
 	test("names the refused product on the record when capacity is unavailable", async () => {
@@ -477,12 +493,12 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		const record = await provisioner.ensureInstance();
 
-		expect(record.status).toBe("launching");
+		expect(record.status).toBe("error");
 		expect(record.productName).toBe("gpu_1x_pro_6000_blackwell_low_storage");
 		expect(record.priceCentsPerHour).toBe(219);
 	});
 
-	test("stays launching when the inventory read fails with a transport error", async () => {
+	test("settles the record in error when the inventory read fails with a transport error", async () => {
 		massed.inventory = async () => {
 			throw new MassedTransportError("inventory down");
 		};
@@ -490,7 +506,7 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		const record = await provisioner.ensureInstance();
 
-		expect(record.status).toBe("launching");
+		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("inventory failed");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
@@ -684,7 +700,7 @@ describe("InstanceProvisioner product preference", () => {
 		expect(record.priceCentsPerHour).toBe(362);
 	});
 
-	test("stays launching with every product named when none has capacity", async () => {
+	test("settles the record in error with every product named when none has capacity", async () => {
 		massed.inventoryResult = [
 			pro6000LowStorage({ capacityAvailable: false }),
 			pro6000({ capacityAvailable: false }),
@@ -693,7 +709,7 @@ describe("InstanceProvisioner product preference", () => {
 
 		const record = await provisioner.ensureInstance();
 
-		expect(record.status).toBe("launching");
+		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("gpu_1x_pro_6000_blackwell_low_storage (no capacity)");
 		expect(record.lastError).toContain("gpu_1x_pro_6000_blackwell (no capacity)");
 		expect(massed.launchCalls).toHaveLength(0);

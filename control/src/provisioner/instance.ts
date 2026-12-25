@@ -71,7 +71,7 @@ export type ProvisionFailure =
 
 export class ProvisionError extends Error {
 	readonly kind: ProvisionFailure;
-	// The one answer to whether the next attempt should retry: launch keeps a retryable failure in the launching state and the dispatcher backs off only when it is false.
+	// The one answer to whether the next attempt should retry: a failed launch settles the record in error either way, and the dispatcher backs off a provision request that failed here only when this is false.
 	readonly retryable: boolean;
 
 	constructor(
@@ -576,7 +576,7 @@ export class InstanceProvisioner implements Provisioner {
 			target = await this.resolveTarget();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
-			return this.failLaunch(error);
+			return this.failRecord(error.message);
 		}
 		const sku = target.sku;
 		const imageId = target.imageId;
@@ -593,7 +593,7 @@ export class InstanceProvisioner implements Provisioner {
 			sshKeyName = await this.resolveSshKey();
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
-			return this.failLaunch(error);
+			return this.failRecord(error.message);
 		}
 
 		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
@@ -644,12 +644,6 @@ export class InstanceProvisioner implements Provisioner {
 		}
 
 		return this.awaitReady();
-	}
-
-	// A failure the next attempt can survive stays in the launching state so it retries at once, while a missing product, image, or key pins the instance in error.
-	private failLaunch(error: ProvisionError): InstanceRecord {
-		if (error.retryable) return this.persist({ status: "launching", lastError: error.message });
-		return this.failRecord(error.message);
 	}
 
 	private async resolveTarget(): Promise<{ sku: GpuSku; imageId: number }> {

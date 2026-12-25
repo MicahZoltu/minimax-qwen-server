@@ -181,6 +181,7 @@ function showApp() {
 	document.querySelectorAll(".admin-only").forEach(function (node) {
 		node.hidden = !(state.user && state.user.isAdmin);
 	});
+	applyInstanceActions();
 	return refreshAll().then(function () {
 		connectEvents();
 	});
@@ -200,6 +201,7 @@ function selectTab(name) {
 	document.querySelectorAll("main > .panel").forEach(function (node) {
 		node.classList.toggle("active", node.id === "view-" + name);
 	});
+	if (name === "dashboard" && state.user) loadDashboard();
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
 	if (name === "settings") loadSettings();
@@ -208,6 +210,11 @@ function selectTab(name) {
 
 function refreshAll() {
 	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus()]);
+}
+
+// The instance view and the status snapshot that carries the prerequisites feed the one dashboard panel, so a refresh of it has to re-read both.
+function loadDashboard() {
+	return Promise.all([loadInstance(), loadStatus()]);
 }
 
 function loadInstance() {
@@ -266,6 +273,24 @@ function renderInstance(view) {
 		dl.appendChild(make("dt", null, "Last error"));
 		dl.appendChild(make("dd", "bad", view.lastError));
 	}
+	applyInstanceActions();
+}
+
+// The server acts only on an instance it holds an id for, so the buttons key on the reported uuid rather than the status word alone; an error with an id can still have a live vendor instance to restart or terminate.
+function instanceActionVisibility(view) {
+	const status = view && view.status ? view.status : "absent";
+	const hasInstance = Boolean(view && view.uuid);
+	const launchable = status === "absent" || status === "terminated" || (status === "error" && !hasInstance);
+	const manageable = hasInstance && status !== "tearing-down" && status !== "terminated";
+	return { launch: launchable, restart: manageable, terminate: manageable };
+}
+
+function applyInstanceActions() {
+	const allowed = instanceActionVisibility(state.instance);
+	const isAdmin = Boolean(state.user && state.user.isAdmin);
+	$("launchBtn").hidden = !(isAdmin && allowed.launch);
+	$("restartBtn").hidden = !(isAdmin && allowed.restart);
+	$("terminateBtn").hidden = !(isAdmin && allowed.terminate);
 }
 
 function renderCost(availability, balance) {
@@ -295,7 +320,9 @@ function renderCost(availability, balance) {
 		if (balance.balance && balance.balance.status === "available") {
 			dl.appendChild(make("dd", null, centsText(balance.balance.cents)));
 		} else {
-			dl.appendChild(make("dd", "muted", "unavailable (degraded)"));
+			// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented.
+			const reason = balance.balance && balance.balance.reason ? balance.balance.reason : "unknown";
+			dl.appendChild(make("dd", "muted", reason));
 		}
 		dl.appendChild(make("dt", null, "Session spend"));
 		dl.appendChild(make("dd", null, centsText(balance.spendCents)));
@@ -859,7 +886,7 @@ function wire() {
 		const tab = event.target.closest(".tab");
 		if (tab) selectTab(tab.dataset.tab);
 	});
-	$("refreshDashboard").addEventListener("click", loadInstance);
+	$("refreshDashboard").addEventListener("click", loadDashboard);
 	$("refreshStatus").addEventListener("click", loadStatus);
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);

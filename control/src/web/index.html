@@ -63,9 +63,9 @@
 				<div id="instanceError" class="inline-error" hidden></div>
 				<dl id="instanceInfo" class="kv"></dl>
 				<div class="button-row" id="instanceActions">
-					<button id="launchBtn" type="button" class="admin-only">Launch</button>
-					<button id="restartBtn" type="button" class="ghost admin-only">Restart</button>
-					<button id="terminateBtn" type="button" class="danger admin-only">Terminate</button>
+					<button id="launchBtn" type="button">Launch</button>
+					<button id="restartBtn" type="button" class="ghost">Restart</button>
+					<button id="terminateBtn" type="button" class="danger">Terminate</button>
 				</div>
 				<div class="subhead">Availability &amp; cost</div>
 				<dl id="costInfo" class="kv"></dl>
@@ -134,9 +134,9 @@
 					<label class="wide">Public origin
 						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
 					</label>
-					<label>Image id <input id="setMassedImageId" type="number" min="1" placeholder="(optional)"></label>
-					<label>Image name <input id="setMassedImageName" type="text" placeholder="(optional)"></label>
-					<label>Registered SSH key <input id="setMassedSshKeyName" type="text" placeholder="(optional)"></label>
+					<label>Image id <input id="setMassedImageId" type="number" min="1" placeholder="required, or set the image name"></label>
+					<label>Image name <input id="setMassedImageName" type="text" placeholder="required, or set the image id"></label>
+					<label>Registered SSH key <input id="setMassedSshKeyName" type="text" placeholder="required"></label>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
 
