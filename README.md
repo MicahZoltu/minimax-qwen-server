@@ -25,8 +25,7 @@ Nothing on the instance survives it and there is no persistent volume, so every 
 An admin creates a per-user Tela link in Settings -> Tela links (or with `POST /api/users/{id}/tela-secret`); `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
 
 ```bash
-curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' \
-	-d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
+curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
 ```
 
 `first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 64 MiB of decoded media inside a body of at most 96 MiB); the control plane stages them as files under `/data/inputs` before queuing, so no base64 is stored in the database.
