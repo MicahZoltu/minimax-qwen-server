@@ -1,46 +1,48 @@
 services:
   control:
-    # Built and pushed to GitHub Container Registry by .github/workflows/build-control-image.yml; the Swarm host pulls it and never builds.
-    # CONTROL_IMAGE must be set to the GHCR reference; the fail-fast expansion turns an unset variable into a clear deploy error instead of a confusing pull of a placeholder repository.
-    image: "${CONTROL_IMAGE:?set CONTROL_IMAGE to the GHCR reference (e.g. ghcr.io/<owner>/<repo>:sha-<short-sha>)}"
+    image: "ghcr.io/micahzoltu/minimax-qwen-server:v1@sha256:06bfac0a0c938918e2aaf88dd42a24c5b8184b88211951a988010b3db74ea5d3"
     volumes:
-      - control-data:/data
-      - control-secrets:/secrets
+      - 'control-data:/data'
+      - 'control-secrets:/secrets'
     environment:
-      CONTROL_LOG_LEVEL: ${CONTROL_LOG_LEVEL:-info}
-    # No published port: the reverse proxy joins this attachable overlay network and reaches the service at control:80.
+      CONTROL_LOG_LEVEL: 'info'
     networks:
-      - control
+      - 'traefik'
+      - 'internet-access'
     healthcheck:
       test:
-        - CMD
-        - bun
-        - -e
+        - 'CMD'
+        - 'bun'
+        - '-e'
         - "try { const r = await fetch('http://127.0.0.1:80/healthz'); process.exit(r.ok ? 0 : 1); } catch { process.exit(1); }"
-      interval: 30s
-      timeout: 5s
+      interval: '30s'
+      timeout: '5s'
       retries: 3
-      start_period: 20s
+      start_period: '20s'
     deploy:
       replicas: 1
       resources:
         limits:
           # Decoding a video submission holds several copies of its body at once, so the container is capped and the Swarm host survives a burst; the restart policy brings the service back.
-          memory: 2g
+          memory: '2g'
       restart_policy:
-        condition: any
-        delay: 5s
+        condition: 'any'
+        delay: '5s'
         max_attempts: 0
+      labels:
+        - 'traefik.enable=true'
+        - 'traefik.http.routers.my-diffusor-router.tls=true'
+        - 'traefik.http.routers.my-diffusor-router.rule=Host(`diffusion.example.com`)'
+        - 'traefik.http.routers.my-diffusor-router.service=my-diffusor-service'
+        - 'traefik.http.services.my-diffusor-service.loadbalancer.server.port=80'
+    hostname: 'diffusion.example.com'
 
 networks:
-  # attachable lets a reverse-proxy container in another stack join this network and resolve the service as control.
-  control:
-    driver: overlay
-    attachable: true
+  traefik:
+    external: true
+  internet-access:
+    external: true
 
 volumes:
-  # name pins each volume to exactly control-data/control-secrets; without it Swarm scopes the key with the stack name (control_control-data), so a pre-created control-data would go unused.
   control-data:
-    name: control-data
   control-secrets:
-    name: control-secrets
