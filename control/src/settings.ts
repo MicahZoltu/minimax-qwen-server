@@ -1,6 +1,6 @@
 import { CONTROL_KEY_MARKER_KV_KEY } from "./constants.ts";
 import { parseJsonText } from "./json.ts";
-import { controlledPublicKeyLine } from "./provisioner/control-key.ts";
+import { controlledPublicKeyLine, publicKeyLineOf } from "./provisioner/control-key.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
 	MassedRuntimeSettings,
@@ -122,10 +122,9 @@ export function runtimeFromSettings(settings: Settings): RuntimeSettings {
 	};
 }
 
-function sshKeyOwner(privateKeyPem: string | null, recordedControlPublicLine: string | null): SshKeyOwner {
+function sshKeyOwner(privateKeyPem: string | null, claimedLine: string | null): SshKeyOwner {
 	if (privateKeyPem === null) return "none";
-	if (controlledPublicKeyLine(privateKeyPem, recordedControlPublicLine) !== null) return "control-plane";
-	return "operator";
+	return claimedLine !== null ? "control-plane" : "operator";
 }
 
 export function mergeSettings(
@@ -135,9 +134,13 @@ export function mergeSettings(
 	recordedControlPublicLine: string | null,
 ): Settings {
 	const privateKeyPem = secrets.read("sshPrivateKey");
+	// One derivation of the stored key serves both ownership and the vendor comparison a launch makes, so a launch checks Massed's entry against exactly the key this control plane is holding whichever side supplied it.
+	const storedPublicKeyLine = privateKeyPem === null ? null : publicKeyLineOf(privateKeyPem);
+	const claimedLine = controlledPublicKeyLine(storedPublicKeyLine, recordedControlPublicLine);
 	const sshSettings: SshSettings = {
 		privateKeyPath: privateKeyPem === null ? null : secretPath(secretsDir, "sshPrivateKey"),
-		keyOwner: sshKeyOwner(privateKeyPem, recordedControlPublicLine),
+		keyOwner: sshKeyOwner(privateKeyPem, claimedLine),
+		storedPublicKeyLine,
 	};
 	return {
 		web: { ...runtime.web },

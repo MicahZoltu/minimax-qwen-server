@@ -27,6 +27,7 @@
 			<label for="currentPassword">Current password</label>
 			<input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required>
 			<label for="newPassword">New password</label>
+			<!-- Both minlength attributes below mirror the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
 			<input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
 			<label for="confirmPassword">Confirm new password</label>
 			<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
@@ -211,6 +212,7 @@
 					<div id="createUserError" class="inline-error" hidden></div>
 					<form id="createUserForm" class="form-grid">
 						<label>Username <input id="newUsername" type="text" autocomplete="off" required></label>
+						<!-- The minlength attribute mirrors the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
 						<label>Password <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></label>
 						<label>Administrator <input id="newUserIsAdmin" type="checkbox"></label>
 						<div class="button-row"><button type="submit" class="small">Create user</button></div>

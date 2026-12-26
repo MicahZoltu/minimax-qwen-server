@@ -67,6 +67,12 @@ export function makePaths(tmp: string): Paths {
 	};
 }
 
+// The public line of the key a test's control plane owns; a vendor listing that holds this key under the control-plane name is the one a launch can attach.
+export const CONTROL_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIcontrolPlaneTestKey";
+
+// The public line of a stored key the operator supplied, which is the line a launch holds every name it attaches to while that key is the one stored.
+export const OPERATOR_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoperatorTestKey";
+
 export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 	const base: Settings = {
 		web: { publicOrigin: "https://control.example:8443" },
@@ -74,7 +80,11 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			token: null,
 			extraSshKeyName: null,
 		},
-		ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+		ssh: {
+			privateKeyPath: "/keys/id_ed25519",
+			keyOwner: "control-plane",
+			storedPublicKeyLine: CONTROL_KEY_LINE,
+		},
 	};
 	return { ...base, ...overrides };
 }

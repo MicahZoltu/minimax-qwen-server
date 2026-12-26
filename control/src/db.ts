@@ -486,6 +486,11 @@ export class Store {
 		this.db.query("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
 	}
 
+	// A password written over an account's old one ends every session that old password opened, so a stolen session does not outlive the reset meant to evict it.
+	deleteUserSessions(userId: number): void {
+		this.db.query("DELETE FROM sessions WHERE user_id = ?").run(userId);
+	}
+
 	deleteExpiredSessions(now: string): number {
 		const result = this.db.query("DELETE FROM sessions WHERE expires_at <= ?").run(now);
 		return Number(result.changes);

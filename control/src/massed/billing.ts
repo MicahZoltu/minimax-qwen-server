@@ -23,10 +23,13 @@ export class MassedBillingClient implements BillingClient {
 	async balance(): Promise<BillingBalance> {
 		let wire: AccountBillingWire;
 		try {
+			// The dashboard reads the balance on every page load and on every instance-status event, so a slow or unavailable vendor gets one attempt here rather than a retried burst of outbound calls holding request slots.
 			wire = await this.http.requestDecoded(
 				"GET",
 				"/account/billing",
 				decodeAccountBilling,
+				undefined,
+				{ retry: false },
 			);
 		} catch (error) {
 			if (!isMassedError(error)) throw error;

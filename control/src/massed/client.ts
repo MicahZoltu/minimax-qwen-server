@@ -101,14 +101,18 @@ export class MassedHttpClient implements MassedClient {
 	}
 
 	async createSshKey(name: string, publicKey: string): Promise<void> {
-		await this.http.requestDecoded("POST", "/ssh-keys", decodeSshKeyRegistration, {
-			name,
-			publicKey,
-		});
+		// A retried registration the vendor already applied answers an error rather than a second key, which would leave the control plane reporting a failed registration for a key it does have, so this non-idempotent POST carries the same no-retry flag the launch sets.
+		await this.http.requestDecoded(
+			"POST",
+			"/ssh-keys",
+			decodeSshKeyRegistration,
+			{ name, publicKey },
+			{ retry: false },
+		);
 	}
 
-	async listSshKeys(): Promise<SshKey[]> {
-		const wire = await this.http.requestDecoded("GET", "/ssh-keys", decodeSshKeys);
+	async listSshKeys(options: { retry?: boolean } = {}): Promise<SshKey[]> {
+		const wire = await this.http.requestDecoded("GET", "/ssh-keys", decodeSshKeys, undefined, { retry: options.retry });
 		return wire.map((key) => toSshKey(key));
 	}
 
@@ -201,14 +205,15 @@ function toNumber(value: number | string | undefined): number {
 	return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : 0;
 }
 
+// A listing that omits the public line leaves the key's line unknown rather than empty: an empty line would read as a key that belongs to someone else.
 function toSshKey(wire: SshKeyWire): SshKey {
-	const publicKey =
-		typeof wire.public_key === "string" && wire.public_key.length > 0
-			? wire.public_key
-			: typeof wire.publicKey === "string"
-				? wire.publicKey
-				: "";
-	return { id: wire.id, name: wire.name, publicKey };
+	return { id: wire.id, name: wire.name, publicKey: listedPublicKey(wire) };
+}
+
+function listedPublicKey(wire: SshKeyWire): string | null {
+	if (typeof wire.public_key === "string" && wire.public_key.length > 0) return wire.public_key;
+	if (typeof wire.publicKey === "string" && wire.publicKey.length > 0) return wire.publicKey;
+	return null;
 }
 
 function isTokenValid(wire: TokenValidationWire): boolean {

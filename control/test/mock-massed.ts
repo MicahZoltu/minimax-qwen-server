@@ -88,7 +88,7 @@ export class MockMassed {
 
 	inventory: GpuInventoryWire = defaultInventory();
 	instances: MassedInstanceWire[] = [];
-	sshKeys: SshKeyWire[] = [{ id: "key-1", name: "control", public_key: "ssh-ed25519 AAAA" }];
+	sshKeys: SshKeyWire[] = [{ id: "key-1", name: "account-key", public_key: "ssh-ed25519 AAAA" }];
 	launch: { status: number; body: LaunchResponseWire } = {
 		status: 202,
 		body: { response: "instance-uuid-1" },

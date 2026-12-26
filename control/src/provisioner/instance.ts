@@ -52,7 +52,7 @@ import type {
 	SshTransport,
 	Tunnel,
 } from "../types.ts";
-import { sshKeyNamesToAttach, unregisteredSshKeyNames } from "./control-key.ts";
+import { sshKeyNamesToAttach, unattachableSshKeyNames } from "./control-key.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -701,9 +701,9 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-		const missing = unregisteredSshKeyNames(attachment.names, registered);
-		if (missing.length > 0) {
-			throw new ProvisionError("ssh-key", `SSH key not registered with Massed: ${missing.join(", ")}`);
+		const unattachable = unattachableSshKeyNames(attachment.names, registered, this.settings, this.constants);
+		if (unattachable.length > 0) {
+			throw new ProvisionError("ssh-key", `SSH key not usable in Massed: ${unattachable.join(", ")}`);
 		}
 		return attachment.names;
 	}

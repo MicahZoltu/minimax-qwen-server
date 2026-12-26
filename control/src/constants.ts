@@ -22,7 +22,7 @@ export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 // Collected outputs share the control-data volume with the database and stay there until the client deletes them, so the bytes one user retains are capped; four gigabytes holds sixteen outputs at the media limit and is returned to the volume as outputs are deleted.
 export const MAX_RETAINED_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024;
 
-// The kv row holding the public line of the private key the control plane generated itself: a later boot compares it against the public line the stored key yields, which is how it tells its own key from one an operator pasted, and it sits outside the settings document so no settings write can claim or drop ownership of a stored key.
+// The kv row holding the public line of the private key the control plane generated itself: a later boot compares it against the public line the stored key yields, which is how it tells its own key from one an operator pasted, and it sits outside the settings document so no settings write can claim or drop ownership of a stored key. An empty value is the cleared marker that deleting the stored key leaves behind, and it names no key.
 export const CONTROL_KEY_MARKER_KV_KEY = "control.ssh-key-public-line";
 
 export interface ControlConstants {

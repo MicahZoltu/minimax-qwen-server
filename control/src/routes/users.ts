@@ -116,6 +116,9 @@ export function registerUsers(router: Router<AppContext>): void {
 			const weak = weakPasswordMessage(password);
 			if (weak !== null) return badRequest(weak);
 			ctx.store.updateUser(id, { passwordHash: await hashPassword(password) });
+			// A reset is how an administrator evicts someone else's access to the account, so every session the account already has ends with the old password, and the Tela link's bearer secret ends with them because it authenticates without a session.
+			ctx.store.deleteUserSessions(id);
+			ctx.store.clearTelaSecret(id);
 			return json({ ok: true });
 		},
 		{ admin: true },

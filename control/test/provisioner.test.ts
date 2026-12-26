@@ -109,9 +109,15 @@ class FakeTunnel implements Tunnel {
 	async closeAll(): Promise<void> {}
 }
 
+// The public line of the key the provisioner's settings say the control plane owns, which the vendor listing below holds under the control-plane name.
+const CONTROL_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIcontrolPlaneTestKey";
+
+// The public line of a stored key the operator supplied, which every name a launch attaches has to hold while that key is the one stored.
+const OPERATOR_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoperatorTestKey";
+
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [pro6000()];
-	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
+	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
 	launchResults: Array<{ uuid: string; warning?: string }> = [];
@@ -281,7 +287,11 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			token: null,
 			extraSshKeyName: null,
 		},
-		ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+		ssh: {
+			privateKeyPath: "/keys/id_ed25519",
+			keyOwner: "control-plane",
+			storedPublicKeyLine: CONTROL_KEY_LINE,
+		},
 	};
 	return { ...base, ...overrides };
 }
@@ -827,7 +837,7 @@ describe("InstanceProvisioner SSH login user", () => {
 describe("InstanceProvisioner SSH key selection", () => {
 	test("attaches the control-plane key and the operator's extra key", async () => {
 		massed.sshKeysResult = [
-			{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE },
 			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 		];
 		massed.instance = massedInstance();
@@ -849,12 +859,23 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not registered with Massed: tela-control");
+		expect(record.lastError).toContain("SSH key not usable in Massed: tela-control");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("fails before launching when Massed holds a different key under the control-plane name", async () => {
+		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAAdifferent" }];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("SSH key not usable in Massed: tela-control");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
 	test("fails naming the operator's extra key when the vendor has not registered it", async () => {
-		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
+		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
 		const provisioner = makeProvisioner({
 			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
 		});
@@ -862,17 +883,21 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not registered with Massed: laptop");
+		expect(record.lastError).toContain("SSH key not usable in Massed: laptop");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
 	test("attaches only the operator's key when the stored private key is the operator's", async () => {
-		massed.sshKeysResult = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 BBBB" }];
+		massed.sshKeysResult = [{ id: "key-1", name: "laptop", publicKey: OPERATOR_KEY_LINE }];
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner({
 			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
-			ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+			ssh: {
+				privateKeyPath: "/keys/id_ed25519",
+				keyOwner: "operator",
+				storedPublicKeyLine: OPERATOR_KEY_LINE,
+			},
 		});
 
 		const record = await provisioner.ensureInstance();
@@ -881,9 +906,27 @@ describe("InstanceProvisioner SSH key selection", () => {
 		expect(massed.launchCalls[0]?.sshKeys).toEqual(["laptop"]);
 	});
 
+	test("fails before launching when Massed holds another key under the operator's named key", async () => {
+		massed.sshKeysResult = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" }];
+		const provisioner = makeProvisioner({
+			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
+			ssh: {
+				privateKeyPath: "/keys/id_ed25519",
+				keyOwner: "operator",
+				storedPublicKeyLine: OPERATOR_KEY_LINE,
+			},
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("SSH key not usable in Massed: laptop");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
 	test("refuses with the setting name when the stored key is the operator's and no extra key is named", async () => {
 		const provisioner = makeProvisioner({
-			ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+			ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator", storedPublicKeyLine: null },
 		});
 
 		const record = await provisioner.ensureInstance();

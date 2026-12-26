@@ -10,65 +10,87 @@ export interface ControlKeyPair {
 	publicKeyLine: string;
 }
 
-// A fresh install configures no SSH key: the control plane generates its own ed25519 pair, whose PKCS#8 private PEM is the shape the secrets store validates and the image's openssh reads, and whose public line is the OpenSSH form Massed registers.
+// A fresh install configures no SSH key: the control plane generates its own ed25519 pair, whose PKCS#8 private PEM is the shape the secrets store validates and the image's openssh reads, and whose public line is the OpenSSH form Massed registers. The private PEM is the only output kept, so the public half is re-derived from it and there is one authoritative public key.
 export function generateControlKeyPair(): ControlKeyPair {
 	const pair = generateKeyPairSync("ed25519", {
 		privateKeyEncoding: { type: "pkcs8", format: "pem" },
-		publicKeyEncoding: { type: "spki", format: "pem" },
 	});
 	const publicKey = createPublicKey(pair.privateKey);
 	return { privateKeyPem: pair.privateKey, publicKeyLine: requireEd25519PublicKeyLine(publicKey) };
 }
 
-// createPrivateKey reports key material it cannot decode only by throwing a plain Error (an OpenSSH-format key an operator pasted, for example), so this single boundary turns that failure into null; a TypeError signals a programming error and propagates.
+// The private PEM is operator-pasted material that every settingsStore.get() reads, and both crypto calls below report their failures only by throwing: a container this build cannot decode, key material openssh cannot derive a public half from, or a key without the raw ed25519 bytes the line is built from are one unreadable key, so this single guard answers null for all of them instead of turning the request that asked into a 500.
 export function publicKeyLineOf(privateKeyPem: string): string | null {
-	let privateKey: KeyObject;
 	try {
-		privateKey = createPrivateKey(privateKeyPem);
-	} catch (error) {
-		if (error instanceof Error && error.constructor === Error) return null;
-		throw error;
+		const publicKey = createPublicKey(createPrivateKey(privateKeyPem));
+		if (publicKey.asymmetricKeyType !== "ed25519") return null;
+		return requireEd25519PublicKeyLine(publicKey);
+	} catch {
+		return null;
 	}
-	const publicKey = createPublicKey(privateKey);
-	if (publicKey.asymmetricKeyType !== "ed25519") return null;
-	return requireEd25519PublicKeyLine(publicKey);
 }
 
-// The recorded public line is the control plane's own marker: a stored private key whose derived public line matches it is the key this control plane generated, and any other stored key belongs to the operator.
-export function controlledPublicKeyLine(privateKeyPem: string, recordedPublicKeyLine: string | null): string | null {
-	if (recordedPublicKeyLine === null) return null;
-	const publicKeyLine = publicKeyLineOf(privateKeyPem);
-	if (publicKeyLine === null) return null;
-	if (!samePublicKey(publicKeyLine, recordedPublicKeyLine)) return null;
-	return publicKeyLine;
+// The recorded public line is the control plane's own marker: a stored key whose derived public line matches it is the key this control plane generated, and any other stored key belongs to the operator. A blank line is the cleared marker a deleted stored key leaves behind and names no key, so it can never read as a claim even though two blank lines share one identity.
+export function controlledPublicKeyLine(
+	derivedPublicKeyLine: string | null,
+	recordedPublicKeyLine: string | null,
+): string | null {
+	if (derivedPublicKeyLine === null || recordedPublicKeyLine === null) return null;
+	if (derivedPublicKeyLine.trim() === "" || recordedPublicKeyLine.trim() === "") return null;
+	if (!samePublicKey(derivedPublicKeyLine, recordedPublicKeyLine)) return null;
+	return derivedPublicKeyLine;
 }
 
 export type SshKeyAttachment =
 	| { kind: "attach"; names: string[] }
 	| { kind: "refusal"; reason: string };
 
-// The control plane attaches its own generated key whenever it owns the stored private key, plus the operator's optional extra key; with neither there is nothing to attach, and the refusal says what the operator still has to set.
+// The control plane attaches its own generated key whenever it owns the stored private key, plus the operator's optional extra key; with no stored key it holds no private half for any name, so a launch refuses rather than booting an instance it could not reach over SSH, and the refusal says what the operator still has to set.
 export function sshKeyNamesToAttach(settings: Settings, constants: ControlConstants): SshKeyAttachment {
-	const names: string[] = [];
-	if (settings.ssh.keyOwner === "control-plane") names.push(constants.massed.controlKeyName);
-	const extra = settings.massed.extraSshKeyName;
-	if (extra !== null && extra.length > 0 && !names.includes(extra)) names.push(extra);
-	if (names.length > 0) return { kind: "attach", names };
 	if (settings.ssh.keyOwner === "none") {
 		return {
 			kind: "refusal",
 			reason: "no SSH private key stored: the control plane generates and registers its own key on boot",
 		};
 	}
+	const names: string[] = [];
+	if (settings.ssh.keyOwner === "control-plane") names.push(constants.massed.controlKeyName);
+	const extra = settings.massed.extraSshKeyName;
+	if (extra !== null && extra.length > 0 && !names.includes(extra)) names.push(extra);
+	if (names.length > 0) return { kind: "attach", names };
 	return {
 		kind: "refusal",
 		reason: "the stored SSH private key was not generated by this control plane: set massed.extraSshKeyName to that key's name in Massed to attach it",
 	};
 }
 
-// A key name Massed does not list cannot be attached, so the launch and the prerequisite row refuse on the same names.
-export function unregisteredSshKeyNames(names: readonly string[], registered: readonly SshKey[]): string[] {
-	return names.filter((name) => !registered.some((key) => key.name === name));
+// A key name Massed does not list cannot be attached, so the launch and the prerequisite row refuse on the same names; a name the vendor holds another key under is refused as well, because attaching a key the control plane does not hold boots an instance it cannot reach over SSH.
+export function unattachableSshKeyNames(
+	names: readonly string[],
+	registered: readonly SshKey[],
+	settings: Settings,
+	constants: ControlConstants,
+): string[] {
+	return names.filter((name) => !attachable(name, registered, settings, constants));
+}
+
+function attachable(
+	name: string,
+	registered: readonly SshKey[],
+	settings: Settings,
+	constants: ControlConstants,
+): boolean {
+	const key = registered.find((entry) => entry.name === name);
+	if (key === undefined) return false;
+	// The control plane reaches an instance only with the key it holds stored, so it attaches no name while no key is stored, the generated control-plane name is held to the line this control plane derived, and an operator's stored key holds every name a launch attaches to that line: naming another vendor key would boot an instance the control plane cannot reach.
+	if (settings.ssh.keyOwner === "none") return false;
+	if (name === constants.massed.controlKeyName && settings.ssh.keyOwner === "control-plane") {
+		return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine);
+	}
+	if (settings.ssh.keyOwner !== "operator") return true;
+	// A stored key this build cannot express as an ssh-ed25519 line is one only the operator can confirm, and the name they gave it is the only handle the control plane has on it.
+	if (settings.ssh.storedPublicKeyLine === null) return true;
+	return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine);
 }
 
 export interface ControlKeyDeps {
@@ -79,11 +101,19 @@ export interface ControlKeyDeps {
 	logger: Logger;
 }
 
+// The marker records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone; the kv port offers only get and set, and an empty value is the cleared marker, which names no key.
+export function clearControlKeyMarker(kv: { setKv(key: string, value: string): void }): void {
+	kv.setKv(CONTROL_KEY_MARKER_KV_KEY, "");
+}
+
 // The control plane registers one key of its own under the fixed control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
 export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	const storedPem = deps.secrets.read("sshPrivateKey");
 	if (storedPem !== null) {
-		const publicKeyLine = controlledPublicKeyLine(storedPem, deps.kv.getKv(CONTROL_KEY_MARKER_KV_KEY));
+		const publicKeyLine = controlledPublicKeyLine(
+			publicKeyLineOf(storedPem),
+			deps.kv.getKv(CONTROL_KEY_MARKER_KV_KEY),
+		);
 		if (publicKeyLine === null) return;
 		await registerControlKey(deps, publicKeyLine);
 		return;
@@ -99,10 +129,13 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 // The vendor reports these failures with the project's own Massed error classes, so this fold logs each of them and lets any other exception propagate as the programming error it is.
 async function registerControlKey(deps: ControlKeyDeps, publicKeyLine: string): Promise<void> {
 	try {
-		const registered = await deps.massed.listSshKeys();
+		// This read runs on the boot path before the listener exists, so it carries no retry: a vendor that times out rather than refusing would otherwise hold startup behind the client's default attempts and backoff, while one bounded attempt fails and the logged warning is retried by the probe.
+		const registered = await deps.massed.listSshKeys({ retry: false });
 		const existing = registered.find((key) => key.name === deps.keyName);
 		if (existing !== undefined) {
-			if (!samePublicKey(existing.publicKey, publicKeyLine)) {
+			if (existing.publicKey === null) {
+				deps.logger.warn("Massed lists the control-plane key name without its public key, so the entry cannot be confirmed as this control plane's key; it is left untouched, so the control plane cannot attach it", { key: deps.keyName });
+			} else if (!samePublicKey(existing.publicKey, publicKeyLine)) {
 				deps.logger.warn("a different SSH key is already registered under the control-plane key name; it is left untouched, so the control plane cannot reach instances with its own key", { key: deps.keyName });
 			}
 			return;
@@ -134,8 +167,9 @@ function sshString(value: Buffer): Buffer {
 	return Buffer.concat([length, value]);
 }
 
-// The vendor echoes back the line it holds and may drop or rewrite the trailing comment, so two lines name the same key when their algorithm and base64 key material match.
-function samePublicKey(left: string, right: string): boolean {
+// The vendor echoes back the line it holds and may drop or rewrite the trailing comment, so two lines name the same key when their algorithm and base64 key material match; a line either side does not have cannot be compared, so it names no key.
+function samePublicKey(left: string | null, right: string | null): boolean {
+	if (left === null || right === null) return false;
 	return publicKeyIdentity(left) === publicKeyIdentity(right);
 }
 

@@ -457,8 +457,28 @@ describe("MassedClient ssh keys", () => {
 	test("lists registered keys", async () => {
 		const client = makeClient();
 		expect(await client.listSshKeys()).toEqual([
-			{ id: "key-1", name: "control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "key-1", name: "account-key", publicKey: "ssh-ed25519 AAAA" },
 		]);
+	});
+
+	test("leaves a key whose listing omits the public line unknown rather than empty", async () => {
+		mock.always("GET", "/ssh-keys", { body: { sshKeys: [{ id: "key-1", name: "control" }] } });
+		const client = makeClient();
+		expect(await client.listSshKeys()).toEqual([{ id: "key-1", name: "control", publicKey: null }]);
+	});
+
+	test("does not retry a key registration on a retryable status", async () => {
+		let calls = 0;
+		mock.override("POST", "/ssh-keys", () => {
+			calls += 1;
+			if (calls === 1) return { status: 503, body: { message: "upstream", code: "upstream_error" } };
+			return { status: 201, body: { sshKey: { id: "key-1", name: "tela-control" } } };
+		});
+		const client = makeClient();
+		await expect(client.createSshKey("tela-control", "ssh-ed25519 AAAA")).rejects.toBeInstanceOf(
+			MassedUnavailableError,
+		);
+		expect(calls).toBe(1);
 	});
 
 	test("rejects a malformed ssh key list with a typed error", async () => {
@@ -746,10 +766,34 @@ describe("BillingClient", () => {
 		expect(await billing.balance()).toEqual({ status: "available", cents: 2500 });
 	});
 
+	test("does not retry the account billing read on a retryable status", async () => {
+		let calls = 0;
+		mock.override("GET", "/account/billing", () => {
+			calls += 1;
+			return { status: 503, body: { message: "upstream", code: "upstream_error" } };
+		});
+		const billing = makeBilling();
+		const reason = unavailableReasonOf(await billing.balance());
+		expect(reason).toContain("upstream");
+		expect(calls).toBe(1);
+	});
+
 	test("reports unavailable with the vendor reason when the payload carries no balance", async () => {
 		mock.billing.body = { balanceCents: null, balanceError: "billing provider unreachable" };
 		const billing = makeBilling();
 		expect(unavailableReasonOf(await billing.balance())).toBe("billing provider unreachable");
+	});
+
+	test("scrubs a secret-shaped value out of the vendor reason before it reaches a response", async () => {
+		mock.billing.body = {
+			balanceCents: null,
+			balanceError: "billing read failed for Authorization: Bearer sk-live-9f2c and api_key=abc123",
+		};
+		const billing = makeBilling();
+		const reason = unavailableReasonOf(await billing.balance());
+		expect(reason).not.toContain("sk-live-9f2c");
+		expect(reason).not.toContain("abc123");
+		expect(reason).toContain("[redacted]");
 	});
 
 	test("reports unavailable rather than zero when the payload carries neither a balance nor a reason", async () => {

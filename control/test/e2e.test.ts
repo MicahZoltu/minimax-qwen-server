@@ -19,6 +19,8 @@ import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createMassedClient } from "../src/massed/client.ts";
+import { MemorySecretsStore } from "../src/secrets.ts";
+import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import type { ControlConstants } from "../src/constants.ts";
@@ -30,7 +32,6 @@ import {
 	immediateSleep,
 	makePaths,
 	makeConstants,
-	makeSettings,
 	RecordingFetch,
 	requireArray,
 	requireRecord,
@@ -82,7 +83,15 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	const ssh = new FakeHostSsh();
 	const tunnels = new FakeTunnel();
 	const recordingFetch = new RecordingFetch(tela.fetch);
-	const settings = makeSettings();
+	// The settings come from the store the app writes its generated control-plane key into, so a launch reads the public line of the key this run actually registered with the mock vendor.
+	const secrets = new MemorySecretsStore();
+	const settingsStore = new DbSettingsStore(
+		store,
+		secrets,
+		"/control-e2e-test/secrets",
+		defaultRuntimeSettings(),
+	);
+	const settings = settingsStore.get();
 	const constants = makeConstants({
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },
 	});
@@ -94,6 +103,8 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	});
 	const app = await buildApp({
 		settings,
+		settingsStore,
+		secrets,
 		constants,
 		paths: makePaths("/control-e2e-test"),
 		webDir: WEB_DIR,

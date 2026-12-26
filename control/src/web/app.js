@@ -6,9 +6,9 @@ const MIN_PASSWORD_LENGTH = 8;
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
 
-// This is the one place a server address becomes a URL: stripping leading slashes keeps a path from rooting itself at the domain root, which is the form that breaks whenever the page is not mounted there.
+// This is the one place a server address becomes a URL: stripping the leading slashes keeps a path from rooting itself at the domain root, which is the form that breaks whenever the page is not mounted there, and stripping the leading backslashes too keeps a backslash-prefixed path from resolving as a protocol-relative URL on another origin.
 function apiUrl(path) {
-	return new URL(path.replace(/^\/+/, ""), pageBaseUrl).href;
+	return new URL(path.replace(/^[\\/]+/, ""), pageBaseUrl).href;
 }
 
 const state = {

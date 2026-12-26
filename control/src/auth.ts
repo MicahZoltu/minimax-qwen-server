@@ -188,6 +188,7 @@ export class Auth {
 		const valid = await this.withSlot(() => verifyPassword(currentPassword, user.passwordHash));
 		if (!valid) return { error: "invalid" };
 		const passwordHash = await this.withSlot(() => hashPassword(newPassword));
+		// The admin reset route ends every session of the account it resets, while this path leaves the caller's own session in place because the user just proved the current password and the UI continues into the app view on this answer, so ending the session would force a second login on the person who made the change.
 		this.store.updateUser(userId, { passwordHash, mustChangePassword: false });
 		return { ok: true };
 	}

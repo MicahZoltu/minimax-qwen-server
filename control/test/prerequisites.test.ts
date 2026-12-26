@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
 import type { GpuSku, MassedClient, MassedInstance, SshKey } from "../src/types.ts";
-import { makeConstants, makeSettings } from "./fakes.ts";
+import { CONTROL_KEY_LINE, OPERATOR_KEY_LINE, makeConstants, makeSettings } from "./fakes.ts";
 
 function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
@@ -19,7 +19,7 @@ class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
 	inventoryResult: GpuSku[] = [sku()];
-	keysResult: SshKey[] = [{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" }];
+	keysResult: SshKey[] = [{ id: "k1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
@@ -71,14 +71,18 @@ describe("startup prerequisite probe", () => {
 	test("reports the control-plane key and the operator's extra key", async () => {
 		const massed = new ProbeMassed();
 		massed.keysResult = [
-			{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "k1", name: "tela-control", publicKey: CONTROL_KEY_LINE },
 			{ id: "k2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 		];
 		const report = await runPrerequisiteProbe({
 			massed,
 			settings: makeSettings({
 				massed: { token: null, extraSshKeyName: "laptop" },
-				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+				ssh: {
+					privateKeyPath: "/keys/id_ed25519",
+					keyOwner: "control-plane",
+					storedPublicKeyLine: CONTROL_KEY_LINE,
+				},
 			}),
 			constants: makeConstants(),
 			clock: () => 0,
@@ -93,7 +97,11 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings({
 				massed: { token: null, extraSshKeyName: "laptop" },
-				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "control-plane" },
+				ssh: {
+					privateKeyPath: "/keys/id_ed25519",
+					keyOwner: "control-plane",
+					storedPublicKeyLine: CONTROL_KEY_LINE,
+				},
 			}),
 			constants: makeConstants(),
 			clock: () => 0,
@@ -103,11 +111,52 @@ describe("startup prerequisite probe", () => {
 		expect(sshKey?.detail).toContain("laptop");
 	});
 
+	test("reports the control-plane key when Massed holds a different key under that name", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAAdifferent" }];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({
+			name: "ssh-key",
+			ok: false,
+			detail: "SSH key not usable in Massed: tela-control",
+		});
+	});
+
+	test("reports the operator's named key when Massed holds another key under that name", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [{ id: "k1", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" }];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings({
+				massed: { token: null, extraSshKeyName: "laptop" },
+				ssh: {
+					privateKeyPath: "/keys/id_ed25519",
+					keyOwner: "operator",
+					storedPublicKeyLine: OPERATOR_KEY_LINE,
+				},
+			}),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({
+			name: "ssh-key",
+			ok: false,
+			detail: "SSH key not usable in Massed: laptop",
+		});
+	});
+
 	test("reports a stored operator key that still needs its Massed key name", async () => {
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
 			settings: makeSettings({
-				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator" },
+				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator", storedPublicKeyLine: null },
 			}),
 			constants: makeConstants(),
 			clock: () => 0,

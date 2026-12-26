@@ -76,7 +76,7 @@ export interface LaunchSpec {
 export interface SshKey {
 	id: string;
 	name: string;
-	publicKey: string;
+	publicKey: string | null;
 }
 
 export interface MassedClient {
@@ -87,7 +87,7 @@ export interface MassedClient {
 	restart(uuids: string[]): Promise<void>;
 	terminate(uuids: string[]): Promise<void>;
 	createSshKey(name: string, publicKey: string): Promise<void>;
-	listSshKeys(): Promise<SshKey[]>;
+	listSshKeys(options?: { retry?: boolean }): Promise<SshKey[]>;
 	validateToken(): Promise<{ valid: boolean }>;
 }
 
@@ -506,6 +506,8 @@ export type SshKeyOwner = "control-plane" | "operator" | "none";
 export interface SshSettings {
 	privateKeyPath: string | null;
 	keyOwner: SshKeyOwner;
+	// The public line of the stored private key, whichever side supplied it, which is the key every instance has to be reachable with; it is null when no key is stored or this build cannot derive a line from it.
+	storedPublicKeyLine: string | null;
 }
 
 export interface RuntimeSettings {

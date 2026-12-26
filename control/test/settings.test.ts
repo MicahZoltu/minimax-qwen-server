@@ -242,6 +242,7 @@ describe("mergeSettings", () => {
 		expect(settings.massed.token).toBeNull();
 		expect(settings.ssh.privateKeyPath).toBeNull();
 		expect(settings.ssh.keyOwner).toBe("none");
+		expect(settings.ssh.storedPublicKeyLine).toBeNull();
 	});
 
 	test("reports the control plane's own key when the stored key matches the recorded public line", () => {
@@ -252,14 +253,18 @@ describe("mergeSettings", () => {
 		const settings = mergeSettings(defaultRuntimeSettings(), secrets, SECRETS_DIR, pair.publicKeyLine);
 
 		expect(settings.ssh.keyOwner).toBe("control-plane");
+		expect(settings.ssh.storedPublicKeyLine).toBe(pair.publicKeyLine);
 	});
 
 	test("reports a stored key the control plane did not record as the operator's", () => {
+		const pair = generateControlKeyPair();
 		const secrets = new MemorySecretsStore();
-		secrets.write("sshPrivateKey", SSH_PRIVATE_KEY);
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
 
 		const recorded = mergeSettings(defaultRuntimeSettings(), secrets, SECRETS_DIR, null);
 		expect(recorded.ssh.keyOwner).toBe("operator");
+		// The operator's key is still the key the control plane connects with, so the line a launch compares the vendor's entry against is derived from it too.
+		expect(recorded.ssh.storedPublicKeyLine).toBe(pair.publicKeyLine);
 
 		const replaced = mergeSettings(
 			defaultRuntimeSettings(),
@@ -268,6 +273,17 @@ describe("mergeSettings", () => {
 			generateControlKeyPair().publicKeyLine,
 		);
 		expect(replaced.ssh.keyOwner).toBe("operator");
+		expect(replaced.ssh.storedPublicKeyLine).toBe(pair.publicKeyLine);
+	});
+
+	test("leaves the derived line null for a stored key this build cannot read", () => {
+		const secrets = new MemorySecretsStore();
+		secrets.write("sshPrivateKey", SSH_PRIVATE_KEY);
+
+		const settings = mergeSettings(defaultRuntimeSettings(), secrets, SECRETS_DIR, null);
+
+		expect(settings.ssh.keyOwner).toBe("operator");
+		expect(settings.ssh.storedPublicKeyLine).toBeNull();
 	});
 
 	test("reads the recorded public line from the kv row to decide ownership", () => {

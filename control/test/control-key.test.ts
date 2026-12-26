@@ -9,16 +9,27 @@ import {
 	generateControlKeyPair,
 	publicKeyLineOf,
 	sshKeyNamesToAttach,
-	unregisteredSshKeyNames,
+	unattachableSshKeyNames,
 } from "../src/provisioner/control-key.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
 import type { Settings } from "../src/types.ts";
-import { FakeMassed, makeConstants, makeSettings } from "./fakes.ts";
+import { CONTROL_KEY_LINE, FakeMassed, OPERATOR_KEY_LINE, makeConstants, makeSettings } from "./fakes.ts";
 
 const KEY_NAME = "tela-control";
 
-// What an operator's own `ssh-keygen -t ed25519` produces: the OpenSSH container this build cannot derive a public line from, which is why a pasted key is never claimed.
+// A throwaway key `ssh-keygen -t ed25519 -N ""` wrote, kept as the OpenSSH container an operator pastes and this build cannot derive a public line from, which is why a pasted key is never claimed.
 const OPENSSH_PRIVATE_KEY = [
+	"-----BEGIN OPENSSH PRIVATE KEY-----",
+	"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+	"QyNTUxOQAAACDTXK9NG5UTFKVl3qpOvGG33vkfWSQsPJKybtWqRFZkkwAAAIj8in0X/Ip9",
+	"FwAAAAtzc2gtZWQyNTUxOQAAACDTXK9NG5UTFKVl3qpOvGG33vkfWSQsPJKybtWqRFZkkw",
+	"AAAECPUA40XV2AiFZ2gxJ2TfrWNKrQDAwMUo0bkV9JeS9Lx9Ncr00blRMUpWXeqk68Ybfe",
+	"+R9ZJCw8krJu1apEVmSTAAAAAAECAwQF",
+	"-----END OPENSSH PRIVATE KEY-----",
+].join("\n");
+
+// The same container with its key material gone, which is what a bad paste through the settings UI or API leaves behind.
+const TRUNCATED_PRIVATE_KEY = [
 	"-----BEGIN OPENSSH PRIVATE KEY-----",
 	"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
 	"-----END OPENSSH PRIVATE KEY-----",
@@ -53,12 +64,26 @@ function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, kv: FakeKv): 
 	return { keyName: KEY_NAME, massed, secrets, kv, logger, lines };
 }
 
-function settingsWith(overrides: { keyOwner: Settings["ssh"]["keyOwner"]; extraSshKeyName: string | null }): Settings {
+// Each ownership fixture carries the line derived from the key it stores, so the vendor comparison a launch makes is the one under test.
+function storedLineFor(keyOwner: Settings["ssh"]["keyOwner"]): string | null {
+	if (keyOwner === "control-plane") return CONTROL_KEY_LINE;
+	if (keyOwner === "operator") return OPERATOR_KEY_LINE;
+	return null;
+}
+
+function settingsWith(overrides: {
+	keyOwner: Settings["ssh"]["keyOwner"];
+	extraSshKeyName: string | null;
+}): Settings {
 	const base = makeSettings();
 	return {
 		...base,
 		massed: { ...base.massed, extraSshKeyName: overrides.extraSshKeyName },
-		ssh: { privateKeyPath: base.ssh.privateKeyPath, keyOwner: overrides.keyOwner },
+		ssh: {
+			privateKeyPath: base.ssh.privateKeyPath,
+			keyOwner: overrides.keyOwner,
+			storedPublicKeyLine: storedLineFor(overrides.keyOwner),
+		},
 	};
 }
 
@@ -84,28 +109,54 @@ describe("control-plane SSH key material", () => {
 		});
 		expect(publicKeyLineOf(otherAlgorithm.privateKey)).toBeNull();
 	});
+
+	test("reads a truncated private key as unreadable rather than throwing", () => {
+		expect(publicKeyLineOf(TRUNCATED_PRIVATE_KEY)).toBeNull();
+		expect(publicKeyLineOf("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----")).toBeNull();
+	});
+
+	test("reads blank and malformed key text as unreadable rather than throwing", () => {
+		expect(publicKeyLineOf("")).toBeNull();
+		expect(publicKeyLineOf("not a key at all")).toBeNull();
+		const pair = generateControlKeyPair();
+		expect(publicKeyLineOf(pair.privateKeyPem.slice(0, pair.privateKeyPem.length - 40))).toBeNull();
+	});
 });
 
 describe("control-plane key ownership", () => {
 	test("claims a stored key whose derived public line matches the recorded one", () => {
 		const pair = generateControlKeyPair();
-		expect(controlledPublicKeyLine(pair.privateKeyPem, pair.publicKeyLine)).toBe(pair.publicKeyLine);
+		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), pair.publicKeyLine)).toBe(
+			pair.publicKeyLine,
+		);
 	});
 
 	test("does not claim a stored key that differs from the recorded one", () => {
 		const recorded = generateControlKeyPair();
 		const replaced = generateControlKeyPair();
-		expect(controlledPublicKeyLine(replaced.privateKeyPem, recorded.publicKeyLine)).toBeNull();
+		expect(
+			controlledPublicKeyLine(publicKeyLineOf(replaced.privateKeyPem), recorded.publicKeyLine),
+		).toBeNull();
 	});
 
 	test("does not claim any key when nothing was recorded", () => {
 		const pair = generateControlKeyPair();
-		expect(controlledPublicKeyLine(pair.privateKeyPem, null)).toBeNull();
+		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), null)).toBeNull();
 	});
 
 	test("does not claim a stored key it cannot read", () => {
 		const recorded = generateControlKeyPair();
-		expect(controlledPublicKeyLine(OPENSSH_PRIVATE_KEY, recorded.publicKeyLine)).toBeNull();
+		expect(
+			controlledPublicKeyLine(publicKeyLineOf(OPENSSH_PRIVATE_KEY), recorded.publicKeyLine),
+		).toBeNull();
+	});
+
+	test("does not claim a stored key against the cleared marker a deleted key leaves behind", () => {
+		const pair = generateControlKeyPair();
+		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "")).toBeNull();
+		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "   ")).toBeNull();
+		expect(controlledPublicKeyLine("", "")).toBeNull();
+		expect(controlledPublicKeyLine("   ", "   ")).toBeNull();
 	});
 });
 
@@ -159,20 +210,89 @@ describe("SSH key names a launch attaches", () => {
 		expect(attachment.kind).toBe("refusal");
 	});
 
-	test("attaches the operator's key even when the control plane has no stored key", () => {
+	test("refuses when there is no stored key even though the operator named an extra key", () => {
 		const attachment = sshKeyNamesToAttach(
 			settingsWith({ keyOwner: "none", extraSshKeyName: "laptop" }),
 			makeConstants(),
 		);
-		expect(attachment).toEqual({ kind: "attach", names: ["laptop"] });
+		if (attachment.kind !== "refusal") throw new Error("expected a refusal");
+		expect(attachment.reason).toContain("no SSH private key stored");
 	});
 });
 
-describe("unregisteredSshKeyNames", () => {
+describe("unattachableSshKeyNames", () => {
+	const owned = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
+	const operatorKey = settingsWith({ keyOwner: "operator", extraSshKeyName: KEY_NAME });
+
 	test("names the keys Massed does not list", () => {
-		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAA" }];
-		expect(unregisteredSshKeyNames([KEY_NAME, "laptop"], registered)).toEqual(["laptop"]);
-		expect(unregisteredSshKeyNames([KEY_NAME], registered)).toEqual([]);
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE }];
+		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, owned, makeConstants())).toEqual([
+			"laptop",
+		]);
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([]);
+	});
+
+	test("names the control-plane key when Massed holds a different key under that name", () => {
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([KEY_NAME]);
+	});
+
+	test("names the control-plane key when Massed reports no public key to confirm it with", () => {
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: null }];
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([KEY_NAME]);
+	});
+
+	test("names the control-plane key when the control plane holds no public line of its own", () => {
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE }];
+		const noLine: Settings = {
+			...owned,
+			ssh: { ...owned.ssh, storedPublicKeyLine: null },
+		};
+		expect(unattachableSshKeyNames([KEY_NAME], registered, noLine, makeConstants())).toEqual([KEY_NAME]);
+	});
+
+	test("names every key while the control plane holds no stored private key", () => {
+		const registered = [
+			{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE },
+			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" },
+		];
+		const noKey = settingsWith({ keyOwner: "none", extraSshKeyName: "laptop" });
+		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, noKey, makeConstants())).toEqual([
+			KEY_NAME,
+			"laptop",
+		]);
+	});
+
+	test("accepts an operator's own key registered under the control-plane name", () => {
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: OPERATOR_KEY_LINE }];
+		expect(unattachableSshKeyNames([KEY_NAME], registered, operatorKey, makeConstants())).toEqual([]);
+	});
+
+	test("names the extra key when Massed holds another key under the name the operator gave the stored one", () => {
+		const registered = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" }];
+		const settings = settingsWith({ keyOwner: "operator", extraSshKeyName: "laptop" });
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual(["laptop"]);
+	});
+
+	test("names the extra key when Massed lists the operator's name without a public key to compare", () => {
+		const registered = [{ id: "key-1", name: "laptop", publicKey: null }];
+		const settings = settingsWith({ keyOwner: "operator", extraSshKeyName: "laptop" });
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual(["laptop"]);
+	});
+
+	test("keeps the name attachable when this build cannot derive the operator's stored key line", () => {
+		const registered = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" }];
+		const unreadable: Settings = {
+			...operatorKey,
+			ssh: { ...operatorKey.ssh, storedPublicKeyLine: null },
+		};
+		expect(unattachableSshKeyNames(["laptop"], registered, unreadable, makeConstants())).toEqual([]);
+	});
+
+	test("treats the operator's extra key as attachable beside the control plane's own key", () => {
+		const registered = [{ id: "key-1", name: "laptop", publicKey: null }];
+		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: "laptop" });
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual([]);
 	});
 });
 
@@ -257,6 +377,41 @@ describe("first-run control-plane key registration", () => {
 		expect(secrets.read("sshPrivateKey")).not.toBeNull();
 	});
 
+	test("warns about an entry the vendor lists without a public key rather than calling it another key", async () => {
+		const massed = new FakeMassed();
+		massed.sshKeysResult = [{ id: "key-1", name: KEY_NAME, publicKey: null }];
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		const deps = makeDeps(massed, secrets, kv);
+
+		await ensureControlKey(deps);
+
+		expect(massed.sshKeyCreations).toHaveLength(0);
+		expect(deps.lines.some((entry) => entry.includes("a different SSH key is already registered"))).toBe(
+			false,
+		);
+		const line = deps.lines.find((entry) => entry.includes("without its public key"));
+		if (line === undefined) throw new Error("no unconfirmable-entry log line");
+		expect(line).toContain("\"level\":\"warn\"");
+		expect(line).toContain(KEY_NAME);
+	});
+
+	test("registers nothing and logs nothing when Massed holds this control plane's own key", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const stored = secrets.read("sshPrivateKey");
+		const own = publicKeyLineOf(stored ?? "");
+		if (own === null) throw new Error("expected a readable stored key");
+		const deps = makeDeps(massed, secrets, kv);
+
+		await ensureControlKey(deps);
+
+		expect(massed.sshKeyCreations).toHaveLength(1);
+		expect(deps.lines.some((entry) => entry.includes("SSH key"))).toBe(false);
+	});
+
 	test("leaves a stored operator key untouched and registers nothing", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
@@ -268,6 +423,19 @@ describe("first-run control-plane key registration", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(`${OPENSSH_PRIVATE_KEY}\n`);
 		expect(massed.sshKeyCreations).toHaveLength(0);
 		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBeNull();
+	});
+
+	test("propagates a failure the vendor did not report as a Massed error", async () => {
+		const massed = new FakeMassed();
+		massed.listSshKeys = async () => {
+			throw new TypeError("vendor client is broken");
+		};
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+
+		await expect(ensureControlKey(makeDeps(massed, secrets, kv))).rejects.toBeInstanceOf(TypeError);
+		expect(massed.sshKeyCreations).toHaveLength(0);
+		expect(secrets.read("sshPrivateKey")).not.toBeNull();
 	});
 
 	test("leaves a key the operator replaced after the control plane generated one untouched", async () => {

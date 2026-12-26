@@ -371,6 +371,33 @@ describe("user management", () => {
 		);
 		expect(reset.status).toBe(200);
 	});
+
+	test("ends the target user's sessions and Tela secret when an admin resets the password", async () => {
+		expect((await context.router.handle(authed(MEMBER_TOKEN, "/api/status"))).status).toBe(200);
+		expect((await context.router.handle(authed(MEMBER_TOKEN, "/api/users"))).status).toBe(403);
+
+		const link = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(link.status).toBe(201);
+		const secret = linkSecret(requireString((await jsonRecord(link)).link, "link"));
+		expect(store.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
+
+		const reset = await context.router.handle(
+			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "member-new-password" }),
+		);
+		expect(reset.status).toBe(200);
+
+		// A stolen session does not outlive the reset meant to evict it, and the administrator who ran the reset stays signed in.
+		expect((await context.router.handle(authed(MEMBER_TOKEN, "/api/status"))).status).toBe(401);
+		expect((await context.router.handle(authed(ADMIN_TOKEN, "/api/users"))).status).toBe(200);
+
+		// A Tela link authenticates without a session, so the reset ends that bearer secret as well.
+		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
+	});
 });
 
 describe("tela links", () => {
@@ -2226,6 +2253,27 @@ describe("settings and secrets routes", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(`${key}\n`);
 	});
 
+	test("clears the control-plane ownership marker when the stored SSH private key is deleted", async () => {
+		const pair = generateControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
+
+		const removed = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/settings/secrets/sshPrivateKey", {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(removed.status).toBe(200);
+		expect(secrets.has("sshPrivateKey")).toBe(false);
+		expect(store.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe("");
+
+		// A key the operator pastes back afterwards is theirs, not one the control plane claims to have generated.
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		expect(settingsStore.get().ssh.keyOwner).toBe("operator");
+	});
+
 	test("lists the registered SSH keys the extra-key dropdown offers", async () => {
 		local.massed.sshKeysResult = [
 			{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
@@ -2329,7 +2377,7 @@ describe("settings and secrets routes", () => {
 		expect(primed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered: tela-control",
+			detail: "SSH key not usable in Massed: tela-control",
 		});
 
 		// The vendor key listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
@@ -2345,7 +2393,7 @@ describe("settings and secrets routes", () => {
 			listingReached();
 			await gate;
 			return [
-				{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+				{ id: "key-1", name: "tela-control", publicKey: pair.publicKeyLine },
 				{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 			];
 		};

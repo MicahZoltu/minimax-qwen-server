@@ -478,6 +478,6 @@ export function decodeAccountBilling(body: unknown): AccountBillingWire {
 	}
 	return {
 		balanceCents: typeof rawCents === "number" ? rawCents : null,
-		balanceError: typeof rawError === "string" ? rawError : null,
+		balanceError: typeof rawError === "string" ? redactText(rawError) : null,
 	};
 }
