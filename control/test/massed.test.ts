@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { MassedBillingClient, createBillingClient } from "../src/massed/billing.ts";
+import { MassedBillingClient } from "../src/massed/billing.ts";
 import { MassedHttpClient, createMassedClient } from "../src/massed/client.ts";
 import type { MassedHttpDeps } from "../src/massed/http.ts";
 import {
@@ -761,9 +761,9 @@ function makeBilling(deps: Partial<MassedHttpDeps> = {}): MassedBillingClient {
 }
 
 describe("BillingClient", () => {
-	test("reports the balance cents the account billing payload carries", async () => {
+	test("reads the balance cents out of the vendor's own billing payload", async () => {
 		const billing = makeBilling();
-		expect(await billing.balance()).toEqual({ status: "available", cents: 2500 });
+		expect(await billing.balance()).toEqual({ status: "available", cents: 2748 });
 	});
 
 	test("does not retry the account billing read on a retryable status", async () => {
@@ -802,6 +802,12 @@ describe("BillingClient", () => {
 		expect(unavailableReasonOf(await billing.balance())).toBe("Massed reported no account balance");
 	});
 
+	test("reports unavailable rather than reading an amount out of the decimal balance string", async () => {
+		mock.billing.body = { balance: "27.48", balanceError: null };
+		const billing = makeBilling();
+		expect(unavailableReasonOf(await billing.balance())).toBe("Massed reported no account balance");
+	});
+
 	test("names the missing View billing permission when Massed answers 403", async () => {
 		mock.billing = { status: 403, body: { message: "Forbidden", code: "forbidden" } };
 		const billing = makeBilling({ maxAttempts: 1 });
@@ -820,14 +826,5 @@ describe("BillingClient", () => {
 		mock.billing.body = { balanceCents: "twenty five", balanceError: null };
 		const billing = makeBilling({ maxAttempts: 1 });
 		expect(unavailableReasonOf(await billing.balance())).toContain("balanceCents");
-	});
-
-	test("createBillingClient reads the same account billing payload", async () => {
-		const billing = createBillingClient(
-			{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
-			undefined,
-			{ fetch: mock.fetch, random: () => 1, sleep: async () => {} },
-		);
-		expect(await billing.balance()).toEqual({ status: "available", cents: 2500 });
 	});
 });

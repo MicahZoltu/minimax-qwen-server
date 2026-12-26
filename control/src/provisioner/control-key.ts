@@ -5,13 +5,13 @@ import { isMassedError } from "../massed/types.ts";
 import type { SecretsStore } from "../secrets.ts";
 import type { MassedClient, Settings, SshKey } from "../types.ts";
 
-export interface ControlKeyPair {
+interface ControlKeyPair {
 	privateKeyPem: string;
 	publicKeyLine: string;
 }
 
 // A fresh install configures no SSH key: the control plane generates its own ed25519 pair, whose PKCS#8 private PEM is the shape the secrets store validates and the image's openssh reads, and whose public line is the OpenSSH form Massed registers. The private PEM is the only output kept, so the public half is re-derived from it and there is one authoritative public key.
-export function generateControlKeyPair(): ControlKeyPair {
+function generateControlKeyPair(): ControlKeyPair {
 	const pair = generateKeyPairSync("ed25519", {
 		privateKeyEncoding: { type: "pkcs8", format: "pem" },
 	});

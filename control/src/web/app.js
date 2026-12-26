@@ -3,6 +3,9 @@ const CSRF_HEADER = "x-control-csrf";
 // The server refuses anything shorter on the change-password and create-user routes, so the forms say so before the round trip.
 const MIN_PASSWORD_LENGTH = 8;
 
+// The change-password route answers 401 for a wrong current password, which is an answer about the credential typed into the form rather than an expired session, so the page tells the two apart by the message the route gives.
+const WRONG_CURRENT_PASSWORD_ERROR = "current password is incorrect";
+
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
 
@@ -97,13 +100,14 @@ function api(path, options) {
 		init.body = JSON.stringify(opts.json);
 	}
 	return fetch(apiUrl(path), init).then(function (res) {
-		if (res.status === 401 && !opts.public) {
-			handleUnauthorized();
-			throw new Error("Session expired");
-		}
 		return readJson(res).then(function (data) {
 			if (!res.ok) {
 				const message = data && typeof data.error === "string" ? data.error : "HTTP " + res.status;
+				// The refusal a wrong current password carries is about the credential in the form and not about the session, so only the other 401s end the session.
+				if (res.status === 401 && !opts.public && message !== WRONG_CURRENT_PASSWORD_ERROR) {
+					handleUnauthorized();
+					throw new Error("Session expired");
+				}
 				if (res.status === 403 && message === "password change required") showChange(true);
 				throw new Error(message);
 			}
@@ -230,10 +234,14 @@ function loadInstance() {
 	}).then(loadCost);
 }
 
+// The balance answer fills one block of two rows, so a read the page could not complete keeps them and names the failure instead of leaving the block out of the panel.
 function loadCost() {
 	return Promise.all([
 		api("api/instance/availability").catch(function () { return null; }),
-		api("api/instance/balance").catch(function () { return null; })
+		api("api/instance/balance").then(
+			function (data) { return { ok: true, data: data }; },
+			function (err) { return { ok: false, message: err.message }; }
+		)
 	]).then(function (results) {
 		renderCost(results[0], results[1]);
 	});
@@ -320,18 +328,24 @@ function renderCost(availability, balance) {
 			dl.appendChild(make("dd", null, a.regionsWithCapacityAvailable.join(", ")));
 		}
 	}
-	if (balance) {
-		dl.appendChild(make("dt", null, "Balance"));
-		if (balance.balance && balance.balance.status === "available") {
-			dl.appendChild(make("dd", null, centsText(balance.balance.cents)));
-		} else {
-			// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented.
-			const reason = balance.balance && balance.balance.reason ? balance.balance.reason : "unknown";
-			dl.appendChild(make("dd", "muted", reason));
-		}
+	dl.appendChild(make("dt", null, "Balance"));
+	if (!balance.ok) {
+		// Both amounts come from one answer, so a failed read names the same reason on both rows instead of showing an amount the page made up.
+		dl.appendChild(make("dd", "bad", balance.message));
 		dl.appendChild(make("dt", null, "Session spend"));
-		dl.appendChild(make("dd", null, centsText(balance.spendCents)));
+		dl.appendChild(make("dd", "muted", balance.message));
+		return;
 	}
+	const cost = balance.data || {};
+	if (cost.balance && cost.balance.status === "available") {
+		dl.appendChild(make("dd", null, centsText(cost.balance.cents)));
+	} else {
+		// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented.
+		const reason = cost.balance && cost.balance.reason ? cost.balance.reason : "unknown";
+		dl.appendChild(make("dd", "muted", reason));
+	}
+	dl.appendChild(make("dt", null, "Session spend"));
+	dl.appendChild(make("dd", null, centsText(cost.spendCents)));
 }
 
 function loadQueue() {
@@ -652,10 +666,8 @@ function onChangePassword(event) {
 		setError("changeError", "New password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
 		return;
 	}
-	// The route answers 401 for a wrong current password, so this call does not read that answer as an expired session.
 	api("api/auth/change-password", {
 		method: "POST",
-		public: true,
 		json: { currentPassword: $("currentPassword").value, newPassword: next }
 	}).then(function (data) {
 		if (data && data.user) state.user = data.user;

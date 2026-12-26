@@ -82,7 +82,7 @@ export const controlConstants: ControlConstants = {
 		// Massed's own preconfigured image, "Ubuntu Server 24.04 w/ Drivers": the host preflight fails without the NVIDIA drivers it carries, and a bare Ubuntu 24.04 base image has none, so the launch image is pinned here rather than left to a setting an operator has to get right.
 		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
-		// A fixed vendor key name of its own, rather than something derived from the instance-name prefix, so the control plane finds and reuses the one key it registered on every later boot and an operator reading the Massed console can see the key came from this tool.
+		// One fixed, deterministic name: an operator reading the Massed console sees the key came from this tool, and every later boot looks the same name up to find the one key it registered instead of registering another.
 		controlKeyName: "tela-control",
 		launchTimeoutSec: 300,
 	},

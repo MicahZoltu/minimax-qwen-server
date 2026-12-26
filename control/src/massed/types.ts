@@ -81,7 +81,7 @@ export interface TokenValidationWire {
 	message?: string;
 }
 
-// The account billing payload also carries recharge settings and a decimal `balance` whose unit the vendor does not document, so only the integer `balanceCents` and the reason an unreadable balance carries are decoded.
+// A live `GET /account/billing` answer carries the integer `balanceCents` beside a dollar-formatted `balance` string of the same amount ("27.48" for 2748 cents) and recharge settings, so the decode reads the integer cents and the reason an unreadable balance carries; reading the string instead would mean assuming its scale from the amount beside it.
 export interface AccountBillingWire {
 	balanceCents: number | null;
 	balanceError: string | null;

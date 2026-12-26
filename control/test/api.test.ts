@@ -9,7 +9,6 @@ import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedTransportError } from "../src/massed/types.ts";
-import { generateControlKeyPair } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
@@ -24,6 +23,7 @@ import {
 	immediateSleep,
 	jsonRecord,
 	makeContext,
+	makeControlKeyPair,
 	makeInstanceRecord,
 	makeSettings,
 	requireArray,
@@ -291,6 +291,27 @@ describe("auth routes", () => {
 		expect(logout.status).toBe(200);
 		expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
 		expect((await context.router.handle(authed(MEMBER_TOKEN, "/api/status"))).status).toBe(401);
+	});
+
+	test("tells a wrong current password apart from a dead session", async () => {
+		// The page tells a wrong current password from a session that expired by the message this route answers, so both messages are pinned here.
+		const wrong = await context.router.handle(
+			jsonPost(MEMBER_TOKEN, "/api/auth/change-password", {
+				currentPassword: "not-the-password",
+				newPassword: "new-password",
+			}),
+		);
+		expect(wrong.status).toBe(401);
+		expect(await wrong.json()).toEqual({ error: "current password is incorrect" });
+
+		const expired = await context.router.handle(
+			jsonPost("expired-token", "/api/auth/change-password", {
+				currentPassword: "secret",
+				newPassword: "new-password",
+			}),
+		);
+		expect(expired.status).toBe(401);
+		expect(await expired.json()).toEqual({ error: "unauthorized" });
 	});
 });
 
@@ -2254,7 +2275,7 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("clears the control-plane ownership marker when the stored SSH private key is deleted", async () => {
-		const pair = generateControlKeyPair();
+		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
 		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
@@ -2292,6 +2313,17 @@ describe("settings and secrets routes", () => {
 
 		const forbidden = await local.context.router.handle(authed(MEMBER_TOKEN, "/api/settings/ssh-keys"));
 		expect(forbidden.status).toBe(403);
+	});
+
+	test("reads the dropdown SSH key listing with no retry", async () => {
+		const listings: Array<{ retry?: boolean } | undefined> = [];
+		local.massed.listSshKeys = async (options?: { retry?: boolean }) => {
+			listings.push(options);
+			return [];
+		};
+		const res = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings/ssh-keys"));
+		expect(res.status).toBe(200);
+		expect(listings).toEqual([{ retry: false }]);
 	});
 
 	test("reports a failed SSH key listing instead of failing the request", async () => {
@@ -2365,7 +2397,7 @@ describe("settings and secrets routes", () => {
 
 	test("answers the status read after a settings save with the report that save started", async () => {
 		// The control plane owns the stored key here, so the ssh-key row waits on the vendor listing the probe reads rather than refusing before it.
-		const pair = generateControlKeyPair();
+		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
 		const primed = await local.context.router.handle(

@@ -97,17 +97,19 @@ export class MockMassed {
 		status: 200,
 		body: { message: "Valid Token" },
 	};
+	// The verbatim body a live `GET /account/billing` answer carried, so the decoder is exercised against the payload the vendor really sends rather than one this repository invented.
 	billing: { status: number; body: unknown } = {
 		status: 200,
 		body: {
-			billingMethod: "card",
+			billingMethod: "crypto",
 			rechargeThresholdCents: 1000,
-			rechargeThreshold: 10,
+			rechargeThreshold: "10.00",
 			rechargeAmountCents: 5000,
-			rechargeAmount: 50,
-			balanceCents: 2500,
-			balance: 25,
+			rechargeAmount: "50.00",
+			balanceCents: 2748,
+			balance: "27.48",
 			balanceError: null,
+			balanceRetryAfterSeconds: null,
 		},
 	};
 

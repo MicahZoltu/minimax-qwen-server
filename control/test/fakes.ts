@@ -10,7 +10,9 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import type { ControlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../src/constants.ts";
+import { ensureControlKey } from "../src/provisioner/control-key.ts";
+import { MemorySecretsStore } from "../src/secrets.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
@@ -122,6 +124,30 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 		},
 	};
 	return { ...base, ...overrides };
+}
+
+// A generated control-plane key pair is only reachable through the first boot that creates it, so a test that needs one lets that boot run and reads back the private PEM it stored and the public line it recorded beside it.
+export async function makeControlKeyPair(): Promise<{ privateKeyPem: string; publicKeyLine: string }> {
+	const secrets = new MemorySecretsStore();
+	const kvValues = new Map<string, string>();
+	await ensureControlKey({
+		keyName: makeConstants().massed.controlKeyName,
+		massed: new FakeMassed(),
+		secrets,
+		kv: {
+			getKv: (key: string): string | null => kvValues.get(key) ?? null,
+			setKv: (key: string, value: string): void => {
+				kvValues.set(key, value);
+			},
+		},
+		logger: new Logger("error", () => {}),
+	});
+	const privateKeyPem = secrets.read("sshPrivateKey");
+	const publicKeyLine = kvValues.get(CONTROL_KEY_MARKER_KV_KEY) ?? "";
+	if (privateKeyPem === null || publicKeyLine === "") {
+		throw new Error("the first boot stored no control-plane key pair");
+	}
+	return { privateKeyPem, publicKeyLine };
 }
 
 export function makeInstanceRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {

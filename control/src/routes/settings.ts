@@ -72,7 +72,8 @@ interface SshKeyListing {
 // The dropdown that picks massed.extraSshKeyName offers the account's keys, which is a live vendor read, so a failed read reports itself as failed rather than emptying the list without a word or failing the request that draws the settings panel.
 async function sshKeyListing(ctx: AppContext): Promise<SshKeyListing> {
 	try {
-		const keys = await ctx.massed.listSshKeys();
+		// The Settings tab reads this listing each time it opens, so a slow vendor gets one attempt here rather than the whole retry budget, for the same reason the balance read in control/src/massed/billing.ts sets retry: false.
+		const keys = await ctx.massed.listSshKeys({ retry: false });
 		return {
 			sshKeys: keys.map((key) => ({ id: key.id, name: key.name })),
 			sshKeysRead: "ok",

@@ -6,14 +6,20 @@ import { MassedPermissionError } from "../src/massed/types.ts";
 import {
 	controlledPublicKeyLine,
 	ensureControlKey,
-	generateControlKeyPair,
 	publicKeyLineOf,
 	sshKeyNamesToAttach,
 	unattachableSshKeyNames,
 } from "../src/provisioner/control-key.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
 import type { Settings } from "../src/types.ts";
-import { CONTROL_KEY_LINE, FakeMassed, OPERATOR_KEY_LINE, makeConstants, makeSettings } from "./fakes.ts";
+import {
+	CONTROL_KEY_LINE,
+	FakeMassed,
+	OPERATOR_KEY_LINE,
+	makeConstants,
+	makeControlKeyPair,
+	makeSettings,
+} from "./fakes.ts";
 
 const KEY_NAME = "tela-control";
 
@@ -88,15 +94,15 @@ function settingsWith(overrides: {
 }
 
 describe("control-plane SSH key material", () => {
-	test("generates a private PEM the secrets store accepts and an OpenSSH public line", () => {
-		const pair = generateControlKeyPair();
+	test("generates a private PEM the secrets store accepts and an OpenSSH public line", async () => {
+		const pair = await makeControlKeyPair();
 		expect(secretValueProblem("sshPrivateKey", pair.privateKeyPem)).toBeNull();
 		expect(pair.privateKeyPem.startsWith("-----BEGIN PRIVATE KEY-----")).toBe(true);
 		expect(pair.publicKeyLine).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/=]+$/);
 	});
 
-	test("recovers the public line of a freshly generated key from its private PEM alone", () => {
-		const pair = generateControlKeyPair();
+	test("recovers the public line of a freshly generated key from its private PEM alone", async () => {
+		const pair = await makeControlKeyPair();
 		expect(publicKeyLineOf(pair.privateKeyPem)).toBe(pair.publicKeyLine);
 	});
 
@@ -115,44 +121,44 @@ describe("control-plane SSH key material", () => {
 		expect(publicKeyLineOf("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----")).toBeNull();
 	});
 
-	test("reads blank and malformed key text as unreadable rather than throwing", () => {
+	test("reads blank and malformed key text as unreadable rather than throwing", async () => {
 		expect(publicKeyLineOf("")).toBeNull();
 		expect(publicKeyLineOf("not a key at all")).toBeNull();
-		const pair = generateControlKeyPair();
+		const pair = await makeControlKeyPair();
 		expect(publicKeyLineOf(pair.privateKeyPem.slice(0, pair.privateKeyPem.length - 40))).toBeNull();
 	});
 });
 
 describe("control-plane key ownership", () => {
-	test("claims a stored key whose derived public line matches the recorded one", () => {
-		const pair = generateControlKeyPair();
+	test("claims a stored key whose derived public line matches the recorded one", async () => {
+		const pair = await makeControlKeyPair();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), pair.publicKeyLine)).toBe(
 			pair.publicKeyLine,
 		);
 	});
 
-	test("does not claim a stored key that differs from the recorded one", () => {
-		const recorded = generateControlKeyPair();
-		const replaced = generateControlKeyPair();
+	test("does not claim a stored key that differs from the recorded one", async () => {
+		const recorded = await makeControlKeyPair();
+		const replaced = await makeControlKeyPair();
 		expect(
 			controlledPublicKeyLine(publicKeyLineOf(replaced.privateKeyPem), recorded.publicKeyLine),
 		).toBeNull();
 	});
 
-	test("does not claim any key when nothing was recorded", () => {
-		const pair = generateControlKeyPair();
+	test("does not claim any key when nothing was recorded", async () => {
+		const pair = await makeControlKeyPair();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), null)).toBeNull();
 	});
 
-	test("does not claim a stored key it cannot read", () => {
-		const recorded = generateControlKeyPair();
+	test("does not claim a stored key it cannot read", async () => {
+		const recorded = await makeControlKeyPair();
 		expect(
 			controlledPublicKeyLine(publicKeyLineOf(OPENSSH_PRIVATE_KEY), recorded.publicKeyLine),
 		).toBeNull();
 	});
 
-	test("does not claim a stored key against the cleared marker a deleted key leaves behind", () => {
-		const pair = generateControlKeyPair();
+	test("does not claim a stored key against the cleared marker a deleted key leaves behind", async () => {
+		const pair = await makeControlKeyPair();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "")).toBeNull();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "   ")).toBeNull();
 		expect(controlledPublicKeyLine("", "")).toBeNull();

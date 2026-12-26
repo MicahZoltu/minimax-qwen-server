@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
-import { generateControlKeyPair } from "../src/provisioner/control-key.ts";
 import {
 	DbSettingsStore,
 	SETTINGS_KV_KEY,
@@ -14,7 +13,7 @@ import {
 } from "../src/settings.ts";
 import type { SettingsKvStore } from "../src/settings.ts";
 import type { RuntimeSettings, Settings } from "../src/types.ts";
-import { makeSettings } from "./fakes.ts";
+import { makeControlKeyPair, makeSettings } from "./fakes.ts";
 
 const SECRETS_DIR = "/control-test/secrets";
 const SSH_PRIVATE_KEY = [
@@ -245,8 +244,8 @@ describe("mergeSettings", () => {
 		expect(settings.ssh.storedPublicKeyLine).toBeNull();
 	});
 
-	test("reports the control plane's own key when the stored key matches the recorded public line", () => {
-		const pair = generateControlKeyPair();
+	test("reports the control plane's own key when the stored key matches the recorded public line", async () => {
+		const pair = await makeControlKeyPair();
 		const secrets = new MemorySecretsStore();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 
@@ -256,8 +255,8 @@ describe("mergeSettings", () => {
 		expect(settings.ssh.storedPublicKeyLine).toBe(pair.publicKeyLine);
 	});
 
-	test("reports a stored key the control plane did not record as the operator's", () => {
-		const pair = generateControlKeyPair();
+	test("reports a stored key the control plane did not record as the operator's", async () => {
+		const pair = await makeControlKeyPair();
 		const secrets = new MemorySecretsStore();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 
@@ -270,7 +269,7 @@ describe("mergeSettings", () => {
 			defaultRuntimeSettings(),
 			secrets,
 			SECRETS_DIR,
-			generateControlKeyPair().publicKeyLine,
+			(await makeControlKeyPair()).publicKeyLine,
 		);
 		expect(replaced.ssh.keyOwner).toBe("operator");
 		expect(replaced.ssh.storedPublicKeyLine).toBe(pair.publicKeyLine);
@@ -286,8 +285,8 @@ describe("mergeSettings", () => {
 		expect(settings.ssh.storedPublicKeyLine).toBeNull();
 	});
 
-	test("reads the recorded public line from the kv row to decide ownership", () => {
-		const pair = generateControlKeyPair();
+	test("reads the recorded public line from the kv row to decide ownership", async () => {
+		const pair = await makeControlKeyPair();
 		const secrets = new MemorySecretsStore();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		const settingsStore = new DbSettingsStore(
