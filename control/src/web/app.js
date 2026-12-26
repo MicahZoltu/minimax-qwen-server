@@ -24,6 +24,7 @@ const state = {
 	jobs: [],
 	telaUsers: [],
 	telaLinksByUser: {},
+	telaLinkMintSeq: 0,
 	sshKeys: [],
 	runtime: null,
 	instance: null,
@@ -150,6 +151,9 @@ function setConnection(connected) {
 
 function showLogin() {
 	state.user = null;
+	clearTelaLinks();
+	// The panels belong to the account that just left, so the next sign-in starts on the dashboard; refreshAll() reads everything the dashboard needs, while the panels behind the other tabs reload when their tab is selected.
+	selectTab("dashboard");
 	$("loginView").hidden = false;
 	$("changeView").hidden = true;
 	$("appView").hidden = true;
@@ -731,17 +735,20 @@ function loadSecrets() {
 	});
 }
 
+// A listing answers with the state the server held when it handled the read, so the mint counter captured here tells the render which mints the answer can know about.
 function loadTelaLinks() {
+	const listingSeq = state.telaLinkMintSeq;
 	return api("api/users").then(function (data) {
 		setError("telaLinksError", "");
 		state.telaUsers = itemsOf(data, "users");
-		renderTelaLinks();
+		renderTelaLinks(listingSeq);
 	}).catch(function (err) {
 		setError("telaLinksError", err.message);
 	});
 }
 
-function renderTelaLinks() {
+function renderTelaLinks(listingSeq) {
+	pruneTelaLinks(listingSeq);
 	const body = $("telaLinksBody");
 	clear(body);
 	if (!state.telaUsers.length) {
@@ -759,11 +766,12 @@ function renderTelaLinks() {
 		tr.appendChild(make("td", user.disabled ? "muted" : null, user.disabled ? "disabled" : "active"));
 		tr.appendChild(telaLinkCell(user));
 		const actions = make("td");
-		const rotate = make("button", "small", hasLinkOf(user) ? "Rotate" : "Create");
+		const hasLink = Boolean(user.telaSecretCreatedAt);
+		const rotate = make("button", "small", hasLink ? "Rotate" : "Create");
 		rotate.type = "button";
 		rotate.addEventListener("click", function () { rotateTelaSecret(user.id); });
 		actions.appendChild(rotate);
-		if (hasLinkOf(user)) {
+		if (hasLink) {
 			actions.appendChild(document.createTextNode(" "));
 			const revoke = make("button", "ghost small danger", "Revoke");
 			revoke.type = "button";
@@ -775,17 +783,43 @@ function renderTelaLinks() {
 	});
 }
 
-function hasLinkOf(user) {
-	return Boolean(user.telaSecretCreatedAt) || Boolean(state.telaLinksByUser[user.id]);
+// A minted link is that account's Tela bearer secret, so it is dropped from the map and from the rows when the session ends: a row left in the DOM keeps its value for whoever signs in on this tab next.
+function clearTelaLinks() {
+	state.telaLinksByUser = {};
+	clear($("telaLinksBody"));
+}
+
+// The plaintext link is a bearer secret, so a listing drops the entries the server no longer backs: a deleted user, a revoked or reset secret, and a rotation another session performed each leave a link this page must stop showing and holding. A listing requested before a mint finished cannot know about that mint's secret, so it leaves the entry alone and the listing the mint itself starts decides the entry's fate.
+function pruneTelaLinks(listingSeq) {
+	const usersById = {};
+	state.telaUsers.forEach(function (user) {
+		usersById[user.id] = user;
+	});
+	Object.keys(state.telaLinksByUser).forEach(function (id) {
+		const entry = state.telaLinksByUser[id];
+		if (entry.mintSeq > listingSeq) return;
+		const user = usersById[id];
+		if (user === undefined || !user.telaSecretCreatedAt) {
+			delete state.telaLinksByUser[id];
+			return;
+		}
+		// The mint response carries only the link, so the first listing requested after the mint records the createdAt of the secret that mint created; any later value belongs to a rotation this page did not mint.
+		if (entry.createdAt === null) {
+			entry.createdAt = user.telaSecretCreatedAt;
+			return;
+		}
+		if (entry.createdAt !== user.telaSecretCreatedAt) delete state.telaLinksByUser[id];
+	});
 }
 
 // The plaintext link exists only in the response that minted it, so only a link minted in this page session is rendered; a link minted earlier shows that it exists, because the server keeps only its hash and cannot return it again.
 function telaLinkCell(user) {
-	const link = state.telaLinksByUser[user.id];
-	if (!link) {
+	const entry = state.telaLinksByUser[user.id];
+	if (entry === undefined) {
 		const hasLink = Boolean(user.telaSecretCreatedAt);
 		return make("td", hasLink ? "ok" : "muted", hasLink ? "set" : "none");
 	}
+	const link = entry.link;
 	const td = make("td");
 	const input = make("input", "mono");
 	input.type = "text";
@@ -834,7 +868,8 @@ function clearCreateUserForm() {
 function rotateTelaSecret(id) {
 	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
 		.then(function (data) {
-			state.telaLinksByUser[id] = data.link;
+			state.telaLinkMintSeq += 1;
+			state.telaLinksByUser[id] = { link: data.link, createdAt: null, mintSeq: state.telaLinkMintSeq };
 			notice("Link created; copy it now, it will not be shown again.");
 			return loadTelaLinks();
 		})
@@ -879,10 +914,9 @@ function loadSettings() {
 	});
 }
 
-// Both saves send the same complete settings document; the Runtime form passes the origin typed in its input, while the SSH-key select passes the stored origin so a half-typed origin edit is not persisted by picking a key.
-function saveSettings(publicOrigin, extraSshKeyName, errorId) {
+// Both saves send the same complete settings document and report a failure on the one settings error line; the Runtime form passes the origin typed in its input, while the SSH-key select passes the stored origin so a half-typed origin edit is not persisted by picking a key.
+function saveSettings(publicOrigin, extraSshKeyName) {
 	setError("settingsError", "");
-	setError("sshKeysError", "");
 	return api("api/settings", {
 		method: "PUT",
 		json: { web: { publicOrigin: publicOrigin }, massed: { extraSshKeyName: extraSshKeyName } }
@@ -892,18 +926,20 @@ function saveSettings(publicOrigin, extraSshKeyName, errorId) {
 			if (data && data.runtime) renderSettings(data.runtime);
 		})
 		.catch(function (err) {
-			setError(errorId, err.message);
+			setError("settingsError", err.message);
+			// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to.
+			if (state.runtime) renderSshKeyOptions();
 		});
 }
 
 function onSubmitSettings(event) {
 	event.preventDefault();
-	return saveSettings($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null, "settingsError");
+	return saveSettings($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null);
 }
 
 function onExtraSshKeyChange() {
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, "sshKeysError");
+	return saveSettings(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null);
 }
 
 function recheckPrerequisites() {

@@ -1,4 +1,5 @@
 import type { AppContext } from "../context.ts";
+import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
 import { clearControlKeyMarker } from "../provisioner/control-key.ts";
 import { body, json, type Router } from "../router.ts";
@@ -38,10 +39,13 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 	return status;
 }
 
-// A settings or secret write is where the operator supplies the token the control plane registers its key with, so the re-check retries the registration before it probes.
+// A settings or secret write is where the operator supplies the token the control plane registers its key with, so the re-check retries the registration before it probes; the voided chain has no caller to catch a rejection, so an unexpected defect is logged here rather than left to reach the process-exit handler an unhandled rejection triggers.
 function refreshPrerequisitesInBackground(ctx: AppContext): void {
 	void ctx.refreshPrerequisites().catch((error) => {
-		if (!isMassedError(error)) throw error;
+		if (!isMassedError(error)) {
+			ctx.logger.error("prerequisite reprobe failed unexpectedly", { error: errorMessage(error) });
+			return;
+		}
 		ctx.logger.error("prerequisite reprobe failed", { error: error.message });
 	});
 }

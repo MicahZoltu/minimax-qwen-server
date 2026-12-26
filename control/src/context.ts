@@ -2,7 +2,7 @@ import type { Auth } from "./auth.ts";
 import { TRUST_PROXY, type Paths } from "./config.ts";
 import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants } from "./constants.ts";
 import type { Store } from "./db.ts";
-import type { Logger } from "./logger.ts";
+import { errorMessage, type Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
 import { ensureControlKey } from "./provisioner/control-key.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -68,11 +68,11 @@ export interface AppContext extends RouterContext {
 	// Both submission paths draw on this one window, so a user cannot enqueue past the cap by switching from the façade to the session route.
 	submissions: SubmissionWindow;
 	reprobe(): Promise<PrerequisiteReport>;
-	// Resolves once the newest queued probe has settled, so a reader that follows a settings write waits for the report that write started instead of reading the snapshot the write invalidated.
+	// Resolves once the newest queued probe has settled; a refreshPrerequisites() call becomes that probe from the moment it starts, so awaiting this also waits for the key registration the refresh runs before its probe, and a reader that follows a settings write waits for the report that write started instead of reading the snapshot the write invalidated.
 	probeSettled(): Promise<void>;
 	// The control plane's key registration runs at boot and again from every re-check, because the token that authorises registration can arrive after the first boot.
 	ensureControlKey(): Promise<void>;
-	// A re-check retries the key registration before it probes, so the reported row reflects a credential stored after boot; it counts as the newest queued probe, so a status read after a settings write waits for the whole re-check.
+	// A re-check retries the key registration before it probes, so the reported row reflects a credential stored after boot; the probe runs whichever way the registration ends, and the whole chain, registration included, becomes the newest queued probe that probeSettled() waits for, so a status read after a settings write sees the report the write started.
 	refreshPrerequisites(): Promise<PrerequisiteReport>;
 	fetch: typeof fetch;
 	now: () => number;
@@ -138,14 +138,22 @@ export function createContext(deps: AppContextDeps): AppContext {
 		newestProbe = probe;
 		return probe;
 	};
-	const runEnsureControlKey = (): Promise<void> =>
-		ensureControlKey({
+	// A settings or secret write, a re-check, and the boot path each start the registration, so a call that overlaps one already in flight waits for that one instead of issuing a second create-key call the vendor would refuse.
+	let inFlightControlKey: Promise<void> | null = null;
+	const runEnsureControlKey = (): Promise<void> => {
+		if (inFlightControlKey !== null) return inFlightControlKey;
+		const run = ensureControlKey({
 			keyName: deps.constants.massed.controlKeyName,
 			massed: deps.massed,
 			secrets,
 			kv: deps.store,
 			logger: deps.logger,
+		}).finally(() => {
+			inFlightControlKey = null;
 		});
+		inFlightControlKey = run;
+		return run;
+	};
 	const context: AppContext = {
 		...deps,
 		settingsStore,
@@ -165,8 +173,18 @@ export function createContext(deps: AppContextDeps): AppContext {
 			await probe;
 		},
 		ensureControlKey: runEnsureControlKey,
+		// A rejected registration is logged rather than left to skip the probe, so the report an operator reads after a settings write is fresh either way and this promise rejects only when the probe itself does.
 		refreshPrerequisites: (): Promise<PrerequisiteReport> => {
-			const refresh = runEnsureControlKey().then(reprobe);
+			const refresh = runEnsureControlKey()
+				.then(
+					() => undefined,
+					(error: unknown) => {
+						deps.logger.error("control-plane SSH key registration failed unexpectedly", {
+							error: errorMessage(error),
+						});
+					},
+				)
+				.then(reprobe);
 			newestProbe = refresh;
 			return refresh;
 		},

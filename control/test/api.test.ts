@@ -2508,6 +2508,106 @@ describe("settings and secrets routes", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
 	});
 
+	test("coalesces concurrent registration triggers into one create-key call", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		local.massed.sshKeysResult = [];
+		// The listing the registration reads is held, so the second trigger arrives while the first registration is still in flight.
+		let listingReached: () => void = () => {};
+		const listing = new Promise<void>((resolve) => {
+			listingReached = resolve;
+		});
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		local.massed.listSshKeys = async () => {
+			listingReached();
+			await gate;
+			return local.massed.sshKeysResult;
+		};
+
+		const first = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(first.status).toBe(200);
+		await listing;
+		const second = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(second.status).toBe(200);
+		release();
+		await waitFor(() => local.context.prerequisites.current() !== null);
+
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
+		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+	});
+
+	test("logs an unexpected re-check defect instead of letting it escape the background chain", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		const lines: string[] = [];
+		const logged = makeContext(store, {
+			settingsStore,
+			secrets,
+			logger: new Logger("debug", (line) => lines.push(line)),
+		});
+		registerRoutes(logged.context.router);
+		// A defect the vendor client never raises is not a Massed error, so it reaches the catch of the voided background chain.
+		logged.massed.listSshKeys = async () => {
+			throw new TypeError("listing defect");
+		};
+
+		const res = await logged.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(res.status).toBe(200);
+		await waitFor(() => lines.some((entry) => entry.includes("prerequisite reprobe failed unexpectedly")));
+		const line = lines.find((entry) => entry.includes("prerequisite reprobe failed unexpectedly"));
+		if (line === undefined) throw new Error("no re-check failure log line");
+		expect(line).toContain("\"level\":\"error\"");
+		expect(line).toContain("listing defect");
+		// The same defect rejected the registration, so the probe reaching its token row proves the rejection did not skip the probe.
+		expect(logged.massed.validateTokenCalls).toBeGreaterThan(0);
+		expect(lines.some((entry) => entry.includes("control-plane SSH key registration failed unexpectedly"))).toBe(true);
+	});
+
+	test("probes even when the registration rejects, so a status read sees a fresh report", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		const lines: string[] = [];
+		const logged = makeContext(store, {
+			settingsStore,
+			secrets,
+			logger: new Logger("debug", (line) => lines.push(line)),
+		});
+		registerRoutes(logged.context.router);
+		// Only the listing the registration reads fails, so the registration rejects while the probe that follows it still publishes a report.
+		const listing = logged.massed.listSshKeys.bind(logged.massed);
+		let calls = 0;
+		logged.massed.listSshKeys = async () => {
+			calls += 1;
+			if (calls === 1) throw new TypeError("listing defect");
+			return listing();
+		};
+
+		const res = await logged.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(res.status).toBe(200);
+		await logged.context.probeSettled();
+		const report = logged.context.prerequisites.current();
+		if (report === null) throw new Error("expected a stored prerequisite report");
+		expect(prerequisiteItemOf(report, "ssh-key")).toEqual({
+			ok: false,
+			detail: "SSH key not registered in Massed: tela-control",
+		});
+		expect(lines.some((entry) => entry.includes("control-plane SSH key registration failed unexpectedly"))).toBe(true);
+	});
+
 	test("keeps a settings write successful and the probe honest when Massed refuses the registration", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
