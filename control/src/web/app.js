@@ -942,16 +942,26 @@ function loadSettings() {
 	});
 }
 
-// Both saves send the same complete settings document and report a failure on the one settings error line; the Runtime form passes the origin typed in its input, while the SSH-key select passes the stored origin so a half-typed origin edit is not persisted by picking a key.
-function saveSettings(publicOrigin, extraSshKeyName) {
+// A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
+function settingsPayload(publicOrigin, extraSshKeyName) {
+	const payload = { web: { publicOrigin: publicOrigin } };
+	if (state.sshKeysLoaded) payload.massed = { extraSshKeyName: extraSshKeyName };
+	return payload;
+}
+
+// A key-select save repaints the runtime state and the select alone, because the origin input holds text the operator may still be typing and has not saved.
+function applySavedKey(runtime) {
+	state.runtime = runtime;
+	if (state.sshKeysLoaded) renderSshKeyOptions();
+}
+
+// Both saves report a failure on the one settings error line and hand the saved runtime to the caller, which repaints the parts of the form its own input owns.
+function saveSettings(payload, applySavedRuntime) {
 	setError("settingsError", "");
-	return api("api/settings", {
-		method: "PUT",
-		json: { web: { publicOrigin: publicOrigin }, massed: { extraSshKeyName: extraSshKeyName } }
-	})
+	return api("api/settings", { method: "PUT", json: payload })
 		.then(function (data) {
 			notice("Settings saved.");
-			if (data && data.runtime) renderSettings(data.runtime);
+			if (data && data.runtime) applySavedRuntime(data.runtime);
 		})
 		.catch(function (err) {
 			setError("settingsError", err.message);
@@ -962,14 +972,14 @@ function saveSettings(publicOrigin, extraSshKeyName) {
 
 function onSubmitSettings(event) {
 	event.preventDefault();
-	// A failed settings load leaves the select empty, so the form refuses to save rather than send a null key name that would clear the stored one.
+	// A failed settings load leaves the form empty, so it refuses to save; a key listing that has not answered yet is covered by settingsPayload, which leaves the key name out of the document.
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null);
+	return saveSettings(settingsPayload($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null), renderSettings);
 }
 
 function onExtraSshKeyChange() {
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null);
+	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null), applySavedKey);
 }
 
 function recheckPrerequisites() {
