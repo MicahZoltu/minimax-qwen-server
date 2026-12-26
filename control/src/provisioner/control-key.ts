@@ -67,33 +67,60 @@ export function sshKeyNamesToAttach(settings: Settings, constants: ControlConsta
 	};
 }
 
-// A key name Massed does not list cannot be attached, so the launch and the prerequisite row refuse on the same names; a name the vendor holds another key under is refused as well, because attaching a key the control plane does not hold boots an instance it cannot reach over SSH.
+export interface UnattachableSshKeyNames {
+	notRegistered: string[];
+	mismatched: string[];
+}
+
+// A key name Massed does not list cannot be attached, and a name Massed holds another key under cannot either, so the launch and the prerequisite row refuse on the same names while keeping the two reasons apart: only the second one needs the operator to delete the vendor's entry.
 export function unattachableSshKeyNames(
 	names: readonly string[],
 	registered: readonly SshKey[],
 	settings: Settings,
 	constants: ControlConstants,
-): string[] {
-	return names.filter((name) => !attachable(name, registered, settings, constants));
+): UnattachableSshKeyNames {
+	const unattachable: UnattachableSshKeyNames = { notRegistered: [], mismatched: [] };
+	for (const name of names) {
+		const reason = unattachableReason(name, registered, settings, constants);
+		if (reason === null) continue;
+		if (reason === "not-registered") unattachable.notRegistered.push(name);
+		else unattachable.mismatched.push(name);
+	}
+	return unattachable;
 }
 
-function attachable(
+type UnattachableReason = "not-registered" | "mismatched";
+
+function unattachableReason(
 	name: string,
 	registered: readonly SshKey[],
 	settings: Settings,
 	constants: ControlConstants,
-): boolean {
+): UnattachableReason | null {
 	const key = registered.find((entry) => entry.name === name);
-	if (key === undefined) return false;
+	if (key === undefined) return "not-registered";
 	// The control plane reaches an instance only with the key it holds stored, so it attaches no name while no key is stored, the generated control-plane name is held to the line this control plane derived, and an operator's stored key holds every name a launch attaches to that line: naming another vendor key would boot an instance the control plane cannot reach.
-	if (settings.ssh.keyOwner === "none") return false;
+	if (settings.ssh.keyOwner === "none") return "mismatched";
 	if (name === constants.massed.controlKeyName && settings.ssh.keyOwner === "control-plane") {
-		return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine);
+		return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine) ? null : "mismatched";
 	}
-	if (settings.ssh.keyOwner !== "operator") return true;
+	if (settings.ssh.keyOwner !== "operator") return null;
 	// A stored key this build cannot express as an ssh-ed25519 line is one only the operator can confirm, and the name they gave it is the only handle the control plane has on it.
-	if (settings.ssh.storedPublicKeyLine === null) return true;
-	return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine);
+	if (settings.ssh.storedPublicKeyLine === null) return null;
+	return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine) ? null : "mismatched";
+}
+
+// The probe row and the launch refusal report the same refusal, so one formatter keeps their wording identical; a name Massed does not list and a name it holds another key under read differently because only the second needs the vendor's entry deleted.
+export function unattachableSshKeyDetail(unattachable: UnattachableSshKeyNames): string | null {
+	const parts: string[] = [];
+	if (unattachable.notRegistered.length > 0) {
+		parts.push(`SSH key not registered in Massed: ${unattachable.notRegistered.join(", ")}`);
+	}
+	if (unattachable.mismatched.length > 0) {
+		parts.push(`Massed holds a different key under that name: ${unattachable.mismatched.join(", ")}`);
+	}
+	if (parts.length === 0) return null;
+	return parts.join("; ");
 }
 
 export interface ControlKeyDeps {
@@ -132,7 +159,7 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 // The vendor reports these failures with the project's own Massed error classes, so this fold logs each of them and lets any other exception propagate as the programming error it is.
 async function registerControlKey(deps: ControlKeyDeps, publicKeyLine: string): Promise<void> {
 	try {
-		// This read runs on the boot path before the listener exists, so it carries no retry: a vendor that times out rather than refusing would otherwise hold startup behind the client's default attempts and backoff, while one bounded attempt fails and the logged warning is retried by the probe.
+		// This read carries no retry because it also runs on the boot path before the listener exists, where a vendor that times out rather than refusing would otherwise hold startup behind the client's default attempts and backoff; one bounded attempt fails, the warning is logged, and the next prerequisite re-check retries the registration.
 		const registered = await deps.massed.listSshKeys({ retry: false });
 		const existing = registered.find((key) => key.name === deps.keyName);
 		if (existing !== undefined) {

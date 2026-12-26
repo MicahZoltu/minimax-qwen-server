@@ -107,8 +107,20 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey?.ok).toBe(false);
-		expect(sshKey?.detail).toContain("laptop");
+		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: laptop" });
+	});
+
+	test("names the control-plane key when Massed does not list it at all", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: tela-control" });
 	});
 
 	test("reports the control-plane key when Massed holds a different key under that name", async () => {
@@ -124,7 +136,7 @@ describe("startup prerequisite probe", () => {
 		expect(sshKey).toEqual({
 			name: "ssh-key",
 			ok: false,
-			detail: "SSH key not usable in Massed: tela-control",
+			detail: "Massed holds a different key under that name: tela-control",
 		});
 	});
 
@@ -148,7 +160,7 @@ describe("startup prerequisite probe", () => {
 		expect(sshKey).toEqual({
 			name: "ssh-key",
 			ok: false,
-			detail: "SSH key not usable in Massed: laptop",
+			detail: "Massed holds a different key under that name: laptop",
 		});
 	});
 

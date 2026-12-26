@@ -52,7 +52,7 @@ import type {
 	SshTransport,
 	Tunnel,
 } from "../types.ts";
-import { sshKeyNamesToAttach, unattachableSshKeyNames } from "./control-key.ts";
+import { sshKeyNamesToAttach, unattachableSshKeyDetail, unattachableSshKeyNames } from "./control-key.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -701,10 +701,10 @@ export class InstanceProvisioner implements Provisioner {
 				cause: error,
 			});
 		}
-		const unattachable = unattachableSshKeyNames(attachment.names, registered, this.settings, this.constants);
-		if (unattachable.length > 0) {
-			throw new ProvisionError("ssh-key", `SSH key not usable in Massed: ${unattachable.join(", ")}`);
-		}
+		const detail = unattachableSshKeyDetail(
+			unattachableSshKeyNames(attachment.names, registered, this.settings, this.constants),
+		);
+		if (detail !== null) throw new ProvisionError("ssh-key", detail);
 		return attachment.names;
 	}
 

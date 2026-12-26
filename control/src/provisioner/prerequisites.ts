@@ -9,7 +9,7 @@ import type {
 	PrerequisiteReport,
 	Settings,
 } from "../types.ts";
-import { sshKeyNamesToAttach, unattachableSshKeyNames } from "./control-key.ts";
+import { sshKeyNamesToAttach, unattachableSshKeyDetail, unattachableSshKeyNames } from "./control-key.ts";
 
 export interface PrerequisiteState {
 	current(): PrerequisiteReport | null;
@@ -82,10 +82,10 @@ export async function runPrerequisiteProbe(
 			const attachment = sshKeyNamesToAttach(settings, deps.constants);
 			if (attachment.kind === "refusal") return { ok: false, detail: attachment.reason };
 			const registered = await massed.listSshKeys();
-			const unattachable = unattachableSshKeyNames(attachment.names, registered, settings, deps.constants);
-			if (unattachable.length > 0) {
-				return { ok: false, detail: `SSH key not usable in Massed: ${unattachable.join(", ")}` };
-			}
+			const detail = unattachableSshKeyDetail(
+				unattachableSshKeyNames(attachment.names, registered, settings, deps.constants),
+			);
+			if (detail !== null) return { ok: false, detail };
 			return { ok: true, detail: attachment.names.join(", ") };
 		}),
 	);

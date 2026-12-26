@@ -22,7 +22,7 @@ export function registerStatus(router: Router<AppContext>): void {
 		"POST",
 		"/api/prerequisites",
 		async (_req, _params, ctx) => {
-			const report = await ctx.reprobe();
+			const report = await ctx.refreshPrerequisites();
 			return json({ prerequisites: report });
 		},
 		{ admin: true },

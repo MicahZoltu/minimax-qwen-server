@@ -8,6 +8,7 @@ import {
 	ensureControlKey,
 	publicKeyLineOf,
 	sshKeyNamesToAttach,
+	unattachableSshKeyDetail,
 	unattachableSshKeyNames,
 } from "../src/provisioner/control-key.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
@@ -283,60 +284,82 @@ describe("unattachableSshKeyNames", () => {
 	const owned = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
 	const operatorKey = settingsWith({ keyOwner: "operator", extraSshKeyName: KEY_NAME });
 
-	test("names the keys Massed does not list", () => {
+	test("names the keys Massed does not list as not registered", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE }];
-		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, owned, makeConstants())).toEqual([
-			"laptop",
-		]);
-		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([]);
+		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, owned, makeConstants())).toEqual({
+			notRegistered: ["laptop"],
+			mismatched: [],
+		});
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [],
+		});
 	});
 
-	test("names the control-plane key when Massed holds a different key under that name", () => {
+	test("names the control-plane key as mismatched when Massed holds a different key under that name", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
-		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([KEY_NAME]);
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [KEY_NAME],
+		});
 	});
 
-	test("names the control-plane key when Massed reports no public key to confirm it with", () => {
+	test("names the control-plane key as mismatched when Massed reports no public key to confirm it with", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: null }];
-		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual([KEY_NAME]);
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [KEY_NAME],
+		});
 	});
 
-	test("names the control-plane key when the control plane holds no public line of its own", () => {
+	test("names the control-plane key as mismatched when the control plane holds no public line of its own", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE }];
 		const noLine: Settings = {
 			...owned,
 			ssh: { ...owned.ssh, storedPublicKeyLine: null },
 		};
-		expect(unattachableSshKeyNames([KEY_NAME], registered, noLine, makeConstants())).toEqual([KEY_NAME]);
+		expect(unattachableSshKeyNames([KEY_NAME], registered, noLine, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [KEY_NAME],
+		});
 	});
 
-	test("names every key while the control plane holds no stored private key", () => {
+	test("names every key as mismatched while the control plane holds no stored private key", () => {
 		const registered = [
 			{ id: "key-1", name: KEY_NAME, publicKey: CONTROL_KEY_LINE },
 			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" },
 		];
 		const noKey = settingsWith({ keyOwner: "none", extraSshKeyName: "laptop" });
-		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, noKey, makeConstants())).toEqual([
-			KEY_NAME,
-			"laptop",
-		]);
+		expect(unattachableSshKeyNames([KEY_NAME, "laptop"], registered, noKey, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [KEY_NAME, "laptop"],
+		});
 	});
 
 	test("accepts an operator's own key registered under the control-plane name", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: OPERATOR_KEY_LINE }];
-		expect(unattachableSshKeyNames([KEY_NAME], registered, operatorKey, makeConstants())).toEqual([]);
+		expect(unattachableSshKeyNames([KEY_NAME], registered, operatorKey, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [],
+		});
 	});
 
-	test("names the extra key when Massed holds another key under the name the operator gave the stored one", () => {
+	test("names the extra key as mismatched when Massed holds another key under the name the operator gave the stored one", () => {
 		const registered = [{ id: "key-1", name: "laptop", publicKey: "ssh-ed25519 AAAAsomeoneElse" }];
 		const settings = settingsWith({ keyOwner: "operator", extraSshKeyName: "laptop" });
-		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual(["laptop"]);
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: ["laptop"],
+		});
 	});
 
-	test("names the extra key when Massed lists the operator's name without a public key to compare", () => {
+	test("names the extra key as mismatched when Massed lists the operator's name without a public key to compare", () => {
 		const registered = [{ id: "key-1", name: "laptop", publicKey: null }];
 		const settings = settingsWith({ keyOwner: "operator", extraSshKeyName: "laptop" });
-		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual(["laptop"]);
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: ["laptop"],
+		});
 	});
 
 	test("keeps the name attachable when this build cannot derive the operator's stored key line", () => {
@@ -345,13 +368,43 @@ describe("unattachableSshKeyNames", () => {
 			...operatorKey,
 			ssh: { ...operatorKey.ssh, storedPublicKeyLine: null },
 		};
-		expect(unattachableSshKeyNames(["laptop"], registered, unreadable, makeConstants())).toEqual([]);
+		expect(unattachableSshKeyNames(["laptop"], registered, unreadable, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [],
+		});
 	});
 
 	test("treats the operator's extra key as attachable beside the control plane's own key", () => {
 		const registered = [{ id: "key-1", name: "laptop", publicKey: null }];
 		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: "laptop" });
-		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual([]);
+		expect(unattachableSshKeyNames(["laptop"], registered, settings, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [],
+		});
+	});
+});
+
+describe("unattachableSshKeyDetail", () => {
+	test("reports a key Massed does not list as not registered", () => {
+		expect(unattachableSshKeyDetail({ notRegistered: [KEY_NAME], mismatched: [] })).toBe(
+			"SSH key not registered in Massed: tela-control",
+		);
+	});
+
+	test("reports a key Massed holds a different key under as mismatched", () => {
+		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [KEY_NAME] })).toBe(
+			"Massed holds a different key under that name: tela-control",
+		);
+	});
+
+	test("reports both reasons together when some names fail each way", () => {
+		expect(unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [KEY_NAME] })).toBe(
+			"SSH key not registered in Massed: laptop; Massed holds a different key under that name: tela-control",
+		);
+	});
+
+	test("answers null when every name is attachable", () => {
+		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [] })).toBeNull();
 	});
 });
 

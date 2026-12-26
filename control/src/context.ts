@@ -4,6 +4,7 @@ import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants
 import type { Store } from "./db.ts";
 import type { Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
+import { ensureControlKey } from "./provisioner/control-key.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { HostStatusProvider } from "./queue/admission.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
@@ -69,6 +70,10 @@ export interface AppContext extends RouterContext {
 	reprobe(): Promise<PrerequisiteReport>;
 	// Resolves once the newest queued probe has settled, so a reader that follows a settings write waits for the report that write started instead of reading the snapshot the write invalidated.
 	probeSettled(): Promise<void>;
+	// The control plane's key registration runs at boot and again from every re-check, because the token that authorises registration can arrive after the first boot.
+	ensureControlKey(): Promise<void>;
+	// A re-check retries the key registration before it probes, so the reported row reflects a credential stored after boot; it counts as the newest queued probe, so a status read after a settings write waits for the whole re-check.
+	refreshPrerequisites(): Promise<PrerequisiteReport>;
 	fetch: typeof fetch;
 	now: () => number;
 }
@@ -123,6 +128,24 @@ export function createContext(deps: AppContextDeps): AppContext {
 			deps.prerequisites.set(report);
 			return report;
 		});
+	const reprobe = (): Promise<PrerequisiteReport> => {
+		const probe = queuedProbe.then(startProbe);
+		// The tail of the chain settles either way, so one probe's failure cannot stop the next one from starting.
+		queuedProbe = probe.then(
+			() => undefined,
+			() => undefined,
+		);
+		newestProbe = probe;
+		return probe;
+	};
+	const runEnsureControlKey = (): Promise<void> =>
+		ensureControlKey({
+			keyName: deps.constants.massed.controlKeyName,
+			massed: deps.massed,
+			secrets,
+			kv: deps.store,
+			logger: deps.logger,
+		});
 	const context: AppContext = {
 		...deps,
 		settingsStore,
@@ -135,20 +158,17 @@ export function createContext(deps: AppContextDeps): AppContext {
 			if (router === null) throw new Error("router is not initialized");
 			return router;
 		},
-		reprobe: (): Promise<PrerequisiteReport> => {
-			const probe = queuedProbe.then(startProbe);
-			// The tail of the chain settles either way, so one probe's failure cannot stop the next one from starting.
-			queuedProbe = probe.then(
-				() => undefined,
-				() => undefined,
-			);
-			newestProbe = probe;
-			return probe;
-		},
+		reprobe,
 		probeSettled: async (): Promise<void> => {
 			const probe = newestProbe;
 			if (probe === null) return;
 			await probe;
+		},
+		ensureControlKey: runEnsureControlKey,
+		refreshPrerequisites: (): Promise<PrerequisiteReport> => {
+			const refresh = runEnsureControlKey().then(reprobe);
+			newestProbe = refresh;
+			return refresh;
 		},
 		fetch: deps.fetch,
 		now: deps.now,

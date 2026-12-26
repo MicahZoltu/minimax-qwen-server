@@ -859,7 +859,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not usable in Massed: tela-control");
+		expect(record.lastError).toContain("SSH key not registered in Massed: tela-control");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
@@ -870,7 +870,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not usable in Massed: tela-control");
+		expect(record.lastError).toContain("Massed holds a different key under that name: tela-control");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
@@ -883,7 +883,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not usable in Massed: laptop");
+		expect(record.lastError).toContain("SSH key not registered in Massed: laptop");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
@@ -920,7 +920,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not usable in Massed: laptop");
+		expect(record.lastError).toContain("Massed holds a different key under that name: laptop");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 

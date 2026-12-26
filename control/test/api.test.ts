@@ -8,7 +8,8 @@ import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
-import { MassedTransportError } from "../src/massed/types.ts";
+import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
+import { publicKeyLineOf } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
@@ -2234,8 +2235,9 @@ describe("settings and secrets routes", () => {
 		);
 		const listedText = await listed.text();
 		expect(listedText).not.toContain("user_uuid.api_key");
+		// The secret write also retries the control-plane key registration, which generates the key when the secrets store holds none.
 		expect(JSON.parse(listedText)).toEqual({
-			secrets: { massedToken: true, sshPrivateKey: false, hfToken: false },
+			secrets: { massedToken: true, sshPrivateKey: true, hfToken: false },
 		});
 
 		const unknown = await local.context.router.handle(
@@ -2274,7 +2276,7 @@ describe("settings and secrets routes", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(`${key}\n`);
 	});
 
-	test("clears the control-plane ownership marker when the stored SSH private key is deleted", async () => {
+	test("replaces the stored SSH private key with a freshly generated one when it is deleted", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
@@ -2287,8 +2289,12 @@ describe("settings and secrets routes", () => {
 			}),
 		);
 		expect(removed.status).toBe(200);
-		expect(secrets.has("sshPrivateKey")).toBe(false);
-		expect(store.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe("");
+		const regenerated = secrets.read("sshPrivateKey");
+		if (regenerated === null) throw new Error("expected the control plane to regenerate its key");
+		expect(regenerated).not.toBe(pair.privateKeyPem);
+		// The deleted marker belonged to the removed key, so the fresh key is recorded under its own line instead of claiming the old one.
+		expect(store.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(publicKeyLineOf(regenerated) ?? "");
+		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 
 		// A key the operator pastes back afterwards is theirs, not one the control plane claims to have generated.
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
@@ -2400,6 +2406,8 @@ describe("settings and secrets routes", () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		// The vendor refuses the registration, so the probe that follows it still sees a key Massed does not list.
+		local.massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 		const primed = await local.context.router.handle(
 			authed(SETTINGS_ADMIN, "/api/prerequisites", {
 				method: "POST",
@@ -2409,8 +2417,9 @@ describe("settings and secrets routes", () => {
 		expect(primed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not usable in Massed: tela-control",
+			detail: "SSH key not registered in Massed: tela-control",
 		});
+		local.massed.createSshKeyError = null;
 
 		// The vendor key listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
 		let listingReached: () => void = () => {};
@@ -2442,6 +2451,100 @@ describe("settings and secrets routes", () => {
 			ok: true,
 			detail: "tela-control, laptop",
 		});
+	});
+
+	test("registers the stored control key on a settings write so a following probe reports it usable", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		local.massed.sshKeysResult = [];
+
+		const saved = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(saved.status).toBe(200);
+		await waitFor(() => local.massed.sshKeyCreations.length === 1);
+
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
+		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+		const probed = await local.context.router.handle(
+			authed(SETTINGS_ADMIN, "/api/prerequisites", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(probed.status).toBe(200);
+		expect(prerequisiteItemOf((await jsonRecord(probed)).prerequisites, "ssh-key")).toEqual({
+			ok: true,
+			detail: "tela-control",
+		});
+	});
+
+	test("attempts the control-plane key registration once per trigger without regenerating the stored key", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		local.massed.sshKeysResult = [];
+		let attempts = 0;
+		local.massed.createSshKey = async () => {
+			attempts += 1;
+		};
+
+		const first = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(first.status).toBe(200);
+		await waitFor(() => local.context.prerequisites.current() !== null);
+		expect(attempts).toBe(1);
+		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+
+		const beforeProbes = local.massed.validateTokenCalls;
+		const second = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/massedToken", { value: "token-1" }),
+		);
+		expect(second.status).toBe(200);
+		await waitFor(() => local.massed.validateTokenCalls > beforeProbes);
+		expect(attempts).toBe(2);
+		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+	});
+
+	test("keeps a settings write successful and the probe honest when Massed refuses the registration", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		local.massed.sshKeysResult = [];
+		local.massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
+
+		const saved = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(saved.status).toBe(200);
+		await waitFor(() => local.context.prerequisites.current() !== null);
+		const stored = local.context.prerequisites.current();
+		if (stored === null) throw new Error("expected a stored prerequisite report");
+		expect(prerequisiteItemOf(stored, "ssh-key")).toEqual({
+			ok: false,
+			detail: "SSH key not registered in Massed: tela-control",
+		});
+		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+	});
+
+	test("keeps a settings write successful and the probe honest when Massed cannot be reached", async () => {
+		local.massed.listSshKeys = async () => {
+			throw new MassedTransportError("connect ECONNREFUSED 203.0.113.9:443");
+		};
+
+		const saved = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", { web: { publicOrigin: "https://control.example" } }),
+		);
+		expect(saved.status).toBe(200);
+		await waitFor(() => local.context.prerequisites.current() !== null);
+		const stored = local.context.prerequisites.current();
+		if (stored === null) throw new Error("expected a stored prerequisite report");
+		const sshKey = prerequisiteItemOf(stored, "ssh-key");
+		expect(sshKey.ok).toBe(false);
+		expect(sshKey.detail).toContain("connect ECONNREFUSED");
+		expect(local.massed.sshKeyCreations).toHaveLength(0);
 	});
 });
 

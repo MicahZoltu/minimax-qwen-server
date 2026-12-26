@@ -38,8 +38,9 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 	return status;
 }
 
-function reprobeInBackground(ctx: AppContext): void {
-	void ctx.reprobe().catch((error) => {
+// A settings or secret write is where the operator supplies the token the control plane registers its key with, so the re-check retries the registration before it probes.
+function refreshPrerequisitesInBackground(ctx: AppContext): void {
+	void ctx.refreshPrerequisites().catch((error) => {
 		if (!isMassedError(error)) throw error;
 		ctx.logger.error("prerequisite reprobe failed", { error: error.message });
 	});
@@ -110,7 +111,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			const validated = validateSettingsPatch(payload, ctx.settingsStore.runtime());
 			if (validated.kind === "invalid") return badRequest(validated.message);
 			const runtime = ctx.settingsStore.update(validated.patch);
-			reprobeInBackground(ctx);
+			refreshPrerequisitesInBackground(ctx);
 			return json({ runtime });
 		},
 		{ admin: true },
@@ -135,7 +136,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			const problem = secretValueProblem(name, value);
 			if (problem !== null) return badRequest(problem);
 			ctx.secrets.write(name, value);
-			reprobeInBackground(ctx);
+			refreshPrerequisitesInBackground(ctx);
 			return json({ ok: true });
 		},
 		{ admin: true },
@@ -150,7 +151,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			ctx.secrets.remove(name);
 			// The marker records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone.
 			if (name === "sshPrivateKey") clearControlKeyMarker(ctx.store);
-			reprobeInBackground(ctx);
+			refreshPrerequisitesInBackground(ctx);
 			return json({ ok: true });
 		},
 		{ admin: true },
