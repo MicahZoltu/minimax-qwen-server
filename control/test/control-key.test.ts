@@ -41,6 +41,53 @@ const TRUNCATED_PRIVATE_KEY = [
 	"-----END OPENSSH PRIVATE KEY-----",
 ].join("\n");
 
+// The DER framing of an unencrypted PKCS#8 Ed25519 key: a 48-byte SEQUENCE holding version 0, the id-Ed25519 OID, and an OCTET STRING that wraps the 32-byte OCTET STRING of the private seed.
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const ED25519_SEED_LENGTH = 32;
+
+// OpenSSH reads a private key through its PEM parser, so the emitted file must carry the PKCS#8 Ed25519 DER structure rather than merely a PEM-shaped string; a different container or OID would fail to load with `ssh -i`.
+function pkcs8Ed25519Seed(privateKeyPem: string): Buffer {
+	const lines = privateKeyPem.trim().split("\n");
+	if (lines[0] !== "-----BEGIN PRIVATE KEY-----") {
+		throw new Error("private key does not open with a PKCS#8 PRIVATE KEY header");
+	}
+	if (lines[lines.length - 1] !== "-----END PRIVATE KEY-----") {
+		throw new Error("private key does not close with a matching PKCS#8 footer");
+	}
+	const der = Buffer.from(lines.slice(1, -1).join(""), "base64");
+	if (der.length !== ED25519_PKCS8_PREFIX.length + ED25519_SEED_LENGTH) {
+		throw new Error("PKCS#8 body is not a 48-byte Ed25519 private key");
+	}
+	if (!der.subarray(0, ED25519_PKCS8_PREFIX.length).equals(ED25519_PKCS8_PREFIX)) {
+		throw new Error("PKCS#8 body is not an Ed25519 private key");
+	}
+	return der.subarray(ED25519_PKCS8_PREFIX.length);
+}
+
+// An ssh-ed25519 line is base64 of a length-prefixed algorithm name followed by a length-prefixed 32-byte key, and this parses that framing so a malformed line fails here instead of at the vendor.
+function publicKeyLineMaterial(publicKeyLine: string): Buffer {
+	const [algorithm, blob] = publicKeyLine.trim().split(/\s+/);
+	if (algorithm !== "ssh-ed25519" || blob === undefined) {
+		throw new Error("public key line is not an ssh-ed25519 key");
+	}
+	const encoded = Buffer.from(blob, "base64");
+	const keyOffset = 4 + "ssh-ed25519".length;
+	if (encoded.readUInt32BE(0) !== "ssh-ed25519".length) {
+		throw new Error("public key line algorithm length is wrong");
+	}
+	if (encoded.subarray(4, keyOffset).toString("utf8") !== "ssh-ed25519") {
+		throw new Error("public key line algorithm name is wrong");
+	}
+	const keyLength = encoded.readUInt32BE(keyOffset);
+	if (keyLength !== 32) {
+		throw new Error("public key line key length is wrong");
+	}
+	if (encoded.length !== keyOffset + 4 + keyLength) {
+		throw new Error("public key line carries trailing bytes");
+	}
+	return encoded.subarray(keyOffset + 4, keyOffset + 4 + keyLength);
+}
+
 class FakeKv {
 	readonly values = new Map<string, string>();
 
@@ -99,6 +146,12 @@ describe("control-plane SSH key material", () => {
 		expect(secretValueProblem("sshPrivateKey", pair.privateKeyPem)).toBeNull();
 		expect(pair.privateKeyPem.startsWith("-----BEGIN PRIVATE KEY-----")).toBe(true);
 		expect(pair.publicKeyLine).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/=]+$/);
+	});
+
+	test("emits the PKCS#8 Ed25519 structure openssh reads and a well-formed ssh-ed25519 public line", async () => {
+		const pair = await makeControlKeyPair();
+		expect(pkcs8Ed25519Seed(pair.privateKeyPem)).toHaveLength(ED25519_SEED_LENGTH);
+		expect(publicKeyLineMaterial(pair.publicKeyLine)).toHaveLength(ED25519_SEED_LENGTH);
 	});
 
 	test("recovers the public line of a freshly generated key from its private PEM alone", async () => {
