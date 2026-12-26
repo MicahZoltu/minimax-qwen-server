@@ -2357,6 +2357,9 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("re-runs the prerequisite probe on demand for admins", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
 		const forbidden = await local.context.router.handle(
 			authed(MEMBER_TOKEN, "/api/prerequisites", {
 				method: "POST",
@@ -2364,6 +2367,7 @@ describe("settings and secrets routes", () => {
 			}),
 		);
 		expect(forbidden.status).toBe(403);
+		expect(local.massed.sshKeyCreations).toHaveLength(0);
 
 		const res = await local.context.router.handle(
 			authed(SETTINGS_ADMIN, "/api/prerequisites", {
@@ -2373,6 +2377,9 @@ describe("settings and secrets routes", () => {
 		);
 		expect(res.status).toBe(200);
 		const prerequisites = requireRecord((await jsonRecord(res)).prerequisites, "prerequisites");
+		// The on-demand re-check retries the control-plane key registration before it probes, so a key stored after boot reaches Massed and the probe that follows reports it usable.
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
+		expect(prerequisiteItemOf(prerequisites, "ssh-key")).toEqual({ ok: true, detail: "tela-control" });
 		expect(prerequisites.checkedAt).not.toBeNull();
 		expect(requireArray(prerequisites.items, "items").length).toBeGreaterThan(0);
 		const stored = local.context.prerequisites.current();

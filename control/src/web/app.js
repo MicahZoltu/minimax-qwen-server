@@ -26,6 +26,7 @@ const state = {
 	telaLinksByUser: {},
 	telaLinkMintSeq: 0,
 	sshKeys: [],
+	sshKeysLoaded: false,
 	runtime: null,
 	instance: null,
 	noticeTimer: null,
@@ -227,6 +228,24 @@ function refreshAll() {
 // The instance view and the status snapshot that carries the prerequisites feed the one dashboard panel, so a refresh of it has to re-read both.
 function loadDashboard() {
 	return Promise.all([loadInstance(), loadStatus()]);
+}
+
+// A prerequisite re-check retries the control-key registration before it probes, so both the Settings button and the Dashboard Refresh run this one call.
+function probePrerequisites() {
+	return api("api/prerequisites", { method: "POST" }).then(function (data) {
+		renderPrerequisites(data.prerequisites);
+		return data.prerequisites;
+	});
+}
+
+// The probe is admin-only, so only an admin's Refresh re-checks the prerequisites; either way the dashboard reloads, and the reload's status read shows the report the re-check stored.
+function refreshDashboard() {
+	const recheck = state.user && state.user.isAdmin ? probePrerequisites() : Promise.resolve(null);
+	return recheck
+		.catch(function (err) {
+			notice("Prerequisite re-check failed: " + err.message);
+		})
+		.then(loadDashboard);
 }
 
 function loadInstance() {
@@ -692,7 +711,8 @@ function cancelPasswordChange() {
 function renderSettings(settings) {
 	state.runtime = settings;
 	$("setPublicOrigin").value = settings.web.publicOrigin;
-	renderSshKeyOptions();
+	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
+	if (state.sshKeysLoaded) renderSshKeyOptions();
 }
 
 function renderSshKeyOptions() {
@@ -710,16 +730,21 @@ function renderSshKeyOptions() {
 }
 
 function loadSshKeys() {
-	return api("api/settings/ssh-keys").then(function (data) {
-		setError("sshKeysError", "");
-		state.sshKeys = itemsOf(data, "sshKeys");
-		if (data.sshKeysRead === "failed") {
-			setError("sshKeysError", "The Massed SSH key listing could not be read; only a key already saved is offered.");
-		}
-		renderSshKeyOptions();
-	}).catch(function (err) {
-		setError("sshKeysError", err.message);
-	});
+	return api("api/settings/ssh-keys")
+		.then(function (data) {
+			setError("sshKeysError", "");
+			state.sshKeys = itemsOf(data, "sshKeys");
+			if (data.sshKeysRead === "failed") {
+				setError("sshKeysError", "The Massed SSH key listing could not be read; only a key already saved is offered.");
+			}
+		})
+		.catch(function (err) {
+			setError("sshKeysError", err.message);
+		})
+		.then(function () {
+			state.sshKeysLoaded = true;
+			renderSshKeyOptions();
+		});
 }
 
 function loadSecrets() {
@@ -825,10 +850,12 @@ function telaLinkCell(user) {
 	input.type = "text";
 	input.readOnly = true;
 	input.value = link;
+	input.setAttribute("aria-label", "Tela link for " + user.username);
 	td.appendChild(input);
 	td.appendChild(document.createTextNode(" "));
 	const copy = make("button", "small", "Copy");
 	copy.type = "button";
+	copy.setAttribute("aria-label", "Copy Tela link for " + user.username);
 	copy.addEventListener("click", function () { copyTelaLink(input, link); });
 	td.appendChild(copy);
 	return td;
@@ -870,7 +897,7 @@ function rotateTelaSecret(id) {
 		.then(function (data) {
 			state.telaLinkMintSeq += 1;
 			state.telaLinksByUser[id] = { link: data.link, createdAt: null, mintSeq: state.telaLinkMintSeq };
-			notice("Link created; copy it now, it will not be shown again.");
+			notice("Link created; copy it now. It cannot be shown again in a later session.");
 			return loadTelaLinks();
 		})
 		.catch(function (err) {
@@ -905,6 +932,7 @@ function copyTelaLink(input, link) {
 }
 
 function loadSettings() {
+	state.sshKeysLoaded = false;
 	return api("api/settings").then(function (data) {
 		setError("settingsError", "");
 		renderSettings(data.runtime);
@@ -934,6 +962,8 @@ function saveSettings(publicOrigin, extraSshKeyName) {
 
 function onSubmitSettings(event) {
 	event.preventDefault();
+	// A failed settings load leaves the select empty, so the form refuses to save rather than send a null key name that would clear the stored one.
+	if (state.runtime === null) return Promise.resolve();
 	return saveSettings($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null);
 }
 
@@ -945,10 +975,9 @@ function onExtraSshKeyChange() {
 function recheckPrerequisites() {
 	const result = $("recheckResult");
 	result.textContent = "checking\u2026";
-	return api("api/prerequisites", { method: "POST" })
-		.then(function (data) {
-			renderPrerequisites(data.prerequisites);
-			result.textContent = data.prerequisites && data.prerequisites.ok ? "all ok" : "some checks failed";
+	return probePrerequisites()
+		.then(function (prerequisites) {
+			result.textContent = prerequisites && prerequisites.ok ? "all ok" : "some checks failed";
 			notice("Prerequisite probe complete.");
 		})
 		.catch(function (err) {
@@ -1026,7 +1055,7 @@ function wire() {
 		const tab = event.target.closest(".tab");
 		if (tab) selectTab(tab.dataset.tab);
 	});
-	$("refreshDashboard").addEventListener("click", loadDashboard);
+	$("refreshDashboard").addEventListener("click", refreshDashboard);
 	$("refreshStatus").addEventListener("click", loadStatus);
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);

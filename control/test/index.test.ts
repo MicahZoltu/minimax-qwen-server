@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { Auth, hashToken } from "../src/auth.ts";
+import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
+import { MassedAuthError } from "../src/massed/types.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import { COOKIE_NAME } from "../src/router.ts";
+import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
+import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
 import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
 import { SseHub } from "../src/sse.ts";
-import type { InstanceRecord } from "../src/types.ts";
+import type { InstanceRecord, PrerequisiteReport } from "../src/types.ts";
 import {
 	FakeAdapters,
 	FakeAdmission,
@@ -26,6 +29,7 @@ import {
 	FakeTunnel,
 	FakeWatchdog,
 	grantSession,
+	immediateSleep,
 	jsonRecord,
 	makeConstants,
 	makeInstanceRecord,
@@ -78,6 +82,21 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		...overrides,
 	};
 	return { deps, dispatcher, watchdog, tunnels, provisioner, sse };
+}
+
+async function waitFor(predicate: () => boolean, max = 200): Promise<void> {
+	for (let i = 0; i < max; i += 1) {
+		if (predicate()) return;
+		await immediateSleep(1);
+	}
+	throw new Error("condition not met");
+}
+
+// The status snapshot carries one prerequisite item per check, so a test names the row it reads instead of matching the whole report.
+function sshKeyItem(report: PrerequisiteReport | null): { ok: boolean; detail: string } {
+	const item = report?.items.find((entry) => entry.name === "ssh-key");
+	if (item === undefined) throw new Error("expected an ssh-key prerequisite item");
+	return { ok: item.ok, detail: item.detail };
 }
 
 beforeEach(() => {
@@ -377,6 +396,74 @@ describe("buildApp control-plane SSH key", () => {
 
 		expect(secrets.read("sshPrivateKey")).toBe(`${OPERATOR_KEY}\n`);
 		expect(massed.sshKeyCreations).toHaveLength(0);
+	});
+
+	test("registers the boot key when the Massed token is saved after a boot without one", async () => {
+		const secrets = new MemorySecretsStore();
+		const settingsStore = new DbSettingsStore(store, secrets, "/control-test/secrets", defaultRuntimeSettings());
+		const massed = new FakeMassed();
+		// The vendor refuses every call until a token is stored, which is the state a fresh install boots in.
+		const refuseWithoutToken = (): void => {
+			if (secrets.read("massedToken") === null) {
+				throw new MassedAuthError(401, "unauthorized", "missing Massed token");
+			}
+		};
+		const listSshKeys = massed.listSshKeys.bind(massed);
+		massed.listSshKeys = async () => {
+			refuseWithoutToken();
+			return listSshKeys();
+		};
+		const createSshKey = massed.createSshKey.bind(massed);
+		massed.createSshKey = async (name, publicKey) => {
+			refuseWithoutToken();
+			await createSshKey(name, publicKey);
+		};
+		const validateToken = massed.validateToken.bind(massed);
+		massed.validateToken = async () => {
+			refuseWithoutToken();
+			return validateToken();
+		};
+		const inventory = massed.inventory.bind(massed);
+		massed.inventory = async () => {
+			refuseWithoutToken();
+			return inventory();
+		};
+		const operator = store.createUser({ username: "operator", passwordHash: "h", isAdmin: true });
+		grantSession(store, operator.id, "operator-token");
+
+		const app = await buildApp(
+			makeDeps({ massed, secrets, settingsStore, settings: settingsStore.get() }).deps,
+		);
+
+		// The boot generated the control-plane key and kept it, but the registration had no token to go through.
+		const storedKey = secrets.read("sshPrivateKey");
+		if (storedKey === null) throw new Error("expected the boot to generate a control-plane SSH key");
+		await waitFor(() => app.context.prerequisites.current() !== null);
+		expect(sshKeyItem(app.context.prerequisites.current()).ok).toBe(false);
+		expect(massed.sshKeyCreations).toHaveLength(0);
+
+		const saved = await app.context.router.handle(
+			new Request("https://localhost/api/settings/secrets/massedToken", {
+				method: "PUT",
+				headers: {
+					cookie: `${COOKIE_NAME}=operator-token`,
+					"content-type": "application/json",
+					[CSRF_HEADER]: "1",
+				},
+				body: JSON.stringify({ value: "user_uuid.api_key" }),
+			}),
+		);
+		expect(saved.status).toBe(200);
+		await waitFor(() => {
+			const report = app.context.prerequisites.current();
+			return report !== null && sshKeyItem(report).ok;
+		});
+
+		expect(secrets.read("sshPrivateKey")).toBe(storedKey);
+		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
+		expect(massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: publicKeyLine }]);
+		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({ ok: true, detail: "tela-control" });
 	});
 });
 
