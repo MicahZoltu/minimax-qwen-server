@@ -39,7 +39,7 @@ export function secretValueProblem(name: SecretName, value: string): string | nu
 	return null;
 }
 
-// OpenSSH answers a private key file without its final newline with "error in libcrypto", and a paste through the settings UI or API loses that newline easily, so a stored key always ends with exactly one newline.
+// OpenSSH answers a private key file without its final newline with "error in libcrypto", and a value posted to the settings secrets route loses that newline easily, so a stored key always ends with exactly one newline.
 function storedSecretValue(name: SecretName, value: string): string {
 	if (name !== "sshPrivateKey") return value;
 	const problem = secretValueProblem(name, value);

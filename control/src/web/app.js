@@ -708,6 +708,14 @@ function cancelPasswordChange() {
 	return showApp();
 }
 
+// The select holds the previous visit's key options until the Massed listing answers again, and a pick in that window has no key list to save against, so the wait shows as a disabled select holding only the placeholder.
+function setSshKeySelectPending() {
+	const select = $("setExtraSshKeyName");
+	clear(select);
+	select.appendChild(option("", "attach no extra key"));
+	select.disabled = true;
+}
+
 function renderSettings(settings) {
 	state.runtime = settings;
 	$("setPublicOrigin").value = settings.web.publicOrigin;
@@ -727,6 +735,7 @@ function renderSshKeyOptions() {
 	const registered = state.sshKeys.some(function (key) { return key.name === current; });
 	if (current && !registered) select.appendChild(option(current, current + " (not registered)"));
 	select.value = current;
+	select.disabled = false;
 }
 
 function loadSshKeys() {
@@ -933,6 +942,7 @@ function copyTelaLink(input, link) {
 
 function loadSettings() {
 	state.sshKeysLoaded = false;
+	setSshKeySelectPending();
 	return api("api/settings").then(function (data) {
 		setError("settingsError", "");
 		renderSettings(data.runtime);
@@ -965,8 +975,8 @@ function saveSettings(payload, applySavedRuntime) {
 		})
 		.catch(function (err) {
 			setError("settingsError", err.message);
-			// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to.
-			if (state.runtime) renderSshKeyOptions();
+			// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to; a key listing that has not answered yet leaves the select pending.
+			if (state.runtime && state.sshKeysLoaded) renderSshKeyOptions();
 		});
 }
 
