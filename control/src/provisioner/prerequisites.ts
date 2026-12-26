@@ -9,7 +9,12 @@ import type {
 	PrerequisiteReport,
 	Settings,
 } from "../types.ts";
-import { sshKeyNamesToAttach, unattachableSshKeyDetail, unattachableSshKeyNames } from "./control-key.ts";
+import {
+	sshKeyNamesToAttach,
+	unattachableSshKeyDetail,
+	unattachableSshKeyNames,
+	type ControlKeyRegistrationState,
+} from "./control-key.ts";
 
 export interface PrerequisiteState {
 	current(): PrerequisiteReport | null;
@@ -32,6 +37,7 @@ export interface PrerequisiteProbeDeps {
 	massed: MassedClient;
 	settings: Settings;
 	constants: ControlConstants;
+	controlKeyRegistration: ControlKeyRegistrationState;
 	settingsProvider?: SettingsProvider;
 	clock: () => number;
 }
@@ -84,8 +90,12 @@ export async function runPrerequisiteProbe(
 			const registered = await massed.listSshKeys();
 			const detail = unattachableSshKeyDetail(
 				unattachableSshKeyNames(attachment.names, registered, settings, deps.constants),
+				deps.constants.massed.controlKeyName,
+				deps.controlKeyRegistration.lastFailure(),
 			);
 			if (detail !== null) return { ok: false, detail };
+			// Massed holds the control-plane key this control plane derived, so a refusal recorded for an earlier registration attempt is no longer true of the state this row reports.
+			deps.controlKeyRegistration.clear();
 			return { ok: true, detail: attachment.names.join(", ") };
 		}),
 	);

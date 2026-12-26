@@ -238,14 +238,17 @@ function probePrerequisites() {
 	});
 }
 
-// The probe is admin-only, so only an admin's Refresh re-checks the prerequisites; either way the dashboard reloads, and the reload's status read shows the report the re-check stored.
+// A panel refresh re-checks the prerequisites, which is admin-only, so a non-admin's refresh only reloads; a re-check that fails says so in the notice line instead of failing the refresh that started it.
+function recheckPrerequisitesWhenAdmin() {
+	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
+	return probePrerequisites().catch(function (err) {
+		notice("Prerequisite re-check failed: " + err.message);
+	});
+}
+
+// Either way the dashboard reloads, and the reload's status read shows the report the re-check stored.
 function refreshDashboard() {
-	const recheck = state.user && state.user.isAdmin ? probePrerequisites() : Promise.resolve(null);
-	return recheck
-		.catch(function (err) {
-			notice("Prerequisite re-check failed: " + err.message);
-		})
-		.then(loadDashboard);
+	return recheckPrerequisitesWhenAdmin().then(loadDashboard);
 }
 
 function loadInstance() {
@@ -940,16 +943,21 @@ function copyTelaLink(input, link) {
 		});
 }
 
+// Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor.
 function loadSettings() {
 	state.sshKeysLoaded = false;
 	setSshKeySelectPending();
-	return api("api/settings").then(function (data) {
-		setError("settingsError", "");
-		renderSettings(data.runtime);
-		return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
-	}).catch(function (err) {
-		setError("settingsError", err.message);
-	});
+	const recheck = recheckPrerequisitesWhenAdmin();
+	const panel = api("api/settings")
+		.then(function (data) {
+			setError("settingsError", "");
+			renderSettings(data.runtime);
+			return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
+		})
+		.catch(function (err) {
+			setError("settingsError", err.message);
+		});
+	return Promise.all([recheck, panel]);
 }
 
 // A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.

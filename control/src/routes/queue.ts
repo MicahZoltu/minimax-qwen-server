@@ -84,7 +84,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		});
 		if (outcome.kind === "over-cap") return json({ error: outcome.message }, 429);
 		if (outcome.kind === "stage-failed") {
-			return errorResponse("failed to stage the request inputs", 500);
+			return errorResponse(`failed to stage the request inputs: ${outcome.message}`, 500);
 		}
 		return json({ job: toJobView(ctx.store, outcome.job) }, 201);
 	});

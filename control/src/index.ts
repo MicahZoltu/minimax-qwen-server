@@ -33,6 +33,7 @@ import { isMassedError } from "./massed/types.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
 import { describeFileSystemError, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
+import { MutableControlKeyRegistrationState } from "./provisioner/control-key.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
 import {
 	QueueDispatcher,
@@ -353,6 +354,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			randomToken: () => randomBytes(32).toString("hex"),
 		});
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
+	// One carrier serves the boot registration, every re-check the settings routes start, the prerequisite probe, and the provisioner's launch refusal, so a vendor refusal of the control-plane key reaches the dashboard that reports the key missing.
+	const controlKeyRegistration = new MutableControlKeyRegistrationState();
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
 		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
@@ -398,6 +401,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			random: Math.random,
 			sessionId,
 			launchSecrets,
+			controlKeyRegistration,
 		});
 	const watchdog =
 		deps.watchdog ??
@@ -467,6 +471,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		engine,
 		launchSecrets,
 		prerequisites,
+		controlKeyRegistration,
 		fetch: deps.fetch,
 		now: deps.now,
 	});

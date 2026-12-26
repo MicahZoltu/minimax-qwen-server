@@ -2378,8 +2378,8 @@ describe("settings and secrets routes", () => {
 		expect(res.status).toBe(200);
 		const prerequisites = requireRecord((await jsonRecord(res)).prerequisites, "prerequisites");
 		// The on-demand re-check retries the control-plane key registration before it probes, so a key stored after boot reaches Massed and the probe that follows reports it usable.
-		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
-		expect(prerequisiteItemOf(prerequisites, "ssh-key")).toEqual({ ok: true, detail: "tela-control" });
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: pair.publicKeyLine }]);
+		expect(prerequisiteItemOf(prerequisites, "ssh-key")).toEqual({ ok: true, detail: "tela control" });
 		expect(prerequisites.checkedAt).not.toBeNull();
 		expect(requireArray(prerequisites.items, "items").length).toBeGreaterThan(0);
 		const stored = local.context.prerequisites.current();
@@ -2424,7 +2424,7 @@ describe("settings and secrets routes", () => {
 		expect(primed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered in Massed: tela-control",
+			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
 		});
 		local.massed.createSshKeyError = null;
 
@@ -2441,7 +2441,7 @@ describe("settings and secrets routes", () => {
 			listingReached();
 			await gate;
 			return [
-				{ id: "key-1", name: "tela-control", publicKey: pair.publicKeyLine },
+				{ id: "key-1", name: "tela control", publicKey: pair.publicKeyLine },
 				{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 			];
 		};
@@ -2456,7 +2456,7 @@ describe("settings and secrets routes", () => {
 
 		expect(prerequisiteItemOf((await jsonRecord(await read)).prerequisites, "ssh-key")).toEqual({
 			ok: true,
-			detail: "tela-control, laptop",
+			detail: "tela control, laptop",
 		});
 	});
 
@@ -2472,7 +2472,7 @@ describe("settings and secrets routes", () => {
 		expect(saved.status).toBe(200);
 		await waitFor(() => local.massed.sshKeyCreations.length === 1);
 
-		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: pair.publicKeyLine }]);
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
 		const probed = await local.context.router.handle(
 			authed(SETTINGS_ADMIN, "/api/prerequisites", {
@@ -2483,7 +2483,7 @@ describe("settings and secrets routes", () => {
 		expect(probed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(probed)).prerequisites, "ssh-key")).toEqual({
 			ok: true,
-			detail: "tela-control",
+			detail: "tela control",
 		});
 	});
 
@@ -2547,8 +2547,43 @@ describe("settings and secrets routes", () => {
 		release();
 		await waitFor(() => local.context.prerequisites.current() !== null);
 
-		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: pair.publicKeyLine }]);
+		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: pair.publicKeyLine }]);
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
+	});
+
+	test("starts a fresh registration attempt when the stored Massed token changes while one is in flight", async () => {
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		local.massed.sshKeysResult = [];
+		// The first attempt's listing is held, so the second trigger arrives while the attempt the token-less state started is still in flight.
+		let listingReached: () => void = () => {};
+		const listing = new Promise<void>((resolve) => {
+			listingReached = resolve;
+		});
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let listings = 0;
+		local.massed.listSshKeys = async () => {
+			listings += 1;
+			if (listings === 1) {
+				listingReached();
+				await gate;
+			}
+			return local.massed.sshKeysResult;
+		};
+
+		const first = local.context.ensureControlKey();
+		await listing;
+		secrets.write("massedToken", "token-1");
+		const second = local.context.ensureControlKey();
+		release();
+		await Promise.all([first, second]);
+
+		expect(listings).toBe(2);
+		expect(local.massed.sshKeyCreations).toHaveLength(1);
 	});
 
 	test("logs an unexpected re-check defect instead of letting it escape the background chain", async () => {
@@ -2610,7 +2645,7 @@ describe("settings and secrets routes", () => {
 		if (report === null) throw new Error("expected a stored prerequisite report");
 		expect(prerequisiteItemOf(report, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered in Massed: tela-control",
+			detail: "SSH key not registered in Massed: tela control",
 		});
 		expect(lines.some((entry) => entry.includes("control-plane SSH key registration failed unexpectedly"))).toBe(true);
 	});
@@ -2631,7 +2666,7 @@ describe("settings and secrets routes", () => {
 		if (stored === null) throw new Error("expected a stored prerequisite report");
 		expect(prerequisiteItemOf(stored, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered in Massed: tela-control",
+			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
 		});
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
 	});

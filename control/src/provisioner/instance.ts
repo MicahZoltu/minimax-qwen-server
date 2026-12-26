@@ -52,7 +52,12 @@ import type {
 	SshTransport,
 	Tunnel,
 } from "../types.ts";
-import { sshKeyNamesToAttach, unattachableSshKeyDetail, unattachableSshKeyNames } from "./control-key.ts";
+import {
+	sshKeyNamesToAttach,
+	unattachableSshKeyDetail,
+	unattachableSshKeyNames,
+	type ControlKeyRegistrationState,
+} from "./control-key.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -109,6 +114,7 @@ export interface ProvisionerDeps {
 	maxLaunchAttempts?: number;
 	maxTeardownAttempts?: number;
 	launchSecrets?: LaunchSecrets;
+	controlKeyRegistration: ControlKeyRegistrationState;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -293,6 +299,7 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly maxLaunchAttempts: number;
 	private readonly maxTeardownAttempts: number;
 	private readonly launchSecrets: LaunchSecrets | null;
+	private readonly controlKeyRegistration: ControlKeyRegistrationState;
 	private readonly recovered = new Set<string>();
 
 	private record: InstanceRecord | null = null;
@@ -320,6 +327,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
 		this.launchSecrets = deps.launchSecrets ?? null;
+		this.controlKeyRegistration = deps.controlKeyRegistration;
 	}
 
 	private get settings(): Settings {
@@ -703,6 +711,8 @@ export class InstanceProvisioner implements Provisioner {
 		}
 		const detail = unattachableSshKeyDetail(
 			unattachableSshKeyNames(attachment.names, registered, this.settings, this.constants),
+			this.constants.massed.controlKeyName,
+			this.controlKeyRegistration.lastFailure(),
 		);
 		if (detail !== null) throw new ProvisionError("ssh-key", detail);
 		return attachment.names;

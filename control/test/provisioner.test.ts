@@ -17,6 +17,7 @@ import {
 	ProvisionError,
 } from "../src/provisioner/instance.ts";
 import { createLaunchSecrets, type LaunchSecrets } from "../src/launch-secrets.ts";
+import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { SshError } from "../src/remote/ssh.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type {
@@ -117,7 +118,7 @@ const OPERATOR_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoperatorTestKey"
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [pro6000()];
-	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
+	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela control", publicKey: CONTROL_KEY_LINE }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
 	launchResults: Array<{ uuid: string; warning?: string }> = [];
@@ -305,7 +306,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
-			controlKeyName: "tela-control",
+			controlKeyName: "tela control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -339,6 +340,7 @@ let tunnels: FakeTunnel;
 let hub: FakeHub;
 let settings: Settings;
 let constants: ControlConstants;
+let controlKeyRegistration: MutableControlKeyRegistrationState;
 
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
@@ -363,6 +365,7 @@ function makeProvisioner(
 		sessionId: "session-1",
 		instanceName: "tela-control-test",
 		launchSecrets,
+		controlKeyRegistration,
 	});
 }
 
@@ -373,6 +376,7 @@ beforeEach(() => {
 	ssh = new FakeSsh();
 	tunnels = new FakeTunnel();
 	hub = new FakeHub();
+	controlKeyRegistration = new MutableControlKeyRegistrationState();
 });
 
 afterEach(() => {
@@ -445,7 +449,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.imageId).toBe(184);
 		expect(spec.productName).toBe("gpu_1x_pro_6000_blackwell");
 		expect(spec.regionName).toBe("any");
-		expect(spec.sshKeys).toEqual(["tela-control"]);
+		expect(spec.sshKeys).toEqual(["tela control"]);
 		expect(spec.command).toContain("curl -fsSL");
 		expect(spec.command).not.toContain("WORK_DIR");
 		expect(spec.command).not.toContain("MODELS_SOURCE");
@@ -837,7 +841,7 @@ describe("InstanceProvisioner SSH login user", () => {
 describe("InstanceProvisioner SSH key selection", () => {
 	test("attaches the control-plane key and the operator's extra key", async () => {
 		massed.sshKeysResult = [
-			{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE },
+			{ id: "key-1", name: "tela control", publicKey: CONTROL_KEY_LINE },
 			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 		];
 		massed.instance = massedInstance();
@@ -849,7 +853,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		expect(massed.launchCalls[0]?.sshKeys).toEqual(["tela-control", "laptop"]);
+		expect(massed.launchCalls[0]?.sshKeys).toEqual(["tela control", "laptop"]);
 	});
 
 	test("fails naming the control-plane key when the vendor has not registered it", async () => {
@@ -859,23 +863,37 @@ describe("InstanceProvisioner SSH key selection", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("SSH key not registered in Massed: tela-control");
+		expect(record.lastError).toContain("SSH key not registered in Massed: tela control");
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
 	test("fails before launching when Massed holds a different key under the control-plane name", async () => {
-		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAAdifferent" }];
+		massed.sshKeysResult = [{ id: "key-1", name: "tela control", publicKey: "ssh-ed25519 AAAAdifferent" }];
 		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(record.lastError).toContain("Massed holds a different key under that name: tela-control");
+		expect(record.lastError).toContain("Massed holds a different key under that name: tela control");
+		expect(massed.launchCalls).toHaveLength(0);
+	});
+
+	test("tells the operator why the control-plane key registration was refused when a launch refuses", async () => {
+		massed.sshKeysResult = [];
+		controlKeyRegistration.recordFailure("token lacks ssh key scope");
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toBe(
+			"SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
+		);
 		expect(massed.launchCalls).toHaveLength(0);
 	});
 
 	test("fails naming the operator's extra key when the vendor has not registered it", async () => {
-		massed.sshKeysResult = [{ id: "key-1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
+		massed.sshKeysResult = [{ id: "key-1", name: "tela control", publicKey: CONTROL_KEY_LINE }];
 		const provisioner = makeProvisioner({
 			massed: { ...makeSettings().massed, extraSshKeyName: "laptop" },
 		});

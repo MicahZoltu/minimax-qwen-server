@@ -371,7 +371,7 @@ describe("buildApp control-plane SSH key", () => {
 		if (stored === null) throw new Error("expected a generated SSH private key");
 		expect(secretValueProblem("sshPrivateKey", stored)).toBeNull();
 		expect(massed.sshKeyCreations).toHaveLength(1);
-		expect(massed.sshKeyCreations[0]?.name).toBe("tela-control");
+		expect(massed.sshKeyCreations[0]?.name).toBe("tela control");
 	});
 
 	test("reuses the key it registered on the next boot", async () => {
@@ -462,8 +462,8 @@ describe("buildApp control-plane SSH key", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(storedKey);
 		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
 		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
-		expect(massed.sshKeyCreations).toEqual([{ name: "tela-control", publicKey: publicKeyLine }]);
-		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({ ok: true, detail: "tela-control" });
+		expect(massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: publicKeyLine }]);
+		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({ ok: true, detail: "tela control" });
 	});
 });
 

@@ -4,7 +4,7 @@ import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants
 import type { Store } from "./db.ts";
 import { errorMessage, type Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
-import { ensureControlKey } from "./provisioner/control-key.ts";
+import { ensureControlKey, type ControlKeyRegistrationState } from "./provisioner/control-key.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { HostStatusProvider } from "./queue/admission.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
@@ -104,6 +104,7 @@ export interface AppContextDeps {
 	engine: EngineHealthProbe;
 	launchSecrets: LaunchSecrets;
 	prerequisites: PrerequisiteState;
+	controlKeyRegistration: ControlKeyRegistrationState;
 	submissions?: SubmissionWindow;
 	fetch: typeof fetch;
 	now: () => number;
@@ -122,6 +123,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 			massed: deps.massed,
 			settings: deps.settings,
 			constants: deps.constants,
+			controlKeyRegistration: deps.controlKeyRegistration,
 			settingsProvider: settingsStore,
 			clock: deps.now,
 		}).then((report) => {
@@ -139,20 +141,24 @@ export function createContext(deps: AppContextDeps): AppContext {
 		return probe;
 	};
 	// A settings or secret write, a re-check, and the boot path each start the registration, so a call that overlaps one already in flight waits for that one instead of issuing a second create-key call the vendor would refuse.
-	let inFlightControlKey: Promise<void> | null = null;
+	let inFlightControlKey: { token: string | null; run: Promise<void> } | null = null;
 	const runEnsureControlKey = (): Promise<void> => {
-		if (inFlightControlKey !== null) return inFlightControlKey;
-		const run = ensureControlKey({
+		const token = settingsStore.get().massed.token;
+		// Only an attempt started under the token that authorises the vendor calls stands in for this one: an attempt begun with the previously stored token is doomed to be refused, and reusing it would carry its refusal into a re-check the operator triggered by supplying the right one.
+		if (inFlightControlKey !== null && inFlightControlKey.token === token) return inFlightControlKey.run;
+		const attempt: Promise<void> = ensureControlKey({
 			keyName: deps.constants.massed.controlKeyName,
 			massed: deps.massed,
 			secrets,
 			kv: deps.store,
+			registration: deps.controlKeyRegistration,
 			logger: deps.logger,
 		}).finally(() => {
-			inFlightControlKey = null;
+			// Only the attempt still holding the slot clears it, so an attempt that replaced it keeps its own place.
+			if (inFlightControlKey !== null && inFlightControlKey.run === attempt) inFlightControlKey = null;
 		});
-		inFlightControlKey = run;
-		return run;
+		inFlightControlKey = { token, run: attempt };
+		return attempt;
 	};
 	const context: AppContext = {
 		...deps,

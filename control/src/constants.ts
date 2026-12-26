@@ -83,7 +83,8 @@ export const controlConstants: ControlConstants = {
 		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
 		// One fixed, deterministic name: an operator reading the Massed console sees the key came from this tool, and every later boot looks the same name up to find the one key it registered instead of registering another.
-		controlKeyName: "tela-control",
+		// Massed's SSH key name field accepts only letters, digits, and spaces, rejecting hyphens, underscores, and other punctuation with a 4xx, so the name carries a space rather than the hyphen this tool's other names use.
+		controlKeyName: "tela control",
 		launchTimeoutSec: 300,
 	},
 	// A measured cold boot takes 371 s from launch to ready, the ~310 s fetch of the ~70.8 GB of seven files `TELA_HF_DOWNLOADS` lists in host/env.sh included, but the host's own ceiling is higher: that fetch plus its 1200 s `HEALTH_TIMEOUT_SEC` plus about 60 s of preflight and docker reaches ~1570 s before the host reports a failed boot, so a fetch only twice as slow as measured would still be inside that ceiling while a shorter control-plane wait killed an instance that was still inside its own budget; 2400 s leaves real headroom over both.

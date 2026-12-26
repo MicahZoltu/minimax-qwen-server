@@ -11,7 +11,10 @@ import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/q
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
 import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../src/constants.ts";
-import { ensureControlKey } from "../src/provisioner/control-key.ts";
+import {
+	MutableControlKeyRegistrationState,
+	ensureControlKey,
+} from "../src/provisioner/control-key.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
@@ -100,7 +103,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			productNames: ["gpu_1x_pro_6000_blackwell_low_storage", "gpu_1x_pro_6000_blackwell"],
 			launchImageId: 184,
 			instanceNamePrefix: "tela-control",
-			controlKeyName: "tela-control",
+			controlKeyName: "tela control",
 			launchTimeoutSec: 300,
 		},
 		provision: { bootTimeoutSec: 2, sshTimeoutSec: 2, teardownTimeoutSec: 5 },
@@ -140,6 +143,7 @@ export async function makeControlKeyPair(): Promise<{ privateKeyPem: string; pub
 				kvValues.set(key, value);
 			},
 		},
+		registration: new MutableControlKeyRegistrationState(),
 		logger: new Logger("error", () => {}),
 	});
 	const privateKeyPem = secrets.read("sshPrivateKey");
@@ -648,6 +652,7 @@ export function makeContext(
 			randomToken: () => `launch-token-${(launchTokenSequence += 1)}`,
 		}),
 		prerequisites: new MutablePrerequisiteState(),
+		controlKeyRegistration: new MutableControlKeyRegistrationState(),
 		fetch: fetch.fetch,
 		now: () => Date.now(),
 		...overrides,

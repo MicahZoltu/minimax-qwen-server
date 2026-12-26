@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
+import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
 import type { GpuSku, MassedClient, MassedInstance, SshKey } from "../src/types.ts";
 import { CONTROL_KEY_LINE, OPERATOR_KEY_LINE, makeConstants, makeSettings } from "./fakes.ts";
@@ -19,7 +20,7 @@ class ProbeMassed implements MassedClient {
 	tokenValid = true;
 	tokenError: Error | null = null;
 	inventoryResult: GpuSku[] = [sku()];
-	keysResult: SshKey[] = [{ id: "k1", name: "tela-control", publicKey: CONTROL_KEY_LINE }];
+	keysResult: SshKey[] = [{ id: "k1", name: "tela control", publicKey: CONTROL_KEY_LINE }];
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
@@ -51,6 +52,7 @@ describe("startup prerequisite probe", () => {
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		expect(report.ok).toBe(true);
@@ -62,6 +64,7 @@ describe("startup prerequisite probe", () => {
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const image = report.items.find((item) => item.name === "image");
@@ -71,7 +74,7 @@ describe("startup prerequisite probe", () => {
 	test("reports the control-plane key and the operator's extra key", async () => {
 		const massed = new ProbeMassed();
 		massed.keysResult = [
-			{ id: "k1", name: "tela-control", publicKey: CONTROL_KEY_LINE },
+			{ id: "k1", name: "tela control", publicKey: CONTROL_KEY_LINE },
 			{ id: "k2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 		];
 		const report = await runPrerequisiteProbe({
@@ -85,10 +88,11 @@ describe("startup prerequisite probe", () => {
 				},
 			}),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela-control, laptop" });
+		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control, laptop" });
 	});
 
 	test("names the unregistered extra key", async () => {
@@ -104,6 +108,7 @@ describe("startup prerequisite probe", () => {
 				},
 			}),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
@@ -117,26 +122,28 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: tela-control" });
+		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: tela control" });
 	});
 
 	test("reports the control-plane key when Massed holds a different key under that name", async () => {
 		const massed = new ProbeMassed();
-		massed.keysResult = [{ id: "k1", name: "tela-control", publicKey: "ssh-ed25519 AAAAdifferent" }];
+		massed.keysResult = [{ id: "k1", name: "tela control", publicKey: "ssh-ed25519 AAAAdifferent" }];
 		const report = await runPrerequisiteProbe({
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
 		expect(sshKey).toEqual({
 			name: "ssh-key",
 			ok: false,
-			detail: "Massed holds a different key under that name: tela-control",
+			detail: "Massed holds a different key under that name: tela control",
 		});
 	});
 
@@ -154,6 +161,7 @@ describe("startup prerequisite probe", () => {
 				},
 			}),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
@@ -171,6 +179,7 @@ describe("startup prerequisite probe", () => {
 				ssh: { privateKeyPath: "/keys/id_ed25519", keyOwner: "operator", storedPublicKeyLine: null },
 			}),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
@@ -187,6 +196,7 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
@@ -203,6 +213,7 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		expect(report.ok).toBe(false);
@@ -217,6 +228,7 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const product = report.items.find((item) => item.name === "product");
@@ -231,6 +243,7 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const product = report.items.find((item) => item.name === "product");
@@ -244,6 +257,7 @@ describe("startup prerequisite probe", () => {
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const token = report.items.find((item) => item.name === "token");
@@ -257,12 +271,49 @@ describe("startup prerequisite probe", () => {
 			massed,
 			settings: makeSettings(),
 			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		expect(report.ok).toBe(false);
 		const token = report.items.find((item) => item.name === "token");
 		expect(token?.ok).toBe(false);
 		expect(token?.detail).toContain("network down");
+	});
+
+	test("carries the vendor's registration refusal in the row that reports the control-plane key missing", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [];
+		const registration = new MutableControlKeyRegistrationState();
+		registration.recordFailure("SSH key name may only contain letters, digits and spaces");
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			controlKeyRegistration: registration,
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({
+			name: "ssh-key",
+			ok: false,
+			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: SSH key name may only contain letters, digits and spaces",
+		});
+		expect(registration.lastFailure()).toBe("SSH key name may only contain letters, digits and spaces");
+	});
+
+	test("clears a recorded refusal once the probe finds the control-plane key registered", async () => {
+		const registration = new MutableControlKeyRegistrationState();
+		registration.recordFailure("token lacks ssh key scope");
+		const report = await runPrerequisiteProbe({
+			massed: new ProbeMassed(),
+			settings: makeSettings(),
+			constants: makeConstants(),
+			controlKeyRegistration: registration,
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control" });
+		expect(registration.lastFailure()).toBeNull();
 	});
 
 	test("propagates a non-massed programming error", async () => {
@@ -273,6 +324,7 @@ describe("startup prerequisite probe", () => {
 				massed,
 				settings: makeSettings(),
 				constants: makeConstants(),
+				controlKeyRegistration: new MutableControlKeyRegistrationState(),
 				clock: () => 0,
 			}),
 		).rejects.toThrow("probe bug");

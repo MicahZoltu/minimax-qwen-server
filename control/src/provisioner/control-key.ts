@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject 
 import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../constants.ts";
 import { errorMessage, type Logger } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
+import { redactText } from "../redaction.ts";
 import type { SecretsStore } from "../secrets.ts";
 import type { MassedClient, Settings, SshKey } from "../types.ts";
 
@@ -110,11 +111,20 @@ function unattachableReason(
 	return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine) ? null : "mismatched";
 }
 
-// The probe row and the launch refusal report the same refusal, so one formatter keeps their wording identical; a name Massed does not list and a name it holds another key under read differently because only the second needs the vendor's entry deleted.
-export function unattachableSshKeyDetail(unattachable: UnattachableSshKeyNames): string | null {
+// The probe row and the launch refusal report the same refusal, so one formatter keeps their wording identical; a name Massed does not list and a name it holds another key under read differently because only the second needs the vendor's entry deleted. The vendor's own refusal of the registration rides beside the missing control-plane name, because that refusal explains that one name and says nothing about an operator's key.
+export function unattachableSshKeyDetail(
+	unattachable: UnattachableSshKeyNames,
+	controlKeyName: string,
+	registrationFailure: string | null,
+): string | null {
 	const parts: string[] = [];
 	if (unattachable.notRegistered.length > 0) {
-		parts.push(`SSH key not registered in Massed: ${unattachable.notRegistered.join(", ")}`);
+		const notRegistered = `SSH key not registered in Massed: ${unattachable.notRegistered.join(", ")}`;
+		const failure =
+			registrationFailure !== null && unattachable.notRegistered.includes(controlKeyName)
+				? registrationFailure
+				: null;
+		parts.push(failure === null ? notRegistered : `${notRegistered} · Massed rejected the registration: ${failure}`);
 	}
 	if (unattachable.mismatched.length > 0) {
 		parts.push(`Massed holds a different key under that name: ${unattachable.mismatched.join(", ")}`);
@@ -123,11 +133,40 @@ export function unattachableSshKeyDetail(unattachable: UnattachableSshKeyNames):
 	return parts.join("; ");
 }
 
+// Massed's SSH key name field takes only letters, digits, and spaces and answers anything else with a 4xx, so a name outside that charset is caught here rather than travelling to the vendor as a refusal an operator has to decode from the log.
+export function isMassedSshKeyName(name: string): boolean {
+	return /^[A-Za-z0-9 ]+$/.test(name);
+}
+
+// The vendor's last refusal of the control-plane key registration, carried for the run so the probe row and the launch refusal can show an operator why the key is missing instead of leaving the reason in the log alone.
+export interface ControlKeyRegistrationState {
+	lastFailure(): string | null;
+	recordFailure(reason: string): void;
+	clear(): void;
+}
+
+export class MutableControlKeyRegistrationState implements ControlKeyRegistrationState {
+	private failure: string | null = null;
+
+	lastFailure(): string | null {
+		return this.failure;
+	}
+
+	recordFailure(reason: string): void {
+		this.failure = reason;
+	}
+
+	clear(): void {
+		this.failure = null;
+	}
+}
+
 export interface ControlKeyDeps {
 	keyName: string;
 	massed: MassedClient;
 	secrets: SecretsStore;
 	kv: { getKv(key: string): string | null; setKv(key: string, value: string): void };
+	registration: ControlKeyRegistrationState;
 	logger: Logger;
 }
 
@@ -144,7 +183,11 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 			publicKeyLineOf(storedPem),
 			deps.kv.getKv(CONTROL_KEY_MARKER_KV_KEY),
 		);
-		if (publicKeyLine === null) return;
+		if (publicKeyLine === null) {
+			// The control plane owns no key here, so a refusal recorded for the key it would have registered describes a state that is no longer its own.
+			deps.registration.clear();
+			return;
+		}
 		await registerControlKey(deps, publicKeyLine);
 		return;
 	}
@@ -156,8 +199,12 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	await registerControlKey(deps, pair.publicKeyLine);
 }
 
-// The vendor reports these failures with the project's own Massed error classes, so this fold logs each of them and lets any other exception propagate as the programming error it is.
+// The vendor reports these failures with the project's own Massed error classes, so this fold logs each of them and lets any other exception propagate as the programming error it is; the refusal is also recorded in the registration state, which is where the probe row and the launch refusal read it from.
 async function registerControlKey(deps: ControlKeyDeps, publicKeyLine: string): Promise<void> {
+	// A name outside the vendor's charset can never register, and letting it reach Massed would turn this defect into a refusal an operator has to read out of the log, so it fails here with the rule it broke.
+	if (!isMassedSshKeyName(deps.keyName)) {
+		throw new Error(`control-plane SSH key name "${deps.keyName}" cannot be registered with Massed: an SSH key name may only contain letters, digits and spaces`);
+	}
 	try {
 		// This read carries no retry because it also runs on the boot path before the listener exists, where a vendor that times out rather than refusing would otherwise hold startup behind the client's default attempts and backoff; one bounded attempt fails, the warning is logged, and the next prerequisite re-check retries the registration.
 		const registered = await deps.massed.listSshKeys({ retry: false });
@@ -168,11 +215,16 @@ async function registerControlKey(deps: ControlKeyDeps, publicKeyLine: string): 
 			} else if (!samePublicKey(existing.publicKey, publicKeyLine)) {
 				deps.logger.warn("a different SSH key is already registered under the control-plane key name; it is left untouched, so the control plane cannot reach instances with its own key", { key: deps.keyName });
 			}
+			// The listing answered and the entry under the control-plane name is now what stands between the control plane and a launch, so no refusal of an earlier registration attempt is outstanding.
+			deps.registration.clear();
 			return;
 		}
 		await deps.massed.createSshKey(deps.keyName, publicKeyLine);
+		deps.registration.clear();
 	} catch (error) {
 		if (!isMassedError(error)) throw error;
+		// The vendor's message reaches the dashboard, so it crosses the same redaction boundary the vendor client applies to every other message it decodes.
+		deps.registration.recordFailure(redactText(errorMessage(error)));
 		deps.logger.warn("control-plane SSH key registration failed", {
 			key: deps.keyName,
 			error: errorMessage(error),

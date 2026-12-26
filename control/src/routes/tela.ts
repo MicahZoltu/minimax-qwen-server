@@ -244,7 +244,7 @@ async function createVideo(
 		return errorEnvelope(429, "rate_limit_error", "too_many_requests", outcome.message);
 	}
 	if (outcome.kind === "stage-failed") {
-		return errorEnvelope(500, "server_error", "internal_error", "failed to stage the request inputs");
+		return errorEnvelope(500, "server_error", "internal_error", `failed to stage the request inputs: ${outcome.message}`);
 	}
 	return json(videoResponse(ctx, outcome.job), 202);
 }

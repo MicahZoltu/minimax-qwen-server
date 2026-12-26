@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, controlConstants } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedPermissionError } from "../src/massed/types.ts";
 import {
+	MutableControlKeyRegistrationState,
 	controlledPublicKeyLine,
 	ensureControlKey,
+	isMassedSshKeyName,
 	publicKeyLineOf,
 	sshKeyNamesToAttach,
 	unattachableSshKeyDetail,
@@ -22,7 +24,10 @@ import {
 	makeSettings,
 } from "./fakes.ts";
 
-const KEY_NAME = "tela-control";
+const KEY_NAME = "tela control";
+
+// A key name outside Massed's charset, which the vendor answers with a 4xx rather than registering.
+const INVALID_KEY_NAME = "tela-control";
 
 // A throwaway key `ssh-keygen -t ed25519 -N ""` wrote, kept as the OpenSSH container an operator pastes and this build cannot derive a public line from, which is why a pasted key is never claimed.
 const OPENSSH_PRIVATE_KEY = [
@@ -111,11 +116,20 @@ function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, kv: FakeKv): 
 	massed: FakeMassed;
 	secrets: MemorySecretsStore;
 	kv: FakeKv;
+	registration: MutableControlKeyRegistrationState;
 	logger: Logger;
 	lines: string[];
 } {
 	const { logger, lines } = makeLogger();
-	return { keyName: KEY_NAME, massed, secrets, kv, logger, lines };
+	return {
+		keyName: KEY_NAME,
+		massed,
+		secrets,
+		kv,
+		registration: new MutableControlKeyRegistrationState(),
+		logger,
+		lines,
+	};
 }
 
 // Each ownership fixture carries the line derived from the key it stores, so the vendor comparison a launch makes is the one under test.
@@ -386,25 +400,41 @@ describe("unattachableSshKeyNames", () => {
 
 describe("unattachableSshKeyDetail", () => {
 	test("reports a key Massed does not list as not registered", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: [KEY_NAME], mismatched: [] })).toBe(
-			"SSH key not registered in Massed: tela-control",
+		expect(unattachableSshKeyDetail({ notRegistered: [KEY_NAME], mismatched: [] }, KEY_NAME, null)).toBe(
+			"SSH key not registered in Massed: tela control",
 		);
 	});
 
 	test("reports a key Massed holds a different key under as mismatched", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [KEY_NAME] })).toBe(
-			"Massed holds a different key under that name: tela-control",
+		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [KEY_NAME] }, KEY_NAME, null)).toBe(
+			"Massed holds a different key under that name: tela control",
 		);
 	});
 
 	test("reports both reasons together when some names fail each way", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [KEY_NAME] })).toBe(
-			"SSH key not registered in Massed: laptop; Massed holds a different key under that name: tela-control",
+		expect(unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [KEY_NAME] }, KEY_NAME, null)).toBe(
+			"SSH key not registered in Massed: laptop; Massed holds a different key under that name: tela control",
 		);
 	});
 
+	test("carries the vendor's registration refusal beside the missing control-plane name", () => {
+		expect(
+			unattachableSshKeyDetail(
+				{ notRegistered: [KEY_NAME], mismatched: [] },
+				KEY_NAME,
+				"token lacks ssh key scope",
+			),
+		).toBe("SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope");
+	});
+
+	test("leaves the refusal out while the missing key is the operator's own", () => {
+		expect(
+			unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [] }, KEY_NAME, "token lacks ssh key scope"),
+		).toBe("SSH key not registered in Massed: laptop");
+	});
+
 	test("answers null when every name is attachable", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [] })).toBeNull();
+		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [] }, KEY_NAME, null)).toBeNull();
 	});
 });
 
@@ -455,6 +485,22 @@ describe("first-run control-plane key registration", () => {
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
 		expect(massed.sshKeyCreations).toHaveLength(1);
 		expect(massed.sshKeyCreations[0]?.publicKey).toBe(publicKeyLineOf(stored ?? "") ?? "");
+	});
+
+	test("records the vendor refusal for the dashboard and clears it once the key registers", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		const registration = new MutableControlKeyRegistrationState();
+		const deps = { ...makeDeps(massed, secrets, kv), registration };
+		massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
+
+		await ensureControlKey(deps);
+		expect(registration.lastFailure()).toBe("token lacks ssh key scope");
+
+		massed.createSshKeyError = null;
+		await ensureControlKey(deps);
+		expect(registration.lastFailure()).toBeNull();
 	});
 
 	test("logs a failed registration and lets the boot continue", async () => {
@@ -562,5 +608,33 @@ describe("first-run control-plane key registration", () => {
 
 		expect(secrets.read("sshPrivateKey")).toBe(`${replacement}\n`);
 		expect(massed.sshKeyCreations).toHaveLength(1);
+	});
+});
+
+describe("control-plane key name", () => {
+	test("carries only the letters, digits, and spaces Massed accepts", () => {
+		expect(isMassedSshKeyName(controlConstants.massed.controlKeyName)).toBe(true);
+		expect(isMassedSshKeyName("tela control")).toBe(true);
+		expect(isMassedSshKeyName("tela-control")).toBe(false);
+		expect(isMassedSshKeyName("tela_control")).toBe(false);
+		expect(isMassedSshKeyName("")).toBe(false);
+	});
+
+	test("refuses a name outside the charset without calling the vendor", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		let listings = 0;
+		massed.listSshKeys = async () => {
+			listings += 1;
+			return [];
+		};
+		const deps = { ...makeDeps(massed, secrets, kv), keyName: INVALID_KEY_NAME };
+
+		await expect(ensureControlKey(deps)).rejects.toThrow("letters, digits and spaces");
+		expect(listings).toBe(0);
+		expect(massed.sshKeyCreations).toHaveLength(0);
+		// A name this build cannot register is a defect rather than a vendor refusal, so it records no reason a dashboard row would show.
+		expect(deps.registration.lastFailure()).toBeNull();
 	});
 });
