@@ -145,7 +145,8 @@ export class MassedHttp {
 			});
 		} catch (error) {
 			if (controller.signal.aborted) {
-				throw new MassedTimeoutError(`${method} ${url} timed out after ${timeoutMs}ms`);
+				// A request address can carry a credential in its query string, so the timeout message names the address only after scrubbing it.
+				throw new MassedTimeoutError(`${method} ${redactText(url)} timed out after ${timeoutMs}ms`);
 			}
 			throw toTransportError(error);
 		} finally {
@@ -196,7 +197,7 @@ async function parseBody<T>(response: Response, decode: JsonDecoder<T>): Promise
 	const textResult = await readResponseText(response);
 	if (textResult.kind === "unreadable") {
 		throw new MassedTransportError(
-			`could not read the ${response.status} response body: ${textResult.description}`,
+			redactText(`could not read the ${response.status} response body: ${textResult.description}`),
 		);
 	}
 	const text = textResult.value;
@@ -218,20 +219,22 @@ async function parseBody<T>(response: Response, decode: JsonDecoder<T>): Promise
 	return decodeAtStatus(decode, parsed.value, response.status);
 }
 
+// A decode message can quote a vendor-controlled key from the payload, and this error reaches prerequisite rows and the Logs snapshot, so the message is scrubbed as it becomes the API error.
 function decodeAtStatus<T>(decode: JsonDecoder<T>, value: unknown, status: number): T {
 	try {
 		return decode(value);
 	} catch (error) {
 		if (error instanceof MassedDecodeError) {
-			throw createMassedApiError(status, "invalid_response", error.message);
+			throw createMassedApiError(status, "invalid_response", redactText(error.message));
 		}
 		throw error;
 	}
 }
 
+// A platform message can echo the address or the credential the vendor refused, and this error reaches the Balance row, the provision-failure body, and the Logs snapshot, so the message is scrubbed where the transport error is built.
 function toTransportError(error: unknown): MassedTransportError {
 	if (error instanceof MassedTransportError) return error;
-	return new MassedTransportError(describeError(error), { cause: error });
+	return new MassedTransportError(redactText(describeError(error)), { cause: error });
 }
 
 function toApiError(response: Response, raw: string): MassedApiError {

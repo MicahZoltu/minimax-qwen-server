@@ -711,6 +711,7 @@ describe("instance routes", () => {
 		expect(await price.json()).toEqual({
 			productName: "gpu_1x_pro_6000_blackwell",
 			priceCentsPerHour: 362,
+			inventoryReadReason: null,
 		});
 	});
 
@@ -1556,7 +1557,7 @@ describe("output routes", () => {
 
 	test("reports a failed file removal and keeps the output row", async () => {
 		const id = seedOutput();
-		harness.files.removeFailure = "device busy";
+		harness.files.removeFailure = "device busy: token=output-removal-token";
 
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/outputs/${id}`, {
@@ -1568,6 +1569,10 @@ describe("output routes", () => {
 		expect(res.status).toBe(500);
 		expect(store.getOutput(id)).not.toBeNull();
 		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(true);
+		const error = requireString((await jsonRecord(res)).error, "error");
+		expect(error).toContain("device busy");
+		expect(error).toContain("token=[redacted]");
+		expect(error).not.toContain("output-removal-token");
 	});
 
 	test("streams available content and rejects unavailable output", async () => {
@@ -2189,6 +2194,31 @@ describe("settings and secrets routes", () => {
 		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
 
+	test("reports a settings store write failure to the client with its redacted reason", async () => {
+		const failing = makeContext(store, {
+			settingsStore: {
+				get: () => makeSettings(),
+				runtime: () => defaultRuntimeSettings(),
+				update: () => {
+					throw new Error("settings write failed: token=settings-store-token");
+				},
+			},
+		});
+		registerRoutes(failing.context.router);
+
+		const res = await failing.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+			}),
+		);
+
+		expect(res.status).toBe(500);
+		const error = requireString((await jsonRecord(res)).error, "error");
+		expect(error).toContain("settings write failed");
+		expect(error).toContain("token=[redacted]");
+		expect(error).not.toContain("settings-store-token");
+	});
+
 	test("rejects a write whose top-level key is neither web, massed, nor the runtime envelope", async () => {
 		const before = settingsStore.runtime();
 		const unknown = await local.context.router.handle(
@@ -2303,7 +2333,7 @@ describe("settings and secrets routes", () => {
 
 	test("lists the registered SSH keys the extra-key dropdown offers", async () => {
 		local.massed.sshKeysResult = [
-			{ id: "key-1", name: "tela-control", publicKey: "ssh-ed25519 AAAA" },
+			{ id: "key-1", name: "tela control", publicKey: "ssh-ed25519 AAAA" },
 			{ id: "key-2", name: "laptop", publicKey: "ssh-ed25519 BBBB" },
 		];
 
@@ -2311,10 +2341,11 @@ describe("settings and secrets routes", () => {
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({
 			sshKeys: [
-				{ id: "key-1", name: "tela-control" },
+				{ id: "key-1", name: "tela control" },
 				{ id: "key-2", name: "laptop" },
 			],
 			sshKeysRead: "ok",
+			sshKeysReadReason: null,
 		});
 
 		const forbidden = await local.context.router.handle(authed(MEMBER_TOKEN, "/api/settings/ssh-keys"));
@@ -2332,13 +2363,19 @@ describe("settings and secrets routes", () => {
 		expect(listings).toEqual([{ retry: false }]);
 	});
 
-	test("reports a failed SSH key listing instead of failing the request", async () => {
+	test("reports a failed SSH key listing with the redacted vendor reason instead of failing the request", async () => {
 		local.massed.listSshKeys = async () => {
-			throw new MassedTransportError("connect ECONNREFUSED 203.0.113.9:443");
+			throw new MassedTransportError("connect ECONNREFUSED 203.0.113.9:443 (token=failed-listing-token)");
 		};
 		const failed = await local.context.router.handle(authed(SETTINGS_ADMIN, "/api/settings/ssh-keys"));
 		expect(failed.status).toBe(200);
-		expect(await failed.json()).toEqual({ sshKeys: [], sshKeysRead: "failed" });
+		const listing = await jsonRecord(failed);
+		expect(listing.sshKeys).toEqual([]);
+		expect(listing.sshKeysRead).toBe("failed");
+		const reason = requireString(listing.sshKeysReadReason, "sshKeysReadReason");
+		expect(reason).toContain("connect ECONNREFUSED 203.0.113.9:443");
+		expect(reason).toContain("token=[redacted]");
+		expect(reason).not.toContain("failed-listing-token");
 
 		local.massed.listSshKeys = async () => {
 			throw new TypeError("listing bug");
@@ -2424,7 +2461,7 @@ describe("settings and secrets routes", () => {
 		expect(primed.status).toBe(200);
 		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
+			detail: "SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope",
 		});
 		local.massed.createSshKeyError = null;
 
@@ -2666,7 +2703,7 @@ describe("settings and secrets routes", () => {
 		if (stored === null) throw new Error("expected a stored prerequisite report");
 		expect(prerequisiteItemOf(stored, "ssh-key")).toEqual({
 			ok: false,
-			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
+			detail: "SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope",
 		});
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
 	});

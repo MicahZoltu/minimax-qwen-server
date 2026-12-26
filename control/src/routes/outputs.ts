@@ -1,5 +1,6 @@
 import type { AppContext } from "../context.ts";
 import { MODEL_IDS } from "../model-identity.ts";
+import { redactText } from "../redaction.ts";
 import { json, requestUrl, type Router } from "../router.ts";
 import type { OutputFilter, OutputState } from "../types.ts";
 import {
@@ -62,7 +63,10 @@ export function registerOutputs(router: Router<AppContext>): void {
 		if (!reachesOwner(user, output.ownerUserId)) return forbidden("not the output owner");
 		const removed = await deleteStoredOutput(ctx, output);
 		if (removed.kind === "not-found") return notFound("output not found");
-		if (removed.kind === "failed") return errorResponse("failed to remove the stored output", 500);
+		// The file failure is what the operator has to act on, so its redacted description travels with the refusal instead of staying in the warn log the caller cannot see.
+		if (removed.kind === "failed") {
+			return errorResponse(`failed to remove the stored output: ${redactText(removed.description)}`, 500);
+		}
 		return json({ ok: true });
 	});
 

@@ -781,7 +781,8 @@ export class QueueDispatcher implements Dispatcher {
 			jobId,
 			ok: result.ok,
 			reason: result.ok ? "" : result.reason,
-			detail: result.ok ? "" : result.detail,
+			// The detail carries the host guard's stderr or an SSH failure message and it lands in the browser notice, so it is scrubbed where the event is built.
+			detail: result.ok ? "" : redactText(result.detail),
 		});
 	}
 

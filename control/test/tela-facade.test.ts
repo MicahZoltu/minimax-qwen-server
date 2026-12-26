@@ -854,11 +854,16 @@ describe("video status", () => {
 		const path = recordedOutput(id);
 		const outputId = store.getJob(id)?.outputId ?? null;
 		if (outputId === null) throw new Error("expected a recorded output");
-		harness.files.removeFailure = "device busy";
+		harness.files.removeFailure = "device busy: token=vendor-delete-token";
 
 		const failed = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
 		expect(failed.status).toBe(500);
+		const envelope = requireRecord((await jsonRecord(failed)).error, "error");
+		const message = requireString(envelope.message, "error message");
+		expect(message).toContain("device busy");
+		expect(message).toContain("token=[redacted]");
+		expect(message).not.toContain("vendor-delete-token");
 		expect(store.getOutput(outputId)).not.toBeNull();
 		expect(harness.files.files.has(path)).toBe(true);
 		expect(store.getJob(id)?.deletedAt).toBeNull();

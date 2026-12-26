@@ -2,6 +2,7 @@ import type { AppContext } from "../context.ts";
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
 import { clearControlKeyMarker } from "../provisioner/control-key.ts";
+import { redactText } from "../redaction.ts";
 import { body, json, type Router } from "../router.ts";
 import { isSecretName, SECRET_NAMES, secretValueProblem } from "../secrets.ts";
 import { validateRuntimeSettings } from "../settings.ts";
@@ -72,9 +73,10 @@ function validateSettingsPatch(
 interface SshKeyListing {
 	sshKeys: Array<{ id: string; name: string }>;
 	sshKeysRead: "ok" | "failed";
+	sshKeysReadReason: string | null;
 }
 
-// The dropdown that picks massed.extraSshKeyName offers the account's keys, which is a live vendor read, so a failed read reports itself as failed rather than emptying the list without a word or failing the request that draws the settings panel.
+// The dropdown that picks massed.extraSshKeyName offers the account's keys, which is a live vendor read, so a failed read reports itself as failed rather than emptying the list without a word or failing the request that draws the settings panel, and the vendor's redacted reason rides with it so the panel can say why the listing failed.
 async function sshKeyListing(ctx: AppContext): Promise<SshKeyListing> {
 	try {
 		// The Settings tab reads this listing each time it opens, so a slow vendor gets one attempt here rather than the whole retry budget, for the same reason the balance read in control/src/massed/billing.ts sets retry: false.
@@ -82,10 +84,11 @@ async function sshKeyListing(ctx: AppContext): Promise<SshKeyListing> {
 		return {
 			sshKeys: keys.map((key) => ({ id: key.id, name: key.name })),
 			sshKeysRead: "ok",
+			sshKeysReadReason: null,
 		};
 	} catch (error) {
 		if (!isMassedError(error)) throw error;
-		return { sshKeys: [], sshKeysRead: "failed" };
+		return { sshKeys: [], sshKeysRead: "failed", sshKeysReadReason: redactText(errorMessage(error)) };
 	}
 }
 

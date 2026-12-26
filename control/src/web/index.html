@@ -55,6 +55,7 @@
 			</div>
 		</header>
 
+		<p id="logoutError" class="inline-error logout-error" aria-live="polite" hidden></p>
 		<div id="notice" class="notice" hidden></div>
 
 		<main>
@@ -63,6 +64,7 @@
 					<h2>Instance</h2>
 					<button id="refreshDashboard" type="button" class="ghost small">Refresh</button>
 				</div>
+				<div id="dashboardError" class="inline-error" hidden></div>
 				<div id="instanceError" class="inline-error" hidden></div>
 				<dl id="instanceInfo" class="kv"></dl>
 				<div class="button-row">
@@ -144,6 +146,7 @@
 				<div class="button-row">
 					<button id="recheckPrereqs" type="button" class="ghost small">Re-check prerequisites</button>
 					<span id="recheckResult" class="muted"></span>
+					<span id="recheckDetail" class="bad"></span>
 				</div>
 
 				<div class="subhead">Secrets</div>

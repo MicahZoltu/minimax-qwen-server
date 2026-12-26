@@ -1,4 +1,5 @@
 import { errorMessage, type Logger } from "../logger.ts";
+import { redactText } from "../redaction.ts";
 import type { BillingBalance, BillingClient } from "../types.ts";
 import { MassedHttp, type MassedHttpDeps } from "./http.ts";
 import {
@@ -50,8 +51,9 @@ export function createBillingClient(
 	return new MassedBillingClient(config, { ...deps, logger: deps.logger ?? logger });
 }
 
-// Massed answers a token without the account's "View billing" permission with a 403, so the reason names the permission the operator has to grant rather than only the vendor's status text.
+// Massed answers a token without the account's "View billing" permission with a 403, so the reason names the permission the operator has to grant rather than only the vendor's status text; the reason is the text the Balance row shows, so a vendor or platform message that echoes a secret is scrubbed here.
 function unavailableReason(error: MassedError): string {
-	if (!(error instanceof MassedPermissionError)) return errorMessage(error);
-	return `Massed refused the account billing read: the API token needs the account's "View billing" permission (${errorMessage(error)})`;
+	const message = redactText(errorMessage(error));
+	if (!(error instanceof MassedPermissionError)) return message;
+	return `Massed refused the account billing read: the API token needs the account's "View billing" permission (${message})`;
 }

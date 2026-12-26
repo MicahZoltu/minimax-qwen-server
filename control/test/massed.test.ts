@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { controlConstants } from "../src/constants.ts";
 import { MassedBillingClient } from "../src/massed/billing.ts";
 import { MassedHttpClient, createMassedClient } from "../src/massed/client.ts";
 import type { MassedHttpDeps } from "../src/massed/http.ts";
@@ -43,6 +44,16 @@ async function capture(promise: Promise<unknown>): Promise<MassedApiError> {
 		throw err;
 	}
 	throw new Error("expected the promise to reject");
+}
+
+async function transportMessageOf(promise: Promise<unknown>): Promise<string> {
+	try {
+		await promise;
+	} catch (err) {
+		if (err instanceof MassedTransportError) return err.message;
+		throw err;
+	}
+	throw new Error("expected the promise to reject with a transport error");
 }
 
 function massedInstance(overrides: Partial<MassedInstance> = {}): MassedInstance {
@@ -118,6 +129,16 @@ describe("MassedClient inventory", () => {
 		const err = await capture(client.inventory());
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
+	});
+
+	test("redacts a secret-shaped inventory entry key quoted by the decode error", async () => {
+		mock.always("GET", "/gpu-inventory", {
+			body: { gpu_inventory: { "token=inventory-entry-token": "nope" } },
+		});
+		const client = makeClient({ maxAttempts: 1 });
+		const err = await capture(client.inventory());
+		expect(err.message).toContain("gpu inventory entry token=[redacted] must be an object");
+		expect(err.message).not.toContain("inventory-entry-token");
 	});
 });
 
@@ -490,17 +511,16 @@ describe("MassedClient ssh keys", () => {
 	});
 
 	test("registers a key under a name and public line the listing then reports", async () => {
+		const keyName = controlConstants.massed.controlKeyName;
+		const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey control-plane";
 		const client = makeClient();
-		await client.createSshKey("tela-control", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey control-plane");
+		await client.createSshKey(keyName, publicKey);
 		const posted = mock.requests.at(-1);
 		expect(posted?.method).toBe("POST");
 		expect(posted?.path).toBe("/ssh-keys");
-		expect(posted?.body).toEqual({
-			name: "tela-control",
-			publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey control-plane",
-		});
+		expect(posted?.body).toEqual({ name: keyName, publicKey });
 		const registered = await client.listSshKeys();
-		expect(registered.some((key) => key.name === "tela-control")).toBe(true);
+		expect(registered.some((key) => key.name === keyName)).toBe(true);
 	});
 
 	test("maps a rejected registration to the permission error it is", async () => {
@@ -731,6 +751,34 @@ describe("MassedClient transport failures", () => {
 		await expect(client.inventory()).rejects.toBeInstanceOf(MassedTimeoutError);
 	});
 
+	test("scrubs a secret-shaped platform message out of the transport error it builds", async () => {
+		mock.always("GET", "/gpu-inventory", {
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='transport-failure-secret'",
+		});
+		const client = makeClient({ maxAttempts: 1 });
+
+		const message = await transportMessageOf(client.inventory());
+
+		expect(message).not.toContain("transport-failure-secret");
+		expect(message).toContain("HOST_LAUNCH_TOKEN=[redacted]");
+	});
+
+	test("scrubs a credential out of the address the timeout message names", async () => {
+		mock = new MockMassed({ sleep: neverSleep });
+		mock.always("GET", "/gpu-inventory", { delayMs: 250, body: mock.inventory });
+		// The vendor address is operator-supplied settings, so a credential pasted into its query string must not ride out in the timeout message.
+		const client = makeClient(
+			{ maxAttempts: 1, timeoutMs: 25, sleep: async () => {} },
+			{ baseUrl: "https://massed.test/gpu-inventory?api_key=timeout-secret" },
+		);
+
+		const message = await transportMessageOf(client.inventory());
+
+		expect(message).toContain("timed out after 25ms");
+		expect(message).not.toContain("timeout-secret");
+		expect(message).toContain("api_key=[redacted]");
+	});
+
 	test("does not retry launch on timeout", async () => {
 		mock = new MockMassed({ sleep: neverSleep });
 		mock.always("POST", "/instance/launch", {
@@ -820,6 +868,18 @@ describe("BillingClient", () => {
 		mock.always("GET", "/account/billing", { networkError: "connection refused" });
 		const billing = makeBilling({ maxAttempts: 1 });
 		expect(unavailableReasonOf(await billing.balance())).toContain("connection refused");
+	});
+
+	test("scrubs a secret-shaped value out of a transport failure before it becomes the balance row reason", async () => {
+		mock.always("GET", "/account/billing", {
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='balance-transport-secret'",
+		});
+		const billing = makeBilling({ maxAttempts: 1 });
+
+		const reason = unavailableReasonOf(await billing.balance());
+
+		expect(reason).not.toContain("balance-transport-secret");
+		expect(reason).toContain("HOST_LAUNCH_TOKEN=[redacted]");
 	});
 
 	test("reports a malformed billing payload as unavailable instead of zero", async () => {

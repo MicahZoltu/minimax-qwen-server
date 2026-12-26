@@ -138,6 +138,9 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 
 .inline-error { color: var(--bad); margin: 8px 0; }
 
+/* The top bar is one flex row, so an error line inside it pushes the tabs and the actions past the viewport at narrow widths; the logout refusal sits on its own line under the bar instead. */
+.logout-error { margin: 12px 18px 0; }
+
 .log-view {
 	background: #0b0e13;
 	border: 1px solid var(--border);

@@ -887,7 +887,7 @@ describe("InstanceProvisioner SSH key selection", () => {
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toBe(
-			"SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope",
+			"SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope",
 		);
 		expect(massed.launchCalls).toHaveLength(0);
 	});
@@ -1004,18 +1004,27 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.launchCalls).toHaveLength(2);
 	});
 
-	test("returns null from adoption when the listing fails with a massed error", async () => {
+	test("returns null from adoption when the listing fails with a massed error, warning with the redacted reason", async () => {
+		const logged: string[] = [];
 		massed.launchErrors.push(new MassedTimeoutError("launch timed out"));
-		massed.listInstancesError = new MassedTransportError("list failed");
+		massed.listInstancesError = new MassedTransportError(
+			"connect ECONNREFUSED 203.0.113.9:443 for token=adoption-listing-token",
+		);
 		massed.launchResults.push({ uuid: "uuid-1" });
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner();
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => logged.push(line)));
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
 		expect(massed.launchCalls).toHaveLength(2);
+		const adoptionWarning = logged.find((line) => line.includes("adopt"));
+		if (adoptionWarning === undefined) throw new Error("expected a warning naming the failed adoption listing");
+		expect(adoptionWarning).toContain("\"level\":\"warn\"");
+		expect(adoptionWarning).toContain("connect ECONNREFUSED 203.0.113.9:443");
+		expect(adoptionWarning).not.toContain("adoption-listing-token");
+		expect(adoptionWarning).toContain("token=[redacted]");
 	});
 
 	test("propagates a non-massed adoption listing error instead of masking it", async () => {
@@ -1058,6 +1067,37 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.lastError).toContain("SSH unreachable");
 		expect(massed.restartCalls).toEqual([["uuid-1"]]);
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	test("names the redacted SSH probe reason in lastError when the instance stays unreachable", async () => {
+		massed.instance = massedInstance();
+		ssh.trueResult = {
+			code: 255,
+			stdout: "",
+			stderr: "Permission denied (publickey): token=ssh-probe-token",
+		};
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		expect(lastError).toContain("SSH unreachable");
+		expect(lastError).toContain("Permission denied (publickey)");
+		expect(lastError).toContain("token=[redacted]");
+		expect(lastError).not.toContain("ssh-probe-token");
+	});
+
+	test("names the failing host health read in lastError when the host never becomes ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 1, stdout: "", stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("host never became ready");
+		expect(record.lastError).toContain("status.sh exit 1");
 	});
 
 	test("logs one SSH-unreachable warning per probe window with the reason it failed, not one per attempt", async () => {
@@ -1177,6 +1217,22 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(failure.kind).toBe("conflict");
 		expect(failure.message).toBe("the instance has been terminated; launch a new one");
 		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("scrubs a secret-shaped transport failure out of the reason a restart reports", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		const provisioner = makeProvisioner();
+		massed.restartErrors.push(
+			new MassedTransportError(
+				"connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='restart-transport-secret'",
+			),
+		);
+
+		const failure = await provisionFailureOf(provisioner.restart());
+
+		expect(failure.kind).toBe("transport");
+		expect(failure.message).not.toContain("restart-transport-secret");
+		expect(failure.message).toContain("HOST_LAUNCH_TOKEN=[redacted]");
 	});
 
 	test("classifies a restart of an instance Massed no longer lists as a conflict", async () => {

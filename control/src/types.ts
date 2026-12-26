@@ -347,6 +347,8 @@ export interface PrerequisiteReport {
 export interface StatusSnapshot {
 	instance: InstanceView;
 	models: HostModelState[];
+	// A failed host status read leaves the model rows empty, so the redacted reason it failed rides in the snapshot the Logs tab prints; null means the read either answered or did not run.
+	modelsReadReason: string | null;
 	queueDepth: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;

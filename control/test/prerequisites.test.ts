@@ -95,6 +95,20 @@ describe("startup prerequisite probe", () => {
 		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control, laptop" });
 	});
 
+	test("reports the control-plane key as registered when the vendor collapsed its whitespace", async () => {
+		const massed = new ProbeMassed();
+		massed.keysResult = [{ id: "k1", name: "  tela  control ", publicKey: CONTROL_KEY_LINE }];
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
+			clock: () => 0,
+		});
+		const sshKey = report.items.find((item) => item.name === "ssh-key");
+		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control" });
+	});
+
 	test("names the unregistered extra key", async () => {
 		const massed = new ProbeMassed();
 		const report = await runPrerequisiteProbe({
@@ -280,6 +294,24 @@ describe("startup prerequisite probe", () => {
 		expect(token?.detail).toContain("network down");
 	});
 
+	test("redacts a secret-shaped vendor reason before it reaches a prerequisite row", async () => {
+		const massed = new ProbeMassed();
+		massed.tokenError = new MassedTransportError("credential refused: Authorization: Bearer probe-row-token");
+		const report = await runPrerequisiteProbe({
+			massed,
+			settings: makeSettings(),
+			constants: makeConstants(),
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
+			clock: () => 0,
+		});
+		const token = report.items.find((item) => item.name === "token");
+		expect(token?.ok).toBe(false);
+		const detail = token?.detail ?? "";
+		expect(detail).toContain("credential refused");
+		expect(detail).toContain("[redacted]");
+		expect(detail).not.toContain("probe-row-token");
+	});
+
 	test("carries the vendor's registration refusal in the row that reports the control-plane key missing", async () => {
 		const massed = new ProbeMassed();
 		massed.keysResult = [];
@@ -296,7 +328,7 @@ describe("startup prerequisite probe", () => {
 		expect(sshKey).toEqual({
 			name: "ssh-key",
 			ok: false,
-			detail: "SSH key not registered in Massed: tela control · Massed rejected the registration: SSH key name may only contain letters, digits and spaces",
+			detail: "SSH key not registered in Massed: tela control · the registration request failed: SSH key name may only contain letters, digits and spaces",
 		});
 		expect(registration.lastFailure()).toBe("SSH key name may only contain letters, digits and spaces");
 	});

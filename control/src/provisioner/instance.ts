@@ -203,7 +203,8 @@ interface Classified {
 }
 
 function classifyMassedError(error: unknown): Classified {
-	const message = errorMessage(error);
+	// The message becomes the body provisionFailureResponse answers and a lastError the dashboard renders, so a vendor or platform message that echoes a secret is scrubbed here.
+	const message = redactText(errorMessage(error));
 	if (error instanceof MassedBillingError) return { kind: "billing", message, retryable: false };
 	if (error instanceof MassedPermissionError) {
 		return { kind: "permission", message, retryable: false };
@@ -270,8 +271,18 @@ interface BootPoll {
 	error: string | null;
 }
 
+// The outcome of one SSH probe window; an unreachable window carries the last probe's reason, so the record names what kept SSH from answering instead of only that it did not.
+type SshPollOutcome =
+	| { kind: "reachable" }
+	| { kind: "superseded" }
+	| { kind: "unreachable"; reason: string };
+
 function neverBootedReason(error: string | null): string {
 	return error === null ? "instance never booted" : `instance never booted: ${error}`;
+}
+
+function neverReadyReason(error: string | null): string {
+	return error === null ? "host never became ready" : `host never became ready: ${error}`;
 }
 
 // OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed.
@@ -753,6 +764,9 @@ export class InstanceProvisioner implements Provisioner {
 			return owned?.uuid ?? null;
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
+			this.log.warn("instance list failed while looking for an instance to adopt", {
+				error: redactText(errorMessage(error)),
+			});
 			return null;
 		}
 	}
@@ -774,12 +788,14 @@ export class InstanceProvisioner implements Provisioner {
 			}
 		}
 		const ssh = await this.pollSshOnce(stamp);
-		if (ssh === "superseded") return this.currentRecord();
-		if (ssh === "unreachable") {
+		if (ssh.kind === "superseded") return this.currentRecord();
+		if (ssh.kind === "unreachable") {
 			await this.restartOnce();
 			const retried = await this.pollSshOnce(stamp);
-			if (retried === "superseded") return this.currentRecord();
-			if (retried === "unreachable") return this.terminateAndFail("SSH unreachable");
+			if (retried.kind === "superseded") return this.currentRecord();
+			if (retried.kind === "unreachable") {
+				return this.terminateAndFail(`SSH unreachable: ${retried.reason}`);
+			}
 		}
 		try {
 			await this.openTunnels();
@@ -863,37 +879,42 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	private async pollSshOnce(stamp: RecordStamp): Promise<"reachable" | "unreachable" | "superseded"> {
+	private async pollSshOnce(stamp: RecordStamp): Promise<SshPollOutcome> {
 		const deadline = this.clock() + this.constants.provision.sshTimeoutSec * 1000;
 		let warned = false;
 		for (;;) {
-			if (this.supersededRecord(stamp) !== null) return "superseded";
-			let failure: string | null = null;
-			try {
-				await this.ssh.connect(this.sshTarget());
-				const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
-				if (this.supersededRecord(stamp) !== null) return "superseded";
-				if (result.code === 0) return "reachable";
-				failure = sshProbeReason(result);
-			} catch (error) {
-				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
-				failure = errorMessage(error);
+			if (this.supersededRecord(stamp) !== null) return { kind: "superseded" };
+			const failure = await this.probeSsh();
+			if (this.supersededRecord(stamp) !== null) return { kind: "superseded" };
+			if (failure === null) return { kind: "reachable" };
+			this.log.debug("ssh probe failed", { error: failure });
+			// The window probes on every poll interval, so one line per streak keeps the reason visible while SSH stays unreachable without burying it under an attempt per poll.
+			if (!warned) {
+				warned = true;
+				this.log.warn("SSH unreachable; will keep probing", { error: failure });
 			}
-			if (failure !== null) {
-				this.log.debug("ssh probe failed", { error: failure });
-				// The window probes on every poll interval, so one line per streak keeps the reason visible while SSH stays unreachable without burying it under an attempt per poll.
-				if (!warned) {
-					warned = true;
-					this.log.warn("SSH unreachable; will keep probing", { error: failure });
-				}
-			}
-			if (this.clock() >= deadline) return "unreachable";
+			if (this.clock() >= deadline) return { kind: "unreachable", reason: failure };
 			await this.sleep(this.pollIntervalMs);
+		}
+	}
+
+	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not.
+	private async probeSsh(): Promise<string | null> {
+		try {
+			await this.ssh.connect(this.sshTarget());
+			const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
+			if (result.code === 0) return null;
+			return sshProbeReason(result);
+		} catch (error) {
+			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+			return errorMessage(error);
 		}
 	}
 
 	private async waitForHealth(stamp: RecordStamp): Promise<InstanceRecord> {
 		const deadline = this.clock() + this.constants.provision.bootTimeoutSec * 1000;
+		// The last status read error, so a host that never reported ready names what its health check kept failing on instead of only that it was never ready.
+		let lastFailure: string | null = null;
 		for (;;) {
 			const settledBeforeRead = this.supersededRecord(stamp);
 			if (settledBeforeRead !== null) return settledBeforeRead;
@@ -902,7 +923,8 @@ export class InstanceProvisioner implements Provisioner {
 				status = await this.readHostState();
 			} catch (error) {
 				if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
-				this.log.debug("status read failed", { error: errorMessage(error) });
+				lastFailure = errorMessage(error);
+				this.log.debug("status read failed", { error: lastFailure });
 			}
 			if (status !== null) {
 				if (status.phase === "failed") {
@@ -932,7 +954,7 @@ export class InstanceProvisioner implements Provisioner {
 			if (this.clock() >= deadline) {
 				const settled = this.supersededRecord(stamp);
 				if (settled !== null) return settled;
-				return this.terminateAndFail("host never became ready");
+				return this.terminateAndFail(neverReadyReason(lastFailure));
 			}
 			await this.sleep(this.pollIntervalMs);
 		}

@@ -4,6 +4,7 @@ import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
+import { redactText } from "../redaction.ts";
 import { json, matchRoute, readTextLimited, requestUrl, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
 import { parseTelaRequest } from "../tela-request.ts";
@@ -329,7 +330,8 @@ async function deleteVideo(
 		const removed = await deleteStoredOutput(ctx, output);
 		if (removed.kind === "failed") {
 			emitQueue(ctx);
-			return errorEnvelope(500, "server_error", "internal_error", "failed to delete the stored output");
+			// The client retries against what the message names, so the redacted file failure rides with the refusal instead of staying in the warn log.
+			return errorEnvelope(500, "server_error", "internal_error", `failed to delete the stored output: ${redactText(removed.description)}`);
 		}
 	}
 	// The marker and the reclaim of a job that can still run land in one store write, so no crash can leave a runnable job the dispatcher would still pay for; a job that already finished keeps its outcome.

@@ -2,7 +2,9 @@ import { extname, join, resolve } from "node:path";
 import type { AuthUser } from "./auth.ts";
 import { readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
 import { parseJsonText } from "./json.ts";
+import { errorMessage } from "./logger.ts";
 import { confinePath } from "./path-guard.ts";
+import { redactText } from "./redaction.ts";
 import { tryParseUrl } from "./settings.ts";
 
 export const COOKIE_NAME = "control_session";
@@ -12,6 +14,9 @@ const CSRF_VALUE = "1";
 export const MAX_ROUTER_BODY_BYTES = 1024 * 1024;
 const PLACEHOLDER_ORIGIN = "http://control.invalid";
 const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+
+// The only reason an unauthenticated caller ever receives from a failed request, and the fallback for a throw that carries no message of its own, which would otherwise leave the page showing nothing at all.
+const GENERIC_FAILURE = "internal error";
 
 export interface AuthGate {
 	validate(token: string | undefined): Promise<AuthUser | null>;
@@ -71,6 +76,11 @@ export interface RouteOptions {
 	admin?: boolean;
 	passwordChangeAllowed?: boolean;
 }
+
+type RouteLookup<C extends RouterContext> =
+	| { kind: "matched"; route: Route<C>; params: Record<string, string> }
+	| { kind: "method-mismatch" }
+	| { kind: "no-match" };
 
 const CONTENT_TYPES: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -245,6 +255,12 @@ export function matchRoute(pattern: string[], path: string[]): Record<string, st
 	return params;
 }
 
+// The failure reason a request the page made answers with: a disk, vendor, or store failure reaches the page as the operator's only clue, so the message is scrubbed of secret-shaped values and a throw carrying no message falls back to the generic one.
+function failureReason(error: unknown): string {
+	const reason = redactText(errorMessage(error)).trim();
+	return reason.length > 0 ? reason : GENERIC_FAILURE;
+}
+
 export class Router<C extends RouterContext = RouterContext> {
 	private readonly ctx: C;
 	private readonly routes: Route<C>[] = [];
@@ -283,24 +299,23 @@ export class Router<C extends RouterContext = RouterContext> {
 			clientIp: resolveClientIp(req, socketIp, this.trustProxy),
 			user: null,
 		};
+		const lookup = this.findRoute(req, splitPath(pathname));
 		try {
-			const routed = await this.route(req, pathname, info);
-			if (routed !== null) return routed;
+			if (lookup.kind === "method-mismatch") return json({ error: "method not allowed" }, 405);
+			if (lookup.kind === "matched") {
+				return await this.dispatch(req, lookup.route, lookup.params, info);
+			}
 			if (pathname.startsWith("/api")) return json({ error: "not found" }, 404);
 			return await this.serveStatic(req, pathname);
 		} catch (error) {
-			// This is the HTTP request boundary: a thrown handler error must become a response rather than crash the server, so the detail is logged and a generic 500 returned.
+			// This is the HTTP request boundary: a thrown handler error must become a response rather than crash the server, and the reason travels back for the page to present only to a caller that authenticated, because any other caller would be handed internal paths and SQL verbatim.
+			// The dispatch records the session user only once `auth.validate` answered with one, so a session lookup that threw leaves the caller unauthenticated and the generic reason is the only one it receives.
 			this.logError("request failed", error);
-			return json({ error: "internal error" }, 500);
+			return json({ error: info.user === null ? GENERIC_FAILURE : failureReason(error) }, 500);
 		}
 	}
 
-	private async route(
-		req: Request,
-		pathname: string,
-		info: RequestInfo,
-	): Promise<Response | null> {
-		const segments = splitPath(pathname);
+	private findRoute(req: Request, segments: string[]): RouteLookup<C> {
 		let methodMismatch = false;
 		for (const route of this.routes) {
 			const params = matchRoute(route.segments, segments);
@@ -309,27 +324,36 @@ export class Router<C extends RouterContext = RouterContext> {
 				methodMismatch = true;
 				continue;
 			}
-			if (!route.public) {
-				const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
-				const user = await this.ctx.auth.validate(token);
-				if (user === null) return json({ error: "unauthorized" }, 401);
-				info.user = user;
-				if (user.mustChangePassword && !route.passwordChangeAllowed) {
-					return json({ error: "password change required" }, 403);
-				}
-				if (route.admin && !user.isAdmin) return json({ error: "forbidden" }, 403);
-				if (isMutating(req.method) && req.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
-					return json({ error: "forbidden" }, 403);
-				}
-			}
-			if (isMutating(req.method)) {
-				const read = await readJsonBody(req);
-				if (read.kind === "too-large") return json({ error: "request body too large" }, 413);
-			}
-			return await route.handler(req, params, this.ctx, info);
+			return { kind: "matched", route, params };
 		}
-		if (methodMismatch) return json({ error: "method not allowed" }, 405);
-		return null;
+		if (methodMismatch) return { kind: "method-mismatch" };
+		return { kind: "no-match" };
+	}
+
+	private async dispatch(
+		req: Request,
+		route: Route<C>,
+		params: Record<string, string>,
+		info: RequestInfo,
+	): Promise<Response> {
+		if (!route.public) {
+			const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
+			const user = await this.ctx.auth.validate(token);
+			if (user === null) return json({ error: "unauthorized" }, 401);
+			info.user = user;
+			if (user.mustChangePassword && !route.passwordChangeAllowed) {
+				return json({ error: "password change required" }, 403);
+			}
+			if (route.admin && !user.isAdmin) return json({ error: "forbidden" }, 403);
+			if (isMutating(req.method) && req.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
+				return json({ error: "forbidden" }, 403);
+			}
+		}
+		if (isMutating(req.method)) {
+			const read = await readJsonBody(req);
+			if (read.kind === "too-large") return json({ error: "request body too large" }, 413);
+		}
+		return await route.handler(req, params, this.ctx, info);
 	}
 
 	private async serveStatic(req: Request, pathname: string): Promise<Response> {

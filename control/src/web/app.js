@@ -153,6 +153,7 @@ function setConnection(connected) {
 function showLogin() {
 	state.user = null;
 	clearTelaLinks();
+	setError("logoutError", "");
 	// The panels belong to the account that just left, so the next sign-in starts on the dashboard; refreshAll() reads everything the dashboard needs, while the panels behind the other tabs reload when their tab is selected.
 	selectTab("dashboard");
 	$("loginView").hidden = false;
@@ -218,19 +219,20 @@ function selectTab(name) {
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
 	if (name === "settings") loadSettings();
-	if (name === "logs") loadStatus();
+	if (name === "logs") loadStatus("statusError");
 }
 
+// The app opens on the dashboard, so the status read it starts on the way in reports its failure on the dashboard's own error line rather than on the Logs panel's line, which the dashboard never shows.
 function refreshAll() {
-	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus()]);
+	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus("dashboardError")]);
 }
 
-// The instance view and the status snapshot that carries the prerequisites feed the one dashboard panel, so a refresh of it has to re-read both.
+// The instance view and the status snapshot that carries the prerequisites feed the one dashboard panel, so a refresh of it has to re-read both, and the status read reports its failure on the dashboard's own error line rather than on the Logs panel's line, which the dashboard never shows.
 function loadDashboard() {
-	return Promise.all([loadInstance(), loadStatus()]);
+	return Promise.all([loadInstance(), loadStatus("dashboardError")]);
 }
 
-// A prerequisite re-check retries the control-key registration before it probes, so both the Settings button and the Dashboard Refresh run this one call.
+// A prerequisite re-check retries the control-key registration before it probes, so the Re-check button, the Settings Reload and the Dashboard Refresh all run this one call.
 function probePrerequisites() {
 	return api("api/prerequisites", { method: "POST" }).then(function (data) {
 		renderPrerequisites(data.prerequisites);
@@ -238,17 +240,13 @@ function probePrerequisites() {
 	});
 }
 
-// A panel refresh re-checks the prerequisites, which is admin-only, so a non-admin's refresh only reloads; a re-check that fails says so in the notice line instead of failing the refresh that started it.
-function recheckPrerequisitesWhenAdmin() {
-	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
-	return probePrerequisites().catch(function (err) {
-		notice("Prerequisite re-check failed: " + err.message);
-	});
-}
-
-// Either way the dashboard reloads, and the reload's status read shows the report the re-check stored.
+// Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
-	return recheckPrerequisitesWhenAdmin().then(loadDashboard);
+	return recheckPrerequisites().then(function (failure) {
+		return loadDashboard().then(function () {
+			if (failure !== null) setError("dashboardError", failure);
+		});
+	});
 }
 
 function loadInstance() {
@@ -261,15 +259,16 @@ function loadInstance() {
 	}).then(loadCost);
 }
 
-// The balance answer fills one block of two rows, so a read the page could not complete keeps them and names the failure instead of leaving the block out of the panel.
+// Each read the cost block shows answers with either its payload or the reason it failed, so a read the page could not complete still names why instead of leaving its rows out of the panel.
+function readCost(path) {
+	return api(path).then(
+		function (data) { return { ok: true, data: data }; },
+		function (err) { return { ok: false, message: err.message }; }
+	);
+}
+
 function loadCost() {
-	return Promise.all([
-		api("api/instance/availability").catch(function () { return null; }),
-		api("api/instance/balance").then(
-			function (data) { return { ok: true, data: data }; },
-			function (err) { return { ok: false, message: err.message }; }
-		)
-	]).then(function (results) {
+	return Promise.all([readCost("api/instance/availability"), readCost("api/instance/balance")]).then(function (results) {
 		renderCost(results[0], results[1]);
 	});
 }
@@ -336,24 +335,12 @@ function applyInstanceActions() {
 function renderCost(availability, balance) {
 	const dl = $("costInfo");
 	clear(dl);
-	if (availability && availability.availability) {
-		const a = availability.availability;
+	if (!availability.ok) {
+		// A capacity read the page could not complete keeps its row and names the failure the way the balance read beside it does.
 		dl.appendChild(make("dt", null, "Capacity"));
-		dl.appendChild(make("dd", a.launchable ? "ok" : "bad", a.launchable ? "available" : "unavailable"));
-		// A failed vendor inventory read carries no product refusal, so the screen names the read instead of showing an unexplained "unavailable".
-		const refusal = a.refusal || (a.inventoryRead === "failed" ? "vendor inventory read failed" : "");
-		if (refusal) {
-			dl.appendChild(make("dt", null, "Refusal"));
-			dl.appendChild(make("dd", "bad", refusal));
-		}
-		if (a.productName) {
-			dl.appendChild(make("dt", null, "Product"));
-			dl.appendChild(make("dd", null, a.productName));
-		}
-		if (a.regionsWithCapacityAvailable && a.regionsWithCapacityAvailable.length) {
-			dl.appendChild(make("dt", null, "Regions"));
-			dl.appendChild(make("dd", null, a.regionsWithCapacityAvailable.join(", ")));
-		}
+		dl.appendChild(make("dd", "bad", availability.message));
+	} else if (availability.data && availability.data.availability) {
+		renderCapacity(dl, availability.data.availability);
 	}
 	dl.appendChild(make("dt", null, "Balance"));
 	if (!balance.ok) {
@@ -373,6 +360,26 @@ function renderCost(availability, balance) {
 	}
 	dl.appendChild(make("dt", null, "Session spend"));
 	dl.appendChild(make("dd", null, centsText(cost.spendCents)));
+}
+
+// A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
+function renderCapacity(dl, a) {
+	dl.appendChild(make("dt", null, "Capacity"));
+	dl.appendChild(make("dd", a.launchable ? "ok" : "bad", a.launchable ? "available" : "unavailable"));
+	const readFailure = a.inventoryRead === "failed" ? "vendor inventory read failed" + (a.inventoryReadReason ? ": " + a.inventoryReadReason : "") : "";
+	const refusal = a.refusal || readFailure;
+	if (refusal) {
+		dl.appendChild(make("dt", null, "Refusal"));
+		dl.appendChild(make("dd", "bad", refusal));
+	}
+	if (a.productName) {
+		dl.appendChild(make("dt", null, "Product"));
+		dl.appendChild(make("dd", null, a.productName));
+	}
+	if (a.regionsWithCapacityAvailable && a.regionsWithCapacityAvailable.length) {
+		dl.appendChild(make("dt", null, "Regions"));
+		dl.appendChild(make("dd", null, a.regionsWithCapacityAvailable.join(", ")));
+	}
 }
 
 function loadQueue() {
@@ -552,13 +559,14 @@ function loadJobs() {
 	});
 }
 
-function loadStatus() {
+// The status read feeds both the Logs panel's snapshot and the dashboard's prerequisites, so the caller names the error line that shows a failure of the read: the Logs tab names its own line and the dashboard names the dashboard's.
+function loadStatus(errorSlot) {
 	return api("api/status").then(function (data) {
-		setError("statusError", "");
+		setError(errorSlot, "");
 		$("statusView").textContent = JSON.stringify(data, null, 2);
 		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
-		setError("statusError", err.message);
+		setError(errorSlot, err.message);
 	});
 }
 
@@ -650,9 +658,12 @@ function terminateInstance() {
 }
 
 function logout() {
-	api("api/auth/logout", { method: "POST" }).catch(function (err) {
-		console.error("logout failed", err);
-	}).then(showLogin);
+	setError("logoutError", "");
+	return api("api/auth/logout", { method: "POST" }).then(showLogin).catch(function (err) {
+		// A refused logout leaves the session live on the server, so the page stays signed in and names the refusal in the error line under the top bar; a 401 has already put the sign-in form up, which carries that reason on its own error line.
+		if (!$("loginView").hidden) return;
+		setError("logoutError", err.message);
+	});
 }
 
 function onLogin(event) {
@@ -747,7 +758,7 @@ function loadSshKeys() {
 			setError("sshKeysError", "");
 			state.sshKeys = itemsOf(data, "sshKeys");
 			if (data.sshKeysRead === "failed") {
-				setError("sshKeysError", "The Massed SSH key listing could not be read; only a key already saved is offered.");
+				setError("sshKeysError", "The Massed SSH key listing could not be read" + (data.sshKeysReadReason ? " (" + data.sshKeysReadReason + ")" : "") + "; only a key already saved is offered.");
 			}
 		})
 		.catch(function (err) {
@@ -943,21 +954,24 @@ function copyTelaLink(input, link) {
 		});
 }
 
-// Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor.
+// Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it. The error line is cleared here rather than after the read, so a re-check that reports a failure is not cleared by the panel read that settled beside it.
 function loadSettings() {
+	setError("settingsError", "");
 	state.sshKeysLoaded = false;
 	setSshKeySelectPending();
-	const recheck = recheckPrerequisitesWhenAdmin();
-	const panel = api("api/settings")
+	return api("api/settings")
 		.then(function (data) {
-			setError("settingsError", "");
 			renderSettings(data.runtime);
 			return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
 		})
 		.catch(function (err) {
 			setError("settingsError", err.message);
 		});
-	return Promise.all([recheck, panel]);
+}
+
+// Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the panel's error slot.
+function reloadSettings() {
+	return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
 }
 
 // A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
@@ -1000,18 +1014,39 @@ function onExtraSshKeyChange() {
 	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null), applySavedKey);
 }
 
+// The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Settings reads why the check failed without leaving the panel.
+function renderRecheckResult(prerequisites) {
+	const report = prerequisites || {};
+	const details = (report.items || [])
+		.filter(function (item) { return Boolean(item) && item.ok === false; })
+		.map(function (item) { return item.detail || item.name; });
+	$("recheckResult").textContent = report.ok ? "all ok" : "some checks failed";
+	$("recheckDetail").textContent = details.join(" \u00b7 ");
+}
+
+// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Settings Reload and the dashboard Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line, the detail beside it and the notice report the outcome, and a refusal comes back to the caller, which writes it into the error line of the panel that started the check.
 function recheckPrerequisites() {
-	const result = $("recheckResult");
-	result.textContent = "checking\u2026";
+	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
+	$("recheckResult").textContent = "checking\u2026";
+	$("recheckDetail").textContent = "";
 	return probePrerequisites()
 		.then(function (prerequisites) {
-			result.textContent = prerequisites && prerequisites.ok ? "all ok" : "some checks failed";
+			renderRecheckResult(prerequisites);
 			notice("Prerequisite probe complete.");
+			return null;
 		})
 		.catch(function (err) {
-			result.textContent = "";
-			setError("settingsError", err.message);
+			$("recheckResult").textContent = "";
+			$("recheckDetail").textContent = "";
+			return err.message;
 		});
+}
+
+// The Re-check and Reload buttons sit on the settings panel, so the refusal of the check they start lands on the settings error line beside them.
+function recheckPrerequisitesInSettings() {
+	return recheckPrerequisites().then(function (failure) {
+		if (failure !== null) setError("settingsError", failure);
+	});
 }
 
 function saveSecret(name) {
@@ -1066,8 +1101,8 @@ function wire() {
 	$("createUserForm").addEventListener("submit", onCreateUser);
 	$("changePasswordBtn").addEventListener("click", function () { showChange(false); });
 	$("changeCancel").addEventListener("click", cancelPasswordChange);
-	$("refreshSettings").addEventListener("click", loadSettings);
-	$("recheckPrereqs").addEventListener("click", recheckPrerequisites);
+	$("refreshSettings").addEventListener("click", reloadSettings);
+	$("recheckPrereqs").addEventListener("click", recheckPrerequisitesInSettings);
 	document.querySelectorAll("[data-secret-save]").forEach(function (button) {
 		button.addEventListener("click", function () {
 			saveSecret(button.dataset.secretSave);
@@ -1084,7 +1119,7 @@ function wire() {
 		if (tab) selectTab(tab.dataset.tab);
 	});
 	$("refreshDashboard").addEventListener("click", refreshDashboard);
-	$("refreshStatus").addEventListener("click", loadStatus);
+	$("refreshStatus").addEventListener("click", function () { loadStatus("statusError"); });
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);
 	$("terminateBtn").addEventListener("click", terminateInstance);

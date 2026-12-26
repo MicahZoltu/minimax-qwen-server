@@ -98,7 +98,7 @@ function unattachableReason(
 	settings: Settings,
 	constants: ControlConstants,
 ): UnattachableReason | null {
-	const key = registered.find((entry) => entry.name === name);
+	const key = findRegisteredKey(registered, name);
 	if (key === undefined) return "not-registered";
 	// The control plane reaches an instance only with the key it holds stored, so it attaches no name while no key is stored, the generated control-plane name is held to the line this control plane derived, and an operator's stored key holds every name a launch attaches to that line: naming another vendor key would boot an instance the control plane cannot reach.
 	if (settings.ssh.keyOwner === "none") return "mismatched";
@@ -111,7 +111,7 @@ function unattachableReason(
 	return samePublicKey(key.publicKey, settings.ssh.storedPublicKeyLine) ? null : "mismatched";
 }
 
-// The probe row and the launch refusal report the same refusal, so one formatter keeps their wording identical; a name Massed does not list and a name it holds another key under read differently because only the second needs the vendor's entry deleted. The vendor's own refusal of the registration rides beside the missing control-plane name, because that refusal explains that one name and says nothing about an operator's key.
+// The probe row and the launch refusal report the same refusal, so one formatter keeps their wording identical; a name Massed does not list and a name it holds another key under read differently because only the second needs the vendor's entry deleted. The failure the registration recorded rides beside the missing control-plane name, because it explains that one name and says nothing about an operator's key, and it is introduced without naming a failure kind because the recorded message is either the vendor's refusal or the transport failure that stopped the request.
 export function unattachableSshKeyDetail(
 	unattachable: UnattachableSshKeyNames,
 	controlKeyName: string,
@@ -124,7 +124,7 @@ export function unattachableSshKeyDetail(
 			registrationFailure !== null && unattachable.notRegistered.includes(controlKeyName)
 				? registrationFailure
 				: null;
-		parts.push(failure === null ? notRegistered : `${notRegistered} · Massed rejected the registration: ${failure}`);
+		parts.push(failure === null ? notRegistered : `${notRegistered} · the registration request failed: ${failure}`);
 	}
 	if (unattachable.mismatched.length > 0) {
 		parts.push(`Massed holds a different key under that name: ${unattachable.mismatched.join(", ")}`);
@@ -208,7 +208,7 @@ async function registerControlKey(deps: ControlKeyDeps, publicKeyLine: string): 
 	try {
 		// This read carries no retry because it also runs on the boot path before the listener exists, where a vendor that times out rather than refusing would otherwise hold startup behind the client's default attempts and backoff; one bounded attempt fails, the warning is logged, and the next prerequisite re-check retries the registration.
 		const registered = await deps.massed.listSshKeys({ retry: false });
-		const existing = registered.find((key) => key.name === deps.keyName);
+		const existing = findRegisteredKey(registered, deps.keyName);
 		if (existing !== undefined) {
 			if (existing.publicKey === null) {
 				deps.logger.warn("Massed lists the control-plane key name without its public key, so the entry cannot be confirmed as this control plane's key; it is left untouched, so the control plane cannot attach it", { key: deps.keyName });
@@ -247,6 +247,18 @@ function sshString(value: Buffer): Buffer {
 	const length = Buffer.alloc(4);
 	length.writeUInt32BE(value.length);
 	return Buffer.concat([length, value]);
+}
+
+// Massed has not been observed echoing a registered name byte for byte, so a listing entry whose whitespace it trimmed or collapsed still names the key that was registered; an exact match is taken first so an entry the vendor echoed verbatim holds the name on its own.
+function findRegisteredKey(registered: readonly SshKey[], name: string): SshKey | undefined {
+	const exact = registered.find((key) => key.name === name);
+	if (exact !== undefined) return exact;
+	const wanted = normalizedKeyName(name);
+	return registered.find((key) => normalizedKeyName(key.name) === wanted);
+}
+
+function normalizedKeyName(name: string): string {
+	return name.trim().replace(/\s+/g, " ");
 }
 
 // The vendor echoes back the line it holds and may drop or rewrite the trailing comment, so two lines name the same key when their algorithm and base64 key material match; a line either side does not have cannot be compared, so it names no key.

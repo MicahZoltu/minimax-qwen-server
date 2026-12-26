@@ -257,17 +257,92 @@ describe("routing", () => {
 		expect(res.status).toBe(404);
 	});
 
-	test("hides internal errors behind a generic 500", async () => {
+	test("answers an unhandled throw with the redacted failure reason the page can present", async () => {
 		const router = buildRouter(ADMIN);
+		router.add("GET", "/api/boom", () => {
+			throw new Error("disk write failed: token=router-boundary-token");
+		});
+		const res = await router.handle(authed("/api/boom"));
+		expect(res.status).toBe(500);
+		const body: unknown = await res.json();
+		if (typeof body !== "object" || body === null || !("error" in body) || typeof body.error !== "string") {
+			throw new Error("expected an error envelope");
+		}
+		expect(body.error).toContain("disk write failed");
+		expect(body.error).toContain("token=[redacted]");
+		expect(body.error).not.toContain("router-boundary-token");
+	});
+
+	test("keeps full detail in the log line while answering with the redacted reason", async () => {
+		const logged: unknown[] = [];
+		const router = new Router(context(ADMIN), {
+			webDir: WEB_DIR,
+			files: new FakeFileAccess(),
+			trustProxy: false,
+			logError: (_message, error) => logged.push(error),
+		});
+		const failure = new Error("store write failed: token=logged-detail-token");
+		router.add("GET", "/api/boom", () => {
+			throw failure;
+		});
+		await router.handle(authed("/api/boom"));
+		expect(logged).toEqual([failure]);
+	});
+
+	test("answers a throwing public route with the generic reason while the log keeps the full error", async () => {
+		const logged: unknown[] = [];
+		const router = new Router(context(null), {
+			webDir: WEB_DIR,
+			files: new FakeFileAccess(),
+			trustProxy: false,
+			logError: (_message, error) => logged.push(error),
+		});
+		const failure = new Error("no such table: sessions at /var/lib/control/control.sqlite");
 		router.add(
-			"GET",
-			"/api/boom",
+			"POST",
+			"/api/auth/login",
 			() => {
-				throw new Error("secret internal detail");
+				throw failure;
 			},
 			{ public: true },
 		);
-		const res = await router.handle(request("/api/boom"));
+		const res = await router.handle(request("/api/auth/login", { method: "POST" }));
+		expect(res.status).toBe(500);
+		expect(await res.json()).toEqual({ error: "internal error" });
+		expect(logged).toEqual([failure]);
+	});
+
+	test("answers a session lookup that threw with the generic reason for a caller that never authenticated", async () => {
+		const logged: unknown[] = [];
+		const failure = new Error("no such table: sessions at /var/lib/control/control.sqlite");
+		const router = new Router(
+			{
+				auth: {
+					validate: async () => {
+						throw failure;
+					},
+				},
+			},
+			{
+				webDir: WEB_DIR,
+				files: new FakeFileAccess(),
+				trustProxy: false,
+				logError: (_message, error) => logged.push(error),
+			},
+		);
+		router.add("GET", "/api/status", () => json({ ok: true }));
+		const res = await router.handle(request("/api/status"));
+		expect(res.status).toBe(500);
+		expect(await res.json()).toEqual({ error: "internal error" });
+		expect(logged).toEqual([failure]);
+	});
+
+	test("answers an unnamed throw with the generic reason instead of an empty error", async () => {
+		const router = buildRouter(ADMIN);
+		router.add("GET", "/api/boom", () => {
+			throw new Error("");
+		});
+		const res = await router.handle(authed("/api/boom"));
 		expect(res.status).toBe(500);
 		expect(await res.json()).toEqual({ error: "internal error" });
 	});

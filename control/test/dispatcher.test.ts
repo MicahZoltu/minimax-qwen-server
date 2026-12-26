@@ -326,6 +326,25 @@ describe("dispatcher state machine", () => {
 		expect(store.get(a)?.status).toBe("completed");
 	});
 
+	test("redacts the admission detail a host message echoed before the browser notice carries it", async () => {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		enqueue("tela");
+		admission.result = {
+			ok: false,
+			reason: "gpu-probe-failed",
+			detail: "nvidia-smi failed: token=guard-stderr-token",
+		};
+
+		await dispatcher.pump();
+
+		const event = hub.events.find((entry) => entry.type === "admission" && entry.ok === false);
+		if (event === undefined || event.type !== "admission") throw new Error("expected an admission event");
+		expect(event.detail).toContain("nvidia-smi failed");
+		expect(event.detail).toContain("token=[redacted]");
+		expect(event.detail).not.toContain("guard-stderr-token");
+	});
+
 	test("does not claim a job when the exclusive gate is acquired during admission", async () => {
 		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter });

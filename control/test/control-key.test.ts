@@ -310,6 +310,22 @@ describe("unattachableSshKeyNames", () => {
 		});
 	});
 
+	test("matches a listing entry whose whitespace the vendor collapsed instead of calling the key unregistered", () => {
+		const registered = [{ id: "key-1", name: "  tela  control ", publicKey: CONTROL_KEY_LINE }];
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [],
+		});
+	});
+
+	test("still names a collapsed-whitespace entry holding a different key as mismatched", () => {
+		const registered = [{ id: "key-1", name: "  tela  control ", publicKey: "ssh-ed25519 AAAAdifferent" }];
+		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
+			notRegistered: [],
+			mismatched: [KEY_NAME],
+		});
+	});
+
 	test("names the control-plane key as mismatched when Massed holds a different key under that name", () => {
 		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
 		expect(unattachableSshKeyNames([KEY_NAME], registered, owned, makeConstants())).toEqual({
@@ -424,7 +440,19 @@ describe("unattachableSshKeyDetail", () => {
 				KEY_NAME,
 				"token lacks ssh key scope",
 			),
-		).toBe("SSH key not registered in Massed: tela control · Massed rejected the registration: token lacks ssh key scope");
+		).toBe("SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope");
+	});
+
+	test("carries a registration that never reached Massed without calling it a refusal", () => {
+		expect(
+			unattachableSshKeyDetail(
+				{ notRegistered: [KEY_NAME], mismatched: [] },
+				KEY_NAME,
+				"POST https://vm.massedcompute.com/api/v1/ssh-keys timed out after 10000ms",
+			),
+		).toBe(
+			"SSH key not registered in Massed: tela control · the registration request failed: POST https://vm.massedcompute.com/api/v1/ssh-keys timed out after 10000ms",
+		);
 	});
 
 	test("leaves the refusal out while the missing key is the operator's own", () => {
@@ -552,6 +580,20 @@ describe("first-run control-plane key registration", () => {
 		if (line === undefined) throw new Error("no unconfirmable-entry log line");
 		expect(line).toContain("\"level\":\"warn\"");
 		expect(line).toContain(KEY_NAME);
+	});
+
+	test("reuses a listing entry whose whitespace the vendor collapsed instead of registering a second time", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const own = publicKeyLineOf(secrets.read("sshPrivateKey") ?? "");
+		if (own === null) throw new Error("expected a readable stored key");
+		massed.sshKeysResult = [{ id: "key-1", name: "  tela  control ", publicKey: own }];
+
+		await ensureControlKey(makeDeps(massed, secrets, kv));
+
+		expect(massed.sshKeyCreations).toHaveLength(1);
 	});
 
 	test("registers nothing and logs nothing when Massed holds this control plane's own key", async () => {

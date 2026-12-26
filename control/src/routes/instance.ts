@@ -1,7 +1,9 @@
 import type { AppContext } from "../context.ts";
+import { errorMessage } from "../logger.ts";
 import { productSelectionRefusal, selectProduct, type ProductSelection } from "../massed/product-selection.ts";
 import { isMassedError } from "../massed/types.ts";
 import { ProvisionError, toInstanceView } from "../provisioner/instance.ts";
+import { redactText } from "../redaction.ts";
 import { body, json, type Router } from "../router.ts";
 import type { InstanceView } from "../types.ts";
 import { badRequest, computeSpendCents, conflict, deriveInstance, touch } from "./shared.ts";
@@ -20,13 +22,21 @@ function currentView(ctx: AppContext): InstanceView {
 	return toInstanceView(ctx.provisioner.current(), derivedFor(ctx));
 }
 
+// A failed vendor read is a reported outcome rather than a failed request, so the selection it could not make and the redacted vendor reason ride together: the reason is what tells an operator a vendor outage apart from an account with no preferred product offered.
+type PreferredSelection =
+	| { kind: "selected"; selection: ProductSelection }
+	| { kind: "failed"; reason: string };
+
 // The inventory is a live vendor read, so a failed one leaves the preferred product unknown rather than failing the request that reports it.
-async function preferredSelection(ctx: AppContext): Promise<ProductSelection | null> {
+async function preferredSelection(ctx: AppContext): Promise<PreferredSelection> {
 	try {
-		return selectProduct(await ctx.massed.inventory(), ctx.constants.massed.productNames);
+		return {
+			kind: "selected",
+			selection: selectProduct(await ctx.massed.inventory(), ctx.constants.massed.productNames),
+		};
 	} catch (error) {
 		if (!isMassedError(error)) throw error;
-		return null;
+		return { kind: "failed", reason: redactText(errorMessage(error)) };
 	}
 }
 
@@ -41,7 +51,7 @@ export function registerInstance(router: Router<AppContext>): void {
 
 	router.add("GET", "/api/instance/availability", async (_req, _params, ctx) => {
 		const selection = await preferredSelection(ctx);
-		const sku = selection === null ? null : selection.selected;
+		const sku = selection.kind === "selected" ? selection.selection.selected : null;
 		return json({
 			availability: {
 				productName: sku?.name ?? null,
@@ -49,9 +59,11 @@ export function registerInstance(router: Router<AppContext>): void {
 				regionsWithCapacityAvailable: sku?.regionsWithCapacityAvailable ?? [],
 				priceCentsPerHour: sku?.priceCentsPerHour ?? null,
 				// The refusal is the message the prerequisite probe and a failed launch report, so the screen names the reason no product is launchable instead of leaving an offered account and a busy one looking alike.
-				refusal: selection === null || sku !== null ? null : productSelectionRefusal(selection),
+				refusal: selection.kind === "selected" && sku === null ? productSelectionRefusal(selection.selection) : null,
 				// A failed read runs no selection, so it reports no refusal: naming the read here is what tells an operator a vendor outage apart from an account with no preferred product offered.
-				inventoryRead: selection === null ? "failed" : "ok",
+				inventoryRead: selection.kind === "selected" ? "ok" : "failed",
+				// The vendor's own words for a failed read, already redacted, so the screen says what the vendor said rather than only that the read failed.
+				inventoryReadReason: selection.kind === "failed" ? selection.reason : null,
 			},
 		});
 	});
@@ -68,13 +80,16 @@ export function registerInstance(router: Router<AppContext>): void {
 			return json({
 				productName: record.productName,
 				priceCentsPerHour: record.priceCentsPerHour,
+				inventoryReadReason: null,
 			});
 		}
 		const selection = await preferredSelection(ctx);
-		const sku = selection === null ? null : selection.selected;
+		const sku = selection.kind === "selected" ? selection.selection.selected : null;
 		return json({
 			productName: sku?.name ?? null,
 			priceCentsPerHour: sku?.priceCentsPerHour ?? null,
+			// The price comes from the same inventory read, so a failed read leaves the price unknown with the vendor's redacted reason beside it instead of an unexplained null.
+			inventoryReadReason: selection.kind === "failed" ? selection.reason : null,
 		});
 	});
 

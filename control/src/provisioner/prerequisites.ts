@@ -1,6 +1,7 @@
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
 import { productSelectionRefusal, selectProduct } from "../massed/product-selection.ts";
+import { redactText } from "../redaction.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { SettingsProvider } from "../settings.ts";
 import type {
@@ -116,6 +117,7 @@ async function probe(
 		return { name, ok: result.ok, detail: result.detail };
 	} catch (error) {
 		if (!isMassedError(error)) throw error;
-		return { name, ok: false, detail: errorMessage(error) };
+		// The row is rendered in the dashboard and printed in the Logs snapshot, so a vendor message is scrubbed here whatever the vendor client already did to it.
+		return { name, ok: false, detail: redactText(errorMessage(error)) };
 	}
 }

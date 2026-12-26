@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
+import { Logger } from "../src/logger.ts";
 import { MassedTransportError } from "../src/massed/types.ts";
 import { SshError } from "../src/remote/ssh.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
@@ -124,6 +125,25 @@ describe("host status error classification", () => {
 		expect(requireRecord(await res.json(), "status").models).toEqual([]);
 	});
 
+	test("names the failed host status read in the snapshot and the log instead of reporting no models silently", async () => {
+		const lines: string[] = [];
+		const logged = makeContext(store, { logger: new Logger("warn", (line) => lines.push(line)) });
+		registerRoutes(logged.context.router);
+		logged.provisioner.record = makeInstanceRecord();
+		logged.hostStatus.statusFailure = new SshError("ssh handshake failed: token=host-status-token");
+
+		const res = await logged.context.router.handle(authed("/api/status"));
+
+		expect(res.status).toBe(200);
+		const snapshot = requireRecord(await res.json(), "status");
+		expect(snapshot.models).toEqual([]);
+		const reason = requireString(snapshot.modelsReadReason, "modelsReadReason");
+		expect(reason).toContain("ssh handshake failed");
+		expect(reason).toContain("token=[redacted]");
+		expect(reason).not.toContain("host-status-token");
+		expect(lines.some((line) => line.includes("host status read failed"))).toBe(true);
+	});
+
 	test("propagates a programming error from the host status provider instead of reporting no models", async () => {
 		harness.provisioner.record = makeInstanceRecord();
 		harness.hostStatus.statusFailure = new TypeError("bug");
@@ -135,20 +155,37 @@ describe("host status error classification", () => {
 });
 
 describe("instance availability error classification", () => {
-	test("reports a failed vendor inventory read instead of a product refusal", async () => {
+	test("reports a failed vendor inventory read with the redacted vendor reason instead of a product refusal", async () => {
 		harness.massed.inventory = async () => {
-			throw new MassedTransportError("inventory down");
+			throw new MassedTransportError("inventory down: token=inventory-read-token");
 		};
 		const res = await context.router.handle(authed("/api/instance/availability"));
 		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({
-			availability: {
-				productName: null,
-				launchable: false,
-				refusal: null,
-				inventoryRead: "failed",
-			},
-		});
+		const availability = requireRecord(
+			requireRecord(await res.json(), "availability response").availability,
+			"availability",
+		);
+		expect(availability.productName).toBeNull();
+		expect(availability.launchable).toBe(false);
+		expect(availability.refusal).toBeNull();
+		expect(availability.inventoryRead).toBe("failed");
+		const reason = requireString(availability.inventoryReadReason, "inventoryReadReason");
+		expect(reason).toContain("inventory down");
+		expect(reason).toContain("token=[redacted]");
+		expect(reason).not.toContain("inventory-read-token");
+	});
+
+	test("carries the redacted vendor reason on the price route too", async () => {
+		harness.massed.inventory = async () => {
+			throw new MassedTransportError("inventory down for Authorization: Bearer price-read-token");
+		};
+		const res = await context.router.handle(authed("/api/instance/price"));
+		expect(res.status).toBe(200);
+		const price = requireRecord(await res.json(), "price response");
+		expect(price.productName).toBeNull();
+		const reason = requireString(price.inventoryReadReason, "inventoryReadReason");
+		expect(reason).toContain("[redacted]");
+		expect(reason).not.toContain("price-read-token");
 	});
 
 	test("propagates a programming error instead of masking it", async () => {

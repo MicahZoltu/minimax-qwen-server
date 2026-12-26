@@ -132,6 +132,22 @@ function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://control.test${path}`, init);
 }
 
+// The HTTP surface tests drive the real router, so they sign in the way the page does and reuse the session cookie it sets.
+async function adminCookie(context: App["context"]): Promise<string> {
+	const login = await context.router.handle(
+		request("/api/auth/login", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ username: "admin", password: "secret" }),
+		}),
+	);
+	expect(login.status).toBe(200);
+	const setCookie = login.headers.get("set-cookie") ?? "";
+	const cookie = setCookie.split(";")[0] ?? "";
+	expect(cookie.startsWith(`${COOKIE_NAME}=`)).toBe(true);
+	return cookie;
+}
+
 async function drain(e2e: E2E, max = 100): Promise<void> {
 	const dispatcher = e2e.app.context.dispatcher;
 	const queue = e2e.app.context.queue;
@@ -428,5 +444,28 @@ describe("e2e: HTTP surface", () => {
 		expect(outputs[0]?.owner).toBe("admin");
 		expect(outputs[0]?.model).toBe("tela");
 		expect(outputs[0]?.mime).toBe("video/mp4");
+	});
+
+	test("answers a restart refusal with the redacted Massed transport failure", async () => {
+		e2e = await setup();
+		const context = e2e.app.context;
+		await context.provisioner.ensureInstance();
+		const cookie = await adminCookie(context);
+		e2e.massed.override("POST", "/instance/restart", () => ({
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='restart-conflict-secret'",
+		}));
+
+		const res = await context.router.handle(
+			request("/api/instance/restart", {
+				method: "POST",
+				headers: { cookie, [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(res.status).toBe(409);
+		const body = requireRecord(await res.json(), "restart refusal body");
+		const reason = requireString(body.error, "restart refusal reason");
+		expect(reason).not.toContain("restart-conflict-secret");
+		expect(reason).toContain("HOST_LAUNCH_TOKEN=[redacted]");
 	});
 });
