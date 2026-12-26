@@ -340,8 +340,8 @@ function renderCost(availability, balance) {
 	if (cost.balance && cost.balance.status === "available") {
 		dl.appendChild(make("dd", null, centsText(cost.balance.cents)));
 	} else {
-		// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented.
-		const reason = cost.balance && cost.balance.reason ? cost.balance.reason : "unknown";
+		// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented, and a payload that carries no reason says the control plane reported none rather than naming one it never sent.
+		const reason = cost.balance && cost.balance.reason ? cost.balance.reason : "the control plane reported no reason";
 		dl.appendChild(make("dd", "muted", reason));
 	}
 	dl.appendChild(make("dt", null, "Session spend"));

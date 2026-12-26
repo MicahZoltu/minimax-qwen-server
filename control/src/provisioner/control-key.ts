@@ -19,15 +19,18 @@ function generateControlKeyPair(): ControlKeyPair {
 	return { privateKeyPem: pair.privateKey, publicKeyLine: requireEd25519PublicKeyLine(publicKey) };
 }
 
-// The private PEM is operator-pasted material that every settingsStore.get() reads, and both crypto calls below report their failures only by throwing: a container this build cannot decode, key material openssh cannot derive a public half from, or a key without the raw ed25519 bytes the line is built from are one unreadable key, so this single guard answers null for all of them instead of turning the request that asked into a 500.
+// The private PEM is operator-pasted material that every settingsStore.get() reads, and createPrivateKey and createPublicKey report key material they cannot decode only by throwing, so this boundary answers null for it instead of turning the request that asked into a 500; a TypeError reports an argument of the wrong type, which is a bug in this code rather than undecodable key material, so it propagates.
 export function publicKeyLineOf(privateKeyPem: string): string | null {
+	let publicKey: KeyObject;
 	try {
-		const publicKey = createPublicKey(createPrivateKey(privateKeyPem));
-		if (publicKey.asymmetricKeyType !== "ed25519") return null;
-		return requireEd25519PublicKeyLine(publicKey);
-	} catch {
+		publicKey = createPublicKey(createPrivateKey(privateKeyPem));
+	} catch (error) {
+		if (error instanceof TypeError) throw error;
 		return null;
 	}
+	if (publicKey.asymmetricKeyType !== "ed25519") return null;
+	// An ed25519 public key always exports the raw key bytes the line is built from, so the derivation stays outside the decode boundary and a failure there propagates instead of reading as an undecodable key.
+	return requireEd25519PublicKeyLine(publicKey);
 }
 
 // The recorded public line is the control plane's own marker: a stored key whose derived public line matches it is the key this control plane generated, and any other stored key belongs to the operator. A blank line is the cleared marker a deleted stored key leaves behind and names no key, so it can never read as a claim even though two blank lines share one identity.
