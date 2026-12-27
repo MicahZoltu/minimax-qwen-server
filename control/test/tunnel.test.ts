@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { controlConstants } from "../src/constants.ts";
 import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
-import { BunProcessSpawner, TunnelManager, type KillSignal, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
+import {
+	MASTER_CHECK_ATTEMPTS,
+	MASTER_CHECK_INTERVAL_MS,
+	TunnelManager,
+	type KillSignal,
+	type ProcessSpawner,
+	type SpawnedProcess,
+} from "../src/remote/tunnel.ts";
 import { immediateSleep } from "./fakes.ts";
 
 const TARGET: SshTarget = {
@@ -374,6 +382,14 @@ describe("TunnelManager master readiness", () => {
 	});
 });
 
+// The master-check wait has to outrun the SSH connect timeout, so a connection that genuinely fails arrives as ssh's own stderr instead of a bare master-check timeout.
+describe("TunnelManager master readiness budget", () => {
+	test("waits longer for the master than the ssh connect timeout allows", () => {
+		const budgetMs = MASTER_CHECK_ATTEMPTS * MASTER_CHECK_INTERVAL_MS;
+		expect(budgetMs).toBeGreaterThan(controlConstants.ssh.connectTimeoutSec * 1000);
+	});
+});
+
 describe("TunnelManager host key handling", () => {
 	test("keeps no known-hosts record when no file is configured", async () => {
 		const spawner = new FakeSpawner();
@@ -391,21 +407,5 @@ describe("TunnelManager host key handling", () => {
 			expect(argv).toContain("UserKnownHostsFile=/dev/null");
 			expect(argv).not.toContain("StrictHostKeyChecking=yes");
 		}
-	});
-});
-
-describe("BunProcessSpawner diagnostics", () => {
-	test("keeps a login user that straddles the excerpt cap whole while bounding the buffer", async () => {
-		const loginUser = "tela-operator-nine-01";
-		const written = 290 + loginUser.length + 200_000;
-		const script = `process.stderr.write(" ".repeat(290) + ${JSON.stringify(loginUser)} + "y".repeat(200000))`;
-
-		const proc = new BunProcessSpawner().spawn([process.execPath, "-e", script]);
-
-		const raw = await proc.diagnostics();
-
-		expect(await proc.exited).toBe(0);
-		expect(raw).toContain(loginUser);
-		expect(raw.length).toBeLessThan(written / 10);
 	});
 });

@@ -83,8 +83,13 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .conn-on { background: #10331a; color: var(--ok); }
 .conn-off { background: #33100f; color: var(--bad); }
 
+/* The notice floats over the page instead of taking a row in the document, so showing a message never shifts the content below it. */
 .notice {
-	margin: 12px 18px 0;
+	position: fixed;
+	bottom: 18px;
+	right: 18px;
+	z-index: 20;
+	max-width: min(420px, calc(100vw - 36px));
 	padding: 10px 12px;
 	border: 1px solid var(--warn);
 	background: #2b2410;

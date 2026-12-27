@@ -246,19 +246,29 @@ function setButtonBusy(button, busy) {
 	button.classList.toggle("busy", busy);
 }
 
-// Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
-function refreshDashboard() {
-	const button = $("refreshDashboard");
+// A button that drives an async panel action disables itself and shows a spinner until the action settles either way, so a rejected action cannot leave the button stuck busy.
+function withBusyButton(button, action) {
 	setButtonBusy(button, true);
-	return recheckPrerequisites().then(function (failure) {
-		return loadDashboard().then(function () {
-			if (failure !== null) setError("dashboardError", failure);
-		});
-	}).then(function () {
+	return action().then(function () {
 		setButtonBusy(button, false);
 	}, function (err) {
 		setButtonBusy(button, false);
+		throw err;
+	});
+}
+
+// Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
+function refreshDashboard() {
+	const button = $("refreshDashboard");
+	return withBusyButton(button, function () {
+		return recheckPrerequisites().then(function (failure) {
+			return loadDashboard().then(function () {
+				if (failure !== null) setError("dashboardError", failure);
+			});
+		});
+	}).catch(function (err) {
 		console.error("dashboard refresh failed", err);
+		notice("Dashboard refresh failed: " + err.message);
 	});
 }
 
@@ -580,6 +590,15 @@ function loadStatus(errorSlot) {
 		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
 		setError(errorSlot, err.message);
+	});
+}
+
+function refreshStatusSnapshot() {
+	const button = $("refreshStatus");
+	return withBusyButton(button, function () {
+		return loadStatus("statusError");
+	}).catch(function (err) {
+		setError("statusError", err.message);
 	});
 }
 
@@ -984,7 +1003,12 @@ function loadSettings() {
 
 // Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the panel's error slot.
 function reloadSettings() {
-	return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
+	const button = $("refreshSettings");
+	return withBusyButton(button, function () {
+		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
+	}).catch(function (err) {
+		setError("settingsError", err.message);
+	});
 }
 
 // A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
@@ -1131,7 +1155,7 @@ function wire() {
 		if (tab) selectTab(tab.dataset.tab);
 	});
 	$("refreshDashboard").addEventListener("click", refreshDashboard);
-	$("refreshStatus").addEventListener("click", function () { loadStatus("statusError"); });
+	$("refreshStatus").addEventListener("click", refreshStatusSnapshot);
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);
 	$("terminateBtn").addEventListener("click", terminateInstance);

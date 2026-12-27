@@ -830,14 +830,13 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async openTunnels(stamp: RecordStamp): Promise<void> {
 		const target = this.sshTarget();
-		// A tunnel that fails right after boot often opens once the host settles, and a fixed count of attempts keeps the launch bounded when every attempt fails.
+		// A tunnel that fails right after boot often opens once the host settles, and a fixed count of attempts keeps the launch bounded when every attempt fails; every failure in the open counts, so one outside SshError still reaches the retry and teardown path instead of stranding the instance.
 		for (let attempt = 0; attempt < TUNNEL_OPEN_ATTEMPTS; attempt += 1) {
 			if (this.supersededRecord(stamp) !== null) return;
 			try {
 				await this.tunnels.openNamed(target, TELA_MODEL);
 				return;
 			} catch (error) {
-				if (!isSshError(error)) throw error;
 				const detail = errorMessage(error);
 				if (attempt + 1 >= TUNNEL_OPEN_ATTEMPTS) {
 					this.log.warn("tunnel open attempt failed; no retries left", { attempt: attempt + 1, error: detail });
@@ -1061,6 +1060,8 @@ export class InstanceProvisioner implements Provisioner {
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
 			this.log.warn("terminate during failure path failed", { error: errorMessage(error) });
+			// The record keeps no termination time and names both failures, so the operator sees that teardown failed and the vendor instance may still be live.
+			return this.failRecord(`${reason}; ${error.message}; the vendor instance may still be live`);
 		}
 		return this.failRecord(reason);
 	}

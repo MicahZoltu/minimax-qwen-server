@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
-	BunCommandRunner,
+	MAX_STDERR_EXCERPT_CHARS,
 	SshCliTransport,
 	SshError,
+	appendRetainedStderr,
 	hostScriptCommand,
 	resolveSshUser,
 	type CommandRunner,
@@ -338,19 +339,17 @@ describe("SshCliTransport lifecycle", () => {
 	});
 });
 
-describe("BunCommandRunner", () => {
-	test("bounds the retained stderr while draining it and keeps a login user past the excerpt cap whole", async () => {
+describe("appendRetainedStderr", () => {
+	test("bounds the retained stderr while keeping a login user straddling the excerpt cap whole", () => {
 		const loginUser = "tela-operator-nine-01";
-		const written = 290 + loginUser.length + 200_000;
-		const script = `process.stderr.write(" ".repeat(290) + ${JSON.stringify(loginUser)} + "y".repeat(200000))`;
+		const beforeCap = MAX_STDERR_EXCERPT_CHARS - 10;
+		const written = beforeCap + loginUser.length + 200_000;
+		const chunks = [" ".repeat(beforeCap), loginUser, "y".repeat(200_000)];
+		let retained = "";
+		for (const chunk of chunks) retained = appendRetainedStderr(retained, chunk);
 
-		const result = await new BunCommandRunner().run({
-			argv: [process.execPath, "-e", script],
-			timeoutMs: 20_000,
-		});
-
-		expect(result.code).toBe(0);
-		expect(result.stderr).toContain(loginUser);
-		expect(result.stderr.length).toBeLessThan(written / 10);
+		expect(retained).toContain(loginUser);
+		expect(retained.length).toBeLessThan(written / 10);
+		expect(appendRetainedStderr(retained, "z".repeat(1_000))).toBe(retained);
 	});
 });

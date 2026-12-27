@@ -162,19 +162,21 @@ class TunnelController implements TunnelControllerLike {
 		return this.manager;
 	}
 
-	// The ssh tunnel manager reports every failure by throwing a plain Error; this boundary translates that expected failure into SshError so callers classify it, while a subclass (a programming error) propagates.
+	// The provisioner retries a tunnel open only for SshError and tears the instance down after the last failure, so every failure in opening a tunnel — manager start, closeAll, and socket cleanup — is translated into SshError here instead of escaping unclassified and stranding the instance.
 	private async spawn(start: () => Promise<TunnelHandle>): Promise<TunnelHandle> {
 		try {
 			return await start();
 		} catch (error) {
-			if (!isPlainError(error)) throw error;
-			throw new SshError(error.message, { cause: error });
+			if (error instanceof SshError) throw error;
+			throw new SshError(errorMessage(error), { cause: error });
 		}
 	}
 
 	async openNamed(target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
-		const manager = await this.ensureManager(target);
-		return this.spawn(() => manager.start(name));
+		return this.spawn(async () => {
+			const manager = await this.ensureManager(target);
+			return manager.start(name);
+		});
 	}
 
 	async sync(record: InstanceRecord | null): Promise<void> {

@@ -601,6 +601,35 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.terminatedAt).not.toBeNull();
 	});
 
+	test("terminates the instance when tunnel setup fails outside SshError", async () => {
+		massed.instance = massedInstance();
+		for (let i = 0; i < 3; i += 1) tunnels.openErrors.push(new Error("ssh control socket cleanup failed"));
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("ssh control socket cleanup failed");
+		expect(tunnels.openAttempts).toBe(3);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(record.terminatedAt).not.toBeNull();
+	});
+
+	test("keeps the teardown failure visible when terminating after a tunnel failure also fails", async () => {
+		massed.instance = massedInstance();
+		tunnels.failures = ["tela"];
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new MassedTransportError("still failing"));
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.terminatedAt).toBeNull();
+		expect(record.lastError).toContain("tunnel setup failed");
+		expect(record.lastError).toContain("terminate failed after 5 attempts");
+		expect(record.lastError).toContain("may still be live");
+	});
+
 	test("recovers from a transient tunnel failure on a retry", async () => {
 		massed.instance = massedInstance();
 		tunnels.openErrors.push(new SshError("tunnel tela refused"));

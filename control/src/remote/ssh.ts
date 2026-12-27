@@ -99,7 +99,7 @@ export function sshSecurityArgs(options: SshSecurityOptions): string[] {
 }
 
 // The callers that render stderr cap an excerpt at 300 characters and scrub it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
-const MAX_STDERR_EXCERPT_CHARS = 300;
+export const MAX_STDERR_EXCERPT_CHARS = 300;
 const STDERR_SCRUB_HEADROOM_CHARS = 4096;
 const MAX_RETAINED_STDERR_CHARS = MAX_STDERR_EXCERPT_CHARS + STDERR_SCRUB_HEADROOM_CHARS;
 
@@ -109,7 +109,8 @@ function appendAll(accumulated: string, chunk: string): string {
 }
 
 // A compromised or runaway instance can write an arbitrary volume to stderr, and that whole text goes through the scrub's regex passes, so only the excerpt and its scrub headroom are retained; the stream is still read to end of stream, because a parent that stopped reading would leave the child blocked on a full pipe.
-function appendRetainedStderr(accumulated: string, chunk: string): string {
+// A chunk that crosses the retained cap is trimmed to the remaining budget, so the tracked buffer stops at the cap instead of holding the whole chunk that crossed it for the lifetime of the process, and the cap runs past the excerpt cap by the scrub headroom so a configured value straddling the excerpt still reaches the scrub whole; the tunnel excerpt's whitespace collapse can only shrink what the cap measured.
+export function appendRetainedStderr(accumulated: string, chunk: string): string {
 	const remaining = MAX_RETAINED_STDERR_CHARS - accumulated.length;
 	if (remaining <= 0) return accumulated;
 	if (chunk.length <= remaining) return accumulated + chunk;

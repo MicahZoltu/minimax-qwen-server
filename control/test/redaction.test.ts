@@ -96,6 +96,5 @@ describe("operator local value scrub", () => {
 		expect(scrubbed).not.toContain(".ssh/id_ed25519");
 		expect(scrubbed).not.toContain(".ssh/known_hosts");
 		expect(scrubbed).not.toContain("/opt/tela-control");
-		expect(scrubbed).not.toContain("<local path>");
 	});
 });

@@ -297,9 +297,7 @@ export class FakeTunnel implements Tunnel {
 	named: string[] = [];
 	closed = 0;
 	synced: Array<InstanceRecord | null> = [];
-	failNamed: Set<string> = new Set();
 	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
-		if (this.failNamed.has(name)) throw new Error(`tunnel ${name} failed`);
 		this.named.push(name);
 		return { localPort: 0, close: async () => {} };
 	}

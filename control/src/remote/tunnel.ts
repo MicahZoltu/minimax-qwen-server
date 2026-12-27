@@ -1,16 +1,18 @@
 import { existsSync, rmSync } from "node:fs";
 import { scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
 import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from "../types.ts";
-import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
+import {
+	appendRetainedStderr,
+	MAX_STDERR_EXCERPT_CHARS,
+	sshSecurityArgs,
+	type Sleep,
+	type SshSecurityOptions,
+} from "./ssh.ts";
 
-const MAX_STDERR_EXCERPT_CHARS = 300;
-// The excerpt is scrubbed whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the buffer runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
-const STDERR_SCRUB_HEADROOM_CHARS = 4096;
-const MAX_RETAINED_STDERR_CHARS = MAX_STDERR_EXCERPT_CHARS + STDERR_SCRUB_HEADROOM_CHARS;
 const MASTER_EXIT_WAIT_MS = 5_000;
 // The wait has to outrun the SSH connect timeout so a connection that genuinely fails arrives as ssh's own stderr instead of a bare timeout.
-const MASTER_CHECK_ATTEMPTS = 60;
-const MASTER_CHECK_INTERVAL_MS = 500;
+export const MASTER_CHECK_ATTEMPTS = 60;
+export const MASTER_CHECK_INTERVAL_MS = 500;
 
 export type KillSignal = "SIGTERM" | "SIGKILL";
 
@@ -43,10 +45,10 @@ export class BunProcessSpawner implements ProcessSpawner {
 			for (;;) {
 				const chunk = await readStderrChunk(reader);
 				if (chunk.kind === "ended") break;
-				rawStderr = appendExcerpt(rawStderr, decoder.decode(chunk.bytes, { stream: true }));
+				rawStderr = appendRetainedStderr(rawStderr, decoder.decode(chunk.bytes, { stream: true }));
 			}
 			// The loop decodes each chunk with stream: true, so a character split across the last chunks stays inside the decoder until this closing flush.
-			rawStderr = appendExcerpt(rawStderr, decoder.decode());
+			rawStderr = appendRetainedStderr(rawStderr, decoder.decode());
 		})();
 		// A stderr read failure reaches whoever awaits diagnostics(), and this handler keeps the same rejection from surfacing as an unhandled rejection when nobody awaits it.
 		void drained.catch(() => {});
@@ -111,10 +113,6 @@ export class TunnelManager {
 	spec(name: TunnelName): TunnelSpec {
 		const port = this.tunnels[name];
 		return { localPort: port, remotePort: port };
-	}
-
-	controlSocket(): string {
-		return this.controlPath;
 	}
 
 	private destination(): string {
@@ -291,15 +289,7 @@ async function readStderrChunk(reader: StderrChunkReader): Promise<StderrRead> {
 	}
 }
 
-// A chunk that crosses the retained cap is trimmed to the remaining budget, so the tracked buffer stops at the cap instead of holding the whole chunk that crossed it for the lifetime of the process; that cap runs past the excerpt cap by the scrub headroom, so a configured value straddling the excerpt still reaches the scrub whole, and the whitespace collapse in stderrExcerpt can only shrink what the cap measured.
-function appendExcerpt(raw: string, text: string): string {
-	const remaining = MAX_RETAINED_STDERR_CHARS - raw.length;
-	if (remaining <= 0) return raw;
-	if (text.length <= remaining) return raw + text;
-	return raw + text.slice(0, remaining);
-}
-
-// The accumulated buffer is already bounded by appendExcerpt, so the text stays whole until this scrubs it: the whitespace collapse, the length cap, and its marker all run on the scrubbed text, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
+// The accumulated buffer is already bounded by appendRetainedStderr, so the text stays whole until this scrubs it: the whitespace collapse, the length cap, and its marker all run on the scrubbed text, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
 function stderrExcerpt(raw: string, operatorLocalValues: OperatorLocalValues): string {
 	const excerpt = scrubOperatorLocalValues(raw, operatorLocalValues).replace(/\s+/g, " ").trim();
 	if (excerpt.length > MAX_STDERR_EXCERPT_CHARS) {
