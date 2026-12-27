@@ -44,6 +44,8 @@ export interface SshHostStatusOptions {
 }
 
 const DEFAULT_GUARD_TIMEOUT_MS = 30_000;
+// The guard detail reaches the admission event every signed-in member reads and stays in the SSE hub ring, so ssh's stderr is capped before the browser sees it; the scrub runs over the whole text before that cap and its marker are applied, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
+const MAX_GUARD_STDERR_EXCERPT_CHARS = 300;
 
 // host/status.sh guard_check answers its two refusals with their own exit codes: 1 when the GPU is over its warn threshold and 3 when nvidia-smi gave no usable memory reading.
 const GUARD_VRAM_HOT_EXIT = 1;
@@ -54,6 +56,12 @@ function guardRefusalReason(code: number): GuardRefusalReason {
 	if (code === GUARD_VRAM_HOT_EXIT) return "vram";
 	if (code === GUARD_PROBE_FAILED_EXIT) return "gpu-probe-failed";
 	return "status-probe-failed";
+}
+
+function guardStderrExcerpt(stderr: string, operatorLocalValues: OperatorLocalValues): string {
+	const scrubbed = scrubOperatorLocalValues(stderr, operatorLocalValues).trim();
+	if (scrubbed.length <= MAX_GUARD_STDERR_EXCERPT_CHARS) return scrubbed;
+	return `${scrubbed.slice(0, MAX_GUARD_STDERR_EXCERPT_CHARS)}...`;
 }
 
 export class SshHostStatusProvider implements HostStatusProvider {
@@ -78,7 +86,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) {
-			const detail = scrubOperatorLocalValues(result.stderr.trim(), this.operatorLocalValues());
+			const detail = guardStderrExcerpt(result.stderr, this.operatorLocalValues());
 			return {
 				ok: false,
 				reason: guardRefusalReason(result.code),

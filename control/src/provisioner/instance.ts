@@ -7,7 +7,7 @@ import { isHostStatusError, parseHostState } from "../host-status.ts";
 import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { redactText } from "../redaction.ts";
+import { redactText, scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
 import {
 	type ProductSelection,
 	productSelectionRefusal,
@@ -125,6 +125,8 @@ const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 const TUNNEL_OPEN_ATTEMPTS = 3;
+// The probe reason reaches lastError, which is stored, served by GET /api/instance, and rendered by the dashboard, so ssh's stderr is bounded there like the guard and tunnel excerpts are.
+const MAX_SSH_PROBE_STDERR_EXCERPT_CHARS = 300;
 const TUNNEL_RETRY_DELAY_MS = 5_000;
 
 // Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long, or for the boot timeout when that is shorter, and that wait is logged once.
@@ -287,10 +289,16 @@ function neverReadyReason(error: string | null): string {
 	return error === null ? "host never became ready" : `host never became ready: ${error}`;
 }
 
-// OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed.
-function sshProbeReason(result: ExecResult): string {
-	const detail = result.stderr.trim();
+// OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed; the reason reaches lastError, so the operator-local values ssh echoes on its own command line are scrubbed over the whole stderr before the length cap and its marker are applied, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
+function sshProbeReason(result: ExecResult, operatorLocalValues: OperatorLocalValues): string {
+	const detail = sshStderrExcerpt(result.stderr, operatorLocalValues);
 	return detail.length > 0 ? `ssh probe exit ${result.code}: ${detail}` : `ssh probe exit ${result.code}`;
+}
+
+function sshStderrExcerpt(stderr: string, operatorLocalValues: OperatorLocalValues): string {
+	const excerpt = scrubOperatorLocalValues(stderr, operatorLocalValues).replace(/\s+/g, " ").trim();
+	if (excerpt.length <= MAX_SSH_PROBE_STDERR_EXCERPT_CHARS) return excerpt;
+	return `${excerpt.slice(0, MAX_SSH_PROBE_STDERR_EXCERPT_CHARS)}...`;
 }
 
 export class InstanceProvisioner implements Provisioner {
@@ -914,10 +922,11 @@ export class InstanceProvisioner implements Provisioner {
 	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not.
 	private async probeSsh(): Promise<string | null> {
 		try {
-			await this.ssh.connect(this.sshTarget());
+			const target = this.sshTarget();
+			await this.ssh.connect(target);
 			const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
 			if (result.code === 0) return null;
-			return sshProbeReason(result);
+			return sshProbeReason(result, this.operatorLocalValues(target));
 		} catch (error) {
 			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
 			return errorMessage(error);
@@ -1091,6 +1100,16 @@ export class InstanceProvisioner implements Provisioner {
 			user: resolveSshUser(record.sshUser, this.constants.ssh.user),
 			port: this.constants.ssh.port,
 			privateKeyPath,
+		};
+	}
+
+	// The exec ssh opens no control socket, and the key path and login user are the ones its own command line carries.
+	private operatorLocalValues(target: SshTarget): OperatorLocalValues {
+		return {
+			privateKeyPath: target.privateKeyPath,
+			controlPath: null,
+			knownHostsPath: this.constants.ssh.knownHostsPath,
+			loginUser: target.user,
 		};
 	}
 

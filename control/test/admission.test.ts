@@ -67,7 +67,10 @@ function readyReport(overrides: Partial<HostStatusReport> = {}): HostStatusRepor
 }
 
 // An admission that answers the guard command with this result, so a test drives the provider's exit-code mapping through the code path the queue uses.
-function admissionOfGuardResult(result: ExecResult): HostAdmission {
+function admissionOfGuardResult(
+	result: ExecResult,
+	values: OperatorLocalValues = OPERATOR_LOCAL_VALUES,
+): HostAdmission {
 	return new HostAdmission(
 		new SshHostStatusProvider({
 			transport: {
@@ -75,7 +78,7 @@ function admissionOfGuardResult(result: ExecResult): HostAdmission {
 					command.includes("--guard") ? result : { code: 0, stdout: "{}", stderr: "" },
 			},
 			statusScript: "status.sh",
-			operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
+			operatorLocalValues: () => values,
 		}),
 	);
 }
@@ -152,11 +155,61 @@ describe("host admission", () => {
 		if (!result.ok) {
 			expect(result.reason).toBe("status-probe-failed");
 			expect(result.detail).toContain("Load key \"<private key path>\": invalid format.");
-			expect(result.detail).toContain("Identity file <local path> not accessible");
+			expect(result.detail).toContain("Identity file <path> not accessible");
 			expect(result.detail).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
 			expect(result.detail).not.toContain("/keys/id_ed25519");
 			expect(result.detail).not.toContain("/var/lib/control");
 			expect(result.detail).not.toContain("root@");
+		}
+	});
+
+	test("caps the guard stderr excerpt after scrubbing it", async () => {
+		const longStderr = `${"WARN: guard output line. ".repeat(40)}END-MARKER`;
+		const admission = admissionOfGuardResult({ code: 3, stdout: "", stderr: longStderr });
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toBe("gpu-probe-failed");
+			expect(result.detail).toContain("WARN: guard output line.");
+			expect(result.detail).not.toContain("END-MARKER");
+			expect(result.detail.length).toBeLessThanOrEqual(303);
+		}
+	});
+
+	test("scrubs a login user that ends exactly at the stderr excerpt cap", async () => {
+		const loginUser = "tela-operator-01";
+		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match.
+		const prefix = `WARN: ${" ".repeat(300 - 6 - loginUser.length)}`;
+		const admission = admissionOfGuardResult(
+			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
+			{ ...OPERATOR_LOCAL_VALUES, loginUser },
+		);
+
+		const result = await admission.admit(makeJob());
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.detail).toContain("<login user>");
+			expect(result.detail).not.toContain(loginUser);
+		}
+	});
+
+	test("scrubs a login user the stderr excerpt cap would cut in half", async () => {
+		const loginUser = "tela-operator-01";
+		// The user straddles the cap, so a cap and marker applied before the scrub would leave a prefix of the name that matches no configured value and no path.
+		const prefix = `WARN: ${" ".repeat(300 - 6 - 5)}`;
+		const admission = admissionOfGuardResult(
+			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
+			{ ...OPERATOR_LOCAL_VALUES, loginUser },
+		);
+
+		const result = await admission.admit(makeJob());
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.detail.length).toBeLessThanOrEqual(303);
+			expect(result.detail.endsWith("...")).toBe(true);
+			expect(result.detail).not.toContain("tela-");
 		}
 	});
 

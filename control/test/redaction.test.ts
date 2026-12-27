@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { redactFields, redactText } from "../src/redaction.ts";
+import {
+	redactFields,
+	redactText,
+	scrubOperatorLocalValues,
+	type OperatorLocalValues,
+} from "../src/redaction.ts";
+
+const OPERATOR_VALUES: OperatorLocalValues = {
+	privateKeyPath: "/var/lib/control/secrets/ssh_key",
+	controlPath: "/tmp/control-ssh-1234",
+	knownHostsPath: "/var/lib/control/secrets/known_hosts",
+	loginUser: "root",
+};
 
 describe("redaction", () => {
 	test("scrubs every secret-shaped assignment on repeated calls", () => {
@@ -39,5 +51,51 @@ describe("redaction", () => {
 		expect(redacted.note).toBe("connected with Bearer [redacted]");
 		const text = JSON.stringify(redacted);
 		expect(text).toContain('"nested":{"password":"[redacted]"}');
+	});
+});
+
+describe("operator local value scrub", () => {
+	test("leaves a short common login user alone inside a longer word or hostname", () => {
+		const scrubbed = scrubOperatorLocalValues("rootfs, chroot, root.example.com", OPERATOR_VALUES);
+		expect(scrubbed).toBe("rootfs, chroot, root.example.com");
+	});
+
+	test("scrubs each configured value where ssh prints it", () => {
+		const scrubbed = scrubOperatorLocalValues(
+			[
+				"root@203.0.113.10: Permission denied (publickey).",
+				'Load key "/var/lib/control/secrets/ssh_key": invalid format.',
+				"UserKnownHostsFile=/var/lib/control/secrets/known_hosts",
+				"control socket connect(/tmp/control-ssh-1234): No such file or directory",
+			].join("\n"),
+			OPERATOR_VALUES,
+		);
+		expect(scrubbed).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
+		expect(scrubbed).toContain('Load key "<private key path>": invalid format.');
+		expect(scrubbed).toContain("UserKnownHostsFile=<known hosts path>");
+		expect(scrubbed).toContain(
+			"control socket connect(<control socket path>): No such file or directory",
+		);
+		expect(scrubbed).not.toContain("/var/lib/control");
+		expect(scrubbed).not.toContain("/tmp/control-ssh-1234");
+		expect(scrubbed).not.toContain("root@");
+	});
+
+	test("scrubs a dotted path whole under a neutral placeholder", () => {
+		const scrubbed = scrubOperatorLocalValues(
+			[
+				"Warning: Identity file /home/op/.ssh/id_ed25519 not accessible",
+				"host key mismatch at ~/.ssh/known_hosts",
+				"bash '/opt/tela-control/host/status.sh' '--guard'",
+			].join("\n"),
+			{ privateKeyPath: null, controlPath: null, knownHostsPath: null, loginUser: null },
+		);
+		expect(scrubbed).toContain("Identity file <path> not accessible");
+		expect(scrubbed).toContain("host key mismatch at <path>");
+		expect(scrubbed).toContain("bash '<path>' '--guard'");
+		expect(scrubbed).not.toContain(".ssh/id_ed25519");
+		expect(scrubbed).not.toContain(".ssh/known_hosts");
+		expect(scrubbed).not.toContain("/opt/tela-control");
+		expect(scrubbed).not.toContain("<local path>");
 	});
 });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
-import { TunnelManager, type KillSignal, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
+import { BunProcessSpawner, TunnelManager, type KillSignal, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
 import { immediateSleep } from "./fakes.ts";
 
 const TARGET: SshTarget = {
@@ -302,7 +302,7 @@ describe("TunnelManager master readiness", () => {
 	test("scrubs an operator path the stderr excerpt cap cut in half", async () => {
 		const spawner = new FakeSpawner();
 		const keyPath = "/var/lib/control/secrets/instances/primary/ssh_key";
-		// The spawner keeps only the first 300 characters of ssh's stderr, so a long warning reaches the manager carrying a prefix of the key path that no configured-value match can find.
+		// A stderr excerpt cut mid-path leaves the manager a prefix of the key path that no configured-value match can find, so the path-shaped pass has to scrub it.
 		const longStderr = `${"Permission denied (publickey). ".repeat(8)}Load key "${keyPath}": No such file or directory`;
 		const capped = longStderr.slice(0, 300);
 		spawner.stderrTexts = [capped, "", "", "No such file or directory"];
@@ -320,6 +320,24 @@ describe("TunnelManager master readiness", () => {
 		expect(message).toContain("No such file or directory");
 		expect(message).not.toContain("/var/lib/control");
 		expect(message).not.toContain(keyPath);
+	});
+
+	test("scrubs a login user that ends exactly at the stderr excerpt cap", async () => {
+		const spawner = new FakeSpawner();
+		const loginUser = "tela-operator-nine-01";
+		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match.
+		const stderr = `${"Permission denied (publickey). ".repeat(9)}${loginUser} Permission denied (publickey).`;
+		spawner.stderrTexts = [stderr, "", "", "No such file or directory"];
+		spawner.checkExitCodes = [255, 255, 255];
+		const tunnels = manager(spawner, { ...TARGET, user: loginUser });
+
+		const message = await tunnels.start("tela").then(
+			() => "the tunnel opened",
+			(error: unknown) => String(error),
+		);
+
+		expect(message).toContain("<login user>");
+		expect(message).not.toContain("tela-operator");
 	});
 
 	test("stops checking as soon as the master exits", async () => {
@@ -373,5 +391,21 @@ describe("TunnelManager host key handling", () => {
 			expect(argv).toContain("UserKnownHostsFile=/dev/null");
 			expect(argv).not.toContain("StrictHostKeyChecking=yes");
 		}
+	});
+});
+
+describe("BunProcessSpawner diagnostics", () => {
+	test("keeps a login user that straddles the excerpt cap whole while bounding the buffer", async () => {
+		const loginUser = "tela-operator-nine-01";
+		const written = 290 + loginUser.length + 200_000;
+		const script = `process.stderr.write(" ".repeat(290) + ${JSON.stringify(loginUser)} + "y".repeat(200000))`;
+
+		const proc = new BunProcessSpawner().spawn([process.execPath, "-e", script]);
+
+		const raw = await proc.diagnostics();
+
+		expect(await proc.exited).toBe(0);
+		expect(raw).toContain(loginUser);
+		expect(raw.length).toBeLessThan(written / 10);
 	});
 });

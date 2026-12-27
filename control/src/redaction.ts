@@ -62,7 +62,10 @@ const OPERATOR_LOCAL_PLACEHOLDERS = {
 	loginUser: "<login user>",
 } as const;
 
-const PATH_SHAPED_PLACEHOLDER = "<local path>";
+const PATH_SHAPED_PLACEHOLDER = "<path>";
+
+// A configured value matches only where it stands as its own token, so a short common login user inside a longer word or hostname survives while ssh's quoted, bracketed, and `user@host` positions still match.
+const TOKEN_CHAR_CLASS = "[A-Za-z0-9_./-]";
 
 // OpenSSH writes operator-local values to stderr, and that stderr reaches a log line, a tunnel failure, a run error, and the admission event every signed-in member reads, so each configured value is replaced with a placeholder that names what was removed and every remaining path-shaped token follows it into a placeholder too.
 export function scrubOperatorLocalValues(text: string, values: OperatorLocalValues): string {
@@ -85,14 +88,15 @@ function replaceConfiguredValues(text: string, values: OperatorLocalValues): str
 		.sort((left, right) => right.length - left.length)
 		.map(escapeRegExpLiteral)
 		.join("|");
-	return text.replace(new RegExp(alternatives, "g"), (matched) => placeholders.get(matched) ?? matched);
+	const pattern = new RegExp(`(?<!${TOKEN_CHAR_CLASS})(?:${alternatives})(?!${TOKEN_CHAR_CLASS})`, "g");
+	return text.replace(pattern, (matched) => placeholders.get(matched) ?? matched);
 }
 
 function escapeRegExpLiteral(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// A configured value is matched exactly, so a path the caller did not configure, or one an excerpt cap cut in half, would survive that pass; this replaces every remaining path-shaped token while the ssh-visible reason printed beside the path stays readable.
+// A configured value is matched exactly, so a path the caller did not configure, or one an excerpt cap cut in half, would survive that pass; this replaces every remaining path-shaped token, dots included, with a placeholder that does not claim the path is local while the ssh-visible reason printed beside it stays readable.
 function scrubPathShapedContent(text: string): string {
 	return text.replace(
 		/(^|[\s"'(=:,;[])(?:~\/|\/)[^\s"'()[\],;:<>]*/g,

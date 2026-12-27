@@ -1187,6 +1187,81 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(lastError).not.toContain("ssh-probe-token");
 	});
 
+	test("scrubs the operator's key path, known hosts path, and login user out of the SSH probe reason", async () => {
+		massed.instance = massedInstance();
+		ssh.trueResult = {
+			code: 255,
+			stdout: "",
+			stderr: [
+				'Load key "/var/lib/control/secrets/ssh_key": invalid format.',
+				"Failed to add the host to the list of known hosts (/var/lib/control/secrets/known_hosts).",
+				"root@203.0.113.10: Permission denied (publickey).",
+			].join("\n"),
+		};
+		const provisioner = makeProvisioner({
+			ssh: {
+				privateKeyPath: "/var/lib/control/secrets/ssh_key",
+				keyOwner: "control-plane",
+				storedPublicKeyLine: CONTROL_KEY_LINE,
+			},
+		});
+		constants.ssh.knownHostsPath = "/var/lib/control/secrets/known_hosts";
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		expect(lastError).toContain("SSH unreachable");
+		expect(lastError).toContain('Load key "<private key path>": invalid format.');
+		expect(lastError).toContain("(<known hosts path>).");
+		expect(lastError).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
+		expect(lastError).not.toContain("/var/lib/control");
+		expect(lastError).not.toContain("root@");
+	});
+
+	test("scrubs a login user that ends exactly at the SSH probe excerpt cap", async () => {
+		const loginUser = "tela-operator-nine-01";
+		massed.instance = massedInstance({ username: null });
+		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match.
+		ssh.trueResult = {
+			code: 255,
+			stdout: "",
+			stderr: `${"Permission denied (publickey). ".repeat(9)}${loginUser} Permission denied (publickey).`,
+		};
+		const provisioner = makeProvisioner();
+		constants.ssh.user = loginUser;
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		expect(lastError).toContain("SSH unreachable");
+		expect(lastError).toContain("<login user>");
+		expect(lastError).not.toContain("tela-operator");
+	});
+
+	test("caps the SSH probe stderr excerpt and collapses its whitespace", async () => {
+		massed.instance = massedInstance();
+		ssh.trueResult = {
+			code: 255,
+			stdout: "",
+			stderr: `${"Permission denied (publickey).\n".repeat(12)}TAIL-MARKER`,
+		};
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		const reasonAt = lastError.indexOf("ssh probe exit 255: ");
+		expect(reasonAt).toBeGreaterThanOrEqual(0);
+		const detail = lastError.slice(reasonAt + "ssh probe exit 255: ".length);
+		expect(detail).toContain("Permission denied (publickey). Permission denied");
+		expect(detail).not.toContain("\n");
+		expect(detail).not.toContain("TAIL-MARKER");
+		expect(detail.length).toBe(303);
+	});
+
 	test("names the failing host health read in lastError when the host never becomes ready", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 1, stdout: "", stderr: "" });

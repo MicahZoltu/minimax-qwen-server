@@ -98,10 +98,29 @@ export function sshSecurityArgs(options: SshSecurityOptions): string[] {
 	return args;
 }
 
+// The callers that render stderr cap an excerpt at 300 characters and scrub it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
+const MAX_STDERR_EXCERPT_CHARS = 300;
+const STDERR_SCRUB_HEADROOM_CHARS = 4096;
+const MAX_RETAINED_STDERR_CHARS = MAX_STDERR_EXCERPT_CHARS + STDERR_SCRUB_HEADROOM_CHARS;
+
+// stdout is the command's output, which callers parse whole, so it is kept as it arrives.
+function appendAll(accumulated: string, chunk: string): string {
+	return accumulated + chunk;
+}
+
+// A compromised or runaway instance can write an arbitrary volume to stderr, and that whole text goes through the scrub's regex passes, so only the excerpt and its scrub headroom are retained; the stream is still read to end of stream, because a parent that stopped reading would leave the child blocked on a full pipe.
+function appendRetainedStderr(accumulated: string, chunk: string): string {
+	const remaining = MAX_RETAINED_STDERR_CHARS - accumulated.length;
+	if (remaining <= 0) return accumulated;
+	if (chunk.length <= remaining) return accumulated + chunk;
+	return accumulated + chunk.slice(0, remaining);
+}
+
 async function collect(
 	stream: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
-	onChunk?: (chunk: string) => void,
+	onChunk: ((chunk: string) => void) | undefined,
+	retain: (accumulated: string, chunk: string) => string,
 ): Promise<string> {
 	const reader = stream.getReader();
 	const onAbort = () => {
@@ -115,10 +134,10 @@ async function collect(
 			const { done, value } = await reader.read();
 			if (done) break;
 			const chunk = decoder.decode(value, { stream: true });
-			text += chunk;
+			text = retain(text, chunk);
 			if (onChunk !== undefined) onChunk(chunk);
 		}
-		text += decoder.decode();
+		text = retain(text, decoder.decode());
 	} finally {
 		signal.removeEventListener("abort", onAbort);
 	}
@@ -140,8 +159,8 @@ export class BunCommandRunner implements CommandRunner {
 			throw new SshError(`failed to run ${spec.argv[0] ?? "command"}: ${detail}`, { cause: err });
 		}
 		const controller = new AbortController();
-		const stdout = collect(proc.stdout, controller.signal, spec.onStdout);
-		const stderr = collect(proc.stderr, controller.signal, spec.onStderr);
+		const stdout = collect(proc.stdout, controller.signal, spec.onStdout, appendAll);
+		const stderr = collect(proc.stderr, controller.signal, spec.onStderr, appendRetainedStderr);
 		let timedOut = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		if (spec.timeoutMs !== undefined && spec.timeoutMs > 0) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
+	BunCommandRunner,
 	SshCliTransport,
 	SshError,
 	hostScriptCommand,
@@ -334,5 +335,22 @@ describe("SshCliTransport lifecycle", () => {
 		const argv = runner.spec(0).argv;
 		expect(argv).toContain("/keys/id_ed25519");
 		expect(argv.some((arg) => arg.includes("PRIVATE KEY"))).toBe(false);
+	});
+});
+
+describe("BunCommandRunner", () => {
+	test("bounds the retained stderr while draining it and keeps a login user past the excerpt cap whole", async () => {
+		const loginUser = "tela-operator-nine-01";
+		const written = 290 + loginUser.length + 200_000;
+		const script = `process.stderr.write(" ".repeat(290) + ${JSON.stringify(loginUser)} + "y".repeat(200000))`;
+
+		const result = await new BunCommandRunner().run({
+			argv: [process.execPath, "-e", script],
+			timeoutMs: 20_000,
+		});
+
+		expect(result.code).toBe(0);
+		expect(result.stderr).toContain(loginUser);
+		expect(result.stderr.length).toBeLessThan(written / 10);
 	});
 });
