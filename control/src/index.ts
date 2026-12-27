@@ -358,9 +358,16 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
 	// One carrier serves the boot registration, every re-check the settings routes start, the prerequisite probe, and the provisioner's launch refusal, so a vendor refusal of the control-plane key reaches the dashboard that reports the key missing.
 	const controlKeyRegistration = new MutableControlKeyRegistrationState();
+	// The guard detail carries ssh's own stderr to the admission event every signed-in member reads, and ssh echoes the operator-local values on its command line into it; the exec ssh opens no control socket, and the rest are read when a refusal is scrubbed because the control key is stored after this point and the login user comes from the instance record.
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
 		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
+		operatorLocalValues: () => ({
+			privateKeyPath: settingsStore.get().ssh.privateKeyPath,
+			controlPath: null,
+			knownHostsPath: constants.ssh.knownHostsPath,
+			loginUser: resolveSshUser(store.latestInstance()?.sshUser ?? null, constants.ssh.user),
+		}),
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {

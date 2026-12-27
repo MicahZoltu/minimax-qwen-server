@@ -6,8 +6,16 @@ import {
 	type HostStatusProvider,
 	type HostStatusReport,
 } from "../src/queue/admission.ts";
+import type { OperatorLocalValues } from "../src/redaction.ts";
 import { SshError } from "../src/remote/ssh.ts";
 import type { ExecResult, HostModelState, Job } from "../src/types.ts";
+
+const OPERATOR_LOCAL_VALUES: OperatorLocalValues = {
+	privateKeyPath: "/keys/id_ed25519",
+	controlPath: null,
+	knownHostsPath: "/etc/control/known_hosts",
+	loginUser: "root",
+};
 
 function hostModel(overrides: Partial<HostModelState> = {}): HostModelState {
 	return {
@@ -67,6 +75,7 @@ function admissionOfGuardResult(result: ExecResult): HostAdmission {
 					command.includes("--guard") ? result : { code: 0, stdout: "{}", stderr: "" },
 			},
 			statusScript: "status.sh",
+			operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
 		}),
 	);
 }
@@ -76,6 +85,7 @@ function statusOf(stdout: string): Promise<HostStatusReport> {
 	const provider = new SshHostStatusProvider({
 		transport: { exec: async (): Promise<ExecResult> => ({ code: 0, stdout, stderr: "" }) },
 		statusScript: "status.sh",
+		operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
 	});
 	return provider.status();
 }
@@ -128,6 +138,25 @@ describe("host admission", () => {
 		if (!result.ok) {
 			expect(result.reason).toBe("status-probe-failed");
 			expect(result.detail).toContain("Connection timed out");
+		}
+	});
+
+	test("keeps the operator's local paths and login user out of the admission detail", async () => {
+		const admission = admissionOfGuardResult({
+			code: 255,
+			stdout: "",
+			stderr: "Load key \"/keys/id_ed25519\": invalid format.\nWarning: Identity file /var/lib/control/secrets/ssh_key not accessible: No such file or directory.\nroot@203.0.113.10: Permission denied (publickey).\n",
+		});
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toBe("status-probe-failed");
+			expect(result.detail).toContain("Load key \"<private key path>\": invalid format.");
+			expect(result.detail).toContain("Identity file <local path> not accessible");
+			expect(result.detail).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
+			expect(result.detail).not.toContain("/keys/id_ed25519");
+			expect(result.detail).not.toContain("/var/lib/control");
+			expect(result.detail).not.toContain("root@");
 		}
 	});
 
@@ -212,7 +241,11 @@ describe("ssh host status provider", () => {
 				return { code: 1, stdout: "", stderr: "WARN: hot\n" };
 			},
 		};
-		const provider = new SshHostStatusProvider({ transport, statusScript: "/host/status.sh" });
+		const provider = new SshHostStatusProvider({
+			transport,
+			statusScript: "/host/status.sh",
+			operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
+		});
 		expect(await provider.guard()).toEqual({ ok: false, reason: "vram", detail: "WARN: hot" });
 		expect(calls).toEqual(["bash '/host/status.sh' '--guard'"]);
 	});
@@ -230,7 +263,11 @@ describe("ssh host status provider", () => {
 				stderr: "",
 			}),
 		};
-		const provider = new SshHostStatusProvider({ transport, statusScript: "status.sh" });
+		const provider = new SshHostStatusProvider({
+			transport,
+			statusScript: "status.sh",
+			operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
+		});
 		const status = await provider.status();
 		expect(status.ready).toBe(true);
 		expect(status.admit).toBe(true);
@@ -265,7 +302,11 @@ describe("ssh host status provider", () => {
 			},
 		};
 		let script = "/host/status.sh";
-		const provider = new SshHostStatusProvider({ transport, statusScript: () => script });
+		const provider = new SshHostStatusProvider({
+			transport,
+			statusScript: () => script,
+			operatorLocalValues: () => OPERATOR_LOCAL_VALUES,
+		});
 		await provider.guard();
 		script = "/opt/tela-control/host/status.sh";
 		await provider.guard();

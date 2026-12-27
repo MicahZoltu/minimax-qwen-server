@@ -1,6 +1,7 @@
 import { isHostStatusError, parseHostState } from "../host-status.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
+import { scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
 import { SshError, hostScriptCommand, isSshError } from "../remote/ssh.ts";
 import type {
 	Admission,
@@ -37,6 +38,8 @@ export interface GuardTransport {
 export interface SshHostStatusOptions {
 	transport: GuardTransport;
 	statusScript: string | (() => string);
+	// The guard detail carries ssh's own stderr to the admission event every signed-in member reads, and ssh echoes the operator's key path, known-hosts file, and login user into it; the values are read when a refusal is scrubbed because the control key is stored after this provider is constructed and the login user comes from the instance record.
+	operatorLocalValues: () => OperatorLocalValues;
 	timeoutMs?: number;
 }
 
@@ -56,11 +59,13 @@ function guardRefusalReason(code: number): GuardRefusalReason {
 export class SshHostStatusProvider implements HostStatusProvider {
 	private readonly transport: GuardTransport;
 	private readonly statusScript: string | (() => string);
+	private readonly operatorLocalValues: () => OperatorLocalValues;
 	private readonly timeoutMs: number;
 
 	constructor(options: SshHostStatusOptions) {
 		this.transport = options.transport;
 		this.statusScript = options.statusScript;
+		this.operatorLocalValues = options.operatorLocalValues;
 		this.timeoutMs = options.timeoutMs ?? DEFAULT_GUARD_TIMEOUT_MS;
 	}
 
@@ -73,7 +78,7 @@ export class SshHostStatusProvider implements HostStatusProvider {
 			timeoutMs: this.timeoutMs,
 		});
 		if (result.code !== 0) {
-			const detail = result.stderr.trim();
+			const detail = scrubOperatorLocalValues(result.stderr.trim(), this.operatorLocalValues());
 			return {
 				ok: false,
 				reason: guardRefusalReason(result.code),

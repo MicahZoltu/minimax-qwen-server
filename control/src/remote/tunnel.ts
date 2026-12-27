@@ -1,4 +1,5 @@
-import { existsSync, rmSync } from "node:fs";
+﻿import { existsSync, rmSync } from "node:fs";
+import { scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
 import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from "../types.ts";
 import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
 
@@ -7,15 +8,6 @@ const MASTER_EXIT_WAIT_MS = 5_000;
 // The wait has to outrun the SSH connect timeout so a connection that genuinely fails arrives as ssh's own stderr instead of a bare timeout.
 const MASTER_CHECK_ATTEMPTS = 60;
 const MASTER_CHECK_INTERVAL_MS = 500;
-
-const OPERATOR_LOCAL_PLACEHOLDERS = {
-	privateKeyPath: "<private key path>",
-	controlPath: "<control socket path>",
-	knownHostsPath: "<known hosts path>",
-	loginUser: "<login user>",
-} as const;
-
-const PATH_SHAPED_PLACEHOLDER = "<local path>";
 
 export type KillSignal = "SIGTERM" | "SIGKILL";
 
@@ -88,13 +80,6 @@ export interface TunnelManagerOptions {
 interface TunnelEntry {
 	spec: TunnelSpec;
 	process: SpawnedProcess;
-}
-
-interface OperatorLocalValues {
-	readonly privateKeyPath: string;
-	readonly controlPath: string;
-	readonly knownHostsPath: string | null;
-	readonly loginUser: string;
 }
 
 export class TunnelManager {
@@ -319,43 +304,11 @@ function stderrExcerpt(raw: string): string {
 	return excerpt;
 }
 
-function escapeRegExpLiteral(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// OpenSSH writes operator-local values to stderr — the key path, the control socket, the known-hosts file, the login user — and this excerpt reaches lastError, the log lines, and the API response every signed-in user reads, so each configured value is replaced with a placeholder that names what was removed; one pass over the text keeps a placeholder from being rewritten by a later value.
-function scrubOperatorLocalValues(text: string, values: OperatorLocalValues): string {
-	const placeholders = new Map<string, string>();
-	const add = (value: string | null, placeholder: string) => {
-		if (value === null || value.length === 0) return;
-		placeholders.set(value, placeholder);
-	};
-	add(values.privateKeyPath, OPERATOR_LOCAL_PLACEHOLDERS.privateKeyPath);
-	add(values.controlPath, OPERATOR_LOCAL_PLACEHOLDERS.controlPath);
-	add(values.knownHostsPath, OPERATOR_LOCAL_PLACEHOLDERS.knownHostsPath);
-	add(values.loginUser, OPERATOR_LOCAL_PLACEHOLDERS.loginUser);
-	if (placeholders.size === 0) return text;
-	// The longest value goes first so a value that contains another one is scrubbed whole rather than in pieces.
-	const alternatives = [...placeholders.keys()]
-		.sort((left, right) => right.length - left.length)
-		.map(escapeRegExpLiteral)
-		.join("|");
-	return text.replace(new RegExp(alternatives, "g"), (matched) => placeholders.get(matched) ?? matched);
-}
-
-// The excerpt arrives already capped at MAX_STDERR_EXCERPT_CHARS, so a cap that lands inside a configured path leaves a prefix of it that no exact-value match can find; this pass replaces every remaining path-shaped token — whole or cut by the cap — so no local path content reaches the message, while the ssh-visible reason printed beside the path stays readable.
-function scrubPathShapedContent(text: string): string {
-	return text.replace(
-		/(^|[\s"'(=:,;\[])(?:~\/|\/)[^\s"'()\[\],;:<>]*/g,
-		(_match: string, lead: string) => `${lead}${PATH_SHAPED_PLACEHOLDER}`,
-	);
-}
-
 function describeStderr(masterStderr: string, checkStderr: string, operatorLocalValues: OperatorLocalValues): string {
 	const parts: string[] = [];
-	const master = scrubPathShapedContent(scrubOperatorLocalValues(masterStderr, operatorLocalValues));
+	const master = scrubOperatorLocalValues(masterStderr, operatorLocalValues);
 	if (master.length > 0) parts.push(`master stderr: ${master}`);
-	const check = scrubPathShapedContent(scrubOperatorLocalValues(checkStderr, operatorLocalValues));
+	const check = scrubOperatorLocalValues(checkStderr, operatorLocalValues);
 	if (check.length > 0) parts.push(`last check stderr: ${check}`);
 	if (parts.length === 0) return "no stderr output";
 	return parts.join("; ");

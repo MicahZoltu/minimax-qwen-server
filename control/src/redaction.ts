@@ -6,7 +6,7 @@ const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key
 const SECRET_KEY = new RegExp(SECRET_KEY_NAMES, "i");
 
 // A secret-shaped name and the value beside it, in an echoed command line, a query string, or a JSON pair inside a vendor message. The key run on either side of the secret name is bounded, so a long alphanumeric run cannot make the scan cost grow with the square of its length.
-const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\"']?\\s*[:=]\\s*)(\\[redacted\\]|\"[^\"]*\"|'[^']*'|[^\\s,;'\"}\\]]+)`;
+const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\\"']?\\s*[:=]\\s*)(\\[redacted\\]|\\"[^\\"]*\\"|'[^']*'|[^\\s,;'\\"}\\]]+)`;
 
 const BEARER_PATTERN = "\\b(bearer)\\s+[A-Za-z0-9._~+/=-]+";
 
@@ -45,4 +45,57 @@ function redactObjectAt(value: Record<string, unknown>, depth: number): Record<s
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// The values ssh carries on its own command line, which is what makes it echo them back in its stderr. None of them is a credential; they are the operator's local paths and login user.
+export interface OperatorLocalValues {
+	readonly privateKeyPath: string | null;
+	readonly controlPath: string | null;
+	readonly knownHostsPath: string | null;
+	readonly loginUser: string | null;
+}
+
+const OPERATOR_LOCAL_PLACEHOLDERS = {
+	privateKeyPath: "<private key path>",
+	controlPath: "<control socket path>",
+	knownHostsPath: "<known hosts path>",
+	loginUser: "<login user>",
+} as const;
+
+const PATH_SHAPED_PLACEHOLDER = "<local path>";
+
+// OpenSSH writes operator-local values to stderr, and that stderr reaches a log line, a tunnel failure, a run error, and the admission event every signed-in member reads, so each configured value is replaced with a placeholder that names what was removed and every remaining path-shaped token follows it into a placeholder too.
+export function scrubOperatorLocalValues(text: string, values: OperatorLocalValues): string {
+	return scrubPathShapedContent(replaceConfiguredValues(text, values));
+}
+
+// One pass over the text keeps a placeholder from being rewritten by a later value, and the longest value goes first so a value that contains another one is scrubbed whole rather than in pieces.
+function replaceConfiguredValues(text: string, values: OperatorLocalValues): string {
+	const placeholders = new Map<string, string>();
+	const add = (value: string | null, placeholder: string) => {
+		if (value === null || value.length === 0) return;
+		placeholders.set(value, placeholder);
+	};
+	add(values.privateKeyPath, OPERATOR_LOCAL_PLACEHOLDERS.privateKeyPath);
+	add(values.controlPath, OPERATOR_LOCAL_PLACEHOLDERS.controlPath);
+	add(values.knownHostsPath, OPERATOR_LOCAL_PLACEHOLDERS.knownHostsPath);
+	add(values.loginUser, OPERATOR_LOCAL_PLACEHOLDERS.loginUser);
+	if (placeholders.size === 0) return text;
+	const alternatives = [...placeholders.keys()]
+		.sort((left, right) => right.length - left.length)
+		.map(escapeRegExpLiteral)
+		.join("|");
+	return text.replace(new RegExp(alternatives, "g"), (matched) => placeholders.get(matched) ?? matched);
+}
+
+function escapeRegExpLiteral(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A configured value is matched exactly, so a path the caller did not configure, or one an excerpt cap cut in half, would survive that pass; this replaces every remaining path-shaped token while the ssh-visible reason printed beside the path stays readable.
+function scrubPathShapedContent(text: string): string {
+	return text.replace(
+		/(^|[\s"'(=:,;[])(?:~\/|\/)[^\s"'()[\],;:<>]*/g,
+		(_match: string, lead: string) => `${lead}${PATH_SHAPED_PLACEHOLDER}`,
+	);
 }
