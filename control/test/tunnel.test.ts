@@ -103,6 +103,23 @@ class FakeSpawner implements ProcessSpawner {
 	}
 }
 
+// A master that ignores or defers SIGTERM leaves its exit unsettled, which is the case the bounded wait exists for.
+class UnkillableProcess extends FakeProcess {
+	override kill(): void {
+		this.killed = true;
+	}
+}
+
+class StubbornMasterSpawner extends FakeSpawner {
+	override spawn(argv: string[]): SpawnedProcess {
+		if (!argv.includes("-M")) return super.spawn(argv);
+		this.spawns.push([...argv]);
+		const proc = new UnkillableProcess();
+		this.processes.push(proc);
+		return proc;
+	}
+}
+
 function manager(
 	spawner: FakeSpawner,
 	target: SshTarget = TARGET,
@@ -260,6 +277,24 @@ describe("TunnelManager master readiness", () => {
 
 		await expect(started).rejects.toThrow("exit 255");
 		expect(spawner.checkSpawns()).toHaveLength(1);
+	});
+
+	test("gives up on a master that will not exit instead of waiting for it", async () => {
+		const spawner = new StubbornMasterSpawner();
+		spawner.checkExitCodes = [1, 1, 1];
+		const tunnels = manager(spawner);
+
+		// The fallback branch only wins when the manager never stops waiting for the master exit, so an unbounded wait fails here instead of hanging.
+		const settled = await Promise.race([
+			tunnels.start("tela").then(
+				() => "the tunnel opened",
+				(error: unknown) => String(error),
+			),
+			immediateSleep(0).then(() => "the wait for the master exit never ended"),
+		]);
+
+		expect(settled).toContain("ssh control master did not exit after SIGTERM");
+		expect(spawner.processWithArgv("-M").killed).toBe(true);
 	});
 });
 

@@ -178,6 +178,8 @@ class TunnelController implements TunnelControllerLike {
 	}
 
 	async sync(record: InstanceRecord | null): Promise<void> {
+		// The launch path owns the tunnel until the record is ready or terminal, so a tick during a launch must not close the master openTunnels is waiting on.
+		if (record?.status === "booting") return;
 		const privateKeyPath = this.settings.ssh.privateKeyPath;
 		if (record === null || record.status !== "ready" || record.ip === null || privateKeyPath === null) {
 			await this.closeAll();

@@ -3,6 +3,7 @@ import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from
 import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
 
 const MAX_STDERR_EXCERPT_CHARS = 300;
+const MASTER_EXIT_WAIT_MS = 5000;
 
 export interface SpawnedProcess {
 	readonly pid: number | null;
@@ -171,7 +172,9 @@ export class TunnelManager {
 			this.master = null;
 			master.kill();
 		}
-		const exitCode = await master.exited;
+		// A master that ignores or defers SIGTERM would hold the provisioner's serialized queue forever, and diagnostics() waits for the same exit, so the wait is bounded by the injected sleep and the stderr is read only once the master is gone.
+		const exitCode = await Promise.race([master.exited, this.sleep(MASTER_EXIT_WAIT_MS).then(() => null)]);
+		if (exitCode === null) throw new Error("ssh control master did not exit after SIGTERM");
 		const masterStderr = await master.diagnostics();
 		const checkStderr = lastCheck === null ? "" : await lastCheck.diagnostics();
 		throw new Error(`ssh control master did not become ready: exit ${exitCode}, ${describeStderr(masterStderr, checkStderr)}`);

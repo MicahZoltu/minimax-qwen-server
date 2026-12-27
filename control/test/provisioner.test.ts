@@ -625,6 +625,20 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(tunnels.openAttempts).toBe(3);
 	});
 
+	test("stops promising a retry once the last tunnel attempt fails", async () => {
+		massed.instance = massedInstance();
+		tunnels.failures = ["tela"];
+		const lines: string[] = [];
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const warnings = lines.filter((line) => line.includes("tunnel open attempt failed"));
+		expect(warnings).toHaveLength(tunnels.openAttempts);
+		expect(warnings.filter((line) => line.includes("will retry"))).toHaveLength(tunnels.openAttempts - 1);
+	});
+
 	test("stops retrying the tunnel once another writer settles the record", async () => {
 		massed.instance = massedInstance();
 		tunnels.failures = ["tela"];
@@ -642,6 +656,25 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.status).toBe("terminated");
 		expect(tunnels.openAttempts).toBe(1);
+	});
+
+	test("leaves a record another writer settles during the last tunnel attempt alone", async () => {
+		massed.instance = massedInstance();
+		let provisioner: InstanceProvisioner | null = null;
+		let opens = 0;
+		const refused = tunnels.openNamed.bind(tunnels);
+		tunnels.openNamed = async (target, name) => {
+			opens += 1;
+			if (opens === 3 && provisioner !== null) await provisioner.terminate("manual terminate");
+			return refused(target, name);
+		};
+		tunnels.failures = ["tela"];
+		provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("terminated");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 
 	test("keeps polling boot through a transient getInstance error", async () => {

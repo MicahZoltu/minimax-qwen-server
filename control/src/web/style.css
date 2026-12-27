@@ -200,6 +200,11 @@ button.busy::after {
 	to { transform: rotate(360deg); }
 }
 
+/* The spinner is the only sign a refresh is running, so reduced motion keeps it on screen and stops it turning rather than hiding it. */
+@media (prefers-reduced-motion: reduce) {
+	button.busy::after { animation: none; }
+}
+
 @media (max-width: 720px) {
 	.form-grid { grid-template-columns: 1fr; }
 	.topbar { flex-wrap: wrap; }
