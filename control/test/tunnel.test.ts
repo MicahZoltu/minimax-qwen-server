@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
-import { TunnelManager, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
+import { TunnelManager, type KillSignal, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
 import { immediateSleep } from "./fakes.ts";
 
 const TARGET: SshTarget = {
@@ -23,6 +23,7 @@ class FakeProcess implements SpawnedProcess {
 	readonly pid: number | null = 4242;
 	killed = false;
 	stderrText = "";
+	readonly killSignals: Array<KillSignal | undefined> = [];
 	private resolveExit: (code: number) => void = () => {};
 
 	readonly exited: Promise<number>;
@@ -33,7 +34,8 @@ class FakeProcess implements SpawnedProcess {
 		});
 	}
 
-	kill(): void {
+	kill(signal?: KillSignal): void {
+		this.killSignals.push(signal);
 		this.killed = true;
 		this.resolveExit(0);
 	}
@@ -101,18 +103,27 @@ class FakeSpawner implements ProcessSpawner {
 
 // A master that ignores or defers SIGTERM leaves its exit unsettled, which is the case the bounded wait exists for.
 class UnkillableProcess extends FakeProcess {
-	override kill(): void {
+	override kill(signal?: KillSignal): void {
+		this.killSignals.push(signal);
 		this.killed = true;
 	}
 }
 
 class StubbornMasterSpawner extends FakeSpawner {
+	private stubborn: UnkillableProcess | null = null;
+
 	override spawn(argv: string[]): SpawnedProcess {
 		if (!argv.includes("-M")) return super.spawn(argv);
 		this.spawns.push([...argv]);
 		const proc = new UnkillableProcess();
+		this.stubborn = proc;
 		this.processes.push(proc);
 		return proc;
+	}
+
+	stubbornMaster(): UnkillableProcess {
+		if (this.stubborn === null) throw new Error("no master was spawned");
+		return this.stubborn;
 	}
 }
 
@@ -258,8 +269,57 @@ describe("TunnelManager master readiness", () => {
 
 		await expect(started).rejects.toThrow("ssh control master did not become ready");
 		await expect(started).rejects.toThrow("Permission denied (publickey).");
-		await expect(started).rejects.toThrow("control socket connect(/tmp/control-ssh-test)");
+		await expect(started).rejects.toThrow("control socket connect(<control socket path>): No such file or directory");
 		expect(spawner.processWithArgv("-M").killed).toBe(true);
+	});
+
+	test("keeps the operator's key path, control socket, known hosts file, and login user out of the failure message", async () => {
+		const spawner = new FakeSpawner();
+		spawner.stderrTexts = [
+			"Load key \"/keys/id_ed25519\": invalid format.\r\nroot@203.0.113.10: Permission denied (publickey).\r\n",
+			"",
+			"",
+			"Warning: Identity file /keys/id_ed25519 not accessible: No such file or directory.\r\nFailed to add the host to the list of known hosts (/etc/control/known_hosts).\r\ncontrol socket connect(/tmp/control-ssh-test): No such file or directory\r\n",
+		];
+		spawner.checkExitCodes = [255, 255, 255];
+		const tunnels = manager(spawner);
+
+		const message = await tunnels.start("tela").then(
+			() => "the tunnel opened",
+			(error: unknown) => String(error),
+		);
+
+		expect(message).toContain("Load key");
+		expect(message).toContain("invalid format.");
+		expect(message).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
+		expect(message).toContain("control socket connect(<control socket path>): No such file or directory");
+		expect(message).not.toContain("/keys/id_ed25519");
+		expect(message).not.toContain("/etc/control/known_hosts");
+		expect(message).not.toContain("/tmp/control-ssh-test");
+		expect(message).not.toContain("root@");
+	});
+
+	test("scrubs an operator path the stderr excerpt cap cut in half", async () => {
+		const spawner = new FakeSpawner();
+		const keyPath = "/var/lib/control/secrets/instances/primary/ssh_key";
+		// The spawner keeps only the first 300 characters of ssh's stderr, so a long warning reaches the manager carrying a prefix of the key path that no configured-value match can find.
+		const longStderr = `${"Permission denied (publickey). ".repeat(8)}Load key "${keyPath}": No such file or directory`;
+		const capped = longStderr.slice(0, 300);
+		spawner.stderrTexts = [capped, "", "", "No such file or directory"];
+		spawner.checkExitCodes = [255, 255, 255];
+		const tunnels = manager(spawner, { ...TARGET, privateKeyPath: keyPath });
+
+		const message = await tunnels.start("tela").then(
+			() => "the tunnel opened",
+			(error: unknown) => String(error),
+		);
+
+		expect(capped).toContain(`Load key "/var/lib/control`);
+		expect(capped).not.toContain(keyPath);
+		expect(message).toContain("Permission denied (publickey).");
+		expect(message).toContain("No such file or directory");
+		expect(message).not.toContain("/var/lib/control");
+		expect(message).not.toContain(keyPath);
 	});
 
 	test("stops checking as soon as the master exits", async () => {
@@ -291,6 +351,8 @@ describe("TunnelManager master readiness", () => {
 
 		expect(settled).toContain("ssh control master did not exit after SIGTERM");
 		expect(spawner.processWithArgv("-M").killed).toBe(true);
+		// The master reference is dropped before the wait, so a master that outlives it is escalated to SIGKILL rather than left running where closeAll can no longer reach it.
+		expect(spawner.stubbornMaster().killSignals.at(-1)).toBe("SIGKILL");
 	});
 });
 
