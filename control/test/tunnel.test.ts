@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
-import {
-	TunnelManager,
-	type ProcessSpawner,
-	type SpawnedProcess,
-} from "../src/remote/tunnel.ts";
+import { TunnelManager, type ProcessSpawner, type SpawnedProcess } from "../src/remote/tunnel.ts";
 import { immediateSleep } from "./fakes.ts";
 
 const TARGET: SshTarget = {

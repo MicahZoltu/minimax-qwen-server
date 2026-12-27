@@ -3,13 +3,16 @@ import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from
 import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
 
 const MAX_STDERR_EXCERPT_CHARS = 300;
-const MASTER_EXIT_WAIT_MS = 5000;
+const MASTER_EXIT_WAIT_MS = 5_000;
+// The wait has to outrun the SSH connect timeout so a connection that genuinely fails arrives as ssh's own stderr instead of a bare timeout.
+const MASTER_CHECK_ATTEMPTS = 60;
+const MASTER_CHECK_INTERVAL_MS = 500;
 
 export interface SpawnedProcess {
 	readonly pid: number | null;
 	readonly exited: Promise<number>;
 	kill(): void;
-	// Resolves only once the process has exited and its stderr has reached end of stream, carrying a capped excerpt of what it wrote there and an empty string when it wrote nothing; a `-M -N` master never closes stderr while it lives, so a caller awaits this only after the process is gone, and it never rejects because the pipe can be torn down with the process it belongs to.
+	// Resolves only once the process has exited and its stderr has reached end of stream, carrying a capped excerpt of what it wrote there and an empty string when it wrote nothing; a `-M -N` master never closes stderr while it lives, so a caller awaits this only after the process is gone. A pipe torn down with the process it belongs to ends the read instead of failing it, so this rejects only when the stderr read fails for another reason, and that failure surfaces to the caller that awaits this.
 	diagnostics(): Promise<string>;
 }
 
@@ -31,12 +34,15 @@ export class BunProcessSpawner implements ProcessSpawner {
 		let rawStderr = "";
 		const drained = (async () => {
 			for (;;) {
-				const read = await readStderrChunk(reader);
-				if (read.kind === "ended") return;
-				const text = decoder.decode(read.bytes, { stream: true });
-				if (rawStderr.length < MAX_STDERR_EXCERPT_CHARS) rawStderr += text;
+				const chunk = await readStderrChunk(reader);
+				if (chunk.kind === "ended") break;
+				rawStderr = appendExcerpt(rawStderr, decoder.decode(chunk.bytes, { stream: true }));
 			}
+			// The loop decodes each chunk with stream: true, so a character split across the last chunks stays inside the decoder until this closing flush.
+			rawStderr = appendExcerpt(rawStderr, decoder.decode());
 		})();
+		// A stderr read failure reaches whoever awaits diagnostics(), and this handler keeps the same rejection from surfacing as an unhandled rejection when nobody awaits it.
+		void drained.catch(() => {});
 		return {
 			pid: proc.pid,
 			exited: proc.exited,
@@ -87,9 +93,8 @@ export class TunnelManager {
 		this.spawner = options.spawner;
 		this.sleep = options.sleep;
 		this.controlPath = options.controlPath;
-		// The wait has to outrun the SSH connect timeout so a connection that genuinely fails arrives as ssh's own stderr instead of a bare timeout.
-		this.masterCheckAttempts = options.masterCheckAttempts ?? 60;
-		this.masterCheckIntervalMs = options.masterCheckIntervalMs ?? 500;
+		this.masterCheckAttempts = options.masterCheckAttempts ?? MASTER_CHECK_ATTEMPTS;
+		this.masterCheckIntervalMs = options.masterCheckIntervalMs ?? MASTER_CHECK_INTERVAL_MS;
 	}
 
 	spec(name: TunnelName): TunnelSpec {
@@ -243,15 +248,29 @@ interface StderrChunkReader {
 
 type StderrRead = { readonly kind: "chunk"; readonly bytes: Uint8Array } | { readonly kind: "ended" };
 
-// A pipe torn down with its dead process reports the failure only by rejecting the read, so this single boundary folds that rejection into the end-of-stream result and the excerpt keeps whatever arrived before the pipe died.
+// The guard accepts any Error carrying a string code rather than only the errno code a syscall Error reports; that scope is matched to the pipe teardown rejects observed in practice, so narrowing it to the syscall shape would let a reject outside that shape escape this boundary as a propagating failure.
+function isPipeReadError(error: unknown): error is Error & { code: string } {
+	if (!(error instanceof Error)) return false;
+	if (!("code" in error)) return false;
+	return typeof error.code === "string";
+}
+
+// This single boundary folds a pipe teardown rejection into the end-of-stream result the contract promises, so the excerpt keeps whatever arrived before the pipe died; any other exception is a programming error and propagates.
 async function readStderrChunk(reader: StderrChunkReader): Promise<StderrRead> {
 	try {
 		const chunk = await reader.read();
 		if (chunk.done || chunk.value === undefined) return { kind: "ended" };
 		return { kind: "chunk", bytes: chunk.value };
-	} catch {
+	} catch (error) {
+		if (!isPipeReadError(error)) throw error;
 		return { kind: "ended" };
 	}
+}
+
+// The excerpt stops collecting at the cap, so a process that floods stderr costs no more than the chunk that crossed it; the whitespace collapse in stderrExcerpt can only shrink what the cap measured.
+function appendExcerpt(raw: string, text: string): string {
+	if (raw.length >= MAX_STDERR_EXCERPT_CHARS) return raw;
+	return raw + text;
 }
 
 function stderrExcerpt(raw: string): string {

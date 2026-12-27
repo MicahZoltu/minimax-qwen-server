@@ -639,6 +639,24 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(warnings.filter((line) => line.includes("will retry"))).toHaveLength(tunnels.openAttempts - 1);
 	});
 
+	test("redacts a secret-shaped tunnel failure in the warn lines and in lastError", async () => {
+		massed.instance = massedInstance();
+		for (let i = 0; i < 3; i += 1) tunnels.openErrors.push(new SshError("tunnel tela refused token=tunnel-secret"));
+		const lines: string[] = [];
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+
+		const record = await provisioner.ensureInstance();
+
+		const warnings = lines.filter((line) => line.includes("tunnel open attempt failed"));
+		expect(warnings).toHaveLength(tunnels.openAttempts);
+		for (const line of warnings) {
+			expect(line).toContain("token=[redacted]");
+			expect(line).not.toContain("tunnel-secret");
+		}
+		expect(record.lastError).toContain("token=[redacted]");
+		expect(record.lastError).not.toContain("tunnel-secret");
+	});
+
 	test("stops retrying the tunnel once another writer settles the record", async () => {
 		massed.instance = massedInstance();
 		tunnels.failures = ["tela"];
@@ -661,11 +679,9 @@ describe("InstanceProvisioner launch sequence", () => {
 	test("leaves a record another writer settles during the last tunnel attempt alone", async () => {
 		massed.instance = massedInstance();
 		let provisioner: InstanceProvisioner | null = null;
-		let opens = 0;
 		const refused = tunnels.openNamed.bind(tunnels);
 		tunnels.openNamed = async (target, name) => {
-			opens += 1;
-			if (opens === 3 && provisioner !== null) await provisioner.terminate("manual terminate");
+			if (tunnels.openAttempts === 2 && provisioner !== null) await provisioner.terminate("manual terminate");
 			return refused(target, name);
 		};
 		tunnels.failures = ["tela"];

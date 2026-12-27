@@ -830,10 +830,10 @@ export class InstanceProvisioner implements Provisioner {
 				return;
 			} catch (error) {
 				if (!isSshError(error)) throw error;
-				const detail = redactText(errorMessage(error));
+				const detail = errorMessage(error);
 				if (attempt + 1 >= TUNNEL_OPEN_ATTEMPTS) {
 					this.log.warn("tunnel open attempt failed; no retries left", { attempt: attempt + 1, error: detail });
-					throw new ProvisionError("tunnel", `failed to open tela tunnel: ${errorMessage(error)}`, {
+					throw new ProvisionError("tunnel", `failed to open tela tunnel: ${detail}`, {
 						retryable: true,
 						cause: error,
 					});

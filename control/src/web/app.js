@@ -254,8 +254,11 @@ function refreshDashboard() {
 		return loadDashboard().then(function () {
 			if (failure !== null) setError("dashboardError", failure);
 		});
-	}).finally(function () {
+	}).then(function () {
 		setButtonBusy(button, false);
+	}, function (err) {
+		setButtonBusy(button, false);
+		console.error("dashboard refresh failed", err);
 	});
 }
 
