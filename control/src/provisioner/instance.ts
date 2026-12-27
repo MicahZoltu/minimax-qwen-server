@@ -124,6 +124,8 @@ const MAX_BACKOFF_MS = 60_000;
 const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
+const TUNNEL_OPEN_ATTEMPTS = 3;
+const TUNNEL_RETRY_DELAY_MS = 5_000;
 
 // Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long, or for the boot timeout when that is shorter, and that wait is logged once.
 const REGISTRATION_GRACE_MS = 60_000;
@@ -798,12 +800,12 @@ export class InstanceProvisioner implements Provisioner {
 			}
 		}
 		try {
-			await this.openTunnels();
+			await this.openTunnels(stamp);
 		} catch (error) {
 			if (!(error instanceof ProvisionError)) throw error;
 			const settled = this.supersededRecord(stamp);
 			if (settled !== null) return settled;
-			return this.failRecord(`tunnel setup failed: ${error.message}`);
+			return this.terminateAndFail(`tunnel setup failed: ${error.message}`);
 		}
 		return this.waitForHealth(stamp);
 	}
@@ -818,16 +820,25 @@ export class InstanceProvisioner implements Provisioner {
 		return this.launch();
 	}
 
-	private async openTunnels(): Promise<void> {
+	private async openTunnels(stamp: RecordStamp): Promise<void> {
 		const target = this.sshTarget();
-		try {
-			await this.tunnels.openNamed(target, TELA_MODEL);
-		} catch (error) {
-			if (!isSshError(error)) throw error;
-			throw new ProvisionError("tunnel", `failed to open tela tunnel: ${errorMessage(error)}`, {
-				retryable: true,
-				cause: error,
-			});
+		// A tunnel that fails right after boot often opens once the host settles, and a fixed count of attempts keeps the launch bounded when every attempt fails.
+		for (let attempt = 0; attempt < TUNNEL_OPEN_ATTEMPTS; attempt += 1) {
+			if (this.supersededRecord(stamp) !== null) return;
+			try {
+				await this.tunnels.openNamed(target, TELA_MODEL);
+				return;
+			} catch (error) {
+				if (!isSshError(error)) throw error;
+				this.log.warn("tunnel open attempt failed; will retry", { attempt: attempt + 1, error: redactText(errorMessage(error)) });
+				if (attempt + 1 >= TUNNEL_OPEN_ATTEMPTS) {
+					throw new ProvisionError("tunnel", `failed to open tela tunnel: ${errorMessage(error)}`, {
+						retryable: true,
+						cause: error,
+					});
+				}
+				await this.sleep(TUNNEL_RETRY_DELAY_MS);
+			}
 		}
 	}
 

@@ -102,7 +102,12 @@ class FakeSsh implements SshTransport {
 class FakeTunnel implements Tunnel {
 	opened: TunnelName[] = [];
 	failures: TunnelName[] = [];
+	openAttempts = 0;
+	openErrors: Error[] = [];
 	async openNamed(_target: SshTarget, name: TunnelName): Promise<TunnelHandle> {
+		this.openAttempts += 1;
+		const error = this.openErrors.shift();
+		if (error !== undefined) throw error;
 		if (this.failures.includes(name)) throw new SshError(`tunnel ${name} refused`);
 		this.opened.push(name);
 		return { localPort: 0, close: async () => {} };
@@ -592,6 +597,51 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("tunnel");
 		expect(tunnels.opened).toEqual([]);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(record.terminatedAt).not.toBeNull();
+	});
+
+	test("recovers from a transient tunnel failure on a retry", async () => {
+		massed.instance = massedInstance();
+		tunnels.openErrors.push(new SshError("tunnel tela refused"));
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(tunnels.openAttempts).toBe(2);
+		expect(massed.terminateCalls).toEqual([]);
+	});
+
+	test("stops retrying the tunnel once the attempt bound is spent", async () => {
+		massed.instance = massedInstance();
+		tunnels.failures = ["tela"];
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(tunnels.openAttempts).toBe(3);
+	});
+
+	test("stops retrying the tunnel once another writer settles the record", async () => {
+		massed.instance = massedInstance();
+		tunnels.failures = ["tela"];
+		let provisioner: InstanceProvisioner | null = null;
+		let terminated = false;
+		clock.sleep = async (ms: number) => {
+			clock.now += ms;
+			if (terminated || provisioner === null || tunnels.openAttempts === 0) return;
+			terminated = true;
+			await provisioner.terminate("manual terminate");
+		};
+		provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("terminated");
+		expect(tunnels.openAttempts).toBe(1);
 	});
 
 	test("keeps polling boot through a transient getInstance error", async () => {
