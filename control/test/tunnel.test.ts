@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SshSecurityOptions } from "../src/remote/ssh.ts";
+import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
 import {
 	TunnelManager,
@@ -26,6 +26,7 @@ const TUNNELS: SshTunnels = { tela: 8765 };
 class FakeProcess implements SpawnedProcess {
 	readonly pid: number | null = 4242;
 	killed = false;
+	stderrText = "";
 	private resolveExit: (code: number) => void = () => {};
 
 	readonly exited: Promise<number>;
@@ -44,17 +45,25 @@ class FakeProcess implements SpawnedProcess {
 	exitWith(code: number): void {
 		this.resolveExit(code);
 	}
+
+	async diagnostics(): Promise<string> {
+		await this.exited;
+		return this.stderrText;
+	}
 }
 
 class FakeSpawner implements ProcessSpawner {
 	readonly spawns: string[][] = [];
 	readonly processes: FakeProcess[] = [];
+	checkExitCodes: number[] = [];
+	stderrTexts: string[] = [];
 
 	spawn(argv: string[]): SpawnedProcess {
 		this.spawns.push([...argv]);
 		const proc = new FakeProcess();
 		this.processes.push(proc);
-		if (argv.includes("-O")) proc.exitWith(0);
+		proc.stderrText = this.stderrTexts.shift() ?? "";
+		if (argv.includes("-O")) proc.exitWith(this.checkExitCodes.shift() ?? 0);
 		return proc;
 	}
 
@@ -77,6 +86,10 @@ class FakeSpawner implements ProcessSpawner {
 		return proc;
 	}
 
+	checkSpawns(): string[][] {
+		return this.spawns.filter((argv) => argv.includes("-O"));
+	}
+
 	forwardTargets(): string[] {
 		const targets: string[] = [];
 		for (const argv of this.spawns) {
@@ -94,6 +107,7 @@ function manager(
 	spawner: FakeSpawner,
 	target: SshTarget = TARGET,
 	security: SshSecurityOptions = SECURITY,
+	sleep: Sleep = async () => {},
 ): TunnelManager {
 	return new TunnelManager({
 		target,
@@ -101,7 +115,7 @@ function manager(
 		tunnels: TUNNELS,
 		spawner,
 		controlPath: "/tmp/control-ssh-test",
-		sleep: async () => {},
+		sleep,
 		masterCheckAttempts: 3,
 		masterCheckIntervalMs: 1,
 	});
@@ -200,6 +214,52 @@ describe("TunnelManager master liveness", () => {
 		await tunnels.stop("tela");
 		await tunnels.start("tela");
 		expect(spawner.spawns.filter((argv) => argv.includes("-M"))).toHaveLength(2);
+	});
+});
+
+describe("TunnelManager master readiness", () => {
+	test("resolves once a check succeeds after two failures", async () => {
+		const spawner = new FakeSpawner();
+		spawner.checkExitCodes = [1, 1, 0];
+		const tunnels = manager(spawner);
+
+		const handle = await tunnels.start("tela");
+
+		expect(handle.localPort).toBe(8765);
+		expect(spawner.checkSpawns()).toHaveLength(3);
+		expect(spawner.processWithArgv("-M").killed).toBe(false);
+	});
+
+	test("reports the stderr the master and the failing check wrote", async () => {
+		const spawner = new FakeSpawner();
+		spawner.stderrTexts = [
+			"Warning: Permanently added '203.0.113.10' (ED25519) to the list of known hosts. root@203.0.113.10: Permission denied (publickey).",
+			"",
+			"",
+			"control socket connect(/tmp/control-ssh-test): No such file or directory",
+		];
+		spawner.checkExitCodes = [255, 255, 255];
+		const tunnels = manager(spawner);
+
+		const started = tunnels.start("tela");
+
+		await expect(started).rejects.toThrow("ssh control master did not become ready");
+		await expect(started).rejects.toThrow("Permission denied (publickey).");
+		await expect(started).rejects.toThrow("control socket connect(/tmp/control-ssh-test)");
+		expect(spawner.processWithArgv("-M").killed).toBe(true);
+	});
+
+	test("stops checking as soon as the master exits", async () => {
+		const spawner = new FakeSpawner();
+		spawner.checkExitCodes = [1, 1, 1];
+		const tunnels = manager(spawner, TARGET, SECURITY, async () => {
+			spawner.processWithArgv("-M").exitWith(255);
+		});
+
+		const started = tunnels.start("tela");
+
+		await expect(started).rejects.toThrow("exit 255");
+		expect(spawner.checkSpawns()).toHaveLength(1);
 	});
 });
 

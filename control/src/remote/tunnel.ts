@@ -2,10 +2,14 @@ import { existsSync, rmSync } from "node:fs";
 import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from "../types.ts";
 import { sshSecurityArgs, type Sleep, type SshSecurityOptions } from "./ssh.ts";
 
+const MAX_STDERR_EXCERPT_CHARS = 300;
+
 export interface SpawnedProcess {
 	readonly pid: number | null;
 	readonly exited: Promise<number>;
 	kill(): void;
+	// Resolves only once the process has exited and its stderr has reached end of stream, carrying a capped excerpt of what it wrote there and an empty string when it wrote nothing; a `-M -N` master never closes stderr while it lives, so a caller awaits this only after the process is gone, and it never rejects because the pipe can be torn down with the process it belongs to.
+	diagnostics(): Promise<string>;
 }
 
 export interface ProcessSpawner {
@@ -14,18 +18,34 @@ export interface ProcessSpawner {
 
 export class BunProcessSpawner implements ProcessSpawner {
 	spawn(argv: string[]): SpawnedProcess {
-		let proc: Bun.Subprocess<"ignore", "ignore", "ignore">;
+		let proc: Bun.Subprocess<"ignore", "ignore", "pipe">;
 		try {
-			proc = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+			proc = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err);
 			throw new Error(`failed to run ${argv[0] ?? "command"}: ${detail}`);
 		}
+		const decoder = new TextDecoder();
+		const reader = proc.stderr.getReader();
+		let rawStderr = "";
+		const drained = (async () => {
+			for (;;) {
+				const read = await readStderrChunk(reader);
+				if (read.kind === "ended") return;
+				const text = decoder.decode(read.bytes, { stream: true });
+				if (rawStderr.length < MAX_STDERR_EXCERPT_CHARS) rawStderr += text;
+			}
+		})();
 		return {
 			pid: proc.pid,
 			exited: proc.exited,
 			kill: () => {
 				proc.kill();
+			},
+			diagnostics: async () => {
+				await proc.exited;
+				await drained;
+				return stderrExcerpt(rawStderr);
 			},
 		};
 	}
@@ -66,8 +86,9 @@ export class TunnelManager {
 		this.spawner = options.spawner;
 		this.sleep = options.sleep;
 		this.controlPath = options.controlPath;
-		this.masterCheckAttempts = options.masterCheckAttempts ?? 20;
-		this.masterCheckIntervalMs = options.masterCheckIntervalMs ?? 100;
+		// The wait has to outrun the SSH connect timeout so a connection that genuinely fails arrives as ssh's own stderr instead of a bare timeout.
+		this.masterCheckAttempts = options.masterCheckAttempts ?? 60;
+		this.masterCheckIntervalMs = options.masterCheckIntervalMs ?? 500;
 	}
 
 	spec(name: TunnelName): TunnelSpec {
@@ -133,20 +154,27 @@ export class TunnelManager {
 		void proc.exited.then(() => {
 			if (this.master === proc) this.master = null;
 		});
-		await this.waitForMaster();
+		await this.waitForMaster(proc);
 	}
 
-	private async waitForMaster(): Promise<void> {
+	private async waitForMaster(master: SpawnedProcess): Promise<void> {
+		let lastCheck: SpawnedProcess | null = null;
 		for (let attempt = 0; attempt < this.masterCheckAttempts; attempt += 1) {
+			if (this.master !== master) break;
 			const check = this.spawner.spawn(this.checkArgv());
+			lastCheck = check;
 			const code = await check.exited;
 			if (code === 0) return;
 			await this.sleep(this.masterCheckIntervalMs);
 		}
-		const master = this.master;
-		this.master = null;
-		if (master !== null) master.kill();
-		throw new Error("ssh control master did not become ready");
+		if (this.master === master) {
+			this.master = null;
+			master.kill();
+		}
+		const exitCode = await master.exited;
+		const masterStderr = await master.diagnostics();
+		const checkStderr = lastCheck === null ? "" : await lastCheck.diagnostics();
+		throw new Error(`ssh control master did not become ready: exit ${exitCode}, ${describeStderr(masterStderr, checkStderr)}`);
 	}
 
 	private async spawnTunnel(key: string, spec: TunnelSpec): Promise<TunnelHandle> {
@@ -204,4 +232,37 @@ export class TunnelManager {
 			rmSync(this.controlPath, { force: true });
 		}
 	}
+}
+
+interface StderrChunkReader {
+	read(): Promise<{ readonly done: boolean; readonly value?: Uint8Array }>;
+}
+
+type StderrRead = { readonly kind: "chunk"; readonly bytes: Uint8Array } | { readonly kind: "ended" };
+
+// A pipe torn down with its dead process reports the failure only by rejecting the read, so this single boundary folds that rejection into the end-of-stream result and the excerpt keeps whatever arrived before the pipe died.
+async function readStderrChunk(reader: StderrChunkReader): Promise<StderrRead> {
+	try {
+		const chunk = await reader.read();
+		if (chunk.done || chunk.value === undefined) return { kind: "ended" };
+		return { kind: "chunk", bytes: chunk.value };
+	} catch {
+		return { kind: "ended" };
+	}
+}
+
+function stderrExcerpt(raw: string): string {
+	const excerpt = raw.replace(/\s+/g, " ").trim();
+	if (excerpt.length > MAX_STDERR_EXCERPT_CHARS) {
+		return `${excerpt.slice(0, MAX_STDERR_EXCERPT_CHARS)}...`;
+	}
+	return excerpt;
+}
+
+function describeStderr(masterStderr: string, checkStderr: string): string {
+	const parts: string[] = [];
+	if (masterStderr.length > 0) parts.push(`master stderr: ${masterStderr}`);
+	if (checkStderr.length > 0) parts.push(`last check stderr: ${checkStderr}`);
+	if (parts.length === 0) return "no stderr output";
+	return parts.join("; ");
 }
