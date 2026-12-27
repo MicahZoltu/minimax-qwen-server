@@ -240,12 +240,22 @@ function probePrerequisites() {
 	});
 }
 
+function setButtonBusy(button, busy) {
+	button.disabled = busy;
+	button.setAttribute("aria-busy", busy ? "true" : "false");
+	button.classList.toggle("busy", busy);
+}
+
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
+	const button = $("refreshDashboard");
+	setButtonBusy(button, true);
 	return recheckPrerequisites().then(function (failure) {
 		return loadDashboard().then(function () {
 			if (failure !== null) setError("dashboardError", failure);
 		});
+	}).finally(function () {
+		setButtonBusy(button, false);
 	});
 }
 
@@ -1024,7 +1034,7 @@ function renderRecheckResult(prerequisites) {
 	$("recheckDetail").textContent = details.join(" \u00b7 ");
 }
 
-// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Settings Reload and the dashboard Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line, the detail beside it and the notice report the outcome, and a refusal comes back to the caller, which writes it into the error line of the panel that started the check.
+// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Settings Reload and the dashboard Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the detail beside it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the panel that started the check.
 function recheckPrerequisites() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
 	$("recheckResult").textContent = "checking\u2026";
@@ -1032,7 +1042,6 @@ function recheckPrerequisites() {
 	return probePrerequisites()
 		.then(function (prerequisites) {
 			renderRecheckResult(prerequisites);
-			notice("Prerequisite probe complete.");
 			return null;
 		})
 		.catch(function (err) {

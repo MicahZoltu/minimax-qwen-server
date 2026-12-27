@@ -58,6 +58,8 @@ button.ghost { background: transparent; }
 button.small { padding: 4px 8px; font-size: 12px; }
 /* The reset's own color rule outranks the browser's disabled styling, so a disabled select keeps the enabled look unless it is dimmed here. */
 select:disabled { opacity: .55; cursor: not-allowed; }
+/* The reset's own color rule outranks the browser's disabled styling, so a disabled button keeps the enabled look unless it is dimmed here. */
+button:disabled { opacity: .55; cursor: not-allowed; }
 
 .topbar {
 	display: flex;
@@ -178,6 +180,25 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 
 .modal-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .modal-body img, .modal-body video { max-width: 80vw; max-height: 74vh; display: block; }
+
+/* The label keeps its box while its colour goes transparent so the spinner drawn over it never changes the button's width. */
+button.busy { position: relative; color: transparent; }
+button.busy::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	margin: auto;
+	width: 12px;
+	height: 12px;
+	border: 2px solid var(--muted);
+	border-top-color: transparent;
+	border-radius: 50%;
+	animation: control-spin .8s linear infinite;
+}
+
+@keyframes control-spin {
+	to { transform: rotate(360deg); }
+}
 
 @media (max-width: 720px) {
 	.form-grid { grid-template-columns: 1fr; }
