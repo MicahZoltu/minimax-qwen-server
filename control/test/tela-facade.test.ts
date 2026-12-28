@@ -366,12 +366,21 @@ describe("video submission", () => {
 		expect(harness.sse.bufferedCount).toBeGreaterThan(0);
 	});
 
+	test("queues an over-range prompt and width with the values unchanged", async () => {
+		const prompt = "x".repeat(40_000);
+		const res = await facade.handle(postVideo(videoBody({ prompt, width: 8192 })), context);
+		expect(res.status).toBe(202);
+		const id = requireString((await jsonRecord(res)).id, "video id");
+		const request = requireRecord(store.getJob(id)?.params.request, "params.request");
+		expect(request.prompt).toBe(prompt);
+		expect(request.width).toBe(8192);
+	});
+
 	test("rejects malformed bodies without creating a job or writing inputs", async () => {
 		const cases: Array<[string, string | null]> = [
 			["not json", null],
 			[JSON.stringify(["a"]), null],
 			[videoBody({ prompt: "  " }), "prompt"],
-			[videoBody({ frames: 0 }), "frames"],
 			[videoBody({ width: 12.5 }), "width"],
 			[videoBody({ seed: "abc" }), "seed"],
 			[videoBody({ first_frame: "not-a-data-uri" }), "first_frame"],

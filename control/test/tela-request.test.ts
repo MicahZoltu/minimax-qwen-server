@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_TELA_INPUT_BYTES, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
-import {
-	MAX_PROMPT_CHARS,
-	MAX_REQUEST_INPUTS,
-	TELA_FIELD_BOUNDS,
-	parseTelaRequest,
-	targetTakesList,
-} from "../src/tela-request.ts";
+import { MAX_REQUEST_INPUTS, parseTelaRequest, targetTakesList } from "../src/tela-request.ts";
 
 const PNG_URI = `data:image/png;base64,${Buffer.from([137, 80, 78, 71]).toString("base64")}`;
 const JPEG_URI = `data:image/jpeg;base64,${Buffer.from([255, 216, 255]).toString("base64")}`;
@@ -42,9 +36,8 @@ describe("tela request parser", () => {
 		const cases: Array<[Record<string, unknown>, string]> = [
 			[{}, "prompt"],
 			[{ prompt: "   " }, "prompt"],
-			[{ prompt: "x", frames: 0 }, "frames"],
+			[{ prompt: 42 }, "prompt"],
 			[{ prompt: "x", width: 12.5 }, "width"],
-			[{ prompt: "x", seed: -1 }, "seed"],
 			[{ prompt: "x", first_frame: "not-a-data-uri" }, "first_frame"],
 			[{ prompt: "x", first_frame: "data:image/png,AAAA" }, "first_frame"],
 			[{ prompt: "x", first_frame: "data:image/tiff;base64,AAAA" }, "first_frame"],
@@ -131,29 +124,39 @@ describe("tela request parser", () => {
 		expect(parsed.message).toBe("refs[0] exceeds the 64 MiB of decoded media a request may carry");
 	});
 
-	test("bounds the render size and GPU time one request may ask for", () => {
-		const rejected: Array<[Record<string, unknown>, string]> = [
-			[{ prompt: "x".repeat(MAX_PROMPT_CHARS + 1) }, "prompt"],
-			[{ prompt: "x", width: 8192 }, "width"],
-			[{ prompt: "x", height: 8 }, "height"],
-			[{ prompt: "x", frames: 1001 }, "frames"],
-			[{ prompt: "x", steps: 201 }, "steps"],
-			[{ prompt: "x", seed: 2 ** 31 }, "seed"],
+	test("carries a long prompt and over-range render values into the request unchanged", () => {
+		const body = {
+			prompt: "x".repeat(40_000),
+			width: 8192,
+			height: 8,
+			frames: 100_000,
+			steps: 0,
+			seed: 2 ** 31,
+		};
+		const parsed = parseTelaRequest(body);
+		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+		expect(parsed.request).toEqual(body);
+	});
+
+	test("refuses a numeric field that is not an integer", () => {
+		const cases: Array<[Record<string, unknown>, string]> = [
+			[{ prompt: "x", width: 12.5 }, "width"],
+			[{ prompt: "x", seed: "abc" }, "seed"],
 		];
-		for (const [body, param] of rejected) {
+		for (const [body, param] of cases) {
 			const parsed = parseTelaRequest(body);
 			if (parsed.kind !== "invalid") throw new Error(`expected ${param} to be rejected`);
 			expect(parsed.param).toBe(param);
-			expect(parsed.message).toContain(param);
+			expect(parsed.message).toBe(`${param} must be an integer`);
 		}
+	});
 
-		// A request at each edge of a range is still a valid request.
-		const atBounds: Record<string, unknown> = { prompt: "x".repeat(MAX_PROMPT_CHARS) };
-		for (const field of TELA_FIELD_BOUNDS) {
-			for (const value of [field.min, field.max]) {
-				const parsed = parseTelaRequest({ ...atBounds, [field.name]: value });
-				if (parsed.kind !== "ok") throw new Error(`expected ${field.name}=${value} to be accepted: ${parsed.message}`);
-			}
+	test("refuses a prompt that is not a non-empty string", () => {
+		for (const prompt of [42, null, "   "] as const) {
+			const parsed = parseTelaRequest({ prompt });
+			if (parsed.kind !== "invalid") throw new Error("expected the prompt to be rejected");
+			expect(parsed.param).toBe("prompt");
+			expect(parsed.message).toBe("prompt must be a non-empty string");
 		}
 	});
 

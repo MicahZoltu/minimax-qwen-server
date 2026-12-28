@@ -7,17 +7,8 @@ export type StagedInputTarget = (typeof STAGED_INPUT_TARGETS)[number];
 // The body limit bounds the bytes of one request, not the number of files those bytes become: every input costs one staged file and one entry in the job row, so the count is capped where the request is parsed.
 export const MAX_REQUEST_INPUTS = 16;
 
-// A prompt is stored in the job row and re-serialized into every queue event, so the characters one request may carry are capped far below the params allowance; a page of text describes any render the façade serves.
-export const MAX_PROMPT_CHARS = 4000;
-
-// Every field in this table selects how much engine work an admitted job buys, so each is bounded at the boundary instead of letting a client pick an arbitrary render size or step count; the ranges cover any sane request and reject the rest.
-export const TELA_FIELD_BOUNDS = [
-	{ name: "width", min: 64, max: 4096 },
-	{ name: "height", min: 64, max: 4096 },
-	{ name: "frames", min: 1, max: 1000 },
-	{ name: "steps", min: 1, max: 200 },
-	{ name: "seed", min: 0, max: 2_147_483_647 },
-] as const;
+// Every field in this list must reach the engine as a whole number; the engine owns the ranges its work is sized by.
+export const TELA_INTEGER_FIELDS = ["width", "height", "frames", "steps", "seed"] as const;
 
 export interface StagedInputDraft {
 	index: number;
@@ -100,19 +91,12 @@ function tooManyInputs(param: string): TelaRequestParse {
 	};
 }
 
-function checkBoundedFields(body: Record<string, unknown>): TelaRequestParse | null {
-	for (const field of TELA_FIELD_BOUNDS) {
-		const value = body[field.name];
+function checkIntegerFields(body: Record<string, unknown>): TelaRequestParse | null {
+	for (const field of TELA_INTEGER_FIELDS) {
+		const value = body[field];
 		if (value === undefined) continue;
 		if (typeof value !== "number" || !Number.isInteger(value)) {
-			return { kind: "invalid", param: field.name, message: `${field.name} must be an integer` };
-		}
-		if (value < field.min || value > field.max) {
-			return {
-				kind: "invalid",
-				param: field.name,
-				message: `${field.name} must be between ${field.min} and ${field.max}`,
-			};
+			return { kind: "invalid", param: field, message: `${field} must be an integer` };
 		}
 	}
 	return null;
@@ -123,15 +107,8 @@ export function parseTelaRequest(body: Record<string, unknown>): TelaRequestPars
 	if (typeof prompt !== "string" || prompt.trim().length === 0) {
 		return { kind: "invalid", param: "prompt", message: "prompt must be a non-empty string" };
 	}
-	if (prompt.length > MAX_PROMPT_CHARS) {
-		return {
-			kind: "invalid",
-			param: "prompt",
-			message: `prompt must be at most ${MAX_PROMPT_CHARS} characters`,
-		};
-	}
-	const outOfBounds = checkBoundedFields(body);
-	if (outOfBounds !== null) return outOfBounds;
+	const integerFailure = checkIntegerFields(body);
+	if (integerFailure !== null) return integerFailure;
 	// Every other key reaches the engine as the client sent it: `buildRequestBody` in `control/src/models/tela.ts` replays the whole request and only adds the staged media back, so the engine's request contract is open-ended from here.
 	// The params cap at the end of this function is what bounds those keys.
 	const request: Record<string, unknown> = { ...body };
