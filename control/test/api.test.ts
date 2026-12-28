@@ -1866,50 +1866,61 @@ describe("launch secret endpoint", () => {
 		expect(invalid.status).toBe(401);
 	});
 
-	test("logs a refused launch token with the route and reason but never the token value", async () => {
+	test("logs a refused launch token with the route and reason but never the token value, keeping it out of the retained buffer", async () => {
 		const lines: string[] = [];
+		const retained: string[] = [];
 		const local = makeContext(store, {
-			logger: new Logger("warn", (line) => lines.push(line), null),
+			logger: new Logger(
+				"warn",
+				(line) => lines.push(line),
+				(line) => retained.push(line),
+			),
 		});
 		registerRoutes(local.context.router);
 
-		const missing = await local.context.router.handle(request("/host/secrets"));
-		expect(missing.status).toBe(401);
-		const payloadMissing = await local.context.router.handle(request("/host/payload.tar.gz"));
-		expect(payloadMissing.status).toBe(401);
 		const unknown = await local.context.router.handle(
 			request("/host/secrets", { headers: { authorization: "Bearer refused-launch-token" } }),
 		);
 		expect(unknown.status).toBe(401);
 
 		const refusals = lines.filter((line) => line.includes("launch token refused"));
-		expect(refusals).toHaveLength(3);
-		expect(
-			refusals.some(
-				(line) =>
-					line.includes('"message":"launch token refused"') &&
-					line.includes('"path":"/host/secrets"') &&
-					line.includes('"reason":"missing"'),
-			),
-		).toBe(true);
-		expect(
-			refusals.some(
-				(line) =>
-					line.includes('"path":"/host/payload.tar.gz"') &&
-					line.includes('"reason":"missing"'),
-			),
-		).toBe(true);
-		expect(
-			refusals.some(
-				(line) =>
-					line.includes('"path":"/host/secrets"') &&
-					line.includes('"reason":"unknown or expired"'),
-			),
-		).toBe(true);
-		for (const line of refusals) {
-			expect(line).toContain('"level":"warn"');
-			expect(line).not.toContain("refused-launch-token");
+		expect(refusals).toHaveLength(1);
+		expect(refusals[0]).toContain('"message":"launch token refused"');
+		expect(refusals[0]).toContain('"path":"/host/secrets"');
+		expect(refusals[0]).toContain('"reason":"unknown or expired"');
+		expect(refusals[0]).toContain('"level":"warn"');
+		expect(refusals[0]).not.toContain("refused-launch-token");
+		expect(retained).toEqual([]);
+	});
+
+	test("logs one refusal per window and counts the refusals that window suppressed", async () => {
+		let now = 1_000;
+		const lines: string[] = [];
+		const local = makeContext(store, {
+			logger: new Logger("warn", (line) => lines.push(line), null),
+			now: () => now,
+		});
+		registerRoutes(local.context.router);
+
+		for (let i = 0; i < 20; i += 1) {
+			const res = await local.context.router.handle(request("/host/secrets"));
+			expect(res.status).toBe(401);
 		}
+
+		const firstWindow = lines.filter((line) => line.includes("launch token refused"));
+		expect(firstWindow).toHaveLength(1);
+		expect(firstWindow[0]).toContain('"path":"/host/secrets"');
+		expect(firstWindow[0]).toContain('"reason":"missing"');
+		expect(firstWindow[0]).toContain('"suppressed":0');
+
+		now += 60_000;
+		const payloadRefusal = await local.context.router.handle(request("/host/payload.tar.gz"));
+		expect(payloadRefusal.status).toBe(401);
+
+		const bothWindows = lines.filter((line) => line.includes("launch token refused"));
+		expect(bothWindows).toHaveLength(2);
+		expect(bothWindows[1]).toContain('"path":"/host/payload.tar.gz"');
+		expect(bothWindows[1]).toContain('"suppressed":19');
 	});
 
 	test("serves HF_TOKEN and TELA_API_KEY over a short-lived tokenized endpoint", async () => {

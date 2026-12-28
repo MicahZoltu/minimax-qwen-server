@@ -1975,3 +1975,129 @@ describe("InstanceProvisioner lifecycle logs", () => {
 		expect(readyLine).toContain("\"bootSeconds\":1");
 	});
 });
+
+describe("InstanceProvisioner launch token lifetime", () => {
+	function launchSecretsWithSequence(sequence: () => number): LaunchSecrets {
+		return createLaunchSecrets({
+			hfToken: "hf-secret",
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
+			clock: clock.clock,
+			randomToken: () => `secret-${sequence()}`,
+		});
+	}
+
+	function tokenFromLaunch(): string {
+		const spec = massed.launchCalls[0];
+		if (spec === undefined) throw new Error("no launch was recorded");
+		const command = spec.command;
+		if (command === undefined) throw new Error("the launch carried no command");
+		const match = /HOST_LAUNCH_TOKEN='([^']*)'/.exec(command);
+		const token = match?.[1];
+		if (token === undefined || token.length === 0) {
+			throw new Error("the launch command carries no launch token");
+		}
+		return token;
+	}
+
+	test("keeps the launch token resolvable after the launch reaches ready", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+		let resolvableWhileBooting = false;
+		const readStatus = ssh.exec.bind(ssh);
+		ssh.exec = async (command, opts) => {
+			const result = await readStatus(command, opts);
+			if (command.includes("status") && !resolvableWhileBooting) {
+				resolvableWhileBooting = secrets.resolve(tokenFromLaunch()) !== null;
+			}
+			return result;
+		};
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(resolvableWhileBooting).toBe(true);
+		// A restart reboots a ready instance without re-issuing a token, so the host keeps fetching its payload and secrets with this one, and its lifetime bounds the window instead.
+		expect(secrets.resolve(tokenFromLaunch())?.sessionId).toBe("session-1");
+	});
+
+	test("revokes the launch token when a ready instance is later terminated", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		expect(secrets.resolve(tokenFromLaunch())?.sessionId).toBe("session-1");
+
+		await provisioner.terminate("manual terminate");
+
+		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+	});
+
+	test("revokes the launch token when the launch settles in error", async () => {
+		massed.instance = massedInstance({ osBooted: false, active: true });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+	});
+
+	test("revokes the launch token when the instance is terminated mid-launch", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+		let resolvableBeforeTerminate = false;
+		const readStatus = ssh.exec.bind(ssh);
+		ssh.exec = async (command, opts) => {
+			const result = await readStatus(command, opts);
+			if (command.includes("status")) {
+				resolvableBeforeTerminate = secrets.resolve(tokenFromLaunch()) !== null;
+				await provisioner.terminate("manual terminate");
+			}
+			return result;
+		};
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("terminated");
+		expect(resolvableBeforeTerminate).toBe(true);
+		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+	});
+
+	test("leaves a token issued for another launch of the same session resolvable when this launch settles", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+		let concurrent: string | null = null;
+		const readStatus = ssh.exec.bind(ssh);
+		ssh.exec = async (command, opts) => {
+			const result = await readStatus(command, opts);
+			if (command.includes("status") && concurrent === null) {
+				concurrent = secrets.issue("session-1");
+			}
+			return result;
+		};
+
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		if (concurrent === null) throw new Error("no concurrent launch token was issued");
+
+		await provisioner.terminate("manual terminate");
+
+		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+		expect(secrets.resolve(concurrent)?.sessionId).toBe("session-1");
+	});
+});

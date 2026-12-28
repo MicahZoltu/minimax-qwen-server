@@ -92,6 +92,27 @@ describe("launch secrets", () => {
 		expect(restarted.telaApiKey("session-1")).toBe("secret-2");
 	});
 
+	test("revokes one launch token while another launch of the same session keeps its token and the tela api key", () => {
+		let sequence = 0;
+		const secrets = createLaunchSecrets({
+			hfToken: "hf-secret",
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
+			clock: () => 0,
+			randomToken: () => `secret-${(sequence += 1)}`,
+		});
+		const revoked = secrets.issue("session-1");
+		const concurrent = secrets.issue("session-1");
+		const apiKey = secrets.telaApiKey("session-1");
+		if (apiKey === null) throw new Error("expected a tela api key");
+
+		secrets.revoke(revoked);
+
+		expect(secrets.resolve(revoked)).toBeNull();
+		expect(secrets.resolve(concurrent)?.sessionId).toBe("session-1");
+		expect(secrets.resolve(concurrent)?.secrets.TELA_API_KEY).toBe(apiKey);
+		expect(secrets.telaApiKey("session-1")).toBe(apiKey);
+	});
+
 	test("covers two shipped boot windows", () => {
 		const bootWindowMs = controlConstants.provision.bootTimeoutSec * 1000;
 		expect(launchTokenTtlMs(controlConstants.provision.bootTimeoutSec)).toBeGreaterThanOrEqual(bootWindowMs * 2);

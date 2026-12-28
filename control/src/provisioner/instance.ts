@@ -262,6 +262,13 @@ function bootDurationSeconds(record: InstanceRecord): number | null {
 	return Math.round((ready - launched) / 1000);
 }
 
+// A record settled in one of these states names an instance that is gone or being destroyed, so the launch token that started it has no further use; a ready record keeps its token because a restart reboots the instance without re-issuing one, and the token's lifetime bounds a ready launch instead.
+const LAUNCH_TOKEN_REVOKE_STATUSES: readonly InstanceStatus[] = ["error", "terminated"];
+
+function revokesLaunchToken(status: InstanceStatus): boolean {
+	return LAUNCH_TOKEN_REVOKE_STATUSES.includes(status);
+}
+
 // The row snapshot a serialized body checks after every await: every write advances the revision, so a restart that rewrites the same booting status is still detected, while the watchdog's idle stamp writes without advancing it and leaves the snapshot current.
 interface RecordStamp {
 	uuid: string;
@@ -325,6 +332,8 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly recovered = new Set<string>();
 
 	private record: InstanceRecord | null = null;
+	// The token this provisioner issued for the launch it is running, so the write that settles that launch gives up that token alone while another launch of the same session keeps its own.
+	private launchToken: string | null = null;
 	private regionOverride: string | null = null;
 	private serial: Promise<void> = Promise.resolve();
 	private writeRevision = 0;
@@ -640,6 +649,7 @@ export class InstanceProvisioner implements Provisioner {
 
 		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
 		const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
+		this.launchToken = launchToken;
 		const spec: LaunchSpec = {
 			imageId,
 			productName: sku.name,
@@ -1177,7 +1187,16 @@ export class InstanceProvisioner implements Provisioner {
 		this.record = next;
 		if (options.advancesRevision !== false) this.writeRevision += 1;
 		if (next.uuid.length > 0) this.store.upsertInstance(next);
-		if (patch.status !== undefined) this.emitStatus(next.status);
+		if (patch.status !== undefined) {
+			this.emitStatus(next.status);
+			// A record that settles in error or terminated names an instance that is gone or being destroyed, so this write gives up the token that launched it; a ready record keeps its token, because a restart reboots the instance and a host that re-runs its startup command fetches the payload and secrets with that token, while the token's lifetime bounds a ready launch instead.
+			// The token is dropped before it is revoked, so a second settling write for the same launch leaves alone whatever token a later launch of the same session has issued.
+			if (revokesLaunchToken(patch.status)) {
+				const token = this.launchToken;
+				this.launchToken = null;
+				if (token !== null) this.launchSecrets?.revoke(token);
+			}
+		}
 		return next;
 	}
 

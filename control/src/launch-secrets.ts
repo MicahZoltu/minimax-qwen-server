@@ -6,6 +6,7 @@ export interface ResolvedSecrets {
 export interface LaunchSecrets {
 	issue(sessionId: string): string;
 	resolve(token: string): ResolvedSecrets | null;
+	revoke(token: string): void;
 	telaApiKey(sessionId: string): string | null;
 }
 
@@ -20,6 +21,7 @@ export interface LaunchSecretsOptions {
 }
 
 // The lifetime is two boot allowances measured from `issue()`, which covers every payload fetch of the boot; the second window `awaitReady` allows opens only after the launch call and the restart, so the token expires before that window reaches its own deadline.
+// It is the ceiling rather than the usual life: the write that settles a launch record in error or terminated revokes the token, so a launch that ends that way ends its token early, while a ready launch keeps the token until this ceiling.
 export function launchTokenTtlMs(bootTimeoutSec: number): number {
 	return bootTimeoutSec * 2 * 1_000;
 }
@@ -80,6 +82,11 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		const apiKey = this.telaApiKey(entry.sessionId);
 		if (apiKey !== null) secrets.TELA_API_KEY = apiKey;
 		return { sessionId: entry.sessionId, secrets };
+	}
+
+	// The token reaches the one response that carries the instance's secrets and the vendor's copy of the launch command, so a launch whose record settles in error or terminated gives up the one token that launched it rather than leaving it resolvable for the rest of the lifetime; another launch of the same session keeps its own token, and the session's engine API key stays because the engine it belongs to outlives the launch.
+	revoke(token: string): void {
+		this.entries.delete(token);
 	}
 
 	telaApiKey(sessionId: string): string | null {

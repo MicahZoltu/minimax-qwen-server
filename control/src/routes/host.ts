@@ -8,6 +8,8 @@ import { bearerToken, errorResponse, isErrnoException } from "./shared.ts";
 
 const HOST_SCRIPT_MODE = 0o755;
 const PAYLOAD_FILE_MODE = 0o644;
+// Both host routes are public and unthrottled, and the container's stdout log file is not rotated, so the refusal line an internet caller can cause is capped at one per window: the first refusal in a window is logged and the refusals after it are counted into the next line the window allows.
+const REFUSAL_LOG_WINDOW_MS = 60_000;
 
 async function collectEntries(
 	root: string,
@@ -51,14 +53,33 @@ function resolveLaunch(ctx: AppContext, req: Request): LaunchResolution {
 	return { kind: "resolved", secrets: resolved };
 }
 
-// The refusal carries only the route and the reason, never the presented token, so an operator can see why a host request was refused without a credential entering the control plane log.
-function refuseLaunch(ctx: AppContext, path: string, reason: LaunchRefusalReason): Response {
-	ctx.logger.warn("launch token refused", { path, reason });
-	return errorResponse("invalid or expired launch token", 401);
-}
-
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
+	let refusalWindowStart: number | null = null;
+	let suppressedRefusals = 0;
+
+	// The refusal carries only the route and the reason, never the presented token, so an operator can see why a host request was refused without a credential entering the control plane log.
+	// The line stays on stdout alone because retaining it would let a few hundred tokenless requests erase the buffer GET /api/logs serves, and the window keeps that same caller from growing the log file without bound.
+	const refuseLaunch = (ctx: AppContext, path: string, reason: LaunchRefusalReason): Response => {
+		const now = ctx.now();
+		const windowElapsed =
+			refusalWindowStart === null ||
+			now < refusalWindowStart ||
+			now - refusalWindowStart >= REFUSAL_LOG_WINDOW_MS;
+		if (windowElapsed) {
+			refusalWindowStart = now;
+			ctx.logger.warn(
+				"launch token refused",
+				{ path, reason, suppressed: suppressedRefusals },
+				{ retain: false },
+			);
+			suppressedRefusals = 0;
+		} else {
+			suppressedRefusals += 1;
+		}
+		return errorResponse("invalid or expired launch token", 401);
+	};
+
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
 		if (cached !== null) return cached;
 		const build = buildHostPayload(ctx.paths.host, ctx.files);

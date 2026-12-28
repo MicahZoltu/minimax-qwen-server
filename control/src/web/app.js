@@ -106,10 +106,12 @@ function hideNotice(id) {
 }
 
 // Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
+// The retained control plane log is the server's own output rather than this account's, and its panel hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
 function clearErrors() {
 	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "createUserError"].forEach(function (id) {
 		setError(id, "");
 	});
+	$("controlLogView").textContent = "";
 	hideNotice("notice");
 	hideNotice("errorNotice");
 }
