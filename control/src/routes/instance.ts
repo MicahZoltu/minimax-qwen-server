@@ -46,8 +46,6 @@ function provisionFailureResponse(error: unknown): Response | null {
 	return conflict(error.message);
 }
 
-// A proxy in front of the host abandons a request at its own read timeout and answers its own page while the boot continues, so launch and restart answer as soon as the request is admitted and report the outcome through the record and its status event.
-// The voided chain has no caller to catch a rejection, so a failed boot is logged here rather than left to reach the process-exit handler an unhandled rejection triggers.
 function reportBootFailure(ctx: AppContext, operation: "launch" | "restart", boot: Promise<unknown>): void {
 	void boot.catch((error: unknown) => {
 		if (error instanceof ProvisionError) {

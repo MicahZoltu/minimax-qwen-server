@@ -99,7 +99,9 @@ server {
 ```
 
 The service caps every request body at 96 MiB on every path (`MAX_TELA_BODY_BYTES` in `control/src/constants.ts`, applied as `maxRequestBodySize` on `Bun.serve`), so no proxy setting can widen it and a body over the cap is refused whichever path it targets.
-The Tela request parser checks only the request's shape — a non-empty `prompt` and whole-number `width`, `height`, `frames`, `steps`, and `seed` — and its structural caps (`MAX_REQUEST_INPUTS` in `control/src/tela-request.ts`, plus `MAX_TELA_INPUT_BYTES` and `MAX_TELA_REQUEST_PARAMS_BYTES` in `control/src/constants.ts`), while the engine decides prompt length, render size, frame count, step count, and seed, its refusal reaching the job error.
+The Tela request parser checks the request's shape — a non-empty `prompt` and whole-number numeric fields — together with the caps it needs to stage and queue the request (`MAX_REQUEST_INPUTS` in `control/src/tela-request.ts`, plus `MAX_TELA_INPUT_BYTES` and `MAX_TELA_REQUEST_PARAMS_BYTES` in `control/src/constants.ts`).
+Prompt length and the numeric ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
+The engine's refusal reaches the job error.
 The `/tela/v1/videos` location matches that cap because a submission body carries base64 reference frames, while every other path keeps nginx's 1m default, and each path admits the credential named for it: `/healthz`, `/api/auth/login`, and the web UI's static files need none, `/tela/*` stands outside the session router and needs a Tela link's bearer secret, every other `/api/*` route needs the session cookie, and `/host/*` needs the launch token `launchSecrets.issue(sessionId)` issues for one session (`control/src/launch-secrets.ts`), which the instance holds as its own `HOST_LAUNCH_TOKEN` shell variable; that token lives only in the control plane's memory, so a control plane restarted since the launch no longer holds the pass its running instance would present on its next boot.
 The pass lives `2 × provision.bootTimeoutSec` — two boot allowances, 4800 s for the default 2400 s, as `launchTokenTtlMs` in `control/src/launch-secrets.ts` computes it — measured from the launch, renewed when the instance is restarted, and revoked when the launch settles in error or terminated; renewal never extends the pass past `LAUNCH_TOKEN_MAX_AGE_MS` in `control/src/launch-secrets.ts`, a day from its original issue.
 The session router caps a body at its own 1 MiB (`MAX_ROUTER_BODY_BYTES`) only where the request method matches a registered route and passes that route's auth and CSRF checks: there the declared `content-length` is refused before a byte is read and an observed body is cancelled at the cap with the same 413, while a body on a `GET` or on a mutating request to an unknown or unauthorised path reaches no router check, so the service itself bounds it only with `Bun.serve`'s 96 MiB `maxRequestBodySize`; on the paths above, the proxy refuses such a body at its 1m default before the service sees it.
@@ -124,16 +126,19 @@ control.example {
 
 `request_body` needs Caddy 2.10 or newer; on an older Caddy the service's own caps are the only enforcement.
 
-A hosting edge in front of the host, such as Cloudflare, adds limits the blocks above do not describe, because they belong to the edge's plan rather than to this service; the repository cannot detect an edge, so confirm your plan's current numbers.
+A hosting edge in front of the origin, such as Cloudflare, adds limits the blocks above do not describe, because they belong to the edge's plan rather than to this service; the repository cannot detect an edge, so confirm your plan's current numbers.
 The edge's proxy write timeout — about 30 s on Cloudflare — bounds how long the upload of one request body may take, so a submission near the 96 MiB cap finishes inside it only at roughly 27 Mbit/s of upload and is otherwise cut mid-flight, which the browser shows as a failed request with no response.
 Its request-body ceiling sits near 100 MB on the common plans, above the service's 96 MiB cap, so the service's own cap is what binds.
 Its origin read timeout — about 100 s — makes the edge answer its own HTML page when the origin has not replied by then.
 
-Because an edge's read timeout is shorter than a boot, `POST /api/instance/launch` answers `202` with the current instance view as soon as the request is admitted and `POST /api/instance/restart` answers `202` with the booting record's view once Massed has accepted the reboot, rather than waiting for the boot; follow either boot through `GET /api/instance` and the `instance.status` events.
-The launch `202` body carries the instance view as of the request, before the queued boot starts, so a fresh launch reports the pre-launch state and the caller follows the boot through subsequent polls.
+Because an edge's read timeout is shorter than a boot, `POST /api/instance/launch` answers `202` as soon as the request is admitted rather than waiting for the boot.
+`POST /api/instance/restart` answers `202` once Massed has accepted the reboot.
+Follow either boot through `GET /api/instance` and the `instance.status` events.
+The launch `202` body carries the instance view as of the request, before the queued boot starts, so a fresh launch reports the pre-launch state.
 The restart `202` body carries the record already moved to `booting`.
-A launch refusal — a failed precondition, an unregistered SSH key, no capacity, or a vendor error — lands in the record's `lastError` rather than in the answer, while a restart refusal, such as a missing or terminated record or a Massed error, still answers `409` with its reason.
-A manual `POST /api/instance/terminate` may wait up to `provision.teardownTimeoutSec` (600 s in `control/src/constants.ts`) for a running job, so it can still outlast an edge's read limit.
+A launch refusal — a failed precondition, an unregistered SSH key, no capacity, or a vendor error — lands in the record's `lastError` rather than in the answer.
+A restart refusal answers `409` with its reason, as "Irreversible steps" describes.
+A manual `POST /api/instance/terminate` may wait for a running job, so it can still outlast an edge's read limit.
 
 The web UI has to reach the browser at a URL whose path ends with a slash, because the page resolves every request it makes (its assets, `/api/*`, and the event stream) against its own document URL's directory: a document served at `https://control.example/prefix` hands them all to `https://control.example/` instead of the prefix.
 A mount under a path prefix therefore needs the proxy to redirect `/prefix` to `/prefix/`, and a block that instead forwards `/prefix` itself to the service's `/` returns the page at a slash-less URL and breaks every request the page makes.

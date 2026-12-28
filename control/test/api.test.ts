@@ -940,7 +940,6 @@ describe("instance routes", () => {
 		expect(view.lastError).toBe("tela image artifact fetch failed");
 	});
 
-
 });
 
 describe("queue routes", () => {

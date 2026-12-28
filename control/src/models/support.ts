@@ -73,14 +73,13 @@ function engineResponseExcerpt(raw: string): string {
 	return `${excerpt.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
 }
 
-// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; a non-ok response is classified from the status, and its body is read once within a bound so the refusal can name what the engine said, while a body read that fails leaves the refusal classified from its status alone rather than letting a raw read error escape.
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable or oversized error body only costs the refusal its excerpt.
 export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
 	if (!res.ok) {
 		let read: BoundedBytes | null = null;
 		try {
 			read = await readBoundedBody(res, MAX_ENGINE_RESPONSE_BODY_BYTES);
 		} catch {
-			read = null;
 		}
 		const raw = read !== null && read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
 		const excerpt = engineResponseExcerpt(raw);

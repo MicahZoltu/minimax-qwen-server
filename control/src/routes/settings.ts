@@ -40,7 +40,8 @@ function secretStatus(ctx: AppContext): Record<string, boolean> {
 	return status;
 }
 
-// A settings or secret write is where the operator supplies the token the control plane registers its key with, so the re-check retries the registration before it probes; the voided chain has no caller to catch a rejection, so an unexpected defect is logged here rather than left to reach the process-exit handler an unhandled rejection triggers.
+// A settings or secret write is where the operator supplies the token the control plane registers its key with, so the re-check retries the registration before it probes.
+// The voided chain has no caller to catch a rejection, so an unexpected defect is logged here rather than going unhandled.
 function refreshPrerequisitesInBackground(ctx: AppContext): void {
 	void ctx.refreshPrerequisites().catch((error) => {
 		if (!isMassedError(error)) {

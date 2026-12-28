@@ -29,7 +29,9 @@ curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 
 ```
 
 `first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 64 MiB of decoded media inside a body of at most 96 MiB); the control plane stages them as files under `/data/inputs` before queuing, so no base64 is stored in the database.
-The control plane checks only the request's shape and the caps it needs to store, queue, and decode it: a body of at most 96 MiB, at most 64 MiB of decoded media, at most 16 media inputs, and at most 256 KiB of serialized `params.request`; prompt length and the numeric field ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse, and its refusal reaches the job's error.
+The control plane checks the request's shape and the caps it needs to stage, queue, and decode it: at most 16 media inputs and at most 256 KiB of serialized `params.request`.
+Prompt length and the numeric field ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
+The engine's refusal reaches the job error.
 The response is `202` with the video object; poll `GET /tela/v1/videos/{id}` until `status` is `completed`, then download `GET /tela/v1/videos/{id}/content`.
 Every path under `/tela/` answers `OPTIONS` with `200` and otherwise needs the bearer secret, so an unknown path answers `404` to a valid secret and `401` without one, and a route the façade does not serve never reaches the engine.
 A logged-in user can also queue a Tela request with `POST /api/queue` as `params.request`, which validates it with the same parser and stages its data-URI inputs the same way, but the session router caps that body at 1 MiB, so a request carrying reference frames belongs on the façade; the Queue tab lists, reorders, and cancels jobs.

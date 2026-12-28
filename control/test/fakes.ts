@@ -356,7 +356,7 @@ export class FakeProvisioner implements Provisioner {
 	refreshCalls = 0;
 	// A test assigns this promise to hold a launch or restart boot open so it can observe a route answer before the boot finishes.
 	bootGate: Promise<void> | null = null;
-	// A reusable refusal the fake's startRestart answers with, standing in for the provisioner's precondition and vendor refusals.
+	// A test assigns this refusal to have the restart route answer 409, standing in for the provisioner's own precondition and vendor refusals.
 	restartRefusal: ProvisionError | null = null;
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;

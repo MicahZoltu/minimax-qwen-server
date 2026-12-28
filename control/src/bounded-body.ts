@@ -42,9 +42,7 @@ function armDeadline(deadline: ReadDeadline): ArmedDeadline {
 async function discardBody(cancel: () => Promise<void> | undefined): Promise<void> {
 	try {
 		await cancel();
-	} catch {
-		// The classified outcome stands, because the body is being discarded either way.
-	}
+	} catch {}
 }
 
 // Reads a body up to a byte limit; a declared or observed length over the limit stops the read and cancels the stream, so an oversized body is never buffered whole, and no read starts or waits past a supplied deadline.

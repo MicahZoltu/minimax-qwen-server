@@ -1555,7 +1555,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(failure.message).toBe("the vendor instance no longer exists");
 	});
 
-	test("returns from startRestart with the record booting before the boot poll finishes", async () => {
+	test("answers a restart with the record booting before the boot poll finishes", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
 		const provisioner = makeProvisioner();
 		let releasePoll: () => void = () => {};
