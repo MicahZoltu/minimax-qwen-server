@@ -44,6 +44,7 @@ import type {
 	MassedClient,
 	MassedInstance,
 	Provisioner,
+	RestartStart,
 	Settings,
 	SseEvent,
 	ExecResult,
@@ -556,14 +557,14 @@ export class InstanceProvisioner implements Provisioner {
 		return record;
 	}
 
-	async restart(): Promise<InstanceRecord> {
+	async startRestart(): Promise<RestartStart> {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null || record.uuid.length === 0) {
-			throw new ProvisionError("boot", "no instance to restart");
+			return { kind: "refused", error: new ProvisionError("boot", "no instance to restart") };
 		}
 		// A record carrying a termination time names an instance the control plane already tore down, so a restart is refused here rather than sent to Massed as a request about an instance that no longer exists.
 		if (record.terminatedAt !== null) {
-			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
+			return { kind: "refused", error: new ProvisionError("conflict", "the instance has been terminated; launch a new one") };
 		}
 		this.record = record;
 		// A restart reboots the instance, whose startup command fetches the payload and secrets with the pass the launch gave it, so that pass is renewed before the reboot; a pass that idled past its lifetime would otherwise answer 401 and the restart would end in a teardown.
@@ -573,13 +574,13 @@ export class InstanceProvisioner implements Provisioner {
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
 			if (error instanceof MassedNotFoundError) {
-				throw new ProvisionError("conflict", "the vendor instance no longer exists", { cause: error });
+				return { kind: "refused", error: new ProvisionError("conflict", "the vendor instance no longer exists", { cause: error }) };
 			}
 			const cls = classifyMassedError(error);
-			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
+			return { kind: "refused", error: new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error }) };
 		}
-		this.persist({ status: "booting", readyAt: null, lastError: null });
-		return this.awaitReady();
+		const updated = this.persist({ status: "booting", readyAt: null, lastError: null });
+		return { kind: "restarting", record: updated, settled: this.awaitReady() };
 	}
 
 	// The pass the instance's startup command carries is the one this provisioner issued for the launch, so a restart renews that one; a pass issued by an earlier control-plane process is not in memory and has nothing to renew.

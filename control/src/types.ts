@@ -104,13 +104,18 @@ export interface LaunchOptions {
 	regionName?: string;
 }
 
+// A restart answers its caller once the vendor accepted the reboot and hands the boot back to await separately, so a request in front of a slow boot is not held open.
+export type RestartStart =
+	| { kind: "refused"; error: Error }
+	| { kind: "restarting"; record: InstanceRecord; settled: Promise<InstanceRecord> };
+
 export interface Provisioner {
 	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord>;
 	current(): InstanceRecord | null;
 	// `current()` answers null for a record the control plane has torn down, so the instance view reads the failure that settled the last instance here instead of losing it at the teardown.
 	settledError(): string | null;
 	refresh(): Promise<InstanceRecord>;
-	restart(): Promise<InstanceRecord>;
+	startRestart(): Promise<RestartStart>;
 	terminate(reason: string): Promise<void>;
 	markIdle(idleSince: string | null): void;
 }

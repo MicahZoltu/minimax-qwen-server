@@ -36,6 +36,7 @@ import type {
 	LaunchSpec,
 	MassedClient,
 	MassedInstance,
+	RestartStart,
 	Settings,
 	SseEvent,
 	SshKey,
@@ -253,16 +254,13 @@ function seededRecord(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
 	};
 }
 
-// A provisioner operation that refuses to act reports a classified failure, so these tests read the kind and message off the thrown ProvisionError instead of matching a message alone.
-async function provisionFailureOf(operation: Promise<unknown>): Promise<ProvisionError> {
-	const failure: unknown = await operation.then(
-		() => null,
-		(error: unknown) => error,
-	);
-	if (!(failure instanceof ProvisionError)) {
-		throw new Error(`expected a ProvisionError, got ${errorMessage(failure)}`);
+// A refused restart carries the classification as a ProvisionError, so these tests narrow the refused arm and read the kind and message off it instead of matching a message alone.
+function refusedProvisionFailure(start: RestartStart): ProvisionError {
+	if (start.kind !== "refused") throw new Error(`expected a refused restart, got ${start.kind}`);
+	if (!(start.error instanceof ProvisionError)) {
+		throw new Error(`expected a ProvisionError, got ${errorMessage(start.error)}`);
 	}
-	return failure;
+	return start.error;
 }
 
 function readyStatus(): string {
@@ -1523,7 +1521,7 @@ describe("InstanceProvisioner failure modes", () => {
 		);
 		const provisioner = makeProvisioner();
 
-		const failure = await provisionFailureOf(provisioner.restart());
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
 
 		expect(failure.kind).toBe("conflict");
 		expect(failure.message).toBe("the instance has been terminated; launch a new one");
@@ -1539,7 +1537,7 @@ describe("InstanceProvisioner failure modes", () => {
 			),
 		);
 
-		const failure = await provisionFailureOf(provisioner.restart());
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
 
 		expect(failure.kind).toBe("transport");
 		expect(failure.message).not.toContain("restart-transport-secret");
@@ -1551,10 +1549,47 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		massed.restartErrors.push(new MassedNotFoundError(404, "not_found", "instance is gone"));
 
-		const failure = await provisionFailureOf(provisioner.restart());
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
 
 		expect(failure.kind).toBe("conflict");
 		expect(failure.message).toBe("the vendor instance no longer exists");
+	});
+
+	test("returns the booting record from startRestart before the boot poll finishes", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		const provisioner = makeProvisioner();
+		let releasePoll: () => void = () => {};
+		const pollGate = new Promise<void>((resolve) => {
+			releasePoll = resolve;
+		});
+		let pollEntered: () => void = () => {};
+		const pollEnteredPromise = new Promise<void>((resolve) => {
+			pollEntered = resolve;
+		});
+		massed.getInstance = async (uuid) => {
+			pollEntered();
+			await pollGate;
+			return massedInstance({ uuid });
+		};
+
+		const start = await provisioner.startRestart();
+		await pollEnteredPromise;
+
+		expect(start.kind).toBe("restarting");
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		expect(start.record.status).toBe("booting");
+		expect(start.record.readyAt).toBeNull();
+		let settledRecord: InstanceRecord | null = null;
+		void start.settled.then((record) => {
+			settledRecord = record;
+		});
+		await Promise.resolve();
+		expect(settledRecord).toBeNull();
+
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		releasePoll();
+		const ready = await start.settled;
+		expect(ready.status).toBe("ready");
 	});
 
 	test("terminate treats MassedNotFoundError as confirmed gone", async () => {
@@ -1857,7 +1892,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
 		expect(record.terminatedAt).not.toBeNull();
-		const failure = await provisionFailureOf(provisioner.restart());
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
 		expect(failure.kind).toBe("conflict");
 		expect(massed.restartCalls).toEqual([]);
 	});
@@ -1971,7 +2006,7 @@ describe("InstanceProvisioner supersede guard", () => {
 
 		const refreshing = provisioner.refresh();
 		await refreshEnteredPromise;
-		const restarting = provisioner.restart();
+		const restarting = provisioner.startRestart();
 		await restartPollEnteredPromise;
 		releaseRefresh();
 		const refreshed = await refreshing;
@@ -1982,7 +2017,10 @@ describe("InstanceProvisioner supersede guard", () => {
 
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		releaseRestartPoll();
-		const restarted = await restarting;
+		const start = await restarting;
+		expect(start.kind).toBe("restarting");
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		const restarted = await start.settled;
 		expect(restarted.status).toBe("ready");
 		expect(restarted.ip).toBe("203.0.113.10");
 	});
@@ -2101,7 +2139,10 @@ describe("InstanceProvisioner launch token lifetime", () => {
 		expect(secrets.resolve(token)).toBeNull();
 
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const restarted = await provisioner.restart();
+		const start = await provisioner.startRestart();
+		expect(start.kind).toBe("restarting");
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		const restarted = await start.settled;
 
 		expect(restarted.status).toBe("ready");
 		expect(massed.restartCalls).toEqual([["uuid-1"]]);

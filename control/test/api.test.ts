@@ -551,8 +551,126 @@ describe("instance routes", () => {
 				body: JSON.stringify({}),
 			}),
 		);
-		expect(launched.status).toBe(200);
+		expect(launched.status).toBe(202);
 		expect(await launched.json()).toMatchObject({ instance: { status: "ready" } });
+
+		const current = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		expect(current.status).toBe(200);
+		expect(await current.json()).toMatchObject({ status: "ready", uuid: "uuid-1" });
+	});
+
+	test("answers a launch while the boot is still running", async () => {
+		let releaseBoot: () => void = () => {};
+		harness.provisioner.bootGate = new Promise<void>((resolve) => {
+			releaseBoot = resolve;
+		});
+
+		const launched = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+
+		expect(launched.status).toBe(202);
+		expect(harness.provisioner.ensureCalls).toBe(1);
+		expect(await launched.json()).toMatchObject({ instance: { status: "booting" } });
+		releaseBoot();
+		await immediateSleep(0);
+	});
+
+	test("answers a restart once the reboot is accepted", async () => {
+		harness.provisioner.record = makeInstanceRecord();
+		let releaseBoot: () => void = () => {};
+		harness.provisioner.bootGate = new Promise<void>((resolve) => {
+			releaseBoot = resolve;
+		});
+
+		const restarted = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(restarted.status).toBe(202);
+		expect(await restarted.json()).toMatchObject({ instance: { status: "booting" } });
+		releaseBoot();
+		await immediateSleep(0);
+	});
+
+	test("answers a restart refusal with its reason", async () => {
+		harness.provisioner.restartRefusal = new ProvisionError(
+			"conflict",
+			"the instance has been terminated; launch a new one",
+		);
+
+		const restarted = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(restarted.status).toBe(409);
+		expect(await restarted.json()).toEqual({ error: "the instance has been terminated; launch a new one" });
+	});
+
+	test("answers a terminate refusal with its reason instead of a 500", async () => {
+		context.provisioner.terminate = async () => {
+			throw new ProvisionError("teardown", "terminate failed after 5 attempts");
+		};
+
+		const terminated = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(terminated.status).toBe(409);
+		expect(await terminated.json()).toEqual({ error: "terminate failed after 5 attempts" });
+	});
+
+	test("answers a restart defect with a 500", async () => {
+		context.provisioner.startRestart = async () => {
+			throw new TypeError("restart bug");
+		};
+
+		const crashed = await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(crashed.status).toBe(500);
+	});
+
+	test("logs a detached launch rejection through the captured logger", async () => {
+		const lines: string[] = [];
+		const local = makeContext(store, {
+			logger: new Logger("error", (line) => lines.push(line), null),
+		});
+		registerRoutes(local.context.router);
+		local.provisioner.ensureInstance = async () => {
+			throw new ProvisionError("boot", "the instance record disappeared while provisioning");
+		};
+
+		const launched = await local.context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+
+		expect(launched.status).toBe(202);
+		await waitFor(() => lines.some((line) => line.includes("instance launch failed")));
+		const failure = lines.find((line) => line.includes("instance launch failed"));
+		if (failure === undefined) throw new Error("no launch failure log line");
+		expect(failure).toContain('"level":"error"');
+		expect(failure).toContain('"reason":"the instance record disappeared while provisioning"');
 	});
 
 	test("gates launch and terminate to admins", async () => {
@@ -787,43 +905,7 @@ describe("instance routes", () => {
 		expect(view.lastError).toBe("tela image artifact fetch failed");
 	});
 
-	test("answers a restart or terminate of a dead instance with the provisioner's reason instead of a 500", async () => {
-		context.provisioner.restart = async () => {
-			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
-		};
-		context.provisioner.terminate = async () => {
-			throw new ProvisionError("teardown", "terminate failed after 5 attempts");
-		};
 
-		const restarted = await context.router.handle(
-			authed(ADMIN_TOKEN, "/api/instance/restart", {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(restarted.status).toBe(409);
-		expect(await restarted.json()).toEqual({ error: "the instance has been terminated; launch a new one" });
-
-		const terminated = await context.router.handle(
-			authed(ADMIN_TOKEN, "/api/instance/terminate", {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(terminated.status).toBe(409);
-		expect(await terminated.json()).toEqual({ error: "terminate failed after 5 attempts" });
-
-		context.provisioner.restart = async () => {
-			throw new TypeError("restart bug");
-		};
-		const crashed = await context.router.handle(
-			authed(ADMIN_TOKEN, "/api/instance/restart", {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(crashed.status).toBe(500);
-	});
 });
 
 describe("queue routes", () => {

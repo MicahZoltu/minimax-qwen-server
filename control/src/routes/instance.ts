@@ -46,6 +46,14 @@ function provisionFailureResponse(error: unknown): Response | null {
 	return conflict(error.message);
 }
 
+// A proxy in front of the host abandons a request at its own read timeout and answers its own page while the boot continues, so launch and restart answer as soon as the request is admitted and report the outcome through the record and its status event.
+// The voided chain has no caller to catch a rejection, so a failed boot is logged here rather than left to reach the process-exit handler an unhandled rejection triggers.
+function reportBootFailure(ctx: AppContext, operation: "launch" | "restart", boot: Promise<unknown>): void {
+	void boot.catch((error: unknown) => {
+		ctx.logger.error(`instance ${operation} failed`, { reason: errorMessage(error) });
+	});
+}
+
 export function registerInstance(router: Router<AppContext>): void {
 	router.add("GET", "/api/instance", (_req, _params, ctx) => json(currentView(ctx)));
 
@@ -106,10 +114,12 @@ export function registerInstance(router: Router<AppContext>): void {
 					? payload.regionName.trim()
 					: undefined;
 			touch(info, "instance-op", ctx.watchdog);
-			const record = await ctx.provisioner.ensureInstance(
-				regionName === undefined ? undefined : { regionName },
+			reportBootFailure(
+				ctx,
+				"launch",
+				ctx.provisioner.ensureInstance(regionName === undefined ? undefined : { regionName }),
 			);
-			return json({ instance: toInstanceView(record, derivedFor(ctx), null) });
+			return json({ instance: currentView(ctx) }, 202);
 		},
 		{ admin: true },
 	);
@@ -119,14 +129,10 @@ export function registerInstance(router: Router<AppContext>): void {
 		"/api/instance/restart",
 		async (_req, _params, ctx, info) => {
 			touch(info, "instance-op", ctx.watchdog);
-			try {
-				const record = await ctx.provisioner.restart();
-				return json({ instance: toInstanceView(record, derivedFor(ctx), null) });
-			} catch (error) {
-				const failure = provisionFailureResponse(error);
-				if (failure !== null) return failure;
-				throw error;
-			}
+			const start = await ctx.provisioner.startRestart();
+			if (start.kind === "refused") return conflict(start.error.message);
+			reportBootFailure(ctx, "restart", start.settled);
+			return json({ instance: toInstanceView(start.record, derivedFor(ctx), null) }, 202);
 		},
 		{ admin: true },
 	);

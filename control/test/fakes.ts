@@ -42,6 +42,7 @@ import type {
 	Provisioner,
 	QueueStore,
 	RequeueOutcome,
+	RestartStart,
 	Settings,
 	SshKey,
 	SshTarget,
@@ -352,10 +353,22 @@ export class FakeProvisioner implements Provisioner {
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
 	refreshCalls = 0;
+	// A test assigns this promise to hold a launch or restart boot open so it can observe a route answer before the boot finishes.
+	bootGate: Promise<void> | null = null;
+	// A reusable refusal the fake's startRestart answers with, standing in for the provisioner's precondition and vendor refusals.
+	restartRefusal: Error | null = null;
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
-		this.record ??= makeInstanceRecord();
-		return this.record;
+		const booting: InstanceRecord = this.record ?? makeInstanceRecord({ status: "booting", readyAt: null });
+		this.record = booting;
+		if (this.bootGate !== null) await this.bootGate;
+		const ready: InstanceRecord = {
+			...booting,
+			status: "ready",
+			readyAt: booting.readyAt ?? makeInstanceRecord().readyAt,
+		};
+		this.record = ready;
+		return ready;
 	}
 	current(): InstanceRecord | null {
 		return this.record;
@@ -368,9 +381,22 @@ export class FakeProvisioner implements Provisioner {
 		this.record ??= makeInstanceRecord();
 		return this.record;
 	}
-	async restart(): Promise<InstanceRecord> {
-		this.record ??= makeInstanceRecord();
-		return this.record;
+	async startRestart(): Promise<RestartStart> {
+		if (this.restartRefusal !== null) return { kind: "refused", error: this.restartRefusal };
+		const base: InstanceRecord = this.record ?? makeInstanceRecord();
+		const record: InstanceRecord = { ...base, status: "booting", readyAt: null, lastError: null };
+		this.record = record;
+		return { kind: "restarting", record, settled: this.settleRestart(record) };
+	}
+	private async settleRestart(record: InstanceRecord): Promise<InstanceRecord> {
+		if (this.bootGate !== null) await this.bootGate;
+		const ready: InstanceRecord = {
+			...record,
+			status: "ready",
+			readyAt: makeInstanceRecord().readyAt,
+		};
+		this.record = ready;
+		return ready;
 	}
 	async terminate(reason: string): Promise<void> {
 		this.terminateCalls.push(reason);
