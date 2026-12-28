@@ -128,7 +128,7 @@ The single-origin blocks above serve the UI at `/`, which already ends with a sl
 
 A proxy in its own stack joins the stack's external `traefik` network, where the control service answers to `control_control`: that is what `docker stack deploy` names `<stack>_<service>`, and the Swarm service name is what another stack resolves on a shared overlay network.
 Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
-A launch is refused, with its reason shown on the dashboard, while `web.publicOrigin` is unset or not https.
+A launch is refused, with its reason shown on the dashboard, while `web.publicOrigin` is unset or not https or the pinned engine image reference is not digest-pinned.
 
 ## First-run admin and users
 
@@ -158,11 +158,11 @@ curl -sS https://control.example/api/users \
 
 An account created this way is not forced to change its password — `mustChangePassword` is false on it — so its first sign-in goes straight to the UI.
 
-- **What it cannot do.** Every admin route answers `403 forbidden`: `POST /api/instance/launch`, `POST /api/instance/restart`, `POST /api/instance/terminate`, `GET` and `PUT /api/settings`, every `/api/settings/secrets` route, `POST /api/prerequisites`, and the `/api/users` routes other than a user's own Tela link. A non-admin therefore cannot launch the instance directly, and the UI hides the Settings tab and the instance buttons for it.
+- **What it cannot do.** Every admin route answers `403 forbidden`: `POST /api/instance/launch`, `POST /api/instance/restart`, `POST /api/instance/terminate`, `GET` and `PUT /api/settings`, every `/api/settings/secrets` route, `POST /api/prerequisites`, `GET /api/logs`, and the `/api/users` routes other than a user's own Tela link. A non-admin therefore cannot launch the instance directly, and the UI hides the Settings tab and the instance buttons for it.
 - **What it can do.** It queues a job with `POST /api/queue` or through its own Tela link, which `POST /api/users/me/tela-secret` mints; a non-empty queue is what makes the dispatcher provision and launch the shared instance, so the first submission starts the instance with no admin action.
 - **What it can still see.** The shared instance summary (`GET /api/instance`), the availability, balance, and price reads (`GET /api/instance/availability`, `GET /api/instance/balance`, `GET /api/instance/price`), the status snapshot (`GET /api/status`), and its own jobs and logs (`GET /api/jobs`, `GET /api/jobs/{id}/log`); the queue and output lists show a non-admin only its own jobs and outputs.
 
-The status snapshot carries the prerequisite report under `prerequisites`: each item's `name`, `ok`, and `detail`, where a detail names configured state such as the image id and the SSH key name. The Dashboard lists those item rows and the Logs tab prints the whole snapshot as raw JSON, so a non-admin reads the same prerequisite report an admin does.
+The status snapshot carries the prerequisite report under `prerequisites`: each item's `name`, `ok`, and `detail`, where a detail names configured state such as the image id and the SSH key name. The Dashboard lists those item rows and the Logs tab prints the whole snapshot as raw JSON, so a non-admin reads the same prerequisite report an admin does. The Logs tab also shows the control plane's recent log lines in an admin-only section (`GET /api/logs`).
 
 ## Dashboard readings that are not faults
 
@@ -202,7 +202,7 @@ The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/s
 The service reads them at use time and never writes them to the database or the logs: the only response that carries any of the three is the launch hand-off `GET /host/secrets`, which hands the instance `HF_TOKEN` for its model download and `TELA_API_KEY` for its engine.
 The per-launch engine key it generates for the instance (`TELA_API_KEY`) is not one of the three; the service keeps it under `control.tela-api-key.<session-id>` in the `kv` table of `control.sqlite` so a restarted control plane can still reach the instance it launched.
 That `kv` table also holds the runtime settings (`runtime.settings`), the control plane's own session id (`control.session-id`), and the public line of the SSH key it generated (`control.ssh-key-public-line`), which deleting the `ssh_key` secret empties along with the key.
-`POST /api/prerequisites` (Settings -> "Re-check prerequisites") re-runs the token, product, image, and SSH-key probe; the probe also re-runs automatically after any settings or secret write, and the next `GET /api/status` waits for the probe that write started so the dashboard rows show the new settings instead of the report the write invalidated. The Dashboard's Refresh button runs that same re-check before it reloads the instance and status reads, and keeps the button disabled with a spinner until the re-check and that reload settle.
+`POST /api/prerequisites` (Settings -> "Re-check prerequisites") re-runs the token, product, image, SSH-key, and launch probe; the probe also re-runs automatically after any settings or secret write, and the next `GET /api/status` waits for the probe that write started so the dashboard rows show the new settings instead of the report the write invalidated. The Dashboard's Refresh button runs that same re-check before it reloads the instance and status reads, and keeps the button disabled with a spinner until the re-check and that reload settle.
 
 ## Tela links
 
