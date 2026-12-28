@@ -3,6 +3,9 @@ const CSRF_HEADER = "x-control-csrf";
 // The server refuses anything shorter on the change-password and create-user routes, so the forms say so before the round trip.
 const MIN_PASSWORD_LENGTH = 8;
 
+// An edge's HTML error page can run far past one error line, so a non-JSON excerpt is capped.
+const MAX_REPLY_EXCERPT_CHARS = 200;
+
 // The change-password route answers 401 for a wrong current password, which is an answer about the credential typed into the form rather than an expired session, so the page tells the two apart by the message the route gives.
 const WRONG_CURRENT_PASSWORD_ERROR = "current password is incorrect";
 
@@ -129,13 +132,23 @@ function clearErrors() {
 	hideNotice("errorNotice");
 }
 
+// An edge in front of the host answers its own HTML error page when a request runs long, so this flattens the markup out of a non-JSON reply before it becomes one bounded line; the excerpt reaches the page through textContent, so stripping tags is readability rather than escaping.
+function replyExcerpt(text) {
+	const withoutBlocks = String(text || "")
+		.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
+		.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ");
+	const flat = withoutBlocks.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+	if (flat.length <= MAX_REPLY_EXCERPT_CHARS) return flat;
+	return flat.slice(0, MAX_REPLY_EXCERPT_CHARS) + "...";
+}
+
 function readJson(res) {
 	return res.text().then(function (text) {
 		if (!text) return null;
 		try {
 			return JSON.parse(text);
 		} catch (err) {
-			return { error: text };
+			return { nonJsonText: text };
 		}
 	});
 }
@@ -153,7 +166,9 @@ function api(path, options) {
 	return fetch(apiUrl(path), init).then(function (res) {
 		return readJson(res).then(function (data) {
 			if (!res.ok) {
-				const message = data && typeof data.error === "string" ? data.error : "HTTP " + res.status;
+				const notJsonExcerpt = data && typeof data.nonJsonText === "string" ? replyExcerpt(data.nonJsonText) : "";
+				const statusMessage = "HTTP " + res.status + (notJsonExcerpt ? ": " + notJsonExcerpt : "");
+				const message = data && typeof data.error === "string" ? data.error : statusMessage;
 				// The refusal a wrong current password carries is about the credential in the form and not about the session, so only the other 401s end the session.
 				if (res.status === 401 && !opts.public && message !== WRONG_CURRENT_PASSWORD_ERROR) {
 					handleUnauthorized();
