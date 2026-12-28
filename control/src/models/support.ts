@@ -1,6 +1,6 @@
 import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { readBoundedBody, type BoundedBytes } from "../bounded-body.ts";
+import { readBoundedBody, type BoundedRead } from "../bounded-body.ts";
 import type { LogFields } from "../logger.ts";
 import { redactText } from "../redaction.ts";
 import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
@@ -62,6 +62,9 @@ export const MAX_ENGINE_RESPONSE_EXCERPT_CHARS = 300;
 // The refusal body is read to this bound and dropped above it, so a large engine error page cannot be buffered whole.
 const MAX_ENGINE_RESPONSE_BODY_BYTES = 4096;
 
+// A refusal is classified from its status alone and its excerpt is best-effort, so an engine that stalls mid-body gives up its excerpt instead of holding the request and its dispatcher slot until the fetch timeout.
+const MAX_ENGINE_RESPONSE_EXCERPT_READ_MS = 2_000;
+
 export function requireOkResponse(res: Response, operation: string): void {
 	if (!res.ok) throw adapterError(`${operation} failed: ${res.status}`, res.status);
 }
@@ -73,12 +76,15 @@ function engineResponseExcerpt(raw: string): string {
 	return `${excerpt.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
 }
 
-// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable or oversized error body only costs the refusal its excerpt.
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable, oversized, or stalled error body only costs the refusal its excerpt.
 export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
 	if (!res.ok) {
-		let read: BoundedBytes | null = null;
+		let read: BoundedRead | null = null;
 		try {
-			read = await readBoundedBody(res, MAX_ENGINE_RESPONSE_BODY_BYTES);
+			read = await readBoundedBody(res, {
+				limitBytes: MAX_ENGINE_RESPONSE_BODY_BYTES,
+				deadline: { at: Date.now() + MAX_ENGINE_RESPONSE_EXCERPT_READ_MS, now: Date.now },
+			});
 		} catch {
 		}
 		const raw = read !== null && read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
@@ -183,7 +189,7 @@ async function writeTemporaryFile(path: string, bytes: Uint8Array): Promise<stri
 	const syncFailure = writeFailure === null ? await syncFileHandle(opened.handle) : null;
 	const closeFailure = await closeFileHandle(opened.handle);
 	if (writeFailure !== null) return `file write failed: ${writeFailure}`;
-	if (syncFailure !== null) return `file fsync failed: ${syncFailure}`;
+	if (syncFailure !== null) return `file sync failed: ${syncFailure}`;
 	if (closeFailure !== null) return `file close failed: ${closeFailure}`;
 	return null;
 }

@@ -764,6 +764,27 @@ describe("malformed tela responses", () => {
 		expect(error.message).toBe("tela submit failed: 503");
 	});
 
+	test("abandons a stalled refusal body instead of holding the request", async () => {
+		const stalled = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array([123]));
+			},
+		});
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(stalled, { status: 400 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const started = Date.now();
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		const elapsed = Date.now() - started;
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(400);
+		expect(error.retryable).toBe(false);
+		expect(error.message).toBe("tela submit failed: 400");
+		expect(elapsed).toBeLessThan(10_000);
+	});
+
 	test("a 401 is a fatal AdapterError", async () => {
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response("", { status: 401 })]]);
 		const adapter = makeAdapter(fetchImpl);
