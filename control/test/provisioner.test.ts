@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger, errorMessage } from "../src/logger.ts";
 import {
@@ -15,7 +19,10 @@ import {
 	type InstanceEventSink,
 	buildLaunchCommand,
 	ProvisionError,
+	toInstanceView,
 } from "../src/provisioner/instance.ts";
+import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
+import { DbQueueStore } from "../src/queue/store.ts";
 import { createLaunchSecrets, launchTokenTtlMs, type LaunchSecrets } from "../src/launch-secrets.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { SshError } from "../src/remote/ssh.ts";
@@ -406,9 +413,6 @@ describe("buildLaunchCommand", () => {
 		expect(command).toContain("CONTROL_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
 		expect(command).not.toContain("WORK_DIR");
-		expect(command).not.toContain("MODELS_SOURCE");
-		expect(command).not.toContain("IMAGE_SOURCE");
-		expect(command).not.toContain("CASES_SOURCE");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
 		expect(command).toContain("HOST_LOGIN_USER='Ubuntu'");
 		expect(command).toContain("curl -fsSL");
@@ -436,6 +440,48 @@ describe("buildLaunchCommand", () => {
 		});
 		expect(command).not.toContain("HF_TOKEN");
 	});
+
+	test("writes a failure state with the fetch reason when the payload fetch fails", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				launchToken: "launch-token",
+			});
+			expect(command).toContain('state_dir="${HOST_STATE_DIR:-/scratch/state}"');
+			expect(command).toContain("$state_dir/host.env");
+			expect(command).toContain("HOST_PHASE=%q");
+			expect(command).toContain("HOST_READY=%q");
+			expect(command).toContain("HOST_ERROR=%q");
+			expect(command).toContain("chmod 600");
+			expect(command).toContain("launch payload fetch failed");
+			expect(command).toContain("curl exit $curl_status");
+			const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
+			expect(syntax.stderr).toBe("");
+			expect(syntax.status).toBe(0);
+
+			const script =
+				`curl() { printf 'curl: (22) The requested URL returned error: 404\\n' >&2; return 22; }; export -f curl; ${command}`;
+			const result = spawnSync("bash", ["-c", script], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("launch payload fetch failed: curl exit 22");
+			const stateFile = join(temp, "state", "host.env");
+			const state = readFileSync(stateFile, "utf8");
+			expect(state).toContain("HOST_PHASE=failed");
+			expect(state).toContain("HOST_READY=false");
+			expect(state).toContain("HOST_SESSION_ID=session-1");
+			expect(state).toContain("HOST_BOOTSTRAP_STEP=fetch-payload");
+			expect(state).toContain("HOST_ERROR=launch\\ payload\\ fetch\\ failed");
+			expect(state).toContain("404");
+			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("InstanceProvisioner launch sequence", () => {
@@ -460,7 +506,6 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.sshKeys).toEqual(["tela control"]);
 		expect(spec.command).toContain("curl -fsSL");
 		expect(spec.command).not.toContain("WORK_DIR");
-		expect(spec.command).not.toContain("MODELS_SOURCE");
 		expect(spec.command).not.toContain("HF_TOKEN");
 		expect(spec.instanceName).toBe("tela-control-test");
 
@@ -1376,7 +1421,12 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("SSH unreachable");
 		const probes = ssh.execCalls.filter((command) => command === "true").length;
-		const warnings = lines.filter((line) => line.includes("SSH unreachable"));
+		// The settled-in-error line carries the same reason at error level, so this counts the probe window's own warnings.
+		const isProbeWarning = (line: string): boolean => {
+			if (!line.includes("SSH unreachable")) return false;
+			return line.includes("\"level\":\"warn\"");
+		};
+		const warnings = lines.filter(isProbeWarning);
 		expect(probes).toBeGreaterThan(warnings.length);
 		expect(warnings).toHaveLength(2);
 		for (const warning of warnings) expect(warning).toContain("error in libcrypto");
@@ -1974,6 +2024,20 @@ describe("InstanceProvisioner lifecycle logs", () => {
 		expect(readyLine).toContain("203.0.113.10");
 		expect(readyLine).toContain("\"bootSeconds\":1");
 	});
+
+	test("logs the reason a launch settles a record in error at the default level", async () => {
+		const lines: string[] = [];
+		massed.sshKeysResult = [];
+		const provisioner = makeProvisioner({}, undefined, new Logger("info", (line) => lines.push(line), null));
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const settledLine = lines.find((line) => line.includes("instance settled in error"));
+		if (settledLine === undefined) throw new Error("no settled-in-error log line");
+		expect(settledLine).toContain("SSH key");
+		expect(settledLine).toContain("tela control");
+	});
 });
 
 describe("InstanceProvisioner launch token lifetime", () => {
@@ -2019,8 +2083,49 @@ describe("InstanceProvisioner launch token lifetime", () => {
 
 		expect(record.status).toBe("ready");
 		expect(resolvableWhileBooting).toBe(true);
-		// A restart reboots a ready instance without re-issuing a token, so the host keeps fetching its payload and secrets with this one, and its lifetime bounds the window instead.
+		// A restart reboots a ready instance whose startup command still carries this token, so the pass stays resolvable and the restart renews its lifetime.
 		expect(secrets.resolve(tokenFromLaunch())?.sessionId).toBe("session-1");
+	});
+
+	test("renews the launch pass on restart so an instance that idled past it still boots", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+		const record = await provisioner.ensureInstance();
+		expect(record.status).toBe("ready");
+		const token = tokenFromLaunch();
+		// The instance idles far past the launch pass, which is exactly the state a restart of a long-running instance starts from.
+		clock.now += launchTokenTtlMs(controlConstants.provision.bootTimeoutSec) * 10;
+		expect(secrets.resolve(token)).toBeNull();
+
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const restarted = await provisioner.restart();
+
+		expect(restarted.status).toBe("ready");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		expect(secrets.resolve(token)?.sessionId).toBe("session-1");
+	});
+
+	test("renews the launch pass when an auto-restart follows a boot timeout", async () => {
+		massed.instance = massedInstance();
+		let issued = 0;
+		const secrets = launchSecretsWithSequence(() => (issued += 1));
+		const provisioner = makeProvisioner({}, secrets);
+		const booting = massedInstance({ osBooted: false });
+		const booted = massedInstance({ osBooted: true });
+		massed.getInstanceResponses.push(booting, booting, booting, booted);
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+
+		const record = await provisioner.ensureInstance();
+		const token = tokenFromLaunch();
+
+		expect(record.status).toBe("ready");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		// The auto-restart happened at the first boot window's deadline, so the renewed pass outlives the original TTL.
+		clock.now += 3_000;
+		expect(secrets.resolve(token)?.sessionId).toBe("session-1");
 	});
 
 	test("revokes the launch token when a ready instance is later terminated", async () => {
@@ -2099,5 +2204,95 @@ describe("InstanceProvisioner launch token lifetime", () => {
 
 		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
 		expect(secrets.resolve(concurrent)?.sessionId).toBe("session-1");
+	});
+});
+
+describe("InstanceProvisioner failure kept after an error-driven teardown", () => {
+	function watchdogFor(provisioner: InstanceProvisioner): IdleWatchdog {
+		return new IdleWatchdog({
+			queue: new DbQueueStore(db),
+			activity: { lastActivityAt: () => null, lastActivityPerUser: () => new Map() },
+			hub,
+			provisioner,
+			constants,
+			gate: new TeardownGate(),
+			ssh: null,
+			logger: new Logger("error", () => {}, null),
+			clock: clock.clock,
+			sleep: clock.sleep,
+		});
+	}
+
+	function hostFailureStatus(error: string): string {
+		return JSON.stringify({
+			host: {
+				phase: "failed",
+				bootstrap_step: "pull-image",
+				ready: false,
+				error,
+				queue: { guard_ok: true, admit: false },
+			},
+			models: [],
+		});
+	}
+
+	test("keeps the bootstrap failure on the instance view after the watchdog tears the error record down", async () => {
+		massed.instance = massedInstance();
+		const bootstrapError = "image pull failed: tela image artifact fetch failed";
+		ssh.statusQueue.push({ code: 0, stdout: hostFailureStatus(bootstrapError), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const failed = await provisioner.ensureInstance();
+		expect(failed.status).toBe("error");
+		expect(failed.lastError).toBe(bootstrapError);
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(provisioner.current()).toBeNull();
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		expect(view.status).toBe("absent");
+		expect(view.lastError).toBe(bootstrapError);
+	});
+
+	test("keeps the failure on the terminated row when a failed teardown is retried", async () => {
+		massed.instance = massedInstance();
+		const bootstrapError = "image pull failed: tela image artifact fetch failed";
+		ssh.statusQueue.push({ code: 0, stdout: hostFailureStatus(bootstrapError), stderr: "" });
+		const provisioner = makeProvisioner();
+		const watchdog = watchdogFor(provisioner);
+		expect((await provisioner.ensureInstance()).status).toBe("error");
+		for (let i = 0; i < 5; i += 1) massed.terminateErrors.push(new MassedTransportError("still failing"));
+
+		await expect(watchdog.runOnce(clock.now)).rejects.toThrow(/terminate failed/);
+		const tearingDown = db.getInstance("uuid-1");
+		expect(tearingDown?.status).toBe("tearing-down");
+		const failure = tearingDown?.lastError ?? "";
+		expect(failure).toContain("terminate failed");
+
+		await watchdog.runOnce(clock.now);
+
+		const terminated = db.getInstance("uuid-1");
+		expect(terminated?.status).toBe("terminated");
+		expect(terminated?.lastError).toBe(failure);
+		expect(provisioner.current()).toBeNull();
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		expect(view.status).toBe("absent");
+		expect(view.lastError).toBe(failure);
+	});
+
+	test("reports no error on the view after a deliberate teardown of a ready instance", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		expect((await provisioner.ensureInstance()).status).toBe("ready");
+
+		await provisioner.terminate("manual terminate");
+
+		expect(provisioner.current()).toBeNull();
+		expect(provisioner.settledError()).toBeNull();
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		expect(view.status).toBe("absent");
+		expect(view.lastError).toBeNull();
 	});
 });

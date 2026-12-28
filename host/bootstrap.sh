@@ -83,6 +83,8 @@ HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
 SECRETS_FAILURE=""
 PULL_FAILURE=""
+MODELS_FAILURE=""
+CONTAINERS_FAILURE=""
 
 step() {
 	HOST_BOOTSTRAP_STEP="$1"
@@ -427,6 +429,36 @@ fetch_hf_models() {
 	return 0
 }
 
+# The HF CLI's own output becomes the step's error message through the excerpt; the model repositories are public, so no secret reaches it.
+fetch_tela_models() {
+	local output status=0 excerpt
+	output="$(fetch_hf_models 2>&1)" || status=$?
+	if [ "$status" -eq 0 ]; then
+		return 0
+	fi
+	excerpt="$(failure_excerpt "$output")"
+	if [ -z "$excerpt" ]; then
+		excerpt="model fetch exited ${status}"
+	fi
+	MODELS_FAILURE="$excerpt"
+	return 1
+}
+
+# up.sh names a refused start on stderr and dumps the container log behind it, so its output becomes the step's error message through the excerpt.
+start_tela_container() {
+	local output status=0 excerpt
+	output="$(bash "$HOST_ROOT/up.sh" tela 2>&1)" || status=$?
+	if [ "$status" -eq 0 ]; then
+		return 0
+	fi
+	excerpt="$(failure_excerpt "$output")"
+	if [ -z "$excerpt" ]; then
+		excerpt="up.sh exited ${status}"
+	fi
+	CONTAINERS_FAILURE="$excerpt"
+	return 1
+}
+
 wait_healthy() {
 	local waited=0
 	while [ "$waited" -lt "$HEALTH_TIMEOUT_SEC" ]; do
@@ -517,14 +549,14 @@ check_disk "$EXIT_IMAGE" pull-image
 step fetch-models
 
 check_disk "$EXIT_MODELS" fetch-models
-fetch_hf_models || fail "$EXIT_MODELS" fetch-models "model fetch failed"
+fetch_tela_models || fail "$EXIT_MODELS" fetch-models "model fetch failed: ${MODELS_FAILURE}"
 check_disk "$EXIT_MODELS" fetch-models
 
 step start-containers
 
-if ! bash "$HOST_ROOT/up.sh" tela; then
+if ! start_tela_container; then
 	bash "$HOST_ROOT/down.sh" >/dev/null 2>&1 || true
-	fail "$EXIT_CONTAINERS" start-containers "tela failed to start"
+	fail "$EXIT_CONTAINERS" start-containers "tela failed to start: ${CONTAINERS_FAILURE}"
 fi
 
 step wait-healthy

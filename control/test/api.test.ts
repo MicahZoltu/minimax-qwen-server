@@ -768,6 +768,25 @@ describe("instance routes", () => {
 		expect(view.terminatedAt).toBe("2026-01-01T00:06:00.000Z");
 	});
 
+	test("reports the failure that settled an instance the control plane tore down", async () => {
+		harness.provisioner.record = makeInstanceRecord({
+			status: "error",
+			lastError: "tela image artifact fetch failed",
+		});
+
+		await context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		const view = await jsonRecord(res);
+
+		expect(view.status).toBe("absent");
+		expect(view.lastError).toBe("tela image artifact fetch failed");
+	});
+
 	test("answers a restart or terminate of a dead instance with the provisioner's reason instead of a 500", async () => {
 		context.provisioner.restart = async () => {
 			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
@@ -1866,7 +1885,7 @@ describe("launch secret endpoint", () => {
 		expect(invalid.status).toBe(401);
 	});
 
-	test("logs a refused launch token with the route and reason but never the token value, keeping it out of the retained buffer", async () => {
+	test("logs a refused launch token with the route and reason but never the token value, and retains the line for the admin Logs view", async () => {
 		const lines: string[] = [];
 		const retained: string[] = [];
 		const local = makeContext(store, {
@@ -1890,7 +1909,33 @@ describe("launch secret endpoint", () => {
 		expect(refusals[0]).toContain('"reason":"unknown or expired"');
 		expect(refusals[0]).toContain('"level":"warn"');
 		expect(refusals[0]).not.toContain("refused-launch-token");
-		expect(retained).toEqual([]);
+		expect(retained).toHaveLength(1);
+		expect(retained[0]).toBe(refusals[0]);
+		expect(retained[0]).not.toContain("refused-launch-token");
+	});
+
+	test("shows a refused launch token in the lines an admin reads from the control plane log", async () => {
+		const logs = createLogBuffer();
+		const local = makeContext(store, {
+			logs,
+			logger: new Logger("warn", () => {}, (line) => logs.record(line)),
+		});
+		registerRoutes(local.context.router);
+
+		const refused = await local.context.router.handle(
+			request("/host/secrets", { headers: { authorization: "Bearer refused-launch-token" } }),
+		);
+		expect(refused.status).toBe(401);
+
+		const res = await local.context.router.handle(authed(ADMIN_TOKEN, "/api/logs"));
+		expect(res.status).toBe(200);
+		const body = await jsonRecord(res);
+		const lines = requireArray(body.lines, "lines").map((line) => requireString(line, "log line"));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain('"message":"launch token refused"');
+		expect(lines[0]).toContain('"path":"/host/secrets"');
+		expect(lines[0]).toContain('"reason":"unknown or expired"');
+		expect(lines[0]).not.toContain("refused-launch-token");
 	});
 
 	test("logs one refusal per window and counts the refusals that window suppressed", async () => {

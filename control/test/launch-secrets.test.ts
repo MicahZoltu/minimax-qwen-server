@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { controlConstants } from "../src/constants.ts";
-import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
+import {
+	createLaunchSecrets,
+	LAUNCH_TOKEN_MAX_AGE_MS,
+	launchTokenTtlMs,
+} from "../src/launch-secrets.ts";
 
 describe("launch secrets", () => {
 	test("issues a token that resolves to the configured secrets and a tela api key", () => {
@@ -113,6 +117,25 @@ describe("launch secrets", () => {
 		expect(secrets.telaApiKey("session-1")).toBe(apiKey);
 	});
 
+	test("keeps a renewed-then-revoked token gone", () => {
+		let now = 0;
+		let sequence = 0;
+		const ttlMs = launchTokenTtlMs(controlConstants.provision.bootTimeoutSec);
+		const secrets = createLaunchSecrets({
+			ttlMs,
+			clock: () => now,
+			randomToken: () => `secret-${(sequence += 1)}`,
+		});
+		const token = secrets.issue("session-1");
+		now = ttlMs;
+		expect(secrets.renew(token)).toBe(true);
+
+		secrets.revoke(token);
+
+		expect(secrets.resolve(token)).toBeNull();
+		expect(secrets.renew(token)).toBe(false);
+	});
+
 	test("covers two shipped boot windows", () => {
 		const bootWindowMs = controlConstants.provision.bootTimeoutSec * 1000;
 		expect(launchTokenTtlMs(controlConstants.provision.bootTimeoutSec)).toBeGreaterThanOrEqual(bootWindowMs * 2);
@@ -132,5 +155,47 @@ describe("launch secrets", () => {
 		expect(secrets.resolve(token)).not.toBeNull();
 		now = ttlMs;
 		expect(secrets.resolve(token)).toBeNull();
+	});
+
+	test("renews a held pass for another window so a restart of an idled instance still resolves", () => {
+		let now = 0;
+		let sequence = 0;
+		const ttlMs = launchTokenTtlMs(controlConstants.provision.bootTimeoutSec);
+		const secrets = createLaunchSecrets({
+			hfToken: "hf-secret",
+			ttlMs,
+			clock: () => now,
+			randomToken: () => `secret-${(sequence += 1)}`,
+		});
+		const token = secrets.issue("session-1");
+		now = ttlMs * 5;
+		expect(secrets.resolve(token)).toBeNull();
+
+		expect(secrets.renew(token)).toBe(true);
+
+		const renewed = secrets.resolve(token);
+		expect(renewed?.sessionId).toBe("session-1");
+		expect(renewed?.secrets).toEqual({ HF_TOKEN: "hf-secret", TELA_API_KEY: "secret-2" });
+		expect(secrets.renew("unknown-token")).toBe(false);
+	});
+
+	test("stops renewing a pass at the maximum age from its issue", () => {
+		let now = 0;
+		let sequence = 0;
+		const ttlMs = launchTokenTtlMs(controlConstants.provision.bootTimeoutSec);
+		const secrets = createLaunchSecrets({
+			ttlMs,
+			clock: () => now,
+			randomToken: () => `secret-${(sequence += 1)}`,
+		});
+		const token = secrets.issue("session-1");
+		now = LAUNCH_TOKEN_MAX_AGE_MS - 1;
+
+		expect(secrets.renew(token)).toBe(true);
+		expect(secrets.resolve(token)).not.toBeNull();
+
+		now = LAUNCH_TOKEN_MAX_AGE_MS;
+		expect(secrets.resolve(token)).toBeNull();
+		expect(secrets.renew(token)).toBe(false);
 	});
 });

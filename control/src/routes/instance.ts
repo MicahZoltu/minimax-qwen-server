@@ -19,7 +19,7 @@ function derivedFor(ctx: AppContext): "busy" | "idle" | null {
 }
 
 function currentView(ctx: AppContext): InstanceView {
-	return toInstanceView(ctx.provisioner.current(), derivedFor(ctx));
+	return toInstanceView(ctx.provisioner.current(), derivedFor(ctx), ctx.provisioner.settledError());
 }
 
 // A failed vendor read is a reported outcome rather than a failed request, so the selection it could not make and the redacted vendor reason ride together: the reason is what tells an operator a vendor outage apart from an account with no preferred product offered.
@@ -109,7 +109,7 @@ export function registerInstance(router: Router<AppContext>): void {
 			const record = await ctx.provisioner.ensureInstance(
 				regionName === undefined ? undefined : { regionName },
 			);
-			return json({ instance: toInstanceView(record, derivedFor(ctx)) });
+			return json({ instance: toInstanceView(record, derivedFor(ctx), null) });
 		},
 		{ admin: true },
 	);
@@ -121,7 +121,7 @@ export function registerInstance(router: Router<AppContext>): void {
 			touch(info, "instance-op", ctx.watchdog);
 			try {
 				const record = await ctx.provisioner.restart();
-				return json({ instance: toInstanceView(record, derivedFor(ctx)) });
+				return json({ instance: toInstanceView(record, derivedFor(ctx), null) });
 			} catch (error) {
 				const failure = provisionFailureResponse(error);
 				if (failure !== null) return failure;

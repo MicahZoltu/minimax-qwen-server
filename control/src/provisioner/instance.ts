@@ -155,8 +155,13 @@ export function buildLaunchCommand(
 		HOST_SESSION_ID: sessionId,
 		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
+	// The payload fetch runs before any host script exists, so a failed fetch writes the host.env state file host/state.sh writes with HOST_ERROR set; the path resolves as host/env.sh does, the write is guarded so set -e cannot skip the record, and the excerpt matches host/env.sh failure_excerpt.
+	const payloadFailure =
+		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true; chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
+	const payloadFetch =
+		'state_dir="${HOST_STATE_DIR:-/scratch/state}"; state_file="$state_dir/host.env"; errfile="/tmp/host-payload.err.$$"; curl_status=0; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz 2>"$errfile" || curl_status=$?; if [ "$curl_status" -ne 0 ]; then detail="$(tr -s \'[:space:]\' \' \' <"$errfile" 2>/dev/null || true)"; rm -f "$errfile"; detail="${detail# }"; detail="${detail% }"; if [ "${#detail}" -gt 300 ]; then detail="${detail:0:300}..."; fi; if [ -z "$detail" ]; then detail="curl exit $curl_status"; else detail="curl exit $curl_status: $detail"; fi; launch_fail "launch payload fetch failed: $detail"; fi; rm -f "$errfile";';
 	const inner =
-		`set -euo pipefail; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz; mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec ${hostScriptCommand(bootstrap)}`;
+		`set -euo pipefail; ${payloadFailure} ${payloadFetch} mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec ${hostScriptCommand(bootstrap)}`;
 	const prefix = Object.entries(env)
 		.map(([key, value]) => `${key}=${shellQuote(value)}`)
 		.join(" ");
@@ -166,6 +171,7 @@ export function buildLaunchCommand(
 export function toInstanceView(
 	record: InstanceRecord | null,
 	derived: "busy" | "idle" | null,
+	settledError: string | null,
 ): InstanceView {
 	if (record === null) {
 		return {
@@ -181,7 +187,8 @@ export function toInstanceView(
 			idleSince: null,
 			terminatedAt: null,
 			launchWarning: null,
-			lastError: null,
+			// A record the control plane tore down answers null from the provisioner, so the absent view carries the failure that settled it instead of the reason vanishing with the instance.
+			lastError: settledError,
 		};
 	}
 	return {
@@ -262,7 +269,7 @@ function bootDurationSeconds(record: InstanceRecord): number | null {
 	return Math.round((ready - launched) / 1000);
 }
 
-// A record settled in one of these states names an instance that is gone or being destroyed, so the launch token that started it has no further use; a ready record keeps its token because a restart reboots the instance without re-issuing one, and the token's lifetime bounds a ready launch instead.
+// A record settled in one of these states names an instance that is gone or being destroyed, so the launch token that started it has no further use; a ready record keeps its token because a restart reboots the instance, and the restart renews that token for the new boot.
 const LAUNCH_TOKEN_REVOKE_STATUSES: readonly InstanceStatus[] = ["error", "terminated"];
 
 function revokesLaunchToken(status: InstanceStatus): boolean {
@@ -384,6 +391,13 @@ export class InstanceProvisioner implements Provisioner {
 		if (record === null) return null;
 		this.record = record;
 		return record.status === "terminated" ? null : record;
+	}
+
+	// A record the control plane tore down no longer names a live instance, so `current()` answers null for it; the failure that settled that row stays, so the instance view reads it here instead of the reason vanishing with the instance.
+	settledError(): string | null {
+		const record = this.record ?? this.store.latestInstance();
+		if (record === null || record.status !== "terminated") return null;
+		return record.lastError;
 	}
 
 	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
@@ -552,6 +566,8 @@ export class InstanceProvisioner implements Provisioner {
 			throw new ProvisionError("conflict", "the instance has been terminated; launch a new one");
 		}
 		this.record = record;
+		// A restart reboots the instance, whose startup command fetches the payload and secrets with the pass the launch gave it, so that pass is renewed before the reboot; a pass that idled past its lifetime would otherwise answer 401 and the restart would end in a teardown.
+		this.renewLaunchPass();
 		try {
 			await this.massed.restart([record.uuid]);
 		} catch (error) {
@@ -566,6 +582,13 @@ export class InstanceProvisioner implements Provisioner {
 		return this.awaitReady();
 	}
 
+	// The pass the instance's startup command carries is the one this provisioner issued for the launch, so a restart renews that one; a pass issued by an earlier control-plane process is not in memory and has nothing to renew.
+	private renewLaunchPass(): void {
+		const token = this.launchToken;
+		if (token === null) return;
+		this.launchSecrets?.renew(token);
+	}
+
 	async terminate(reason: string): Promise<void> {
 		const record = this.record ?? this.store.latestInstance();
 		if (record === null) return;
@@ -574,7 +597,12 @@ export class InstanceProvisioner implements Provisioner {
 			this.persist({ status: "terminated", terminatedAt: this.nowIso(), active: false, lastError: reason });
 			return;
 		}
-		this.persist({ status: "tearing-down", lastError: null });
+		// A teardown that continues an error-driven one keeps the failure the record already carries, whether it starts from the record in error or from tearing-down where a watchdog retry or a refresh resumes a teardown that did not finish, so the record and the view still name that failure once the instance is gone, while a deliberate teardown of a live record clears an error the record no longer has.
+		if (record.status === "error" || record.status === "tearing-down") {
+			this.persist({ status: "tearing-down" });
+		} else {
+			this.persist({ status: "tearing-down", lastError: null });
+		}
 		let attempt = 0;
 		for (;;) {
 			try {
@@ -1063,6 +1091,8 @@ export class InstanceProvisioner implements Provisioner {
 	private async restartOnce(): Promise<void> {
 		const uuid = this.record?.uuid;
 		if (uuid === undefined || uuid.length === 0) return;
+		// The auto-restart reboots the instance, whose startup command fetches the payload and secrets with the launch pass, so the pass is renewed here as the manual restart does.
+		this.renewLaunchPass();
 		try {
 			await this.massed.restart([uuid]);
 		} catch (error) {
@@ -1156,6 +1186,8 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private failRecord(message: string): InstanceRecord {
+		// The reason a launch failed reaches lastError, which the instance view reports only while the record is live; this retained line keeps it readable in the Logs tab at the default level after the teardown, for a refusal that never reached a host such as an unregistered SSH key or a host that never became ready.
+		this.log.error("instance settled in error", { error: message });
 		return this.persist({ status: "error", lastError: message });
 	}
 
@@ -1189,7 +1221,7 @@ export class InstanceProvisioner implements Provisioner {
 		if (next.uuid.length > 0) this.store.upsertInstance(next);
 		if (patch.status !== undefined) {
 			this.emitStatus(next.status);
-			// A record that settles in error or terminated names an instance that is gone or being destroyed, so this write gives up the token that launched it; a ready record keeps its token, because a restart reboots the instance and a host that re-runs its startup command fetches the payload and secrets with that token, while the token's lifetime bounds a ready launch instead.
+			// A record that settles in error or terminated names an instance that is gone or being destroyed, so this write gives up the token that launched it; a ready record keeps its token, because a restart reboots the instance and its host fetches the payload and secrets again with that token, which the restart renews.
 			// The token is dropped before it is revoked, so a second settling write for the same launch leaves alone whatever token a later launch of the same session has issued.
 			if (revokesLaunchToken(patch.status)) {
 				const token = this.launchToken;

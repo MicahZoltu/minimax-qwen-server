@@ -141,18 +141,6 @@ describe("Logger retained sink", () => {
 		expect(retained[0]).not.toContain("secret-token");
 	});
 
-	test("keeps a line the caller marks unretained on stdout alone", () => {
-		const stdout: string[] = [];
-		const retained: string[] = [];
-		const logger = new Logger("warn", (line) => stdout.push(line), (line) => retained.push(line));
-
-		logger.warn("launch token refused", { path: "/host/secrets", reason: "missing" }, { retain: false });
-
-		expect(stdout).toHaveLength(1);
-		expect(stdout[0]).toContain("launch token refused");
-		expect(retained).toEqual([]);
-	});
-
 	test("does not pass a credential line to the retained sink", () => {
 		const stdout: string[] = [];
 		const retained: string[] = [];

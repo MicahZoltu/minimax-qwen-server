@@ -347,6 +347,8 @@ export class FakeHostStatus implements HostStatusProvider {
 
 export class FakeProvisioner implements Provisioner {
 	record: InstanceRecord | null = null;
+	// The error the fake's last torn-down record settled with, standing in for the stored row the real provisioner reads back.
+	settled: string | null = null;
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
 	refreshCalls = 0;
@@ -357,6 +359,9 @@ export class FakeProvisioner implements Provisioner {
 	}
 	current(): InstanceRecord | null {
 		return this.record;
+	}
+	settledError(): string | null {
+		return this.settled;
 	}
 	async refresh(): Promise<InstanceRecord> {
 		this.refreshCalls += 1;
@@ -369,6 +374,7 @@ export class FakeProvisioner implements Provisioner {
 	}
 	async terminate(reason: string): Promise<void> {
 		this.terminateCalls.push(reason);
+		if (this.record !== null && this.record.status === "error") this.settled = this.record.lastError;
 		this.record = null;
 	}
 	markIdle(idleSince: string | null): void {

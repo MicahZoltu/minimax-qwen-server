@@ -38,7 +38,7 @@ export class Logger {
 		level: LogLevel,
 		message: string,
 		fields?: LogFields,
-		options: { redact?: boolean; force?: boolean; retain?: boolean } = {},
+		options: { redact?: boolean; force?: boolean } = {},
 	): void {
 		if (options.force !== true && LEVEL_ORDER[level] < LEVEL_ORDER[this.minLevel]) return;
 		const redact = options.redact !== false;
@@ -56,7 +56,8 @@ export class Logger {
 		const line = `${JSON.stringify(record)}\n`;
 		this.sink(line);
 		// A browser-visible copy must never carry the generated admin password that credential() logs unredacted for the operator, so only redacted records reach the retained sink and stdout stays the primary consumer.
-		if (redact && options.retain !== false && this.retain !== null) this.retain(line);
+		// Every redacted record reaches that sink, because the admin Logs view is where an operator reads what a request an internet caller can cause was refused for; bounding what a flood of such records costs is the caller's rate limit, not a per-line opt-out.
+		if (redact && this.retain !== null) this.retain(line);
 	}
 
 	credential(message: string, fields?: LogFields): void {
@@ -71,9 +72,8 @@ export class Logger {
 		this.write("info", message, fields);
 	}
 
-	// A caller that records something an unauthenticated requester can produce on demand passes `retain: false` so flooding it cannot evict the lines the browser-served buffer holds; stdout still receives the record and remains the operator's copy.
-	warn(message: string, fields?: LogFields, options: { retain?: boolean } = {}): void {
-		this.write("warn", message, fields, options);
+	warn(message: string, fields?: LogFields): void {
+		this.write("warn", message, fields);
 	}
 
 	error(message: string, fields?: LogFields): void {

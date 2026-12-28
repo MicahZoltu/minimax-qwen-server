@@ -5,8 +5,8 @@ const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key
 
 const SECRET_KEY = new RegExp(SECRET_KEY_NAMES, "i");
 
-// A secret-shaped name and the value beside it, in an echoed command line, a query string, or a JSON pair inside a vendor message. The key run on either side of the secret name is bounded, so a long alphanumeric run cannot make the scan cost grow with the square of its length.
-const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\\"']?\\s*[:=]\\s*)(\\[redacted\\]|\\"[^\\"]*\\"|'[^']*'|[^\\s,;'\\"}\\]]+)`;
+// A secret-shaped name and the value beside it, in an echoed command line, a query string, or a JSON pair inside a vendor message. The key run on either side of the secret name is bounded, so a long alphanumeric run cannot make the scan cost grow with the square of its length. An unterminated quoted value ends at the token boundary, because a host-written excerpt can be truncated mid-value.
+const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\\"']?\\s*[:=]\\s*)(\\[redacted\\]|\\"[^\\"]*\\"|'[^']*'|\\"[^\\s,;}\\]]*|'[^\\s,;}\\]]*|[^\\s,;'\\"}\\]]+)`;
 
 const BEARER_PATTERN = "\\b(bearer)\\s+[A-Za-z0-9._~+/=-]+";
 
@@ -99,7 +99,7 @@ function escapeRegExpLiteral(value: string): string {
 // A configured value is matched exactly, so a path the caller did not configure, or one an excerpt cap cut in half, would survive that pass; this replaces every remaining path-shaped token, dots included, with a placeholder that does not claim the path is local while the ssh-visible reason printed beside it stays readable.
 function scrubPathShapedContent(text: string): string {
 	return text.replace(
-		/(^|[\s"'(=:,;[])(?:~\/|\/)[^\s"'()[\],;:<>]*/g,
+		/(^|[\s"'(=:,;[])(?:~\/|\/)[^\s"'()[\] ,;:<>]*/g,
 		(_match: string, lead: string) => `${lead}${PATH_SHAPED_PLACEHOLDER}`,
 	);
 }

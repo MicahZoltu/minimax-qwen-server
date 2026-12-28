@@ -29,7 +29,8 @@ const state = {
 	sshKeysLoaded: false,
 	runtime: null,
 	instance: null,
-	lastFocused: null
+	lastFocused: null,
+	errorWrites: {}
 };
 
 function $(id) {
@@ -65,9 +66,11 @@ function dismissButton(onDismiss) {
 	return button;
 }
 
+// Every error line keeps the message it was given until the user dismisses it, so setError counts the writes to it and an action that re-reads a panel compares that count against the one it saw when it started.
 function setError(id, message) {
 	const node = $(id);
 	if (!node) return;
+	state.errorWrites[id] = (state.errorWrites[id] || 0) + 1;
 	clear(node);
 	if (!message) {
 		node.hidden = true;
@@ -78,6 +81,16 @@ function setError(id, message) {
 		setError(id, "");
 	}));
 	node.hidden = false;
+}
+
+// Taking the write count of the lines an action owns before it starts is what lets the action clear them: a line whose count is unchanged once the action resolves holds the error the user was still reading, which a retry that came back without an error of its own replaces, while a fresh refusal has already written its own.
+function watchErrorWrites(ids) {
+	const before = ids.map(function (id) { return state.errorWrites[id] || 0; });
+	return function clearUnwritten() {
+		ids.forEach(function (id, index) {
+			if ((state.errorWrites[id] || 0) === before[index]) setError(id, "");
+		});
+	};
 }
 
 function showNotice(node, message, className) {
@@ -298,15 +311,14 @@ function withBusyButton(button, action) {
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
 	const button = $("refreshDashboard");
-	setError("dashboardError", "");
-	setError("instanceError", "");
+	const clearUnwritten = watchErrorWrites(["dashboardError", "instanceError"]);
 	return withBusyButton(button, function () {
 		return recheckPrerequisites().then(function (failure) {
 			return loadDashboard().then(function () {
 				if (failure !== null) setError("dashboardError", failure);
 			});
 		});
-	}).catch(function (err) {
+	}).then(clearUnwritten).catch(function (err) {
 		console.error("dashboard refresh failed", err);
 		errorNotice("Failed to refresh dashboard: " + err.message);
 	});
@@ -679,10 +691,11 @@ function loadJobLog() {
 
 function loadControlLog() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
-	setError("controlLogError", "");
 	return api("api/logs").then(function (data) {
 		const lines = itemsOf(data, "lines");
 		$("controlLogView").textContent = lines.join("\n");
+		// The error line holds until the user dismisses it, so opening the tab again clears it only once this read has come back.
+		setError("controlLogError", "");
 	}).catch(function (err) {
 		setError("controlLogError", err.message);
 	});
@@ -1059,12 +1072,10 @@ function loadSettings() {
 // Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the panel's error slot.
 function reloadSettings() {
 	const button = $("refreshSettings");
-	setError("settingsError", "");
-	setError("sshKeysError", "");
-	setError("telaLinksError", "");
+	const clearUnwritten = watchErrorWrites(["settingsError", "sshKeysError", "telaLinksError"]);
 	return withBusyButton(button, function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
-	}).catch(function (err) {
+	}).then(clearUnwritten).catch(function (err) {
 		setError("settingsError", err.message);
 	});
 }

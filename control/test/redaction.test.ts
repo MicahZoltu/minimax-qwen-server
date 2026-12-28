@@ -22,6 +22,14 @@ describe("redaction", () => {
 		expect(redactText(once)).toBe(once);
 	});
 
+	test("scrubs an unterminated quoted value to the end of its token", () => {
+		expect(redactText("HOST_LAUNCH_TOKEN='abc123 remaining text")).toBe(
+			"HOST_LAUNCH_TOKEN=[redacted] remaining text",
+		);
+		expect(redactText('password="hunter2')).toBe("password=[redacted]");
+		expect(redactText('token="a b"')).toBe("token=[redacted]");
+	});
+
 	test("redacts strings nested under ordinary keys and bounds depth internally", () => {
 		let deep: unknown = "deep value";
 		for (let i = 0; i < 8; i += 1) deep = { value: deep };

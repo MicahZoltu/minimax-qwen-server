@@ -107,6 +107,8 @@ export interface LaunchOptions {
 export interface Provisioner {
 	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord>;
 	current(): InstanceRecord | null;
+	// `current()` answers null for a record the control plane has torn down, so the instance view reads the failure that settled the last instance here instead of losing it at the teardown.
+	settledError(): string | null;
 	refresh(): Promise<InstanceRecord>;
 	restart(): Promise<InstanceRecord>;
 	terminate(reason: string): Promise<void>;

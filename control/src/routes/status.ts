@@ -59,7 +59,7 @@ export function registerStatus(router: Router<AppContext>): void {
 		);
 		const models = await readModels(ctx);
 		const snapshot: StatusSnapshot = {
-			instance: toInstanceView(record, derived),
+			instance: toInstanceView(record, derived, ctx.provisioner.settledError()),
 			models: models.kind === "ok" ? models.models : [],
 			modelsReadReason: models.kind === "failed" ? models.reason : null,
 			queueDepth: ctx.queue.depth(),

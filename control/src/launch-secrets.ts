@@ -7,6 +7,8 @@ export interface LaunchSecrets {
 	issue(sessionId: string): string;
 	resolve(token: string): ResolvedSecrets | null;
 	revoke(token: string): void;
+	// A restart reboots the instance, whose startup command fetches the payload and secrets again with the pass the launch embedded in it, so renewing the pass gives that boot a fresh lifetime; it answers false for a token the control plane no longer holds.
+	renew(token: string): boolean;
 	telaApiKey(sessionId: string): string | null;
 }
 
@@ -21,13 +23,17 @@ export interface LaunchSecretsOptions {
 }
 
 // The lifetime is two boot allowances measured from `issue()`, which covers every payload fetch of the boot; the second window `awaitReady` allows opens only after the launch call and the restart, so the token expires before that window reaches its own deadline.
-// It is the ceiling rather than the usual life: the write that settles a launch record in error or terminated revokes the token, so a launch that ends that way ends its token early, while a ready launch keeps the token until this ceiling.
+// It is the ceiling rather than the usual life: the write that settles a launch record in error or terminated revokes the token, so a launch that ends that way ends its token early, and a restart renews it rather than issuing a new one because the instance's startup command still carries this token.
 export function launchTokenTtlMs(bootTimeoutSec: number): number {
 	return bootTimeoutSec * 2 * 1_000;
 }
 
+// A pass renews at most a day past its issue, so a launch that keeps restarting cannot keep the token, and the secrets it fetches, alive for the whole control-plane process.
+export const LAUNCH_TOKEN_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
+
 interface Entry {
 	sessionId: string;
+	issuedAt: number;
 	expiresAt: number;
 }
 
@@ -60,8 +66,9 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	issue(sessionId: string): string {
 		this.prune();
 		const token = this.randomToken();
-		const expiresAt = this.clock() + this.ttlMs;
-		this.entries.set(token, { sessionId, expiresAt });
+		const now = this.clock();
+		const expiresAt = now + this.ttlMs;
+		this.entries.set(token, { sessionId, issuedAt: now, expiresAt });
 		const apiKey = this.randomToken();
 		this.sessionKeys.set(sessionId, { apiKey, expiresAt });
 		this.saveTelaApiKey?.(sessionId, apiKey);
@@ -72,10 +79,8 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		if (token.length === 0) return null;
 		const entry = this.entries.get(token);
 		if (entry === undefined) return null;
-		if (this.clock() >= entry.expiresAt) {
-			this.entries.delete(token);
-			return null;
-		}
+		// An expired pass answers nothing here while its entry stays until a later issue() prunes it or revoke() drops it, so a restart can still renew the pass of an instance that idled past it.
+		if (this.clock() >= entry.expiresAt) return null;
 		const hfToken = this.hfTokenProvider !== null ? this.hfTokenProvider() : this.hfToken;
 		const secrets: Record<string, string> = {};
 		if (hfToken !== null && hfToken.length > 0) secrets.HF_TOKEN = hfToken;
@@ -87,6 +92,21 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 	// The token reaches the one response that carries the instance's secrets and the vendor's copy of the launch command, so a launch whose record settles in error or terminated gives up the one token that launched it rather than leaving it resolvable for the rest of the lifetime; another launch of the same session keeps its own token, and the session's engine API key stays because the engine it belongs to outlives the launch.
 	revoke(token: string): void {
 		this.entries.delete(token);
+	}
+
+	// The token lives in this process alone, so a restart of the control plane cannot renew a pass it no longer holds; an idled instance's pass is still held here past its lifetime, which is what keeps a restart of that instance able to fetch its payload, up to the fixed maximum age from issue.
+	renew(token: string): boolean {
+		const entry = this.entries.get(token);
+		if (entry === undefined) return false;
+		const now = this.clock();
+		const ceiling = entry.issuedAt + LAUNCH_TOKEN_MAX_AGE_MS;
+		if (now >= ceiling) return false;
+		const expiresAt = Math.min(now + this.ttlMs, ceiling);
+		entry.expiresAt = expiresAt;
+		const sessionKey = this.sessionKeys.get(entry.sessionId);
+		// This extends only that cache entry's lifetime; the key is reloaded from the store once the cache entry expires.
+		if (sessionKey !== undefined) sessionKey.expiresAt = expiresAt;
+		return true;
 	}
 
 	telaApiKey(sessionId: string): string | null {
