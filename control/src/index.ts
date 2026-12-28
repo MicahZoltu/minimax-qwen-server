@@ -32,7 +32,7 @@ import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
-import { describeFileSystemError, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
+import { describeFileSystemError, engineExcerptDeadline, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutableControlKeyRegistrationState } from "./provisioner/control-key.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -239,6 +239,7 @@ function createAdapters(
 	inputsDir: string,
 	files: FileAccess,
 	logger: Logger,
+	clock: () => number,
 ): AdapterRegistry {
 	const adapters: Record<ModelId, ModelAdapter> = {
 		[TELA_MODEL]: new TelaAdapter({
@@ -251,6 +252,7 @@ function createAdapters(
 			stagedFiles: files,
 			writeOutput: writeOutputAtomically,
 			logger,
+			excerptReadDeadline: () => engineExcerptDeadline(clock),
 		}),
 	};
 	return { get: (model) => adapters[model] };
@@ -390,6 +392,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			paths.inputs,
 			files,
 			logger,
+			deps.now,
 		);
 	const engine: EngineHealthProbe =
 		deps.engine ??

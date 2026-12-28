@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { readBoundedBody } from "../src/bounded-body.ts";
+import { readBoundedBody, type ReadDeadline } from "../src/bounded-body.ts";
 import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import type { OutputRecordInput, OutputRecorder, OutputWriter } from "../src/models/support.ts";
-import { AdapterError, MAX_ENGINE_RESPONSE_EXCERPT_CHARS, adapterError, isRetryableError } from "../src/models/support.ts";
+import {
+	AdapterError,
+	MAX_ENGINE_RESPONSE_EXCERPT_CHARS,
+	adapterError,
+	engineExcerptDeadline,
+	isRetryableError,
+} from "../src/models/support.ts";
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
 import { defineFetch, requestUrl } from "./fakes.ts";
@@ -13,6 +19,10 @@ import { MockTela } from "./mock-tela.ts";
 const OUTPUTS_DIR = "/control-test/outputs";
 const API_KEY = "tela-secret-key";
 const silentLog = new Logger("error", () => {}, null);
+
+// No test waits out the engine refusal excerpt bound: the deadline is measured on a still clock, so it passes only when a test hands the adapter a deadline already due at that instant.
+const excerptDeadlineNotDue: () => ReadDeadline = () => engineExcerptDeadline(() => 0);
+const excerptDeadlineDue: () => ReadDeadline = () => ({ at: 0, now: () => 0 });
 
 const writtenFiles = new Map<string, Uint8Array>();
 const stagedFiles = new Map<string, Uint8Array>();
@@ -122,6 +132,7 @@ function makeAdapter(
 		sleep?: (ms: number) => Promise<void>;
 		logger?: Logger;
 		stagedFiles?: StagedInputReader;
+		excerptReadDeadline?: () => ReadDeadline;
 	} = {},
 ): TelaAdapter {
 	return new TelaAdapter({
@@ -132,6 +143,7 @@ function makeAdapter(
 		sleep: overrides.sleep ?? (async () => {}),
 		inputsDir: "/staged",
 		stagedFiles: overrides.stagedFiles ?? stagedInputFiles,
+		excerptReadDeadline: overrides.excerptReadDeadline ?? excerptDeadlineNotDue,
 		writeOutput: outputWriter,
 		logger: overrides.logger ?? silentLog,
 	});
@@ -149,6 +161,7 @@ describe("tela adapter", () => {
 			sleep: async () => {},
 			inputsDir: "/staged",
 			stagedFiles: stagedInputFiles,
+			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput: outputWriter,
 			logger: silentLog,
 		});
@@ -398,6 +411,7 @@ describe("tela adapter", () => {
 				sleep: async () => {},
 				inputsDir: "/staged",
 				stagedFiles: stagedInputFiles,
+				excerptReadDeadline: excerptDeadlineNotDue,
 				writeOutput: outputWriter,
 				logger: silentLog,
 			});
@@ -434,6 +448,7 @@ describe("tela adapter", () => {
 			sleep: async () => {},
 			inputsDir: "/staged",
 			stagedFiles: stagedInputFiles,
+			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput: outputWriter,
 			logger: silentLog,
 		});
@@ -470,6 +485,7 @@ describe("tela adapter", () => {
 			sleep: async () => {},
 			inputsDir: "/staged",
 			stagedFiles: stagedInputFiles,
+			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput,
 			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
@@ -749,7 +765,9 @@ describe("malformed tela responses", () => {
 	test("keeps a refusal classified from its status when the body read fails", async () => {
 		const broken = new ReadableStream<Uint8Array>({
 			start(controller) {
-				controller.error(new Error("body read failed"));
+				controller.error(
+					Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" }),
+				);
 			},
 		});
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(broken, { status: 503 })]]);
@@ -764,6 +782,38 @@ describe("malformed tela responses", () => {
 		expect(error.message).toBe("tela submit failed: 503");
 	});
 
+	test("keeps a refusal classified from its status when the body read was aborted", async () => {
+		const aborted = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.error(new DOMException("The operation was aborted.", "AbortError"));
+			},
+		});
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(aborted, { status: 503 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(503);
+		expect(error.message).toBe("tela submit failed: 503");
+	});
+
+	test("propagates a programming error from a refusal body read", async () => {
+		const broken = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.error(new TypeError("body stream is locked"));
+			},
+		});
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(broken, { status: 503 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(TypeError);
+		expect(error instanceof TypeError ? error.message : "").toBe("body stream is locked");
+	});
+
 	test("abandons a stalled refusal body instead of holding the request", async () => {
 		const stalled = new ReadableStream<Uint8Array>({
 			start(controller) {
@@ -771,18 +821,15 @@ describe("malformed tela responses", () => {
 			},
 		});
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(stalled, { status: 400 })]]);
-		const adapter = makeAdapter(fetchImpl);
-		const started = Date.now();
+		const adapter = makeAdapter(fetchImpl, { excerptReadDeadline: excerptDeadlineDue });
 		const error: unknown = await adapter
 			.submit(makeJob(), makeCtx(fetchImpl))
 			.catch((caught: unknown) => caught);
-		const elapsed = Date.now() - started;
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
 		expect(error.status).toBe(400);
 		expect(error.retryable).toBe(false);
 		expect(error.message).toBe("tela submit failed: 400");
-		expect(elapsed).toBeLessThan(10_000);
 	});
 
 	test("a 401 is a fatal AdapterError", async () => {

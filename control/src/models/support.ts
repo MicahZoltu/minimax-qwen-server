@@ -1,6 +1,6 @@
 import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { readBoundedBody, type BoundedRead } from "../bounded-body.ts";
+import { readBoundedBody, type BoundedRead, type ReadDeadline } from "../bounded-body.ts";
 import type { LogFields } from "../logger.ts";
 import { redactText } from "../redaction.ts";
 import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
@@ -65,6 +65,11 @@ const MAX_ENGINE_RESPONSE_BODY_BYTES = 4096;
 // A refusal is classified from its status alone and its excerpt is best-effort, so an engine that stalls mid-body gives up its excerpt instead of holding the request and its dispatcher slot until the fetch timeout.
 const MAX_ENGINE_RESPONSE_EXCERPT_READ_MS = 2_000;
 
+// The excerpt bound is a duration on the caller's clock rather than on a clock of this module's own, so the read is measured on the same time as the rest of the app and a test can supply a deadline that is already due instead of waiting out the bound.
+export function engineExcerptDeadline(now: () => number): ReadDeadline {
+	return { at: now() + MAX_ENGINE_RESPONSE_EXCERPT_READ_MS, now };
+}
+
 export function requireOkResponse(res: Response, operation: string): void {
 	if (!res.ok) throw adapterError(`${operation} failed: ${res.status}`, res.status);
 }
@@ -76,16 +81,29 @@ function engineResponseExcerpt(raw: string): string {
 	return `${excerpt.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
 }
 
-// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable, oversized, or stalled error body only costs the refusal its excerpt.
-export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
+// The body stream reports its own failure only by rejecting the read, so this guard names the ones a network read produces: an abort or timeout of the fetch, and the reset connection Bun reports as an Error carrying its own code.
+// Anything else is a programming error and propagates.
+function isBodyReadFailure(error: unknown): boolean {
+	if (error instanceof DOMException) return error.name === "AbortError" || error.name === "TimeoutError";
+	return error instanceof Error && "code" in error && typeof error.code === "string";
+}
+
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable, oversized, or stalled error body only costs the refusal its excerpt, read under the deadline the caller supplies.
+export async function readAdapterJson(
+	res: Response,
+	operation: string,
+	excerptDeadline: () => ReadDeadline,
+): Promise<unknown> {
 	if (!res.ok) {
 		let read: BoundedRead | null = null;
 		try {
 			read = await readBoundedBody(res, {
 				limitBytes: MAX_ENGINE_RESPONSE_BODY_BYTES,
-				deadline: { at: Date.now() + MAX_ENGINE_RESPONSE_EXCERPT_READ_MS, now: Date.now },
+				// The deadline is stamped as the body read starts, so the excerpt's budget does not shrink by whatever the response took to arrive.
+				deadline: excerptDeadline(),
 			});
-		} catch {
+		} catch (error) {
+			if (!isBodyReadFailure(error)) throw error;
 		}
 		const raw = read !== null && read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
 		const excerpt = engineResponseExcerpt(raw);

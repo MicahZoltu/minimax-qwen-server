@@ -104,8 +104,9 @@ export interface LaunchOptions {
 	regionName?: string;
 }
 
-// A restart answers its caller once the vendor accepted the reboot and hands the boot back to await separately, so a request in front of a slow boot is not held open.
-// The boot behind `settled` resolves on a classified failure too, with the record already settled in error or terminated; only a programming defect rejects it, and an unconsumed rejection reaches handleUnhandledRejection and exits the process, so a caller that drops `settled` must attach a handler to it instead.
+// A restart answers its caller once the vendor accepted the reboot and hands the boot back to await separately, so a request in front of a slow boot is not held open; the awaited vendor `restart` RPC is retried with backoff that honours `Retry-After`, so a slow vendor answer can still hold the request.
+// The boot behind `settled` resolves on a classified failure too, with the record already settled in error or terminated.
+// It also rejects on a programming defect and on a `ProvisionError` from `requireUuid()` in `pollBoot` or from `currentRecord()`, which `awaitReady`'s catch settles into a booting record before rethrowing; an unconsumed rejection reaches handleUnhandledRejection and exits the process, so a caller that drops `settled` must attach a handler to it instead, as the instance route's `reportBootFailure` does, logging a `ProvisionError` at warn.
 export type RestartStart =
 	| { kind: "refused"; error: Error }
 	| { kind: "restarting"; settled: Promise<InstanceRecord> };

@@ -1,4 +1,4 @@
-import { readBoundedBody } from "../bounded-body.ts";
+import { readBoundedBody, type ReadDeadline } from "../bounded-body.ts";
 import { MAX_MEDIA_BYTES } from "../constants.ts";
 import { TELA_MODEL, type ModelId } from "../model-identity.ts";
 import {
@@ -24,6 +24,7 @@ import {
 	adapterError,
 	collectOutput,
 	describeFileSystemError,
+	engineExcerptDeadline,
 	isFileSystemError,
 	isRecord,
 	linkAbort,
@@ -155,6 +156,7 @@ interface TelaHealthOptions {
 	fetch: typeof fetch;
 	baseUrl: string;
 	apiKey: string | null;
+	excerptDeadline: () => ReadDeadline;
 	timeoutMs?: number;
 }
 
@@ -175,7 +177,7 @@ async function readTelaHealth(options: TelaHealthOptions): Promise<TelaHealthRea
 			timeoutMs: options.timeoutMs ?? HEALTH_TIMEOUT_MS,
 		},
 	);
-	const parsed = await readAdapterJson(res, "tela health");
+	const parsed = await readAdapterJson(res, "tela health", options.excerptDeadline);
 	if (!isRecord(parsed)) throw new AdapterError("tela health response is not an object");
 	const status = parsed.status;
 	if (typeof status !== "string" || status.length === 0) {
@@ -234,6 +236,7 @@ export function createTelaHealthProbe(options: TelaHealthProbeOptions): EngineHe
 						fetch: options.fetch,
 						baseUrl,
 						apiKey,
+						excerptDeadline: () => engineExcerptDeadline(options.clock),
 						timeoutMs: options.timeoutMs,
 					})
 				).health;
@@ -261,6 +264,8 @@ export interface TelaAdapterOptions {
 	stagedFiles: StagedInputReader;
 	writeOutput: OutputWriter;
 	logger: AdapterLogger;
+	// The refusal excerpt bound is measured on the app clock the composition root supplies, so a test can hand the adapter a deadline that is already due instead of waiting out the engine bound.
+	excerptReadDeadline: () => ReadDeadline;
 	requestTimeoutMs?: number;
 }
 
@@ -275,6 +280,7 @@ export class TelaAdapter implements ModelAdapter {
 	private readonly stagedFiles: StagedInputReader;
 	private readonly writeOutput: OutputWriter;
 	private readonly logger: AdapterLogger;
+	private readonly excerptReadDeadline: () => ReadDeadline;
 	private readonly requestTimeoutMs: number;
 	private readonly sessions = new Map<string, TelaSession>();
 
@@ -288,6 +294,7 @@ export class TelaAdapter implements ModelAdapter {
 		this.stagedFiles = options.stagedFiles;
 		this.writeOutput = options.writeOutput;
 		this.logger = options.logger;
+		this.excerptReadDeadline = options.excerptReadDeadline;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	}
 
@@ -316,6 +323,7 @@ export class TelaAdapter implements ModelAdapter {
 			fetch: this.fetchImpl,
 			baseUrl: this.baseUrlValue(),
 			apiKey: this.apiKey(),
+			excerptDeadline: this.excerptReadDeadline,
 			timeoutMs: HEALTH_TIMEOUT_MS,
 		});
 		if (!reading.health.ok) {
@@ -341,7 +349,7 @@ export class TelaAdapter implements ModelAdapter {
 			},
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		const parsed = await readAdapterJson(res, "tela submit");
+		const parsed = await readAdapterJson(res, "tela submit", this.excerptReadDeadline);
 		const id = isRecord(parsed) ? parsed.id : undefined;
 		if (typeof id !== "string" || !VIDEO_ID_PATTERN.test(id)) {
 			throw new AdapterError("tela submit response missing a valid video id");
@@ -371,7 +379,7 @@ export class TelaAdapter implements ModelAdapter {
 				timeoutMs: this.requestTimeoutMs,
 			},
 		);
-		const parsed = await readAdapterJson(res, "tela poll");
+		const parsed = await readAdapterJson(res, "tela poll", this.excerptReadDeadline);
 		if (!isRecord(parsed)) throw new AdapterError("tela poll response is not an object");
 		const status = mapStatus(parsed.status);
 		const progress = clampProgress(parsed.progress);

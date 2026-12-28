@@ -128,7 +128,10 @@ control.example {
 
 A hosting edge in front of the origin, such as Cloudflare, adds limits the blocks above do not describe, because they belong to the edge's plan rather than to this service; the repository cannot detect an edge, so confirm your plan's current numbers.
 The edge's proxy write timeout — about 30 s on Cloudflare — bounds how long the upload of one request body may take, so a submission near the 96 MiB cap finishes inside it only at roughly 27 Mbit/s of upload and is otherwise cut mid-flight, which the browser shows as a failed request with no response.
-Its request-body ceiling sits near 100 MB on the common plans, above the service's 96 MiB cap, so the service's own cap is what binds.
+No ~30 s timer bounds the control plane's submission upload path: the only 30 s timeouts the control plane holds — `STATUS_TIMEOUT_MS` in `control/src/provisioner/instance.ts` for an instance status read and `DEFAULT_GUARD_TIMEOUT_MS` in `control/src/queue/admission.ts` for a host admission guard — bound no request body, and the service bounds a submission body read with its own two-minute deadline, `MAX_TELA_BODY_READ_MS` in `control/src/routes/tela.ts`, past which that read ends and the request is answered `400 invalid_request_error` with the message `request body read timed out`.
+`Bun.serve`'s `idleTimeout` of 60 s in `control/src/index.ts` closes that connection first: the timer runs from the start of the request rather than from the last byte received, so a submission body still in flight at about a minute is cut with no response from the service, and the `400` above reaches a caller only where the runtime's idle timeout sits above the two-minute deadline.
+Of those limits the edge's write timeout is the one that binds first, so a ~30 s upload failure is the edge's timeout and not the service's: the upload has to outlast 60 s to meet the service's idle timeout, and two minutes to meet its read deadline.
+Its request-body ceiling sits near 100 MB on the common plans, just under the service's 96 MiB cap (about 100.7 MB), so on those plans the edge's ceiling is the tighter of the two and a body in the band between them is refused by the edge rather than by the service.
 Its origin read timeout — about 100 s — makes the edge answer its own HTML page when the origin has not replied by then.
 
 Because an edge's read timeout is shorter than a boot, `POST /api/instance/launch` answers `202` as soon as the request is admitted rather than waiting for the boot.
@@ -138,6 +141,7 @@ The launch `202` body carries the instance view as of the request, before the qu
 The restart `202` body carries the record already moved to `booting`.
 A launch refusal — a failed precondition, an unregistered SSH key, no capacity, or a vendor error — lands in the record's `lastError` rather than in the answer.
 A restart refusal answers `409` with its reason, as "Irreversible steps" describes.
+Unlike the launch path, which detaches before any vendor call, the restart answer awaits the Massed `restart` RPC, and that RPC is retried with backoff that honours the vendor's `Retry-After` — four attempts by default with a 15 s timeout each and a `Retry-After` capped at 300 s (`DEFAULT_MAX_ATTEMPTS`, `DEFAULT_TIMEOUT_MS`, and `MAX_RETRY_AFTER_MS` in `control/src/massed/http.ts`) — so a vendor 429 or 5xx carrying a long `Retry-After` can still hold the Restart request past an edge's ~100 s read limit.
 A manual `POST /api/instance/terminate` may wait for a running job, so it can still outlast an edge's read limit.
 
 The web UI has to reach the browser at a URL whose path ends with a slash, because the page resolves every request it makes (its assets, `/api/*`, and the event stream) against its own document URL's directory: a document served at `https://control.example/prefix` hands them all to `https://control.example/` instead of the prefix.
@@ -191,7 +195,7 @@ The report's `launch` item reads `launch preconditions satisfied` when a launch 
 - **The first page load logs a `401` from `GET /api/auth/session`.** That route needs a session cookie, so before sign-in it answers `401 unauthorized` and the browser logs the failed request; the page reads any non-OK answer from it as "no session" and shows the sign-in form, which makes the 401 the expected answer on a first visit.
 
 A launch is refused, with its reason shown on the dashboard, while `web.publicOrigin` is unset or not https or the pinned engine image reference is not digest-pinned.
-The web UI keeps an error visible until the user dismisses it with its Dismiss button: switching tabs and reloading a panel leave the line standing, and only the same action succeeding on a retry clears it, which includes reopening the Logs tab.
+The web UI keeps an error visible until the Dismiss button beside it is pressed, the session ends, or a retry of the action that wrote it comes back without an error of its own: switching tabs leaves the line standing, while the Dashboard's Refresh clears `dashboardError` and `instanceError`, the Settings Reload clears `settingsError`, `sshKeysError`, and `telaLinksError`, and reopening the Logs tab clears `controlLogError` once its log read has come back.
 
 ## Massed key, runtime settings, and secrets
 

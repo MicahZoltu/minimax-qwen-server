@@ -24,7 +24,7 @@ import {
 import { submitJob } from "./submission.ts";
 
 const TELA_PREFIX = `/${TELA_MODEL}`;
-// The nginx `/tela/v1/videos` location in `docs/deployment.md` "Reverse proxy" sets `proxy_request_buffering off` and the Caddy block there sets no buffering directive, so a slow upload can stream straight to the service and this deadline is what bounds how long one upload can hold a body-read slot: two minutes still carries a full body at under a megabyte per second.
+// The nginx `/tela/v1/videos` location in `docs/deployment.md` "Reverse proxy" sets `proxy_request_buffering off` and the Caddy block there sets no buffering directive, so a slow upload can stream straight to the service and this deadline is what bounds how long one upload can hold a body-read slot: two minutes still carries a full body at under a megabyte per second, though `Bun.serve`'s 60 s `idleTimeout` in `control/src/index.ts` closes a served upload at about a minute, before this deadline is reached.
 const MAX_TELA_BODY_READ_MS = 2 * 60_000;
 const MAX_CONCURRENT_BODY_READS = 2;
 const VIDEO_KIND = "video";

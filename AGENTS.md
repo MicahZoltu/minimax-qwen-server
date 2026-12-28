@@ -550,8 +550,8 @@ A comment earns its place only by adding something the name, signature, and type
 **Good** — explains *why*, information the code cannot carry:
 
 ```typescript
-// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; responses with an error status are classified from the status before the body is read.
-export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; an error response is classified from its status alone, so an unreadable, oversized, or stalled error body only costs the refusal its excerpt, read under the deadline the caller supplies.
+export async function readAdapterJson(res: Response, operation: string, excerptDeadline: () => ReadDeadline): Promise<unknown> {
 ```
 
 **Bad** — restates *what* the signature already says:

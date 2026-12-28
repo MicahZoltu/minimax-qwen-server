@@ -562,6 +562,28 @@ describe("video submission", () => {
 		expect(accepted.map((res) => res.status)).toEqual([202, 202]);
 	});
 
+	test("answers a submission whose body read reaches its deadline with the documented 400", async () => {
+		// The clock steps five minutes per read, past the two-minute body-read deadline, so the read ends without two minutes of wall time.
+		let clock = 1_800_000_000_000;
+		const pastDeadline = makeContext(store, {
+			now: () => {
+				clock += 5 * 60_000;
+				return clock;
+			},
+		});
+		const stalled = slowVideoRequest();
+
+		const res = await createTelaFacade().handle(stalled.request, pastDeadline.context);
+
+		expect(res.status).toBe(400);
+		expectCors(res);
+		const error = requireRecord((await jsonRecord(res)).error, "error");
+		expect(error.type).toBe("invalid_request_error");
+		expect(error.code).toBe("invalid_request");
+		expect(error.message).toBe("request body read timed out");
+		expect(store.listJobs()).toHaveLength(0);
+	});
+
 	test("refuses new staging once a user's staged inputs reach the byte cap", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
 		const inputs = requireArray(store.getJob(id)?.params.inputs, "params.inputs");
