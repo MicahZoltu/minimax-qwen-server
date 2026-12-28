@@ -83,18 +83,32 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .conn-on { background: #10331a; color: var(--ok); }
 .conn-off { background: #33100f; color: var(--bad); }
 
-/* The notice floats over the page instead of taking a row in the document, so showing a message never shifts the content below it. */
-.notice {
+/* Both raised boxes share one fixed corner stack, so they float out of flow, never overlap each other, and an error cannot be hidden by the top bar at any width. */
+.notices {
 	position: fixed;
 	bottom: 18px;
 	right: 18px;
 	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 10px;
 	max-width: min(420px, calc(100vw - 36px));
+}
+
+.notice {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	max-width: 100%;
 	padding: 10px 12px;
 	border: 1px solid var(--warn);
 	background: #2b2410;
 	border-radius: 8px;
 }
+
+.notice > span { flex: 1; }
+.error-notice { border-color: var(--bad); background: #33100f; color: #ffb4b0; }
 
 main { padding: 18px; display: grid; gap: 18px; }
 main > .panel { display: none; }
@@ -142,7 +156,8 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 
 .tag { background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
 
-.inline-error { color: var(--bad); margin: 8px 0; }
+.inline-error { display: flex; align-items: center; gap: 8px; color: var(--bad); margin: 8px 0; }
+.inline-error > span { flex: 1; }
 
 /* The top bar is one flex row, so an error line inside it pushes the tabs and the actions past the viewport at narrow widths; the logout refusal sits on its own line under the bar instead. */
 .logout-error { margin: 12px 18px 0; }

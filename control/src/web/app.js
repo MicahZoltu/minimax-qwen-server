@@ -29,7 +29,6 @@ const state = {
 	sshKeysLoaded: false,
 	runtime: null,
 	instance: null,
-	noticeTimer: null,
 	lastFocused: null
 };
 
@@ -59,26 +58,60 @@ function cell(value, className) {
 	return make("td", className, value === null || value === undefined ? "\u2014" : value);
 }
 
+function dismissButton(onDismiss) {
+	const button = make("button", "ghost small", "Dismiss");
+	button.type = "button";
+	button.addEventListener("click", onDismiss);
+	return button;
+}
+
 function setError(id, message) {
 	const node = $(id);
 	if (!node) return;
-	if (message) {
-		node.textContent = message;
-		node.hidden = false;
-	} else {
-		node.textContent = "";
+	clear(node);
+	if (!message) {
 		node.hidden = true;
+		return;
 	}
+	node.appendChild(make("span", null, message));
+	node.appendChild(dismissButton(function () {
+		setError(id, "");
+	}));
+	node.hidden = false;
+}
+
+function showNotice(node, message, className) {
+	clear(node);
+	node.className = className;
+	node.appendChild(make("span", null, message));
+	node.appendChild(dismissButton(function () {
+		clear(node);
+		node.hidden = true;
+	}));
+	node.hidden = false;
 }
 
 function notice(message) {
-	const node = $("notice");
-	node.textContent = message;
-	node.hidden = false;
-	if (state.noticeTimer) clearTimeout(state.noticeTimer);
-	state.noticeTimer = setTimeout(function () {
-		node.hidden = true;
-	}, 6000);
+	showNotice($("notice"), message, "notice");
+}
+
+function errorNotice(message) {
+	showNotice($("errorNotice"), message, "notice error-notice");
+}
+
+function hideNotice(id) {
+	const node = $(id);
+	clear(node);
+	node.hidden = true;
+}
+
+// Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
+function clearErrors() {
+	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "createUserError"].forEach(function (id) {
+		setError(id, "");
+	});
+	hideNotice("notice");
+	hideNotice("errorNotice");
 }
 
 function readJson(res) {
@@ -153,7 +186,7 @@ function setConnection(connected) {
 function showLogin() {
 	state.user = null;
 	clearTelaLinks();
-	setError("logoutError", "");
+	clearErrors();
 	// The panels belong to the account that just left, so the next sign-in starts on the dashboard; refreshAll() reads everything the dashboard needs, while the panels behind the other tabs reload when their tab is selected.
 	selectTab("dashboard");
 	$("loginView").hidden = false;
@@ -263,6 +296,8 @@ function withBusyButton(button, action) {
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
 	const button = $("refreshDashboard");
+	setError("dashboardError", "");
+	setError("instanceError", "");
 	return withBusyButton(button, function () {
 		return recheckPrerequisites().then(function (failure) {
 			return loadDashboard().then(function () {
@@ -271,13 +306,12 @@ function refreshDashboard() {
 		});
 	}).catch(function (err) {
 		console.error("dashboard refresh failed", err);
-		notice("Dashboard refresh failed: " + err.message);
+		errorNotice("Dashboard refresh failed: " + err.message);
 	});
 }
 
 function loadInstance() {
 	return api("api/instance").then(function (data) {
-		setError("instanceError", "");
 		state.instance = data;
 		renderInstance(data);
 	}).catch(function (err) {
@@ -410,7 +444,6 @@ function renderCapacity(dl, a) {
 
 function loadQueue() {
 	return api("api/queue").then(function (data) {
-		setError("queueError", "");
 		state.queue = itemsOf(data, "jobs");
 		renderQueue();
 	}).catch(function (err) {
@@ -468,18 +501,21 @@ function renderQueue() {
 
 function moveJob(id, position) {
 	if (position < 0) return Promise.resolve();
+	setError("queueError", "");
 	return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: position } })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
 
 function bumpJob(id) {
+	setError("queueError", "");
 	return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
 
 function cancelJob(id) {
+	setError("queueError", "");
 	return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
@@ -492,12 +528,16 @@ function loadOutputs() {
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
 	return api("api/outputs" + (query ? "?" + query : "")).then(function (data) {
-		setError("outputsError", "");
 		state.outputs = itemsOf(data, "outputs");
 		renderOutputs();
 	}).catch(function (err) {
 		setError("outputsError", err.message);
 	});
+}
+
+function applyOutputFilters() {
+	setError("outputsError", "");
+	return loadOutputs();
 }
 
 function renderOutputs() {
@@ -581,14 +621,13 @@ function loadJobs() {
 		});
 		if (current) select.value = current;
 	}).catch(function (err) {
-		notice("Failed to load jobs: " + err.message);
+		errorNotice("Failed to load jobs: " + err.message);
 	});
 }
 
 // The status read feeds both the Logs panel's snapshot and the dashboard's prerequisites, so the caller names the error line that shows a failure of the read: the Logs tab names its own line and the dashboard names the dashboard's.
 function loadStatus(errorSlot) {
 	return api("api/status").then(function (data) {
-		setError(errorSlot, "");
 		$("statusView").textContent = JSON.stringify(data, null, 2);
 		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
@@ -598,6 +637,7 @@ function loadStatus(errorSlot) {
 
 function refreshStatusSnapshot() {
 	const button = $("refreshStatus");
+	setError("statusError", "");
 	return withBusyButton(button, function () {
 		return loadStatus("statusError");
 	}).catch(function (err) {
@@ -637,8 +677,8 @@ function loadJobLog() {
 
 function loadControlLog() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
+	setError("controlLogError", "");
 	return api("api/logs").then(function (data) {
-		setError("controlLogError", "");
 		const lines = itemsOf(data, "lines");
 		$("controlLogView").textContent = lines.join("\n");
 	}).catch(function (err) {
@@ -801,7 +841,6 @@ function renderSshKeyOptions() {
 function loadSshKeys() {
 	return api("api/settings/ssh-keys")
 		.then(function (data) {
-			setError("sshKeysError", "");
 			state.sshKeys = itemsOf(data, "sshKeys");
 			if (data.sshKeysRead === "failed") {
 				setError("sshKeysError", "The Massed SSH key listing could not be read" + (data.sshKeysReadReason ? " (" + data.sshKeysReadReason + ")" : "") + "; only a key already saved is offered.");
@@ -833,7 +872,6 @@ function loadSecrets() {
 function loadTelaLinks() {
 	const listingSeq = state.telaLinkMintSeq;
 	return api("api/users").then(function (data) {
-		setError("telaLinksError", "");
 		state.telaUsers = itemsOf(data, "users");
 		renderTelaLinks(listingSeq);
 	}).catch(function (err) {
@@ -962,6 +1000,7 @@ function clearCreateUserForm() {
 }
 
 function rotateTelaSecret(id) {
+	setError("telaLinksError", "");
 	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
 		.then(function (data) {
 			state.telaLinkMintSeq += 1;
@@ -975,6 +1014,7 @@ function rotateTelaSecret(id) {
 }
 
 function revokeTelaSecret(id) {
+	setError("telaLinksError", "");
 	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
 		.then(function () {
 			delete state.telaLinksByUser[id];
@@ -1000,9 +1040,8 @@ function copyTelaLink(input, link) {
 		});
 }
 
-// Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it. The error line is cleared here rather than after the read, so a re-check that reports a failure is not cleared by the panel read that settled beside it.
+// Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it.
 function loadSettings() {
-	setError("settingsError", "");
 	state.sshKeysLoaded = false;
 	setSshKeySelectPending();
 	return api("api/settings")
@@ -1018,6 +1057,9 @@ function loadSettings() {
 // Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the panel's error slot.
 function reloadSettings() {
 	const button = $("refreshSettings");
+	setError("settingsError", "");
+	setError("sshKeysError", "");
+	setError("telaLinksError", "");
 	return withBusyButton(button, function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
 	}).catch(function (err) {
@@ -1100,6 +1142,7 @@ function recheckPrerequisitesInSettings() {
 }
 
 function saveSecret(name) {
+	setError("settingsError", "");
 	const input = $("secretValue-" + name);
 	const value = input.value;
 	if (!value) {
@@ -1118,6 +1161,7 @@ function saveSecret(name) {
 }
 
 function deleteSecret(name) {
+	setError("settingsError", "");
 	return api("api/settings/secrets/" + name, { method: "DELETE" })
 		.then(function () {
 			notice(name + " deleted.");
@@ -1173,7 +1217,7 @@ function wire() {
 	$("launchBtn").addEventListener("click", launchInstance);
 	$("restartBtn").addEventListener("click", restartInstance);
 	$("terminateBtn").addEventListener("click", terminateInstance);
-	$("applyFilters").addEventListener("click", loadOutputs);
+	$("applyFilters").addEventListener("click", applyOutputFilters);
 	$("loadLog").addEventListener("click", loadJobLog);
 	$("loadControlLog").addEventListener("click", loadControlLog);
 	$("previewClose").addEventListener("click", closePreview);

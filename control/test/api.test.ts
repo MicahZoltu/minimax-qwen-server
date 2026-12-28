@@ -2793,7 +2793,8 @@ describe("control plane logs route", () => {
 		const body = await jsonRecord(res);
 		const lines = requireArray(body.lines, "lines").map((line) => requireString(line, "log line"));
 		expect(stdout).toHaveLength(2);
-		expect(lines).toEqual([requireString(stdout[0], "stdout line")]);
+		const stdoutLine = requireString(stdout[0], "stdout line");
+		expect(lines).toEqual([stdoutLine.replace(/\n$/, "")]);
 		expect(lines[0]).toContain("[redacted]");
 		expect(lines[0]).not.toContain("secret-token");
 		expect(JSON.stringify(body)).not.toContain("generated-secret");

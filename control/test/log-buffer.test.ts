@@ -34,6 +34,25 @@ describe("LogBuffer", () => {
 		expect(buffer.lines()).toEqual(["first", "second", "third"]);
 	});
 
+	test("stores a line without its trailing line terminator", () => {
+		const buffer = createLogBuffer();
+		buffer.record("first\n");
+		buffer.record("second\r\n");
+		buffer.record("third\r");
+		buffer.record("fourth");
+
+		expect(buffer.lines()).toEqual(["first", "second", "third", "fourth"]);
+	});
+
+	test("strips the terminator before applying the per-line cap", () => {
+		const buffer = createLogBuffer();
+		const fitted = "x".repeat(MAX_RETAINED_LOG_LINE_CHARS - 1) + "\n";
+
+		buffer.record(fitted);
+
+		expect(buffer.lines()).toEqual(["x".repeat(MAX_RETAINED_LOG_LINE_CHARS - 1)]);
+	});
+
 	test("truncates a line longer than the per-line cap", () => {
 		const buffer = createLogBuffer();
 		const longLine = "x".repeat(MAX_RETAINED_LOG_LINE_CHARS + 100);
