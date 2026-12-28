@@ -951,6 +951,7 @@ export class InstanceProvisioner implements Provisioner {
 				if (status.phase === "failed") {
 					const settled = this.supersededRecord(stamp);
 					if (settled !== null) return settled;
+					this.log.error("instance bootstrap failed", { step: status.step, error: status.error });
 					return this.failRecord(status.error ?? "bootstrap failed");
 				}
 				await this.recoverContainers(status);

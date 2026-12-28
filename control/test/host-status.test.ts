@@ -2,16 +2,33 @@ import { describe, expect, test } from "bun:test";
 import { HostStatusError, parseHostState } from "../src/host-status.ts";
 
 describe("parseHostState", () => {
-	test("reads phase, ready, error, and models", () => {
+	test("reads phase, bootstrap step, ready, error, and models", () => {
 		const state = parseHostState(
 			JSON.stringify({
-				host: { phase: "ready", ready: true, error: null },
+				host: { phase: "ready", bootstrap_step: "ready", ready: true, error: null },
 				models: [{ name: "tela", running: true, health: "ok" }],
 			}),
 		);
 		expect(state.ready).toBe(true);
 		expect(state.phase).toBe("ready");
+		expect(state.step).toBe("ready");
 		expect(state.models[0]?.health).toBe("ok");
+	});
+
+	test("reads the bootstrap step a failed host reported", () => {
+		const state = parseHostState(
+			JSON.stringify({
+				host: { phase: "failed", bootstrap_step: "pull-image", error: "image pull failed: unauthorized" },
+			}),
+		);
+		expect(state.phase).toBe("failed");
+		expect(state.step).toBe("pull-image");
+		expect(state.error).toBe("image pull failed: unauthorized");
+	});
+
+	test("reports no bootstrap step when the host status omits or mistypes it", () => {
+		expect(parseHostState("{}").step).toBeNull();
+		expect(parseHostState(JSON.stringify({ host: { bootstrap_step: 7 } })).step).toBeNull();
 	});
 
 	test("throws on malformed JSON instead of silently reading an empty state", () => {

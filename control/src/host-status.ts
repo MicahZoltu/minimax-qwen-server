@@ -50,6 +50,7 @@ export function parseHostState(text: string): HostState {
 	}
 	return {
 		phase: typeof host.phase === "string" ? host.phase : "unknown",
+		step: typeof host.bootstrap_step === "string" ? host.bootstrap_step : null,
 		ready: host.ready === true,
 		error: typeof host.error === "string" ? host.error : null,
 		guardOk: queueState.guard_ok === true,

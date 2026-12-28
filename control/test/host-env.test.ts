@@ -215,3 +215,35 @@ describe("host guard refusals", () => {
 		expect(hot.stderr).toContain("95000");
 	});
 });
+
+// The step's fail message carries a failed tool's own output, so the excerpt collapses and caps it through the shell helper the host scripts source.
+function failureExcerpt(input: string): string {
+	const result = spawnSync(
+		"bash",
+		[
+			"-c",
+			'set -euo pipefail; source "$1/host/env.sh"; failure_excerpt "$2"',
+			"_",
+			REPO_ROOT,
+			input,
+		],
+		{ encoding: "utf8" },
+	);
+	expect(result.stderr).toBe("");
+	expect(result.status).toBe(0);
+	return result.stdout;
+}
+
+describe("host failure excerpt", () => {
+	test("collapses a multi-line tool message into one trimmed line", () => {
+		expect(failureExcerpt("Error response from daemon:\n\tunauthorized: pull access denied\n\n")).toBe(
+			"Error response from daemon: unauthorized: pull access denied",
+		);
+	});
+
+	test("caps a long tool message at the configured length and marks the truncation", () => {
+		const limit = Number(hostEnvValue("FAILURE_EXCERPT_CHARS"));
+		const excerpt = failureExcerpt("x".repeat(limit + 50));
+		expect(excerpt).toBe(`${"x".repeat(limit)}...`);
+	});
+});

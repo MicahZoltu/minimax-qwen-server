@@ -37,14 +37,24 @@ async function buildHostPayload(
 	return gzipSync(createTar(entries));
 }
 
-function resolveLaunch(ctx: AppContext, req: Request): ResolvedSecrets | null {
+type LaunchRefusalReason = "missing" | "unknown or expired";
+
+type LaunchResolution =
+	| { kind: "resolved"; secrets: ResolvedSecrets }
+	| { kind: "refused"; reason: LaunchRefusalReason };
+
+function resolveLaunch(ctx: AppContext, req: Request): LaunchResolution {
 	const token = bearerToken(req);
-	if (token === null) return null;
-	return ctx.launchSecrets.resolve(token);
+	if (token === null) return { kind: "refused", reason: "missing" };
+	const resolved = ctx.launchSecrets.resolve(token);
+	if (resolved === null) return { kind: "refused", reason: "unknown or expired" };
+	return { kind: "resolved", secrets: resolved };
 }
 
-function authorized(ctx: AppContext, req: Request): boolean {
-	return resolveLaunch(ctx, req) !== null;
+// The refusal carries only the route and the reason, never the presented token, so an operator can see why a host request was refused without a credential entering the control plane log.
+function refuseLaunch(ctx: AppContext, path: string, reason: LaunchRefusalReason): Response {
+	ctx.logger.warn("launch token refused", { path, reason });
+	return errorResponse("invalid or expired launch token", 401);
 }
 
 export function registerHost(router: Router<AppContext>): void {
@@ -64,7 +74,10 @@ export function registerHost(router: Router<AppContext>): void {
 		"GET",
 		"/host/payload.tar.gz",
 		async (req, _params, ctx) => {
-			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
+			const launch = resolveLaunch(ctx, req);
+			if (launch.kind === "refused") {
+				return refuseLaunch(ctx, "/host/payload.tar.gz", launch.reason);
+			}
 			try {
 				const bytes = await payload(ctx);
 				return new Response(bytes, {
@@ -86,9 +99,9 @@ export function registerHost(router: Router<AppContext>): void {
 		"GET",
 		"/host/secrets",
 		(req, _params, ctx) => {
-			const resolved = resolveLaunch(ctx, req);
-			if (resolved === null) return errorResponse("invalid or expired launch token", 401);
-			return json(resolved.secrets, 200, { "cache-control": "no-store" });
+			const launch = resolveLaunch(ctx, req);
+			if (launch.kind === "refused") return refuseLaunch(ctx, "/host/secrets", launch.reason);
+			return json(launch.secrets.secrets, 200, { "cache-control": "no-store" });
 		},
 		{ public: true },
 	);

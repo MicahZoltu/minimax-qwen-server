@@ -134,3 +134,17 @@ export DOCKER_BUILDX_VERSION=0.38.0-1
 export DOCKER_COMPOSE_VERSION=5.6.0-1
 export NVIDIA_CONTAINER_TOOLKIT_VERSION=1.20.1-1
 export HUGGINGFACE_HUB_VERSION=2.2.0
+
+# Collapses a failed tool's output to one trimmed line capped at FAILURE_EXCERPT_CHARS, so a step error names the tool's reason instead of only that the command failed.
+failure_excerpt() {
+	local text="${1:-}" collapsed
+	collapsed="$(printf '%s' "$text" | tr -s '[:space:]' ' ' || true)"
+	collapsed="${collapsed# }"
+	collapsed="${collapsed% }"
+	if [ "${#collapsed}" -le "$FAILURE_EXCERPT_CHARS" ]; then
+		printf '%s' "$collapsed"
+		return 0
+	fi
+	printf '%s...' "${collapsed:0:$FAILURE_EXCERPT_CHARS}"
+	return 0
+}

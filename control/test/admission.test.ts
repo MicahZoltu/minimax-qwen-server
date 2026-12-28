@@ -308,7 +308,7 @@ describe("ssh host status provider", () => {
 			exec: async (): Promise<ExecResult> => ({
 				code: 0,
 				stdout: JSON.stringify({
-					host: { ready: true, queue: { guard_ok: true, admit: true } },
+					host: { bootstrap_step: "ready", ready: true, queue: { guard_ok: true, admit: true } },
 					models: [
 						{ name: "tela", running: true, health: "ok", vram_used_mb: 81920 },
 					],

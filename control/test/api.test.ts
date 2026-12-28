@@ -1865,6 +1865,52 @@ describe("launch secret endpoint", () => {
 		expect(invalid.status).toBe(401);
 	});
 
+	test("logs a refused launch token with the route and reason but never the token value", async () => {
+		const lines: string[] = [];
+		const local = makeContext(store, {
+			logger: new Logger("warn", (line) => lines.push(line)),
+		});
+		registerRoutes(local.context.router);
+
+		const missing = await local.context.router.handle(request("/host/secrets"));
+		expect(missing.status).toBe(401);
+		const payloadMissing = await local.context.router.handle(request("/host/payload.tar.gz"));
+		expect(payloadMissing.status).toBe(401);
+		const unknown = await local.context.router.handle(
+			request("/host/secrets", { headers: { authorization: "Bearer refused-launch-token" } }),
+		);
+		expect(unknown.status).toBe(401);
+
+		const refusals = lines.filter((line) => line.includes("launch token refused"));
+		expect(refusals).toHaveLength(3);
+		expect(
+			refusals.some(
+				(line) =>
+					line.includes('"message":"launch token refused"') &&
+					line.includes('"path":"/host/secrets"') &&
+					line.includes('"reason":"missing"'),
+			),
+		).toBe(true);
+		expect(
+			refusals.some(
+				(line) =>
+					line.includes('"path":"/host/payload.tar.gz"') &&
+					line.includes('"reason":"missing"'),
+			),
+		).toBe(true);
+		expect(
+			refusals.some(
+				(line) =>
+					line.includes('"path":"/host/secrets"') &&
+					line.includes('"reason":"unknown or expired"'),
+			),
+		).toBe(true);
+		for (const line of refusals) {
+			expect(line).toContain('"level":"warn"');
+			expect(line).not.toContain("refused-launch-token");
+		}
+	});
+
 	test("serves HF_TOKEN and TELA_API_KEY over a short-lived tokenized endpoint", async () => {
 		let sequence = 0;
 		const local = makeContext(store, {

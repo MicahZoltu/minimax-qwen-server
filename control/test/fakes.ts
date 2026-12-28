@@ -248,6 +248,7 @@ export class FakeSsh implements SshTransport {
 export const READY_HOST_STATUS = JSON.stringify({
 	host: {
 		phase: "ready",
+		bootstrap_step: "ready",
 		ready: true,
 		error: null,
 		queue: { guard_ok: true, admit: true },

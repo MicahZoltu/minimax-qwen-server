@@ -81,6 +81,8 @@ HOST_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 HOST_UPDATED_AT="$HOST_STARTED_AT"
 HOST_BOOTSTRAP_STEP=start
 HOST_ERROR=""
+SECRETS_FAILURE=""
+PULL_FAILURE=""
 
 step() {
 	HOST_BOOTSTRAP_STEP="$1"
@@ -317,13 +319,41 @@ hf_cli() {
 	fi
 }
 
+# A loud fetch: every way it cannot deliver ends in a non-zero return with the reason in SECRETS_FAILURE, so the caller's fail names the real cause; curl's stderr is captured into a file the excerpt reads, while the response body that carries HF_TOKEN never leaves the resp variable.
 load_launch_secrets() {
-	[ -n "${HOST_LAUNCH_TOKEN:-}" ] || return 0
-	[ -n "${CONTROL_URL:-}" ] || return 0
-	local resp
-	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$CONTROL_URL/host/secrets" 2>/dev/null || true)"
-	[ -n "$resp" ] || return 0
-	local token key
+	local resp curl_error curl_status=0 errfile token key
+	if [ -z "${HOST_LAUNCH_TOKEN:-}" ]; then
+		SECRETS_FAILURE="HOST_LAUNCH_TOKEN is not set"
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	fi
+	if [ -z "${CONTROL_URL:-}" ]; then
+		SECRETS_FAILURE="CONTROL_URL is not set"
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	fi
+	errfile="$(mktemp)" || {
+		SECRETS_FAILURE="could not create a temporary file for curl's error output"
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	}
+	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$CONTROL_URL/host/secrets" 2>"$errfile")" || curl_status=$?
+	curl_error="$(failure_excerpt "$(cat "$errfile" 2>/dev/null || true)")"
+	rm -f "$errfile"
+	if [ "$curl_status" -ne 0 ]; then
+		if [ -n "$curl_error" ]; then
+			SECRETS_FAILURE="request failed: ${curl_error}"
+		else
+			SECRETS_FAILURE="request failed with curl exit ${curl_status}"
+		fi
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	fi
+	if [ -z "$resp" ]; then
+		SECRETS_FAILURE="response was empty"
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	fi
 	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 	if [ -n "$token" ]; then
 		HF_TOKEN="$token"
@@ -334,7 +364,27 @@ load_launch_secrets() {
 		TELA_API_KEY="$key"
 		export TELA_API_KEY
 	fi
+	if [ -z "$token" ] && [ -z "$key" ]; then
+		SECRETS_FAILURE="response included neither HF_TOKEN nor TELA_API_KEY"
+		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
+		return 1
+	fi
 	return 0
+}
+
+# Docker's own pull output becomes the step's error message through the excerpt; the image reference is public, so no secret reaches it.
+pull_tela_image() {
+	local output status=0 excerpt
+	output="$(docker_cmd pull "$TELA_IMAGE" 2>&1)" || status=$?
+	if [ "$status" -eq 0 ]; then
+		return 0
+	fi
+	excerpt="$(failure_excerpt "$output")"
+	if [ -z "$excerpt" ]; then
+		excerpt="docker pull exited $status"
+	fi
+	PULL_FAILURE="$excerpt"
+	return 1
 }
 
 fetch_hf_file() {
@@ -450,7 +500,9 @@ harden_ssh || printf 'bootstrap: SSH password-auth hardening did not apply\n' >&
 step fetch-secrets
 
 check_disk "$EXIT_SECRETS" fetch-secrets
-load_launch_secrets
+if ! load_launch_secrets; then
+	fail "$EXIT_SECRETS" fetch-secrets "launch secrets fetch failed: ${SECRETS_FAILURE}"
+fi
 if [ -z "$TELA_API_KEY" ]; then
 	fail "$EXIT_SECRETS" fetch-secrets "launch secrets did not include TELA_API_KEY"
 fi
@@ -461,7 +513,9 @@ step pull-image
 
 check_disk "$EXIT_IMAGE" pull-image
 
-docker_cmd pull "$TELA_IMAGE" || fail "$EXIT_IMAGE" pull-image "tela image pull failed"
+if ! pull_tela_image; then
+	fail "$EXIT_IMAGE" pull-image "image $TELA_IMAGE pull failed: ${PULL_FAILURE}"
+fi
 docker_cmd image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" pull-image "image $TELA_IMAGE not present after pull"
 
 check_disk "$EXIT_IMAGE" pull-image

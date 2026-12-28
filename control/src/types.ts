@@ -325,6 +325,7 @@ export interface HostModelState {
 
 export interface HostState {
 	phase: string;
+	step: string | null;
 	ready: boolean;
 	error: string | null;
 	guardOk: boolean;

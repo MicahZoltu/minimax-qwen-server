@@ -259,6 +259,7 @@ async function provisionFailureOf(operation: Promise<unknown>): Promise<Provisio
 function readyStatus(): string {
 	const state: HostState = {
 		phase: "ready",
+		step: "ready",
 		ready: true,
 		error: null,
 		guardOk: true,
@@ -278,6 +279,7 @@ function readyStatus(): string {
 	return JSON.stringify({
 		host: {
 			phase: state.phase,
+			bootstrap_step: state.step,
 			ready: state.ready,
 			error: state.error,
 			queue: { guard_ok: state.guardOk, admit: state.admit },
@@ -1286,6 +1288,37 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(detail).not.toContain("\n");
 		expect(detail).not.toContain("TAIL-MARKER");
 		expect(detail.length).toBe(303);
+	});
+
+	test("logs the host's failing bootstrap step and error when the host reports failure", async () => {
+		massed.instance = massedInstance();
+		const hostError = "image pull failed: unauthorized";
+		ssh.statusQueue.push({
+			code: 0,
+			stdout: JSON.stringify({
+				host: {
+					phase: "failed",
+					bootstrap_step: "pull-image",
+					ready: false,
+					error: hostError,
+					queue: { guard_ok: false, admit: false },
+				},
+				models: [],
+			}),
+			stderr: "",
+		});
+		const lines: string[] = [];
+		const provisioner = makeProvisioner({}, undefined, new Logger("error", (line) => lines.push(line)));
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toBe(hostError);
+		const failure = lines.find((line) => line.includes("instance bootstrap failed"));
+		if (failure === undefined) throw new Error("no bootstrap failure log line");
+		expect(failure).toContain('"level":"error"');
+		expect(failure).toContain('"step":"pull-image"');
+		expect(failure).toContain("unauthorized");
 	});
 
 	test("names the failing host health read in lastError when the host never becomes ready", async () => {
