@@ -40,7 +40,7 @@ async function preferredSelection(ctx: AppContext): Promise<PreferredSelection> 
 	}
 }
 
-// Restart and terminate both ask Massed to act on the instance a record names, so a failure the provisioner classified — no instance to restart, a vendor instance that is gone, a teardown that ran out of attempts — is answered with its reason rather than the router's generic 500.
+// A terminate the provisioner classified — a teardown that ran out of attempts — is answered with its reason rather than the router's generic 500, while an unclassified defect is not this helper's to answer and propagates.
 function provisionFailureResponse(error: unknown): Response | null {
 	if (!(error instanceof ProvisionError)) return null;
 	return conflict(error.message);
@@ -50,7 +50,11 @@ function provisionFailureResponse(error: unknown): Response | null {
 // The voided chain has no caller to catch a rejection, so a failed boot is logged here rather than left to reach the process-exit handler an unhandled rejection triggers.
 function reportBootFailure(ctx: AppContext, operation: "launch" | "restart", boot: Promise<unknown>): void {
 	void boot.catch((error: unknown) => {
-		ctx.logger.error(`instance ${operation} failed`, { reason: errorMessage(error) });
+		if (error instanceof ProvisionError) {
+			ctx.logger.warn(`instance ${operation} failed`, { reason: errorMessage(error) });
+			return;
+		}
+		ctx.logger.error(`instance ${operation} failed unexpectedly`, { reason: errorMessage(error) });
 	});
 }
 
@@ -132,7 +136,7 @@ export function registerInstance(router: Router<AppContext>): void {
 			const start = await ctx.provisioner.startRestart();
 			if (start.kind === "refused") return conflict(start.error.message);
 			reportBootFailure(ctx, "restart", start.settled);
-			return json({ instance: toInstanceView(start.record, derivedFor(ctx), null) }, 202);
+			return json({ instance: currentView(ctx) }, 202);
 		},
 		{ admin: true },
 	);

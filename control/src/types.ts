@@ -105,9 +105,10 @@ export interface LaunchOptions {
 }
 
 // A restart answers its caller once the vendor accepted the reboot and hands the boot back to await separately, so a request in front of a slow boot is not held open.
+// The boot behind `settled` resolves on a classified failure too, with the record already settled in error or terminated; only a programming defect rejects it, and an unconsumed rejection reaches handleUnhandledRejection and exits the process, so a caller that drops `settled` must attach a handler to it instead.
 export type RestartStart =
 	| { kind: "refused"; error: Error }
-	| { kind: "restarting"; record: InstanceRecord; settled: Promise<InstanceRecord> };
+	| { kind: "restarting"; settled: Promise<InstanceRecord> };
 
 export interface Provisioner {
 	ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord>;

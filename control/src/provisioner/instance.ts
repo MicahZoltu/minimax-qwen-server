@@ -579,8 +579,8 @@ export class InstanceProvisioner implements Provisioner {
 			const cls = classifyMassedError(error);
 			return { kind: "refused", error: new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error }) };
 		}
-		const updated = this.persist({ status: "booting", readyAt: null, lastError: null });
-		return { kind: "restarting", record: updated, settled: this.awaitReady() };
+		this.persist({ status: "booting", readyAt: null, lastError: null });
+		return { kind: "restarting", settled: this.awaitReady() };
 	}
 
 	// The pass the instance's startup command carries is the one this provisioner issued for the launch, so a restart renews that one; a pass issued by an earlier control-plane process is not in memory and has nothing to renew.
@@ -645,86 +645,95 @@ export class InstanceProvisioner implements Provisioner {
 		const regionName = this.regionOverride ?? this.constants.massed.regionName;
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
-
-		const refusal = launchRefusal(this.settings, this.constants);
-		if (refusal !== null) {
-			this.log.error("instance launch refused", { reason: refusal });
-			return this.failRecord(refusal);
-		}
-
-		let sku: GpuSku;
 		try {
-			sku = await this.resolveTarget();
+			const refusal = launchRefusal(this.settings, this.constants);
+			if (refusal !== null) {
+				this.log.error("instance launch refused", { reason: refusal });
+				return this.failRecord(refusal);
+			}
+
+			let sku: GpuSku;
+			try {
+				sku = await this.resolveTarget();
+			} catch (error) {
+				if (!(error instanceof ProvisionError)) throw error;
+				return this.failRecord(error.message);
+			}
+			const imageId = this.constants.massed.launchImageId;
+
+			this.persist({
+				productName: sku.name,
+				region: regionName,
+				imageId,
+				priceCentsPerHour: sku.priceCentsPerHour,
+			});
+
+			let sshKeyNames: string[];
+			try {
+				sshKeyNames = await this.resolveSshKeyNames();
+			} catch (error) {
+				if (!(error instanceof ProvisionError)) throw error;
+				return this.failRecord(error.message);
+			}
+
+			const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
+			const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
+			this.launchToken = launchToken;
+			const spec: LaunchSpec = {
+				imageId,
+				productName: sku.name,
+				regionName,
+				instanceName,
+				command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
+					payloadDir: this.constants.host.payloadDir,
+					bootstrapScript: this.constants.host.bootstrapScript,
+					env: this.launchEnv(),
+					launchToken,
+				}),
+				sshKeys: sshKeyNames,
+			};
+
+			this.log.info("instance launch requested", {
+				name: instanceName,
+				region: regionName,
+				product: sku.name,
+			});
+
+			let result: { uuid: string; warning?: string };
+			try {
+				result = await this.launchWithRetry(spec);
+			} catch (error) {
+				if (error instanceof ProvisionError) return this.failRecord(error.message);
+				if (!isMassedError(error)) throw error;
+				return this.failRecord(classifyMassedError(error).message);
+			}
+
+			this.persist({
+				uuid: result.uuid,
+				name: instanceName,
+				status: "booting",
+				launchedAt: this.nowIso(),
+				launchWarning: result.warning !== undefined ? redactText(result.warning) : null,
+				ip: null,
+				osBooted: false,
+				active: false,
+				lastError: null,
+			});
+
+			if (result.warning !== undefined) {
+				this.persist({ degraded: true });
+			}
+
+			return await this.awaitReady();
 		} catch (error) {
-			if (!(error instanceof ProvisionError)) throw error;
-			return this.failRecord(error.message);
+			// A defect escaping the launch chain leaves the record launching with no error, so the record is settled in error here before the rejection reaches the detached caller; a boot-chain defect has already settled it and the status guard leaves that write alone.
+			const record = this.record ?? this.store.latestInstance();
+			if (record !== null && record.status === "launching") {
+				this.record = record;
+				this.failRecord(errorMessage(error));
+			}
+			throw error;
 		}
-		const imageId = this.constants.massed.launchImageId;
-
-		this.persist({
-			productName: sku.name,
-			region: regionName,
-			imageId,
-			priceCentsPerHour: sku.priceCentsPerHour,
-		});
-
-		let sshKeyNames: string[];
-		try {
-			sshKeyNames = await this.resolveSshKeyNames();
-		} catch (error) {
-			if (!(error instanceof ProvisionError)) throw error;
-			return this.failRecord(error.message);
-		}
-
-		const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
-		const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
-		this.launchToken = launchToken;
-		const spec: LaunchSpec = {
-			imageId,
-			productName: sku.name,
-			regionName,
-			instanceName,
-			command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
-				payloadDir: this.constants.host.payloadDir,
-				bootstrapScript: this.constants.host.bootstrapScript,
-				env: this.launchEnv(),
-				launchToken,
-			}),
-			sshKeys: sshKeyNames,
-		};
-
-		this.log.info("instance launch requested", {
-			name: instanceName,
-			region: regionName,
-			product: sku.name,
-		});
-
-		let result: { uuid: string; warning?: string };
-		try {
-			result = await this.launchWithRetry(spec);
-		} catch (error) {
-			if (error instanceof ProvisionError) return this.failRecord(error.message);
-			if (!isMassedError(error)) throw error;
-			return this.failRecord(classifyMassedError(error).message);
-		}
-
-		this.persist({
-			uuid: result.uuid,
-			name: instanceName,
-			status: "booting",
-			launchedAt: this.nowIso(),
-			launchWarning: result.warning !== undefined ? redactText(result.warning) : null,
-			ip: null,
-			osBooted: false,
-			active: false,
-			lastError: null,
-		});
-
-		if (result.warning !== undefined) {
-			this.persist({ degraded: true });
-		}
-
-		return this.awaitReady();
 	}
 
 	private async resolveTarget(): Promise<GpuSku> {
@@ -829,39 +838,49 @@ export class InstanceProvisioner implements Provisioner {
 
 	private async awaitReady(): Promise<InstanceRecord> {
 		const stamp = this.stampOf(this.currentRecord());
-		const first = await this.pollBoot(stamp);
-		if (first.outcome === "superseded") return this.currentRecord();
-		if (first.outcome === "gone") return this.failOutOfBand();
-		if (first.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
-		if (first.outcome === "timeout") {
-			await this.restartOnce();
-			const second = await this.pollBoot(stamp);
-			if (second.outcome === "superseded") return this.currentRecord();
-			if (second.outcome === "gone") return this.failOutOfBand();
-			if (second.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
-			if (second.outcome === "timeout") {
-				return this.terminateAndFail(neverBootedReason(second.error ?? first.error));
-			}
-		}
-		const ssh = await this.pollSshOnce(stamp);
-		if (ssh.kind === "superseded") return this.currentRecord();
-		if (ssh.kind === "unreachable") {
-			await this.restartOnce();
-			const retried = await this.pollSshOnce(stamp);
-			if (retried.kind === "superseded") return this.currentRecord();
-			if (retried.kind === "unreachable") {
-				return this.terminateAndFail(`SSH unreachable: ${retried.reason}`);
-			}
-		}
 		try {
-			await this.openTunnels(stamp);
+			const first = await this.pollBoot(stamp);
+			if (first.outcome === "superseded") return this.currentRecord();
+			if (first.outcome === "gone") return this.failOutOfBand();
+			if (first.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
+			if (first.outcome === "timeout") {
+				await this.restartOnce();
+				const second = await this.pollBoot(stamp);
+				if (second.outcome === "superseded") return this.currentRecord();
+				if (second.outcome === "gone") return this.failOutOfBand();
+				if (second.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
+				if (second.outcome === "timeout") {
+					return this.terminateAndFail(neverBootedReason(second.error ?? first.error));
+				}
+			}
+			const ssh = await this.pollSshOnce(stamp);
+			if (ssh.kind === "superseded") return this.currentRecord();
+			if (ssh.kind === "unreachable") {
+				await this.restartOnce();
+				const retried = await this.pollSshOnce(stamp);
+				if (retried.kind === "superseded") return this.currentRecord();
+				if (retried.kind === "unreachable") {
+					return this.terminateAndFail(`SSH unreachable: ${retried.reason}`);
+				}
+			}
+			try {
+				await this.openTunnels(stamp);
+			} catch (error) {
+				if (!(error instanceof ProvisionError)) throw error;
+				const settled = this.supersededRecord(stamp);
+				if (settled !== null) return settled;
+				return this.terminateAndFail(`tunnel setup failed: ${error.message}`);
+			}
+			return this.waitForHealth(stamp);
 		} catch (error) {
-			if (!(error instanceof ProvisionError)) throw error;
-			const settled = this.supersededRecord(stamp);
-			if (settled !== null) return settled;
-			return this.terminateAndFail(`tunnel setup failed: ${error.message}`);
+			// A defect escaping the boot chain leaves the record booting with no error, so the record is settled in error here before the rejection reaches the detached caller.
+			const record = this.record ?? this.store.latestInstance();
+			if (record !== null && record.status === "booting") {
+				this.record = record;
+				this.failRecord(errorMessage(error));
+			}
+			throw error;
 		}
-		return this.waitForHealth(stamp);
 	}
 
 	// No Tela API key means the instance cannot be used, so a caller with a live one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.

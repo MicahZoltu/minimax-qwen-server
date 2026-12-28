@@ -130,6 +130,8 @@ Its request-body ceiling sits near 100 MB on the common plans, above the service
 Its origin read timeout — about 100 s — makes the edge answer its own HTML page when the origin has not replied by then.
 
 Because an edge's read timeout is shorter than a boot, `POST /api/instance/launch` answers `202` with the current instance view as soon as the request is admitted and `POST /api/instance/restart` answers `202` with the booting record's view once Massed has accepted the reboot, rather than waiting for the boot; follow either boot through `GET /api/instance` and the `instance.status` events.
+The launch `202` body carries the instance view as of the request, before the queued boot starts, so a fresh launch reports the pre-launch state and the caller follows the boot through subsequent polls.
+The restart `202` body carries the record already moved to `booting`.
 A launch refusal — a failed precondition, an unregistered SSH key, no capacity, or a vendor error — lands in the record's `lastError` rather than in the answer, while a restart refusal, such as a missing or terminated record or a Massed error, still answers `409` with its reason.
 A manual `POST /api/instance/terminate` may wait up to `provision.teardownTimeoutSec` (600 s in `control/src/constants.ts`) for a running job, so it can still outlast an edge's read limit.
 

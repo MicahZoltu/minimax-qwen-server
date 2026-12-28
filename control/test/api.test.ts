@@ -552,7 +552,7 @@ describe("instance routes", () => {
 			}),
 		);
 		expect(launched.status).toBe(202);
-		expect(await launched.json()).toMatchObject({ instance: { status: "ready" } });
+		expect(await launched.json()).toMatchObject({ instance: { status: "absent" } });
 
 		const current = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
 		expect(current.status).toBe(200);
@@ -575,7 +575,8 @@ describe("instance routes", () => {
 
 		expect(launched.status).toBe(202);
 		expect(harness.provisioner.ensureCalls).toBe(1);
-		expect(await launched.json()).toMatchObject({ instance: { status: "booting" } });
+		expect(await launched.json()).toMatchObject({ instance: { status: "absent" } });
+		expect(harness.provisioner.record?.status).toBe("booting");
 		releaseBoot();
 		await immediateSleep(0);
 	});
@@ -654,7 +655,7 @@ describe("instance routes", () => {
 		});
 		registerRoutes(local.context.router);
 		local.provisioner.ensureInstance = async () => {
-			throw new ProvisionError("boot", "the instance record disappeared while provisioning");
+			throw new TypeError("the instance record disappeared while provisioning");
 		};
 
 		const launched = await local.context.router.handle(
@@ -671,6 +672,40 @@ describe("instance routes", () => {
 		if (failure === undefined) throw new Error("no launch failure log line");
 		expect(failure).toContain('"level":"error"');
 		expect(failure).toContain('"reason":"the instance record disappeared while provisioning"');
+	});
+
+	test("logs a detached restart rejection through the captured logger", async () => {
+		const lines: string[] = [];
+		const local = makeContext(store, {
+			logger: new Logger("warn", (line) => lines.push(line), null),
+		});
+		registerRoutes(local.context.router);
+		local.provisioner.record = makeInstanceRecord();
+		local.provisioner.startRestart = async () => {
+			const record = makeInstanceRecord({ status: "booting", readyAt: null });
+			local.provisioner.record = record;
+			return {
+				kind: "restarting",
+				settled: (async () => {
+					await immediateSleep(0);
+					throw new ProvisionError("boot", "the restart boot failed");
+				})(),
+			};
+		};
+
+		const restarted = await local.context.router.handle(
+			authed(ADMIN_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(restarted.status).toBe(202);
+		await waitFor(() => lines.some((line) => line.includes("instance restart failed")));
+		const failure = lines.find((line) => line.includes("instance restart failed"));
+		if (failure === undefined) throw new Error("no restart failure log line");
+		expect(failure).toContain('"level":"warn"');
+		expect(failure).toContain('"reason":"the restart boot failed"');
 	});
 
 	test("gates launch and terminate to admins", async () => {

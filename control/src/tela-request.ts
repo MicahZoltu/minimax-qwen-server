@@ -8,7 +8,7 @@ export type StagedInputTarget = (typeof STAGED_INPUT_TARGETS)[number];
 export const MAX_REQUEST_INPUTS = 16;
 
 // Every field in this list must reach the engine as a whole number; the engine owns the ranges its work is sized by.
-export const TELA_INTEGER_FIELDS = ["width", "height", "frames", "steps", "seed"] as const;
+const TELA_INTEGER_FIELDS = ["width", "height", "frames", "steps", "seed"] as const;
 
 export interface StagedInputDraft {
 	index: number;

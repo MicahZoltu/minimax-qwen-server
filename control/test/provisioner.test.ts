@@ -1555,7 +1555,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(failure.message).toBe("the vendor instance no longer exists");
 	});
 
-	test("returns the booting record from startRestart before the boot poll finishes", async () => {
+	test("returns from startRestart with the record booting before the boot poll finishes", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
 		const provisioner = makeProvisioner();
 		let releasePoll: () => void = () => {};
@@ -1577,14 +1577,9 @@ describe("InstanceProvisioner failure modes", () => {
 
 		expect(start.kind).toBe("restarting");
 		if (start.kind !== "restarting") throw new Error("expected a restarting start");
-		expect(start.record.status).toBe("booting");
-		expect(start.record.readyAt).toBeNull();
-		let settledRecord: InstanceRecord | null = null;
-		void start.settled.then((record) => {
-			settledRecord = record;
-		});
-		await Promise.resolve();
-		expect(settledRecord).toBeNull();
+		const booting = provisioner.current();
+		expect(booting?.status).toBe("booting");
+		expect(booting?.readyAt).toBeNull();
 
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		releasePoll();
@@ -1638,6 +1633,32 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 
 		await expect(provisioner.ensureInstance()).rejects.toThrow("launch bug");
+	});
+
+	test("settles the record in error when a boot-chain defect rejects before it escapes", async () => {
+		massed.getInstance = async () => {
+			throw new TypeError("boot poll bug");
+		};
+		const provisioner = makeProvisioner();
+
+		await expect(provisioner.ensureInstance()).rejects.toThrow("boot poll bug");
+
+		const stored = db.getInstance("uuid-1");
+		expect(stored?.status).toBe("error");
+		expect(stored?.lastError).toBe("boot poll bug");
+	});
+
+	test("settles the record in error when a launch-chain defect rejects before it escapes", async () => {
+		massed.inventory = async () => {
+			throw new TypeError("inventory bug");
+		};
+		const provisioner = makeProvisioner();
+
+		await expect(provisioner.ensureInstance()).rejects.toThrow("inventory bug");
+
+		const record = provisioner.current();
+		expect(record?.status).toBe("error");
+		expect(record?.lastError).toBe("inventory bug");
 	});
 
 	test("propagates a non-massed error from refresh instead of converting it", async () => {

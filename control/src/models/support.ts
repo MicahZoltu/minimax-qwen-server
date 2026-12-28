@@ -1,6 +1,6 @@
 import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { readBoundedBody } from "../bounded-body.ts";
+import { readBoundedBody, type BoundedBytes } from "../bounded-body.ts";
 import type { LogFields } from "../logger.ts";
 import { redactText } from "../redaction.ts";
 import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
@@ -67,17 +67,22 @@ export function requireOkResponse(res: Response, operation: string): void {
 }
 
 // The engine's error shape is not a contract the control plane owns, so the refusal excerpt is the flat response body; redaction runs before the cap because a secret-shaped value ending at the cap boundary would otherwise be cut and escape the scrubber.
-export function engineResponseExcerpt(raw: string): string {
+function engineResponseExcerpt(raw: string): string {
 	const excerpt = redactText(raw).replace(/\s+/g, " ").trim();
 	if (excerpt.length <= MAX_ENGINE_RESPONSE_EXCERPT_CHARS) return excerpt;
 	return `${excerpt.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
 }
 
-// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; a non-ok response is classified from the status, and its body is read once within a bound so the refusal can name what the engine said.
+// Response.json reports a malformed body only by rejecting, so this single boundary translates that failure into the adapter's typed error; a non-ok response is classified from the status, and its body is read once within a bound so the refusal can name what the engine said, while a body read that fails leaves the refusal classified from its status alone rather than letting a raw read error escape.
 export async function readAdapterJson(res: Response, operation: string): Promise<unknown> {
 	if (!res.ok) {
-		const read = await readBoundedBody(res, MAX_ENGINE_RESPONSE_BODY_BYTES);
-		const raw = read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
+		let read: BoundedBytes | null = null;
+		try {
+			read = await readBoundedBody(res, MAX_ENGINE_RESPONSE_BODY_BYTES);
+		} catch {
+			read = null;
+		}
+		const raw = read !== null && read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
 		const excerpt = engineResponseExcerpt(raw);
 		if (excerpt.length === 0) throw adapterError(`${operation} failed: ${res.status}`, res.status);
 		throw adapterError(`${operation} failed: ${res.status}: ${excerpt}`, res.status);

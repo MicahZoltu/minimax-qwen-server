@@ -746,6 +746,24 @@ describe("malformed tela responses", () => {
 		expect(error.message).toBe("tela submit failed: 400");
 	});
 
+	test("keeps a refusal classified from its status when the body read fails", async () => {
+		const broken = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.error(new Error("body read failed"));
+			},
+		});
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(broken, { status: 503 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(503);
+		expect(error.retryable).toBe(true);
+		expect(error.message).toBe("tela submit failed: 503");
+	});
+
 	test("a 401 is a fatal AdapterError", async () => {
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response("", { status: 401 })]]);
 		const adapter = makeAdapter(fetchImpl);
@@ -844,8 +862,44 @@ describe("bounded response reads", () => {
 		expect(await readBoundedBody(new Response(new Uint8Array(16)), 8)).toEqual({ kind: "too-large" });
 		const fits = await readBoundedBody(new Response(new Uint8Array([1, 2, 3])), 8);
 		expect(fits).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3]) });
-		const declared = new Response(new Uint8Array(2), { headers: { "content-length": "99" } });
+		let cancelled = false;
+		const declared = new Response(
+			new ReadableStream<Uint8Array>({
+				pull(controller) {
+					controller.enqueue(new Uint8Array(2));
+					controller.close();
+				},
+				cancel() {
+					cancelled = true;
+				},
+			}),
+			{ headers: { "content-length": "99" } },
+		);
 		expect(await readBoundedBody(declared, 8)).toEqual({ kind: "too-large" });
+		expect(cancelled).toBe(true);
+	});
+
+	test("keeps the classified result when cancelling the discarded body rejects", async () => {
+		const declared = new Response(
+			new ReadableStream<Uint8Array>({
+				cancel() {
+					return Promise.reject(new Error("stream already errored"));
+				},
+			}),
+			{ headers: { "content-length": "99" } },
+		);
+		expect(await readBoundedBody(declared, 8)).toEqual({ kind: "too-large" });
+		const observed = new Response(
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new Uint8Array(16));
+				},
+				cancel() {
+					return Promise.reject(new Error("connection reset"));
+				},
+			}),
+		);
+		expect(await readBoundedBody(observed, 8)).toEqual({ kind: "too-large" });
 	});
 });
 

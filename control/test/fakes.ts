@@ -16,6 +16,7 @@ import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
 } from "../src/provisioner/control-key.ts";
+import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
@@ -356,9 +357,11 @@ export class FakeProvisioner implements Provisioner {
 	// A test assigns this promise to hold a launch or restart boot open so it can observe a route answer before the boot finishes.
 	bootGate: Promise<void> | null = null;
 	// A reusable refusal the fake's startRestart answers with, standing in for the provisioner's precondition and vendor refusals.
-	restartRefusal: Error | null = null;
+	restartRefusal: ProvisionError | null = null;
 	async ensureInstance(): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
+		// The real provisioner queues a launch behind its serialized chain, so a caller reading `current()` right after starting one sees the record only after a microtask.
+		await Promise.resolve();
 		const booting: InstanceRecord = this.record ?? makeInstanceRecord({ status: "booting", readyAt: null });
 		this.record = booting;
 		if (this.bootGate !== null) await this.bootGate;
@@ -386,7 +389,7 @@ export class FakeProvisioner implements Provisioner {
 		const base: InstanceRecord = this.record ?? makeInstanceRecord();
 		const record: InstanceRecord = { ...base, status: "booting", readyAt: null, lastError: null };
 		this.record = record;
-		return { kind: "restarting", record, settled: this.settleRestart(record) };
+		return { kind: "restarting", settled: this.settleRestart(record) };
 	}
 	private async settleRestart(record: InstanceRecord): Promise<InstanceRecord> {
 		if (this.bootGate !== null) await this.bootGate;
