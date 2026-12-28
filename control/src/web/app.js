@@ -753,17 +753,19 @@ function connectEvents() {
 }
 
 function launchInstance() {
+	const button = $("launchBtn");
 	setError("instanceError", "");
-	return api("api/instance/launch", { method: "POST", json: {} })
-		.then(loadInstance)
-		.catch(function (err) { setError("instanceError", err.message); });
+	return withBusyButton(button, function () {
+		return api("api/instance/launch", { method: "POST", json: {} }).then(loadInstance);
+	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
 function restartInstance() {
+	const button = $("restartBtn");
 	setError("instanceError", "");
-	return api("api/instance/restart", { method: "POST" })
-		.then(loadInstance)
-		.catch(function (err) { setError("instanceError", err.message); });
+	return withBusyButton(button, function () {
+		return api("api/instance/restart", { method: "POST" }).then(loadInstance);
+	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
 function terminateInstance() {
