@@ -1160,7 +1160,7 @@ describe("watchdog activity", () => {
 			constants: makeConstants(),
 			gate: new TeardownGate(),
 			ssh: null,
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
 			clock: () => now,
 			sleep: immediateSleep,
 		});

@@ -120,8 +120,6 @@ export GPU_WARN_MB=92000
 export MIN_FREE_GB=200
 export HEALTH_TIMEOUT_SEC=1200
 export STOP_TIMEOUT_SEC=60
-export FETCH_RETRIES=3
-export FETCH_RETRY_SLEEP_SEC=15
 
 # A failed tool's output is collapsed to this many characters before it becomes a step error message.
 export FAILURE_EXCERPT_CHARS=300

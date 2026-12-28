@@ -3,14 +3,15 @@ import { Auth, hashToken } from "../src/auth.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
 import type { Store } from "../src/db.ts";
-import { createLaunchSecrets } from "../src/launch-secrets.ts";
+import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { createLogBuffer } from "../src/log-buffer.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, controlConstants, type ControlConstants } from "../src/constants.ts";
 import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
@@ -144,7 +145,7 @@ export async function makeControlKeyPair(): Promise<{ privateKeyPem: string; pub
 			},
 		},
 		registration: new MutableControlKeyRegistrationState(),
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
 	});
 	const privateKeyPem = secrets.read("sshPrivateKey");
 	const publicKeyLine = kvValues.get(CONTROL_KEY_MARKER_KV_KEY) ?? "";
@@ -630,7 +631,8 @@ export function makeContext(
 		paths: makePaths("/tmp/control-test"),
 		webDir: WEB_DIR,
 		files,
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
+		logs: createLogBuffer(),
 		store,
 		auth: new Auth(store, { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 }),
 		sse,
@@ -647,6 +649,7 @@ export function makeContext(
 		watchdog,
 		engine,
 		launchSecrets: createLaunchSecrets({
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => Date.now(),
 			randomToken: () => `launch-token-${(launchTokenSequence += 1)}`,
 		}),

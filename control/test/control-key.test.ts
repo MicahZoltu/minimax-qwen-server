@@ -108,7 +108,7 @@ class FakeKv {
 
 function makeLogger(): { logger: Logger; lines: string[] } {
 	const lines: string[] = [];
-	return { logger: new Logger("debug", (line) => lines.push(line)), lines };
+	return { logger: new Logger("debug", (line) => lines.push(line), null), lines };
 }
 
 function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, kv: FakeKv): {

@@ -16,10 +16,10 @@ import {
 	buildLaunchCommand,
 	ProvisionError,
 } from "../src/provisioner/instance.ts";
-import { createLaunchSecrets, type LaunchSecrets } from "../src/launch-secrets.ts";
+import { createLaunchSecrets, launchTokenTtlMs, type LaunchSecrets } from "../src/launch-secrets.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { SshError } from "../src/remote/ssh.ts";
-import type { ControlConstants } from "../src/constants.ts";
+import { controlConstants, type ControlConstants } from "../src/constants.ts";
 import type {
 	ExecOptions,
 	ExecResult,
@@ -355,7 +355,7 @@ let controlKeyRegistration: MutableControlKeyRegistrationState;
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
 	launchSecrets?: LaunchSecrets,
-	logger: Logger = new Logger("error", () => {}),
+	logger: Logger = new Logger("error", () => {}, null),
 ): InstanceProvisioner {
 	settings = makeSettings(overrides);
 	constants = makeConstants();
@@ -559,7 +559,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const first = makeProvisioner(
 			{},
-			createLaunchSecrets({ clock: clock.clock, randomToken: () => "first-secret" }),
+			createLaunchSecrets({ ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec), clock: clock.clock, randomToken: () => "first-secret" }),
 		);
 		await first.ensureInstance();
 
@@ -567,7 +567,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const restarted = makeProvisioner(
 			{},
-			createLaunchSecrets({ clock: clock.clock, randomToken: () => "second-secret" }),
+			createLaunchSecrets({ ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec), clock: clock.clock, randomToken: () => "second-secret" }),
 		);
 		const record = await restarted.ensureInstance();
 
@@ -660,7 +660,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		massed.instance = massedInstance();
 		tunnels.failures = ["tela"];
 		const lines: string[] = [];
-		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line), null));
 
 		const record = await provisioner.ensureInstance();
 
@@ -674,7 +674,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		massed.instance = massedInstance();
 		for (let i = 0; i < 3; i += 1) tunnels.openErrors.push(new SshError("tunnel tela refused token=tunnel-secret"));
 		const lines: string[] = [];
-		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line), null));
 
 		const record = await provisioner.ensureInstance();
 
@@ -886,7 +886,7 @@ describe("InstanceProvisioner product preference", () => {
 		const provisioner = makeProvisioner(
 			{},
 			undefined,
-			new Logger("info", (line) => lines.push(line)),
+			new Logger("info", (line) => lines.push(line), null),
 		);
 
 		await provisioner.ensureInstance();
@@ -1168,7 +1168,7 @@ describe("InstanceProvisioner failure modes", () => {
 		massed.launchResults.push({ uuid: "uuid-1" });
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => logged.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => logged.push(line), null));
 
 		const record = await provisioner.ensureInstance();
 
@@ -1336,7 +1336,7 @@ describe("InstanceProvisioner failure modes", () => {
 			stderr: "",
 		});
 		const lines: string[] = [];
-		const provisioner = makeProvisioner({}, undefined, new Logger("error", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("error", (line) => lines.push(line), null));
 
 		const record = await provisioner.ensureInstance();
 
@@ -1369,7 +1369,7 @@ describe("InstanceProvisioner failure modes", () => {
 			stderr: 'Load key "/keys/id_ed25519": error in libcrypto\nroot@203.0.113.10: Permission denied (publickey).',
 		};
 		const lines: string[] = [];
-		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("warn", (line) => lines.push(line), null));
 
 		const record = await provisioner.ensureInstance();
 
@@ -1570,7 +1570,7 @@ describe("InstanceProvisioner failure modes", () => {
 		db.upsertInstance(
 			seededRecord({ uuid: "uuid-1", status: "booting", osBooted: false, active: false, ip: null, readyAt: null }),
 		);
-		const provisioner = makeProvisioner({}, undefined, new Logger("debug", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("debug", (line) => lines.push(line), null));
 		constants.provision.bootTimeoutSec = 120;
 		const startedAt = clock.now;
 
@@ -1959,7 +1959,7 @@ describe("InstanceProvisioner lifecycle logs", () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 1, stdout: "", stderr: "not ready" });
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({}, undefined, new Logger("info", (line) => lines.push(line)));
+		const provisioner = makeProvisioner({}, undefined, new Logger("info", (line) => lines.push(line), null));
 
 		await provisioner.ensureInstance();
 

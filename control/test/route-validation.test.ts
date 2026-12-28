@@ -128,7 +128,7 @@ describe("host status error classification", () => {
 
 	test("names the failed host status read in the snapshot and the log instead of reporting no models silently", async () => {
 		const lines: string[] = [];
-		const logged = makeContext(store, { logger: new Logger("warn", (line) => lines.push(line)) });
+		const logged = makeContext(store, { logger: new Logger("warn", (line) => lines.push(line), null) });
 		registerRoutes(logged.context.router);
 		logged.provisioner.record = makeInstanceRecord();
 		logged.hostStatus.statusFailure = new SshError("ssh handshake failed: token=host-status-token");

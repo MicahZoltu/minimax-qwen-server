@@ -28,10 +28,10 @@ export class Logger {
 	private readonly sink: LogSink;
 	private readonly retain: LogSink | null;
 
-	constructor(minLevel: LogLevel, sink: LogSink, retain?: LogSink) {
+	constructor(minLevel: LogLevel, sink: LogSink, retain: LogSink | null) {
 		this.minLevel = minLevel;
 		this.sink = sink;
-		this.retain = retain ?? null;
+		this.retain = retain;
 	}
 
 	private write(

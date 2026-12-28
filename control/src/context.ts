@@ -4,7 +4,7 @@ import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants
 import type { Store } from "./db.ts";
 import { errorMessage, type Logger } from "./logger.ts";
 import type { LaunchSecrets } from "./launch-secrets.ts";
-import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
+import type { LogBuffer } from "./log-buffer.ts";
 import { ensureControlKey, type ControlKeyRegistrationState } from "./provisioner/control-key.ts";
 import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prerequisites.ts";
 import type { HostStatusProvider } from "./queue/admission.ts";
@@ -89,7 +89,7 @@ export interface AppContextDeps {
 	webDir: string;
 	files: FileAccess;
 	logger: Logger;
-	logs?: LogBuffer;
+	logs: LogBuffer;
 	store: Store;
 	auth: Auth;
 	sse: SseHub;
@@ -117,7 +117,6 @@ export function createContext(deps: AppContextDeps): AppContext {
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(deps.settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const submissions = deps.submissions ?? createSubmissionWindow(TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS);
-	const logs = deps.logs ?? createLogBuffer();
 	let router: Router<AppContext> | null = null;
 	// Probes run one at a time in start order, so a probe a settings write starts reads the settings that write left behind and an earlier probe can never publish its report over a later one's.
 	let queuedProbe: Promise<void> = Promise.resolve();
@@ -169,7 +168,6 @@ export function createContext(deps: AppContextDeps): AppContext {
 		settingsStore,
 		secrets,
 		submissions,
-		logs,
 		get settings() {
 			return settingsStore.get();
 		},

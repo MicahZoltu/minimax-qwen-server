@@ -18,6 +18,7 @@ mock.module("node:fs/promises", () => ({
 import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
+import { createLogBuffer } from "../src/log-buffer.ts";
 import { createMassedClient } from "../src/massed/client.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
@@ -110,6 +111,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		paths: makePaths("/control-e2e-test"),
 		webDir: WEB_DIR,
 		files: new FakeFileAccess(),
+		logs: createLogBuffer(),
 		store,
 		ssh,
 		tunnels,
@@ -117,7 +119,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		fetch: recordingFetch.fetch,
 		now: () => Date.now(),
 		adminPassword: "secret",
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
 	});
 	const admin = store.getUserByUsername("admin");
 	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
@@ -358,7 +360,7 @@ describe("e2e: idle teardown", () => {
 			constants: e2e.constants,
 			ssh: e2e.ssh,
 			gate: new TeardownGate(),
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
 			sleep: clock.sleep,
 		});

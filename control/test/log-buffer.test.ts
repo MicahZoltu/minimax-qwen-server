@@ -53,14 +53,13 @@ describe("LogBuffer", () => {
 		expect(buffer.lines()).toEqual(["x".repeat(MAX_RETAINED_LOG_LINE_CHARS - 1)]);
 	});
 
-	test("truncates a line longer than the per-line cap", () => {
+	test("truncates a line longer than the per-line cap and marks the cut", () => {
 		const buffer = createLogBuffer();
 		const longLine = "x".repeat(MAX_RETAINED_LOG_LINE_CHARS + 100);
 
 		buffer.record(longLine);
 
-		expect(buffer.lines()).toEqual([longLine.slice(0, MAX_RETAINED_LOG_LINE_CHARS)]);
-		expect(buffer.lines()[0]?.length).toBe(MAX_RETAINED_LOG_LINE_CHARS);
+		expect(buffer.lines()).toEqual([`${longLine.slice(0, MAX_RETAINED_LOG_LINE_CHARS)}...`]);
 	});
 
 	test("keeps each buffer instance isolated", () => {

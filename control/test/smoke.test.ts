@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { buildApp } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
+import { createLogBuffer } from "../src/log-buffer.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
@@ -64,7 +65,8 @@ describe("startup smoke test", () => {
 			webDir: WEB_DIR,
 			files,
 			store,
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
+			logs: createLogBuffer(),
 			adminPassword: "initial-pw",
 			massed: new FakeMassed(),
 			billing: new FakeBilling(),

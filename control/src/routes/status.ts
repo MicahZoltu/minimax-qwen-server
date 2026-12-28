@@ -5,7 +5,7 @@ import { isSshError } from "../remote/ssh.ts";
 import { redactText } from "../redaction.ts";
 import { json, type Router } from "../router.ts";
 import type { HostModelState, StatusSnapshot } from "../types.ts";
-import { computeSpendCents, deriveInstance, requireUser } from "./shared.ts";
+import { computeSpendCents, deriveInstance } from "./shared.ts";
 
 // An empty model list means either that no read ran or that the read failed, so the failure carries its redacted reason for the snapshot while the full detail goes to the log.
 type ModelsRead =
@@ -40,8 +40,9 @@ export function registerStatus(router: Router<AppContext>): void {
 	router.add(
 		"GET",
 		"/api/logs",
-		async (_req, _params, ctx, info) => {
-			requireUser(info);
+		async (_req, _params, ctx) => {
+			// Serves only the lines the logger's retain sink kept: redacted records, never a credential line, newest MAX_RETAINED_LOG_LINES of them.
+			// Each retained line is capped at MAX_RETAINED_LOG_LINE_CHARS characters and carries a trailing `...` when it was cut.
 			return json({ lines: ctx.logs.lines() }, 200, { "cache-control": "no-store" });
 		},
 		{ admin: true },

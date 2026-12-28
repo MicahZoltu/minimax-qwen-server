@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES, controlConstants } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
-import { createLaunchSecrets } from "../src/launch-secrets.ts";
+import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
@@ -92,13 +92,13 @@ function useRealDispatcher(): void {
 		instance: { status: () => "absent", exclusive: () => false, ensureInstance: async () => makeReady() },
 		hub: harness.sse,
 		presenter: { queue: () => [] },
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
 		fetch: harness.fetch.fetch,
 		clock: () => Date.now(),
 		discardStaged: createStagedInputDiscarder(harness.files, context.paths.inputs, store),
 		discardOutputs: (jobId) =>
 			removeJobOutputs(
-				{ store, files: harness.files, outputsDir: context.paths.outputs, logger: new Logger("error", () => {}) },
+				{ store, files: harness.files, outputsDir: context.paths.outputs, logger: new Logger("error", () => {}, null) },
 				jobId,
 			),
 		outputsDir: context.paths.outputs,
@@ -1869,7 +1869,7 @@ describe("launch secret endpoint", () => {
 	test("logs a refused launch token with the route and reason but never the token value", async () => {
 		const lines: string[] = [];
 		const local = makeContext(store, {
-			logger: new Logger("warn", (line) => lines.push(line)),
+			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
 		registerRoutes(local.context.router);
 
@@ -1916,6 +1916,7 @@ describe("launch secret endpoint", () => {
 		let sequence = 0;
 		const local = makeContext(store, {
 			launchSecrets: createLaunchSecrets({
+				ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 				hfToken: "hf-secret",
 				clock: () => Date.now(),
 				randomToken: () => `launch-secret-${(sequence += 1)}`,
@@ -2632,7 +2633,7 @@ describe("settings and secrets routes", () => {
 		const logged = makeContext(store, {
 			settingsStore,
 			secrets,
-			logger: new Logger("debug", (line) => lines.push(line)),
+			logger: new Logger("debug", (line) => lines.push(line), null),
 		});
 		registerRoutes(logged.context.router);
 		// A defect the vendor client never raises is not a Massed error, so it reaches the catch of the voided background chain.
@@ -2662,7 +2663,7 @@ describe("settings and secrets routes", () => {
 		const logged = makeContext(store, {
 			settingsStore,
 			secrets,
-			logger: new Logger("debug", (line) => lines.push(line)),
+			logger: new Logger("debug", (line) => lines.push(line), null),
 		});
 		registerRoutes(logged.context.router);
 		// Only the listing the registration reads fails, so the registration rejects while the probe that follows it still publishes a report.

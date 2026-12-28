@@ -202,7 +202,7 @@ function makeDispatcher(
 	} = {},
 ): QueueDispatcher {
 	const queueStore = options.store ?? store;
-	const logger = options.logger ?? new Logger("error", () => {});
+	const logger = options.logger ?? new Logger("error", () => {}, null);
 	return new QueueDispatcher({
 		store: queueStore,
 		admission,
@@ -700,7 +700,7 @@ describe("dispatcher retry classification", () => {
 			{
 				clock: () => now,
 				config: { backoffBaseMs: 1000, backoffMaxMs: 8000, maxAttempts: 2 },
-				logger: new Logger("debug", (line) => lines.push(line)),
+				logger: new Logger("debug", (line) => lines.push(line), null),
 			},
 		);
 		const a = enqueue("tela");
@@ -1523,7 +1523,7 @@ describe("dispatcher cleanup failures", () => {
 			{ get: () => adapter },
 			{
 				config: { maxAttempts: 1 },
-				logger: new Logger("warn", (line) => lines.push(line)),
+				logger: new Logger("warn", (line) => lines.push(line), null),
 				discardStaged: async () => {
 					throw new Error("params write failed");
 				},
@@ -1545,7 +1545,7 @@ describe("dispatcher lifecycle logs", () => {
 		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
-			{ logger: new Logger("info", (line) => lines.push(line)) },
+			{ logger: new Logger("info", (line) => lines.push(line), null) },
 		);
 		const a = enqueue("tela");
 
@@ -1570,7 +1570,7 @@ describe("dispatcher lifecycle logs", () => {
 		});
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
-			{ logger: new Logger("info", (line) => lines.push(line)) },
+			{ logger: new Logger("info", (line) => lines.push(line), null) },
 		);
 		const a = enqueue("tela");
 
@@ -1591,7 +1591,7 @@ describe("dispatcher lifecycle logs", () => {
 		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
-			{ logger: new Logger("info", (line) => lines.push(line)) },
+			{ logger: new Logger("info", (line) => lines.push(line), null) },
 		);
 		const a = enqueue("tela");
 		plan.set(a, ["running", "running"]);

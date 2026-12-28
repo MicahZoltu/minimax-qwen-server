@@ -5,6 +5,7 @@ import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
+import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedAuthError } from "../src/massed/types.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
@@ -62,7 +63,8 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		constants: makeConstants(),
 		paths: makePaths("/control-test"),
 		webDir: WEB_DIR,
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
+		logs: createLogBuffer(),
 		store,
 		auth: new Auth(store, { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 }),
 		sse,
@@ -308,7 +310,7 @@ describe("buildApp wiring", () => {
 
 	test("logs a failed boot recovery with its detail", async () => {
 		const lines: string[] = [];
-		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line), null) });
 		built.provisioner.record = makeInstanceRecord();
 		built.provisioner.refresh = () =>
 			Promise.reject(new ProvisionError("boot", "instance never registered with Massed"));
@@ -324,7 +326,7 @@ describe("buildApp wiring", () => {
 
 	test("logs a defect from the current-instance read instead of rejecting", async () => {
 		const lines: string[] = [];
-		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line), null) });
 		built.provisioner.current = () => {
 			throw new TypeError("current defect");
 		};
@@ -339,7 +341,7 @@ describe("buildApp wiring", () => {
 
 	test("logs an unexpected boot recovery defect with its detail instead of rejecting", async () => {
 		const lines: string[] = [];
-		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line)) });
+		const built = makeDeps({ logger: new Logger("debug", (line) => lines.push(line), null) });
 		built.provisioner.record = makeInstanceRecord();
 		built.provisioner.refresh = () => Promise.reject(new TypeError("recovery defect"));
 
@@ -472,7 +474,7 @@ describe("unhandled rejection guard", () => {
 		const lines: string[] = [];
 		const exits: number[] = [];
 		handleUnhandledRejection(new Error("secret-bearing detail"), {
-			logger: new Logger("error", (line) => lines.push(line)),
+			logger: new Logger("error", (line) => lines.push(line), null),
 			exit: (code) => exits.push(code),
 		});
 
@@ -486,7 +488,7 @@ describe("unhandled rejection guard", () => {
 	test("logs the type of a non-error rejection reason", () => {
 		const lines: string[] = [];
 		handleUnhandledRejection("secret-bearing detail", {
-			logger: new Logger("error", (line) => lines.push(line)),
+			logger: new Logger("error", (line) => lines.push(line), null),
 			exit: () => {},
 		});
 		const output = lines.join("");

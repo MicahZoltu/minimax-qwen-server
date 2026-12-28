@@ -4,7 +4,7 @@ import { isRecord, requireRecord, requireString } from "./fakes.ts";
 
 function capture(): { logger: Logger; lines: () => string[] } {
 	const captured: string[] = [];
-	const logger = new Logger("debug", (line) => captured.push(line));
+	const logger = new Logger("debug", (line) => captured.push(line), null);
 	return { logger, lines: () => captured };
 }
 
@@ -29,7 +29,7 @@ describe("Logger", () => {
 
 	test("suppresses levels below the minimum", () => {
 		const captured: string[] = [];
-		const logger = new Logger("warn", (line) => captured.push(line));
+		const logger = new Logger("warn", (line) => captured.push(line), null);
 		logger.debug("d");
 		logger.info("i");
 		logger.warn("w");
@@ -86,7 +86,7 @@ describe("Logger", () => {
 
 	test("credential logs bypass redaction and the minimum level", () => {
 		const captured: string[] = [];
-		const logger = new Logger("error", (line) => captured.push(line));
+		const logger = new Logger("error", (line) => captured.push(line), null);
 		logger.credential("initial admin password generated", {
 			username: "admin",
 			password: "generated-secret",

@@ -14,14 +14,12 @@ export interface LaunchSecretsOptions {
 	hfTokenProvider?: () => string | null;
 	loadTelaApiKey?: (sessionId: string) => string | null;
 	saveTelaApiKey?: (sessionId: string, apiKey: string) => void;
-	ttlMs?: number;
+	ttlMs: number;
 	clock: () => number;
 	randomToken: () => string;
 }
 
-const DEFAULT_TTL_MS = 30 * 60_000;
-
-// A launch token has to outlive both boot windows `awaitReady` allows: a first window and, after its restart, a second, and each boot fetches the payload and the launch secrets with that token.
+// The lifetime is two boot allowances measured from `issue()`, which covers every payload fetch of the boot; the second window `awaitReady` allows opens only after the launch call and the restart, so the token expires before that window reaches its own deadline.
 export function launchTokenTtlMs(bootTimeoutSec: number): number {
 	return bootTimeoutSec * 2 * 1000;
 }
@@ -52,7 +50,7 @@ export class TokenLaunchSecrets implements LaunchSecrets {
 		this.hfTokenProvider = options.hfTokenProvider ?? null;
 		this.loadTelaApiKey = options.loadTelaApiKey ?? null;
 		this.saveTelaApiKey = options.saveTelaApiKey ?? null;
-		this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+		this.ttlMs = options.ttlMs;
 		this.clock = options.clock;
 		this.randomToken = options.randomToken;
 	}

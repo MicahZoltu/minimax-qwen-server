@@ -7,6 +7,7 @@ describe("launch secrets", () => {
 		let sequence = 0;
 		const secrets = createLaunchSecrets({
 			hfToken: "hf-secret",
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => 0,
 			randomToken: () => `secret-${(sequence += 1)}`,
 		});
@@ -21,6 +22,7 @@ describe("launch secrets", () => {
 	test("mints a distinct tela api key for each issue", () => {
 		let sequence = 0;
 		const secrets = createLaunchSecrets({
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => 0,
 			randomToken: () => `secret-${(sequence += 1)}`,
 		});
@@ -38,6 +40,7 @@ describe("launch secrets", () => {
 		let sequence = 0;
 		const secrets = createLaunchSecrets({
 			hfToken: null,
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => 0,
 			randomToken: () => `secret-${(sequence += 1)}`,
 		});
@@ -70,6 +73,7 @@ describe("launch secrets", () => {
 		let sequence = 0;
 		const persisted = new Map<string, string>();
 		const first = createLaunchSecrets({
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => 0,
 			randomToken: () => `secret-${(sequence += 1)}`,
 			saveTelaApiKey: (sessionId, key) => {
@@ -80,6 +84,7 @@ describe("launch secrets", () => {
 		expect(persisted.get("session-1")).toBe("secret-2");
 
 		const restarted = createLaunchSecrets({
+			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
 			clock: () => 1_000,
 			randomToken: () => `restart-${(sequence += 1)}`,
 			loadTelaApiKey: (sessionId) => persisted.get(sessionId) ?? null,
@@ -87,8 +92,9 @@ describe("launch secrets", () => {
 		expect(restarted.telaApiKey("session-1")).toBe("secret-2");
 	});
 
-	test("sizes the launch token lifetime to two shipped boot windows", () => {
-		expect(launchTokenTtlMs(controlConstants.provision.bootTimeoutSec)).toBe(4_800_000);
+	test("covers two shipped boot windows", () => {
+		const bootWindowMs = controlConstants.provision.bootTimeoutSec * 1000;
+		expect(launchTokenTtlMs(controlConstants.provision.bootTimeoutSec)).toBeGreaterThanOrEqual(bootWindowMs * 2);
 	});
 
 	test("keeps a launch token resolvable until twice the boot allowance and no further", () => {

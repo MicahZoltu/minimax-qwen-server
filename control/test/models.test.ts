@@ -12,7 +12,7 @@ import { MockTela } from "./mock-tela.ts";
 
 const OUTPUTS_DIR = "/control-test/outputs";
 const API_KEY = "tela-secret-key";
-const silentLog = new Logger("error", () => {});
+const silentLog = new Logger("error", () => {}, null);
 
 const writtenFiles = new Map<string, Uint8Array>();
 const stagedFiles = new Map<string, Uint8Array>();
@@ -471,7 +471,7 @@ describe("tela adapter", () => {
 			inputsDir: "/staged",
 			stagedFiles: stagedInputFiles,
 			writeOutput,
-			logger: new Logger("warn", (line) => lines.push(line)),
+			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
 		const handle = adapter.resume(makeJob({ remoteId: "vid-9" }), makeCtx(fetchImpl));
 		if (handle === null) throw new Error("expected a resumed handle");
@@ -507,7 +507,7 @@ describe("tela adapter", () => {
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch([], captured);
 		const adapter = makeAdapter(fetchImpl, {
-			logger: new Logger("warn", (line) => warnings.push(line)),
+			logger: new Logger("warn", (line) => warnings.push(line), null),
 		});
 		await adapter.cancel({ jobId: "missing", model: "tela", remoteId: "vid-x" });
 		expect(warnings.join("")).toContain("no session");
@@ -533,7 +533,7 @@ describe("tela adapter", () => {
 			return new Response("not found", { status: 404 });
 		});
 		const adapter = makeAdapter(fetchImpl, {
-			logger: new Logger("warn", (line) => warnings.push(line)),
+			logger: new Logger("warn", (line) => warnings.push(line), null),
 		});
 		const submitted = adapter.submit(makeJob(), makeCtx(fetchImpl));
 		for (let i = 0; i < 100 && captured.length === 0; i += 1) await Promise.resolve();

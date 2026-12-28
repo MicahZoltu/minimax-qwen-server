@@ -262,7 +262,7 @@ function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 		constants,
 		gate: new TeardownGate(),
 		ssh: ssh ?? null,
-		logger: new Logger("error", () => {}),
+		logger: new Logger("error", () => {}, null),
 		clock: clock.clock,
 		sleep: clock.sleep,
 	});
@@ -450,7 +450,7 @@ describe("IdleWatchdog teardown", () => {
 			constants,
 			ssh: new FakeTeardownSsh(),
 			gate,
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
 			sleep: clock.sleep,
 		});
@@ -518,7 +518,7 @@ describe("IdleWatchdog drain semantics", () => {
 			constants,
 			gate: new TeardownGate(),
 			ssh,
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
 			sleep,
 		});
@@ -651,7 +651,7 @@ describe("IdleWatchdog drain semantics", () => {
 			constants,
 			gate: new TeardownGate(),
 			ssh: new FakeTeardownSsh(),
-			logger: new Logger("error", () => {}),
+			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
 			sleep: clock.sleep,
 		});

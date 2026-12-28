@@ -94,7 +94,8 @@ export interface AppDeps {
 	webDir?: string;
 	files?: FileAccess;
 	logger: Logger;
-	logs?: LogBuffer;
+	// Must be the same buffer the logger's retain sink writes into, because `GET /api/logs` serves only this buffer.
+	logs: LogBuffer;
 	store?: Store;
 	auth?: Auth;
 	sse?: SseHub;
@@ -313,7 +314,6 @@ const TELA_API_KEY_KV_PREFIX = "control.tela-api-key.";
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, constants, paths } = deps;
 	const logger = deps.logger;
-	const logs = deps.logs ?? createLogBuffer();
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const store = deps.store ?? Store.open(paths.dbPath);
@@ -469,7 +469,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		webDir,
 		files,
 		logger,
-		logs,
+		logs: deps.logs,
 		store,
 		auth,
 		sse,

@@ -324,17 +324,14 @@ load_launch_secrets() {
 	local resp curl_error curl_status=0 errfile token key
 	if [ -z "${HOST_LAUNCH_TOKEN:-}" ]; then
 		SECRETS_FAILURE="HOST_LAUNCH_TOKEN is not set"
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	fi
 	if [ -z "${CONTROL_URL:-}" ]; then
 		SECRETS_FAILURE="CONTROL_URL is not set"
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	fi
 	errfile="$(mktemp)" || {
 		SECRETS_FAILURE="could not create a temporary file for curl's error output"
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	}
 	resp="$(curl -fsSL --max-time 30 -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" "$CONTROL_URL/host/secrets" 2>"$errfile")" || curl_status=$?
@@ -346,12 +343,10 @@ load_launch_secrets() {
 		else
 			SECRETS_FAILURE="request failed with curl exit ${curl_status}"
 		fi
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	fi
 	if [ -z "$resp" ]; then
 		SECRETS_FAILURE="response was empty"
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	fi
 	token="$(printf '%s' "$resp" | sed -n 's/.*"HF_TOKEN"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
@@ -366,7 +361,6 @@ load_launch_secrets() {
 	fi
 	if [ -z "$token" ] && [ -z "$key" ]; then
 		SECRETS_FAILURE="response included neither HF_TOKEN nor TELA_API_KEY"
-		printf 'bootstrap: launch secrets fetch failed: %s\n' "$SECRETS_FAILURE" >&2
 		return 1
 	fi
 	return 0
@@ -491,7 +485,8 @@ fi
 check_disk "$EXIT_PREFLIGHT" preflight
 
 reachable "$CONTROL_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${CONTROL_URL:-<unset>}"
-reachable https://ghcr.io || fail "$EXIT_PREFLIGHT" preflight "ghcr.io unreachable"
+IMAGE_REGISTRY="${TELA_IMAGE%%/*}"
+reachable "https://$IMAGE_REGISTRY" || fail "$EXIT_PREFLIGHT" preflight "$IMAGE_REGISTRY unreachable"
 reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
 
 step harden-ssh
@@ -507,7 +502,6 @@ if [ -z "$TELA_API_KEY" ]; then
 	fail "$EXIT_SECRETS" fetch-secrets "launch secrets did not include TELA_API_KEY"
 fi
 write_host_state "$STATE_FILE" || true
-check_disk "$EXIT_SECRETS" fetch-secrets
 
 step pull-image
 
