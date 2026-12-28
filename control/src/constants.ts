@@ -75,6 +75,7 @@ export interface ControlConstants {
 		upScript: string;
 		teardownScript: string;
 		statusScript: string;
+		telaImage: string;
 	};
 }
 
@@ -113,5 +114,7 @@ export const controlConstants: ControlConstants = {
 		upScript: "host/up.sh",
 		teardownScript: "host/teardown.sh",
 		statusScript: "host/status.sh",
+		// The published engine image the instance pulls at boot; it mirrors `TELA_IMAGE` in `host/env.sh` because the host scripts cannot read TypeScript, and `control/test/host-env.test.ts` checks the two stay equal.
+		telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
 	},
 };

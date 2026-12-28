@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
+import { launchRefusal } from "../src/provisioner/launch-preconditions.ts";
 import { runPrerequisiteProbe } from "../src/provisioner/prerequisites.ts";
 import type { GpuSku, MassedClient, MassedInstance, SshKey } from "../src/types.ts";
 import { CONTROL_KEY_LINE, OPERATOR_KEY_LINE, makeConstants, makeSettings } from "./fakes.ts";
@@ -47,7 +48,7 @@ class ProbeMassed implements MassedClient {
 }
 
 describe("startup prerequisite probe", () => {
-	test("reports ok when token, product, image, and key all resolve", async () => {
+	test("reports ok when token, product, image, key, and launch checks all resolve", async () => {
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
@@ -56,7 +57,7 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		expect(report.ok).toBe(true);
-		expect(report.items.map((item) => item.name)).toEqual(["token", "product", "image", "ssh-key"]);
+		expect(report.items.map((item) => item.name)).toEqual(["token", "product", "image", "ssh-key", "launch"]);
 	});
 
 	test("reports the built-in launch image without any image setting", async () => {
@@ -346,6 +347,42 @@ describe("startup prerequisite probe", () => {
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
 		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control" });
 		expect(registration.lastFailure()).toBeNull();
+	});
+
+	test("reports the launch refusal the launch path raises without echoing the configured origin", async () => {
+		const settings = makeSettings({ web: { publicOrigin: "http://localhost" } });
+		const constants = makeConstants();
+		const report = await runPrerequisiteProbe({
+			massed: new ProbeMassed(),
+			settings,
+			constants,
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
+			clock: () => 0,
+		});
+		const launch = report.items.find((item) => item.name === "launch");
+		const refusal = launchRefusal(settings, constants);
+		if (refusal === null) throw new Error("expected a launch refusal");
+		expect(launch).toEqual({ name: "launch", ok: false, detail: refusal });
+		expect(launch?.detail).not.toContain("http://localhost");
+	});
+
+	test("reports a non-digest-pinned engine image without echoing the reference", async () => {
+		const settings = makeSettings();
+		const constants = makeConstants({
+			host: { ...makeConstants().host, telaImage: "ghcr.io/micahzoltu/tela:latest" },
+		});
+		const report = await runPrerequisiteProbe({
+			massed: new ProbeMassed(),
+			settings,
+			constants,
+			controlKeyRegistration: new MutableControlKeyRegistrationState(),
+			clock: () => 0,
+		});
+		const launch = report.items.find((item) => item.name === "launch");
+		const refusal = launchRefusal(settings, constants);
+		if (refusal === null) throw new Error("expected a launch refusal");
+		expect(launch).toEqual({ name: "launch", ok: false, detail: refusal });
+		expect(launch?.detail).not.toContain("ghcr.io");
 	});
 
 	test("propagates a non-massed programming error", async () => {

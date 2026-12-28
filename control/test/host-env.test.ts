@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_TELA_BODY_BYTES, controlConstants } from "../src/constants.ts";
+import { imageReferenceRefusal } from "../src/provisioner/launch-preconditions.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const HOST_ENV = readFileSync(join(REPO_ROOT, "host", "env.sh"), "utf8");
@@ -28,6 +29,12 @@ describe("host env agreement", () => {
 		const engineLimitMb = Number(hostEnvValue("TELA_MAX_BODY_MB"));
 		expect(Number.isFinite(engineLimitMb)).toBe(true);
 		expect(engineLimitMb * 1024 * 1024).toBeGreaterThanOrEqual(MAX_TELA_BODY_BYTES);
+	});
+
+	test("the engine image reference matches the pinned control-plane constant", () => {
+		const reference = hostEnvValue("TELA_IMAGE");
+		expect(reference).toBe(controlConstants.host.telaImage);
+		expect(imageReferenceRefusal(reference)).toBeNull();
 	});
 });
 

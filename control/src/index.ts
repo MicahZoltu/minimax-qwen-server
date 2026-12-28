@@ -16,7 +16,7 @@ import { MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
-import { createLaunchSecrets } from "./launch-secrets.ts";
+import { createLaunchSecrets, launchTokenTtlMs } from "./launch-secrets.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
@@ -357,6 +357,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			hfTokenProvider: () => secrets.read("hfToken"),
 			loadTelaApiKey: (id) => store.getKv(telaApiKeyKvKey(id)),
 			saveTelaApiKey: (id, key) => store.setKv(telaApiKeyKvKey(id), key),
+			ttlMs: launchTokenTtlMs(constants.provision.bootTimeoutSec),
 			clock: deps.now,
 			randomToken: () => randomBytes(32).toString("hex"),
 		});

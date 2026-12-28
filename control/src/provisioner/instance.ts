@@ -58,6 +58,7 @@ import {
 	unattachableSshKeyNames,
 	type ControlKeyRegistrationState,
 } from "./control-key.ts";
+import { launchRefusal } from "./launch-preconditions.ts";
 
 export type ProvisionFailure =
 	| "billing"
@@ -606,6 +607,12 @@ export class InstanceProvisioner implements Provisioner {
 		const regionName = this.regionOverride ?? this.constants.massed.regionName;
 		this.record = blankRecord(this.nowIso());
 		this.emitStatus("launching");
+
+		const refusal = launchRefusal(this.settings, this.constants);
+		if (refusal !== null) {
+			this.log.error("instance launch refused", { reason: refusal });
+			return this.failRecord(refusal);
+		}
 
 		let sku: GpuSku;
 		try {

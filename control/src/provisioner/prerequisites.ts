@@ -16,6 +16,7 @@ import {
 	unattachableSshKeyNames,
 	type ControlKeyRegistrationState,
 } from "./control-key.ts";
+import { launchRefusal } from "./launch-preconditions.ts";
 
 export interface PrerequisiteState {
 	current(): PrerequisiteReport | null;
@@ -98,6 +99,15 @@ export async function runPrerequisiteProbe(
 			// Massed holds the control-plane key this control plane derived, so a refusal recorded for an earlier registration attempt is no longer true of the state this row reports.
 			deps.controlKeyRegistration.clear();
 			return { ok: true, detail: attachment.names.join(", ") };
+		}),
+	);
+
+	// The launch path refuses on this same verdict, and the detail names only the failing check because the status snapshot is readable by non-admin members.
+	items.push(
+		await probe("launch", async () => {
+			const refusal = launchRefusal(settings, deps.constants);
+			if (refusal !== null) return { ok: false, detail: refusal };
+			return { ok: true, detail: "launch preconditions satisfied" };
 		}),
 	);
 

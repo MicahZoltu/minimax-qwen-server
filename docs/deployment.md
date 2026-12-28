@@ -128,6 +128,7 @@ The single-origin blocks above serve the UI at `/`, which already ends with a sl
 
 A proxy in its own stack joins the stack's external `traefik` network, where the control service answers to `control_control`: that is what `docker stack deploy` names `<stack>_<service>`, and the Swarm service name is what another stack resolves on a shared overlay network.
 Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
+A launch is refused, with its reason shown on the dashboard, while `web.publicOrigin` is unset or not https.
 
 ## First-run admin and users
 

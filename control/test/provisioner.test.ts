@@ -123,6 +123,7 @@ const OPERATOR_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoperatorTestKey"
 
 class FakeMassed implements MassedClient {
 	inventoryResult: GpuSku[] = [pro6000()];
+	inventoryCalls = 0;
 	sshKeysResult: SshKey[] = [{ id: "key-1", name: "tela control", publicKey: CONTROL_KEY_LINE }];
 	instance: MassedInstance | null = null;
 	listInstancesError: Error | null = null;
@@ -137,6 +138,7 @@ class FakeMassed implements MassedClient {
 	private readonly terminated = new Set<string>();
 
 	async inventory(): Promise<GpuSku[]> {
+		this.inventoryCalls += 1;
 		return this.inventoryResult;
 	}
 	async listInstances(): Promise<MassedInstance[]> {
@@ -334,6 +336,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
+			telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
 		},
 	};
 	return { ...base, ...overrides };
@@ -807,6 +810,31 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("out-of-band");
 		expect(record.terminatedAt).not.toBeNull();
+	});
+});
+
+describe("InstanceProvisioner launch preconditions", () => {
+	test("refuses a launch with an unconfigured public origin before any vendor call", async () => {
+		const provisioner = makeProvisioner({ web: { publicOrigin: "http://localhost" } });
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("settings.web.publicOrigin");
+		expect(massed.launchCalls).toHaveLength(0);
+		expect(massed.inventoryCalls).toBe(0);
+	});
+
+	test("refuses a launch with a bare-tag engine image before any vendor call", async () => {
+		const provisioner = makeProvisioner();
+		constants.host.telaImage = "ghcr.io/micahzoltu/tela:latest";
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("not digest-pinned");
+		expect(massed.launchCalls).toHaveLength(0);
+		expect(massed.inventoryCalls).toBe(0);
 	});
 });
 

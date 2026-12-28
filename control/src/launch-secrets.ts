@@ -21,6 +21,11 @@ export interface LaunchSecretsOptions {
 
 const DEFAULT_TTL_MS = 30 * 60_000;
 
+// A launch token has to outlive both boot windows `awaitReady` allows: a first window and, after its restart, a second, and each boot fetches the payload and the launch secrets with that token.
+export function launchTokenTtlMs(bootTimeoutSec: number): number {
+	return bootTimeoutSec * 2 * 1000;
+}
+
 interface Entry {
 	sessionId: string;
 	expiresAt: number;

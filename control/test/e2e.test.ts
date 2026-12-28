@@ -91,6 +91,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		"/control-e2e-test/secrets",
 		defaultRuntimeSettings(),
 	);
+	settingsStore.update({ web: { publicOrigin: "https://control.example:8443" } });
 	const settings = settingsStore.get();
 	const constants = makeConstants({
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },

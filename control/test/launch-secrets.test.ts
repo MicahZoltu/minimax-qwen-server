@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { createLaunchSecrets } from "../src/launch-secrets.ts";
+import { controlConstants } from "../src/constants.ts";
+import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
 
 describe("launch secrets", () => {
 	test("issues a token that resolves to the configured secrets and a tela api key", () => {
@@ -84,5 +85,25 @@ describe("launch secrets", () => {
 			loadTelaApiKey: (sessionId) => persisted.get(sessionId) ?? null,
 		});
 		expect(restarted.telaApiKey("session-1")).toBe("secret-2");
+	});
+
+	test("sizes the launch token lifetime to two shipped boot windows", () => {
+		expect(launchTokenTtlMs(controlConstants.provision.bootTimeoutSec)).toBe(4_800_000);
+	});
+
+	test("keeps a launch token resolvable until twice the boot allowance and no further", () => {
+		let now = 0;
+		let sequence = 0;
+		const ttlMs = launchTokenTtlMs(controlConstants.provision.bootTimeoutSec);
+		const secrets = createLaunchSecrets({
+			ttlMs,
+			clock: () => now,
+			randomToken: () => `secret-${(sequence += 1)}`,
+		});
+		const token = secrets.issue("session-1");
+		now = ttlMs - 1;
+		expect(secrets.resolve(token)).not.toBeNull();
+		now = ttlMs;
+		expect(secrets.resolve(token)).toBeNull();
 	});
 });

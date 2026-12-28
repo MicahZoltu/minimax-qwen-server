@@ -123,6 +123,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
+			telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
 		},
 	};
 	return { ...base, ...overrides };
