@@ -10,7 +10,8 @@ describe("LogBuffer", () => {
 
 		buffer.record("first");
 		const copy = buffer.lines();
-		copy.push("injected");
+
+		expect(copy).not.toBe(buffer.lines());
 		expect(buffer.lines()).toEqual(["first"]);
 	});
 

@@ -21,7 +21,7 @@ export interface LaunchSecretsOptions {
 
 // The lifetime is two boot allowances measured from `issue()`, which covers every payload fetch of the boot; the second window `awaitReady` allows opens only after the launch call and the restart, so the token expires before that window reaches its own deadline.
 export function launchTokenTtlMs(bootTimeoutSec: number): number {
-	return bootTimeoutSec * 2 * 1000;
+	return bootTimeoutSec * 2 * 1_000;
 }
 
 interface Entry {

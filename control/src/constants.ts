@@ -22,7 +22,7 @@ export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 // Collected outputs share the control-data volume with the database and stay there until the client deletes them, so the bytes one user retains are capped; four gigabytes holds sixteen outputs at the media limit and is returned to the volume as outputs are deleted.
 export const MAX_RETAINED_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024;
 
-// The control plane keeps its own recent log lines in memory for an admin to read from the Logs tab, so 500 lines keeps several pages of recent activity reachable without letting a long-running process grow memory without bound.
+// Five hundred lines keeps several pages of recent activity reachable from the Logs tab without letting a long-running process grow memory without bound.
 export const MAX_RETAINED_LOG_LINES = 500;
 
 // Each retained line is the JSON record the stdout sink received, cut to this many characters when it is longer and marked with a trailing `...` so an admin can tell a truncated record from a complete one; the cap keeps one pathological record from filling the buffer's whole budget, and 4096 characters covers ordinary records with room for an error detail.

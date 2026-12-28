@@ -1,9 +1,10 @@
 import { MAX_RETAINED_LOG_LINES, MAX_RETAINED_LOG_LINE_CHARS } from "./constants.ts";
 
-// `lines()` returns the newest retained records in the order they were recorded, as a copy a caller cannot use to mutate the buffer, with the line terminator stripped from each record and any record cut at the per-line cap marked by a trailing `...`.
 export interface LogBuffer {
+	// Each stored line has its line terminator stripped, and a line cut at the per-line cap is marked with a trailing `...`.
 	record(line: string): void;
-	lines(): string[];
+	// The returned copy holds the newest retained lines in the order they were recorded, and a caller cannot use it to mutate the buffer.
+	lines(): readonly string[];
 }
 
 function stripLineTerminator(line: string): string {
@@ -17,13 +18,13 @@ export function createLogBuffer(): LogBuffer {
 	const entries: string[] = [];
 	return {
 		record(line: string): void {
-			// The Logger terminates each line for the stdout sink, and the Logs view joins retained lines, so each stored line drops its terminator to avoid blank lines between records.
+			// The Logger terminates each line for the stdout sink, and the Logs view joins retained lines, so each stored line drops its terminator rather than leaving a blank line between it and the next.
 			const text = stripLineTerminator(line);
 			const retained = text.length > MAX_RETAINED_LOG_LINE_CHARS ? `${text.slice(0, MAX_RETAINED_LOG_LINE_CHARS)}...` : text;
 			entries.push(retained);
 			if (entries.length > MAX_RETAINED_LOG_LINES) entries.shift();
 		},
-		lines(): string[] {
+		lines(): readonly string[] {
 			return [...entries];
 		},
 	};

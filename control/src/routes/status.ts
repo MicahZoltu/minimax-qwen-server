@@ -41,8 +41,6 @@ export function registerStatus(router: Router<AppContext>): void {
 		"GET",
 		"/api/logs",
 		async (_req, _params, ctx) => {
-			// Serves only the lines the logger's retain sink kept: redacted records, never a credential line, newest MAX_RETAINED_LOG_LINES of them.
-			// Each retained line is capped at MAX_RETAINED_LOG_LINE_CHARS characters and carries a trailing `...` when it was cut.
 			return json({ lines: ctx.logs.lines() }, 200, { "cache-control": "no-store" });
 		},
 		{ admin: true },

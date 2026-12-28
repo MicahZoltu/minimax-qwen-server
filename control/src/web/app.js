@@ -306,7 +306,7 @@ function refreshDashboard() {
 		});
 	}).catch(function (err) {
 		console.error("dashboard refresh failed", err);
-		errorNotice("Dashboard refresh failed: " + err.message);
+		errorNotice("Failed to refresh dashboard: " + err.message);
 	});
 }
 
