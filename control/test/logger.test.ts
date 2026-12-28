@@ -123,3 +123,33 @@ describe("parseLogLevel", () => {
 		expect(parseLogLevel(undefined)).toBe("info");
 	});
 });
+
+describe("Logger retained sink", () => {
+	test("passes a redacted line to the retained sink after the stdout sink", () => {
+		const stdout: string[] = [];
+		const retained: string[] = [];
+		const logger = new Logger("info", (line) => stdout.push(line), (line) => {
+			expect(stdout).toHaveLength(1);
+			retained.push(line);
+		});
+
+		logger.warn("launch token refused", { reason: "missing", token: "secret-token" });
+
+		expect(retained).toHaveLength(1);
+		expect(retained[0]).toBe(stdout[0]);
+		expect(retained[0]).toContain("[redacted]");
+		expect(retained[0]).not.toContain("secret-token");
+	});
+
+	test("does not pass a credential line to the retained sink", () => {
+		const stdout: string[] = [];
+		const retained: string[] = [];
+		const logger = new Logger("info", (line) => stdout.push(line), (line) => retained.push(line));
+
+		logger.credential("initial admin password generated", { username: "admin", password: "generated-secret" });
+
+		expect(stdout).toHaveLength(1);
+		expect(stdout[0]).toContain("generated-secret");
+		expect(retained).toEqual([]);
+	});
+});

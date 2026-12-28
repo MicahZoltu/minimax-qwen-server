@@ -26,10 +26,12 @@ export function errorMessage(err: unknown): string {
 export class Logger {
 	private readonly minLevel: LogLevel;
 	private readonly sink: LogSink;
+	private readonly retain: LogSink | null;
 
-	constructor(minLevel: LogLevel, sink: LogSink) {
+	constructor(minLevel: LogLevel, sink: LogSink, retain?: LogSink) {
 		this.minLevel = minLevel;
 		this.sink = sink;
+		this.retain = retain ?? null;
 	}
 
 	private write(
@@ -51,7 +53,10 @@ export class Logger {
 				record[key] = value;
 			}
 		}
-		this.sink(`${JSON.stringify(record)}\n`);
+		const line = `${JSON.stringify(record)}\n`;
+		this.sink(line);
+		// A browser-visible copy must never carry the generated admin password that credential() logs unredacted for the operator, so only redacted records reach the retained sink and stdout stays the primary consumer.
+		if (redact && this.retain !== null) this.retain(line);
 	}
 
 	credential(message: string, fields?: LogFields): void {

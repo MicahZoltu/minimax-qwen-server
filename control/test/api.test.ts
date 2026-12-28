@@ -8,6 +8,7 @@ import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { createLaunchSecrets } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
+import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
 import { publicKeyLineOf } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
@@ -2766,5 +2767,35 @@ describe("liveness", () => {
 		const res = await context.router.handle(request("/healthz"));
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ ok: true });
+	});
+});
+
+describe("control plane logs route", () => {
+	test("forbids a member from reading the retained log lines", async () => {
+		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/logs"));
+
+		expect(res.status).toBe(403);
+	});
+
+	test("returns the wired buffer's lines to an admin and matches what stdout received", async () => {
+		const logs = createLogBuffer();
+		const stdout: string[] = [];
+		const logger = new Logger("info", (line) => stdout.push(line), (line) => logs.record(line));
+		const wired = makeContext(store, { logs, logger });
+		registerRoutes(wired.context.router);
+
+		wired.context.logger.warn("launch token refused", { path: "/host/secrets", reason: "missing", token: "secret-token" });
+		wired.context.logger.credential("initial admin password generated", { username: "admin", password: "generated-secret" });
+
+		const res = await wired.context.router.handle(authed(ADMIN_TOKEN, "/api/logs"));
+		expect(res.status).toBe(200);
+		expect(res.headers.get("cache-control")).toBe("no-store");
+		const body = await jsonRecord(res);
+		const lines = requireArray(body.lines, "lines").map((line) => requireString(line, "log line"));
+		expect(stdout).toHaveLength(2);
+		expect(lines).toEqual([requireString(stdout[0], "stdout line")]);
+		expect(lines[0]).toContain("[redacted]");
+		expect(lines[0]).not.toContain("secret-token");
+		expect(JSON.stringify(body)).not.toContain("generated-secret");
 	});
 });

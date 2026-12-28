@@ -18,6 +18,7 @@ import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
 import { createLaunchSecrets } from "./launch-secrets.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
+import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import {
@@ -93,6 +94,7 @@ export interface AppDeps {
 	webDir?: string;
 	files?: FileAccess;
 	logger: Logger;
+	logs?: LogBuffer;
 	store?: Store;
 	auth?: Auth;
 	sse?: SseHub;
@@ -311,6 +313,7 @@ const TELA_API_KEY_KV_PREFIX = "control.tela-api-key.";
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, constants, paths } = deps;
 	const logger = deps.logger;
+	const logs = deps.logs ?? createLogBuffer();
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
 	const store = deps.store ?? Store.open(paths.dbPath);
@@ -465,6 +468,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		webDir,
 		files,
 		logger,
+		logs,
 		store,
 		auth,
 		sse,
@@ -602,7 +606,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 }
 
 export async function main(): Promise<void> {
-	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL), (line) => process.stdout.write(line));
+	const logs = createLogBuffer();
+	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL), (line) => process.stdout.write(line), (line) => logs.record(line));
 	process.on("unhandledRejection", (reason) => {
 		handleUnhandledRejection(reason, { logger, exit: (code) => process.exit(code) });
 	});
@@ -637,6 +642,7 @@ export async function main(): Promise<void> {
 		secrets,
 		paths: config.paths,
 		logger,
+		logs,
 		fetch,
 		now: Date.now,
 	});

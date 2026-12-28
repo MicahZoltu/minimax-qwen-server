@@ -219,7 +219,10 @@ function selectTab(name) {
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
 	if (name === "settings") loadSettings();
-	if (name === "logs") loadStatus("statusError");
+	if (name === "logs") {
+		loadStatus("statusError");
+		loadControlLog();
+	}
 }
 
 // The app opens on the dashboard, so the status read it starts on the way in reports its failure on the dashboard's own error line rather than on the Logs panel's line, which the dashboard never shows.
@@ -629,6 +632,17 @@ function loadJobLog() {
 		}).join("\n");
 	}).catch(function (err) {
 		view.textContent = err.message;
+	});
+}
+
+function loadControlLog() {
+	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
+	return api("api/logs").then(function (data) {
+		setError("controlLogError", "");
+		const lines = itemsOf(data, "lines");
+		$("controlLogView").textContent = lines.join("\n");
+	}).catch(function (err) {
+		setError("controlLogError", err.message);
 	});
 }
 
@@ -1161,6 +1175,7 @@ function wire() {
 	$("terminateBtn").addEventListener("click", terminateInstance);
 	$("applyFilters").addEventListener("click", loadOutputs);
 	$("loadLog").addEventListener("click", loadJobLog);
+	$("loadControlLog").addEventListener("click", loadControlLog);
 	$("previewClose").addEventListener("click", closePreview);
 	$("previewModal").addEventListener("click", function (event) {
 		if (event.target === $("previewModal")) closePreview();

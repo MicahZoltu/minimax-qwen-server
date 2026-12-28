@@ -5,7 +5,7 @@ import { isSshError } from "../remote/ssh.ts";
 import { redactText } from "../redaction.ts";
 import { json, type Router } from "../router.ts";
 import type { HostModelState, StatusSnapshot } from "../types.ts";
-import { computeSpendCents, deriveInstance } from "./shared.ts";
+import { computeSpendCents, deriveInstance, requireUser } from "./shared.ts";
 
 // An empty model list means either that no read ran or that the read failed, so the failure carries its redacted reason for the snapshot while the full detail goes to the log.
 type ModelsRead =
@@ -33,6 +33,16 @@ export function registerStatus(router: Router<AppContext>): void {
 		async (_req, _params, ctx) => {
 			const report = await ctx.refreshPrerequisites();
 			return json({ prerequisites: report });
+		},
+		{ admin: true },
+	);
+
+	router.add(
+		"GET",
+		"/api/logs",
+		async (_req, _params, ctx, info) => {
+			requireUser(info);
+			return json({ lines: ctx.logs.lines() }, 200, { "cache-control": "no-store" });
 		},
 		{ admin: true },
 	);

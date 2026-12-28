@@ -10,6 +10,7 @@ import {
 	grantSession,
 	makeContext,
 	makeInstanceRecord,
+	requireArray,
 	requireRecord,
 	requireString,
 	type Harness,
@@ -194,5 +195,21 @@ describe("instance availability error classification", () => {
 		};
 		const res = await context.router.handle(authed("/api/instance/availability"));
 		expect(res.status).toBe(500);
+	});
+});
+
+describe("log route response shape", () => {
+	test("answers an admin with only a lines array of strings and no-store caching", async () => {
+		context.logs.record("{\"message\":\"control-plane-line\"}");
+
+		const res = await context.router.handle(authed("/api/logs"));
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get("cache-control")).toBe("no-store");
+		const body = requireRecord(await res.json(), "logs response");
+		expect(Object.keys(body)).toEqual(["lines"]);
+		const lines = requireArray(body.lines, "lines");
+		expect(lines).toEqual(["{\"message\":\"control-plane-line\"}"]);
+		expect(lines.every((line) => typeof line === "string")).toBe(true);
 	});
 });
