@@ -4,7 +4,7 @@ import { readBoundedBody } from "../src/bounded-body.ts";
 import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import type { OutputRecordInput, OutputRecorder, OutputWriter } from "../src/models/support.ts";
-import { AdapterError, adapterError, isRetryableError } from "../src/models/support.ts";
+import { AdapterError, MAX_ENGINE_RESPONSE_EXCERPT_CHARS, adapterError, isRetryableError } from "../src/models/support.ts";
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
 import { defineFetch, requestUrl } from "./fakes.ts";
@@ -666,6 +666,84 @@ describe("malformed tela responses", () => {
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
 		expect(error.status).toBe(422);
 		expect(error.retryable).toBe(false);
+	});
+
+	test("names the engine's words in a submit refusal", async () => {
+		const tela = new MockTela({
+			apiKey: API_KEY,
+			submitResponse: {
+				status: 400,
+				body: JSON.stringify(
+					{ error: { message: "prompt exceeds the engine limit", type: "invalid_request_error" } },
+					null,
+					2,
+				),
+			},
+		});
+		const adapter = makeAdapter(tela.fetch);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(tela.fetch))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(400);
+		expect(error.retryable).toBe(false);
+		expect(error.message).toContain("tela submit failed: 400: ");
+		expect(error.message).toContain("prompt exceeds the engine limit");
+		expect(error.message).not.toContain("\n");
+	});
+
+	test("keeps a submit refusal with an empty body to its status", async () => {
+		const tela = new MockTela({ apiKey: API_KEY, submitResponse: { status: 400, body: "" } });
+		const adapter = makeAdapter(tela.fetch);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(tela.fetch))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.status).toBe(400);
+		expect(error.retryable).toBe(false);
+		expect(error.message).toBe("tela submit failed: 400");
+	});
+
+	test("caps a long engine refusal excerpt", async () => {
+		const body = `refused: ${"x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS + 50)}`;
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		const expected = `tela submit failed: 400: ${body.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
+		expect(error.message).toBe(expected);
+	});
+
+	test("redacts a secret-shaped value from an engine refusal excerpt", async () => {
+		const body = JSON.stringify({
+			error: { message: "denied", authorization: "Bearer topsecretvalue" },
+		});
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).not.toContain("topsecretvalue");
+		expect(error.message).toContain("[redacted]");
+	});
+
+	test("drops an engine refusal excerpt when the body exceeds the bounded read", async () => {
+		const body = "x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS * 100);
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).toBe("tela submit failed: 400");
 	});
 
 	test("a 401 is a fatal AdapterError", async () => {

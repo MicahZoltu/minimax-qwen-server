@@ -1,10 +1,16 @@
 import { parseJsonText } from "../src/json.ts";
 import { defineFetch, toRequest } from "./fakes.ts";
 
+export interface MockTelaSubmitResponse {
+	status: number;
+	body: string;
+}
+
 export interface MockTelaOptions {
 	statuses?: string[];
 	contentConflictCount?: number;
 	apiKey?: string | null;
+	submitResponse?: MockTelaSubmitResponse;
 }
 
 export interface MockTelaRequest {
@@ -37,6 +43,7 @@ export class MockTela {
 
 	private readonly statuses: string[];
 	private readonly apiKey: string | null;
+	private readonly submitResponse: MockTelaSubmitResponse | null;
 	private readonly videos = new Map<string, TelaVideo>();
 	private contentConflictsRemaining: number;
 	private counter = 0;
@@ -44,6 +51,7 @@ export class MockTela {
 	constructor(options: MockTelaOptions = {}) {
 		this.statuses = options.statuses ?? ["in_progress", "completed"];
 		this.apiKey = options.apiKey ?? null;
+		this.submitResponse = options.submitResponse ?? null;
 		this.contentConflictsRemaining = options.contentConflictCount ?? 0;
 	}
 
@@ -74,6 +82,9 @@ export class MockTela {
 				return Response.json({ status: "ok", ready: true, version: "test" });
 			}
 			if (req.method === "POST" && path === "/v1/videos") {
+				if (this.submitResponse !== null) {
+					return new Response(this.submitResponse.body, { status: this.submitResponse.status });
+				}
 				const id = `video-${(this.counter += 1)}`;
 				this.videos.set(id, { polls: 0 });
 				return Response.json({ id, status: "queued" }, { status: 202 });
