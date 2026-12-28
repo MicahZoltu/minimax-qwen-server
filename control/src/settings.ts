@@ -70,7 +70,7 @@ function requireString(value: unknown, where: string): string {
 	return value;
 }
 
-// Downstream code concatenates "<publicOrigin>/host/..." and "<publicOrigin>/artifacts/...", so the value must be the exact origin; parsed.origin drops a trailing slash and any path, query, or fragment, so comparing against it rejects all of those.
+// Downstream code concatenates "<publicOrigin>/host/...", so the value must be the exact origin; parsed.origin drops a trailing slash and any path, query, or fragment, so comparing against it rejects all of those.
 function isExactHttpOrigin(origin: string): boolean {
 	const parsed = tryParseUrl(origin);
 	if (parsed === null) return false;

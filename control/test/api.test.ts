@@ -43,7 +43,6 @@ let memberId: number;
 const ADMIN_TOKEN = "admin-token";
 const MEMBER_TOKEN = "member-token";
 const SECRETS_DIR = "/control-test/secrets";
-const ARTIFACTS_DIR = "/control-test/artifacts";
 const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -1853,51 +1852,6 @@ describe("host payload routes", () => {
 
 	test("serves no individual host script outside the payload archive", async () => {
 		expect((await context.router.handle(hostRequest("/host/bootstrap.sh"))).status).toBe(404);
-	});
-});
-
-describe("artifact routes", () => {
-	test("requires a launch token", async () => {
-		context.paths.artifacts = context.paths.root;
-		expect((await context.router.handle(request("/artifacts/README.md"))).status).toBe(401);
-	});
-
-	test("serves a configured artifact over HTTP", async () => {
-		context.paths.artifacts = context.paths.root;
-		const res = await context.router.handle(hostRequest("/artifacts/README.md"));
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toBe("application/octet-stream");
-		expect(await res.text()).toContain("control plane");
-	});
-
-	test("streams a large image tarball with the tarball content type and content length", async () => {
-		context.paths.artifacts = ARTIFACTS_DIR;
-		const artifactPath = join(ARTIFACTS_DIR, "tela-image.tar");
-		const bytes = new Uint8Array(8 * 1024 * 1024);
-		bytes[0] = 0x42;
-		bytes[bytes.length - 1] = 0x24;
-		harness.files.files.set(artifactPath, bytes);
-		harness.files.readFileCalls.length = 0;
-
-		const res = await context.router.handle(
-			hostRequest("/artifacts/tela-image.tar"),
-		);
-
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toBe("application/x-tar");
-		expect(res.headers.get("content-length")).toBe(String(bytes.byteLength));
-		expect(res.body).toBeInstanceOf(ReadableStream);
-		expect(harness.files.readFileCalls).not.toContain(artifactPath);
-		const body = new Uint8Array(await res.arrayBuffer());
-		expect(body.byteLength).toBe(bytes.byteLength);
-		expect(body[0]).toBe(0x42);
-		expect(body[body.length - 1]).toBe(0x24);
-	});
-
-	test("rejects traversal outside the artifacts directory", async () => {
-		context.paths.artifacts = context.paths.root;
-		const res = await context.router.handle(hostRequest("/artifacts/%2e%2e%2fsettings.json"));
-		expect(res.status).toBe(404);
 	});
 });
 

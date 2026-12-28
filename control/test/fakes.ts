@@ -63,7 +63,6 @@ export function makePaths(tmp: string): Paths {
 		root: join(CONTROL_DIR, ".."),
 		control: CONTROL_DIR,
 		data: join(tmp, "data"),
-		artifacts: join(tmp, "artifacts"),
 		secrets: join(tmp, "secrets"),
 		inputs: join(tmp, "inputs"),
 		outputs: join(tmp, "outputs"),

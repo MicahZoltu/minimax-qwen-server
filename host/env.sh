@@ -22,14 +22,13 @@ export STATE_FILE="$HOST_STATE_DIR/host.env"
 export STATUS_FILE="$HOST_STATE_DIR/status.json"
 
 export MODEL_DIR="$WORK_DIR/models"
-export IMAGE_DIR="$WORK_DIR/images"
 export SCRATCH_DIR="$WORK_DIR/scratch"
 export HF_VENV_DIR="$SCRATCH_DIR/hf-venv"
 
 export GPU_ID=0
 
-export TELA_IMAGE=tela:f00096a
-export TELA_IMAGE_TARBALL=tela-f00096a.tar
+# The digest the ghcr.io/micahzoltu/tela:latest tag was published under; control/src/constants.ts carries the same reference.
+export TELA_IMAGE=ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93
 export TELA_PORT=8765
 export TELA_CONTAINER=tela
 export TELA_MODELS=/models
@@ -48,7 +47,6 @@ TELA_HF_DOWNLOADS=(
 )
 
 # Injected by the control plane; not operator configuration.
-export ARTIFACT_BASE_URL="${ARTIFACT_BASE_URL:-}"
 export CONTROL_URL="${CONTROL_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
 export HOST_LOGIN_USER="${HOST_LOGIN_USER:-}"
@@ -57,7 +55,7 @@ export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
 
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo rather than keeping a second list; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved.
-HOST_INJECTED_NAMES=(ARTIFACT_BASE_URL CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY)
+HOST_INJECTED_NAMES=(CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY)
 
 # The first launch after a fresh deployment has no instance record to report a login user from, so the payload falls back to the account Massed injected its launch key into: a regular account (uid at least 1000, never the 65534 nobody) whose authorized_keys is non-empty. The newest key file wins, because that is the key written at this launch, and byte order on the account name settles a tie between two files written within the same second.
 discover_login_user() {
@@ -124,6 +122,9 @@ export HEALTH_TIMEOUT_SEC=1200
 export STOP_TIMEOUT_SEC=60
 export FETCH_RETRIES=3
 export FETCH_RETRY_SLEEP_SEC=15
+
+# A failed tool's output is collapsed to this many characters before it becomes a step error message.
+export FAILURE_EXCERPT_CHARS=300
 
 # The Docker pins are upstream version strings; bootstrap appends the detected Ubuntu release suffix "~ubuntu.<VERSION_ID>~<VERSION_CODENAME>".
 export DOCKER_CE_VERSION=5:29.9.1-1

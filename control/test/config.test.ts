@@ -4,7 +4,6 @@ import {
 	LISTEN_HOST,
 	LISTEN_PORT,
 	TRUST_PROXY,
-	artifactsBaseUrl,
 	hostScriptPath,
 	loadConfig,
 	resolvePaths,
@@ -25,11 +24,10 @@ describe("resolvePaths", () => {
 		expect(paths.root).toBe(ROOT);
 		expect(paths.control).toBe("/control-test/control");
 		expect(paths.data).toBe("/data");
-		expect(paths.artifacts).toBe("/data/artifacts");
 		expect(paths.secrets).toBe("/secrets");
 		expect(paths.outputs).toBe("/data/outputs");
 		expect(paths.host).toBe("/control-test/host");
-			expect(paths.dbPath).toBe("/data/control.sqlite");
+		expect(paths.dbPath).toBe("/data/control.sqlite");
 	});
 });
 
@@ -52,16 +50,11 @@ describe("fixed deployment constants", () => {
 	});
 });
 
-describe("host script and artifact URLs", () => {
+describe("host script paths", () => {
 	test("resolves host script paths against the payload directory", () => {
 		expect(hostScriptPath("/opt/tela-control", "host/bootstrap.sh")).toBe(
 			"/opt/tela-control/host/bootstrap.sh",
 		);
 		expect(hostScriptPath("/opt/tela-control", "/abs/script.sh")).toBe("/abs/script.sh");
-	});
-
-	test("derives the artifacts base URL from the public origin", () => {
-		expect(artifactsBaseUrl("https://control.example")).toBe("https://control.example/artifacts");
-		expect(artifactsBaseUrl("https://control.example/")).toBe("https://control.example/artifacts");
 	});
 });

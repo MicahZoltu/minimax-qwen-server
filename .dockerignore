@@ -12,13 +12,11 @@
 /outputs
 /logs
 /secrets
-/artifacts
 /control/data
 /control/models
 /control/outputs
 /control/logs
 /control/secrets
-/control/artifacts
 
 # Local databases, archives, and credential or certificate files never belong in the image.
 **/*.db

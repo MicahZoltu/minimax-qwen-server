@@ -10,7 +10,6 @@ export interface Paths {
 	root: string;
 	control: string;
 	data: string;
-	artifacts: string;
 	secrets: string;
 	inputs: string;
 	outputs: string;
@@ -32,10 +31,6 @@ export function hostScriptPath(payloadDir: string, script: string): string {
 	return join(payloadDir, script);
 }
 
-export function artifactsBaseUrl(publicOrigin: string): string {
-	return `${publicOrigin.replace(/\/+$/, "")}/artifacts`;
-}
-
 export function resolvePaths(root: string): Paths {
 	const control = join(root, "control");
 	const data = "/data";
@@ -43,7 +38,6 @@ export function resolvePaths(root: string): Paths {
 		root,
 		control,
 		data,
-		artifacts: join(data, "artifacts"),
 		secrets: "/secrets",
 		inputs: join(data, "inputs"),
 		outputs: join(data, "outputs"),

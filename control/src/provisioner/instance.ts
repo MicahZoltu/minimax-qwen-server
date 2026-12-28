@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { artifactsBaseUrl, hostScriptPath } from "../config.ts";
+import { hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { newId } from "../ids.ts";
@@ -1001,7 +1001,6 @@ export class InstanceProvisioner implements Provisioner {
 
 	private launchEnv(): Record<string, string> {
 		return {
-			ARTIFACT_BASE_URL: artifactsBaseUrl(this.settings.web.publicOrigin),
 			HOST_LOGIN_USER: resolveSshUser(this.knownSshUser(), this.constants.ssh.user),
 		};
 	}

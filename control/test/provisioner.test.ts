@@ -394,7 +394,6 @@ describe("buildLaunchCommand", () => {
 			payloadDir: "/opt/tela-control",
 			bootstrapScript: "host/bootstrap.sh",
 			env: {
-				ARTIFACT_BASE_URL: "https://control.example:8443/artifacts",
 				HOST_LOGIN_USER: "Ubuntu",
 			},
 			launchToken: "launch-token",
@@ -404,7 +403,6 @@ describe("buildLaunchCommand", () => {
 		expect(command).not.toContain("WORK_DIR");
 		expect(command).not.toContain("MODELS_SOURCE");
 		expect(command).not.toContain("IMAGE_SOURCE");
-		expect(command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(command).not.toContain("CASES_SOURCE");
 		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
 		expect(command).toContain("HOST_LOGIN_USER='Ubuntu'");
@@ -458,7 +456,6 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.command).toContain("curl -fsSL");
 		expect(spec.command).not.toContain("WORK_DIR");
 		expect(spec.command).not.toContain("MODELS_SOURCE");
-		expect(spec.command).toContain("ARTIFACT_BASE_URL='https://control.example:8443/artifacts'");
 		expect(spec.command).not.toContain("HF_TOKEN");
 		expect(spec.instanceName).toBe("tela-control-test");
 

@@ -2,7 +2,7 @@ import { relative, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { AppContext } from "../context.ts";
 import type { ResolvedSecrets } from "../launch-secrets.ts";
-import { json, resolveStaticPath, type FileAccess, type Router } from "../router.ts";
+import { json, type FileAccess, type Router } from "../router.ts";
 import { createTar, type TarEntry } from "../tar.ts";
 import { bearerToken, errorResponse, isErrnoException } from "./shared.ts";
 
@@ -47,28 +47,6 @@ function authorized(ctx: AppContext, req: Request): boolean {
 	return resolveLaunch(ctx, req) !== null;
 }
 
-function artifactContentType(path: string): string {
-	const lower = path.toLowerCase();
-	if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "application/gzip";
-	if (lower.endsWith(".tar")) return "application/x-tar";
-	return "application/octet-stream";
-}
-
-function serveArtifact(ctx: AppContext, rel: string): Response {
-	if (rel.length === 0) return errorResponse("artifact not found", 404);
-	const target = resolveStaticPath(ctx.paths.artifacts, `/${rel}`);
-	if (target === null) return errorResponse("artifact not found", 404);
-	if (!ctx.files.exists(target)) return errorResponse("artifact not found", 404);
-	const file = ctx.files.streamFile(target);
-	return new Response(file.stream, {
-		headers: {
-			"content-type": artifactContentType(target),
-			"content-length": String(file.size),
-			"cache-control": "no-store",
-		},
-	});
-}
-
 export function registerHost(router: Router<AppContext>): void {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (ctx: AppContext): Promise<Uint8Array> => {
@@ -111,16 +89,6 @@ export function registerHost(router: Router<AppContext>): void {
 			const resolved = resolveLaunch(ctx, req);
 			if (resolved === null) return errorResponse("invalid or expired launch token", 401);
 			return json(resolved.secrets, 200, { "cache-control": "no-store" });
-		},
-		{ public: true },
-	);
-
-	router.add(
-		"GET",
-		"/artifacts/:name",
-		(req, params, ctx) => {
-			if (!authorized(ctx, req)) return errorResponse("invalid or expired launch token", 401);
-			return serveArtifact(ctx, params.name ?? "");
 		},
 		{ public: true },
 	);

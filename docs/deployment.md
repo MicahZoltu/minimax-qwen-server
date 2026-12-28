@@ -12,7 +12,7 @@ On a Massed Ubuntu host the login user is not in the `docker` group, so the `doc
 - DNS for that hostname.
 - A Massed Compute account with billing configured and a full-access API token that also has the account's "View billing" permission, which the dashboard's account balance read needs (without that permission the balance row reads as unavailable with the reason), and that may register SSH keys: the control plane generates its own key on first boot and registers it with Massed under the name `tela control`, so no SSH key is part of the setup. Massed's key-name field accepts only letters, digits, and spaces, which is why the name carries a space rather than punctuation. A token that cannot register keys leaves that key unregistered: the SSH-key prerequisite row names `tela control` as not registered in Massed and carries the vendor's reason for the refusal, and each re-check retries the registration. An SSH key of your own is optional and is covered in "Massed key, runtime settings, and secrets".
 - No launch-image setting: `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers"), which carries the NVIDIA drivers the host payload preflight requires and whose login user `Ubuntu` has passwordless `sudo`, so the control plane SSHes as the user Massed reports for the instance and the host payload runs its privileged steps through `sudo -n`; changing the image means editing that constant and re-deploying the control plane.
-- GHCR credentials with `read:packages` so the host can pull the image.
+- GHCR credentials with `read:packages` so the Swarm host can pull the control plane image.
 
 No secret is needed at build or start time: the Massed token and the Hugging Face token are entered in the admin UI and stored as files under `/secrets`, and the control plane writes the SSH private key it uses into the same volume on its first boot.
 
@@ -30,21 +30,12 @@ To reproduce the CI image locally:
 docker build -f control/Dockerfile -t control-plane:local .
 ```
 
-## Build and stage the Tela image
+## Tela engine image
 
-CI does not build the engine image and this repository does not vendor it: it is built from the operator's fork of Tela at `f00096ab81fc06214dbd85c43bbe6fdb9753ed58`, and `host/env.sh` carries the matching image and tarball names.
-
-```bash
-source host/env.sh
-git clone https://github.com/MicahZoltu/tela /tmp/tela && git -C /tmp/tela checkout f00096ab81fc06214dbd85c43bbe6fdb9753ed58
-docker build -t "$TELA_IMAGE" /tmp/tela
-docker save -o "$TELA_IMAGE_TARBALL" "$TELA_IMAGE"
-```
-
-Confirm the built image's Tela commit matches the `f00096a` tag in `TELA_IMAGE`, then stage the tarball in the control plane's artifact directory `paths.artifacts`, which is `/data/artifacts` on the `control-data` volume the stack file declares — `control_control-data` once Swarm prefixes it with the stack name; a helper container is the simplest way to write it into the volume.
-Write it as uid and gid `1000` — the image's `bun` user, which the service runs as — since a helper container that writes `/data` as root leaves the volume root-owned and the service then dies on start with `SQLiteError: unable to open database file`.
-`GET /artifacts/{name}` serves the file to the instance on launch and `host/bootstrap.sh` runs `docker load` on it.
-To change the engine version, bump `TELA_IMAGE` and `TELA_IMAGE_TARBALL` in `host/env.sh` together, update the checkout commit above, rebuild the control image so the new payload carries them, and stage the new tarball.
+The engine image is published to `ghcr.io/micahzoltu/tela` and each instance pulls the digest-pinned `TELA_IMAGE` in `host/env.sh` with `docker pull` at boot, anonymously: no registry credential is given to instances.
+Instances therefore need egress to `ghcr.io`, and the `ghcr.io/micahzoltu/tela` package must be publicly readable.
+A private package fails every boot with the registry's `unauthorized` message, which the dashboard error and the control plane log carry.
+To move the engine version, bump the digest in `host/env.sh` and `controlConstants.host.telaImage` together.
 
 ## Runtime images and models
 
@@ -63,11 +54,11 @@ It mounts the volumes `control-data` and `control-secrets` at `/data` and `/secr
 It joins the two external overlay networks `traefik` and `internet-access` without publishing a host port, and announces itself on `traefik` through the Traefik labels the file carries: their router rule names the placeholder hostname `diffusion.example.com` and the service port 80, and both are the operator's to change.
 It caps the container at 2 GiB of memory and healthchecks `GET /healthz`.
 `CONTROL_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`) is the only application environment variable.
-The container contract is fixed in the image: non-root `bun` user, listen `0.0.0.0:80`, SQLite at `/data/control.sqlite`, staged inputs at `/data/inputs`, collected media at `/data/outputs`, artifacts at `/data/artifacts`, secrets at `/secrets`.
+The container contract is fixed in the image: non-root `bun` user, listen `0.0.0.0:80`, SQLite at `/data/control.sqlite`, staged inputs at `/data/inputs`, collected media at `/data/outputs`, secrets at `/secrets`.
 
 | Mount | Contents |
 | --- | --- |
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `inputs/`, `outputs/`, `artifacts/` |
+| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings), `inputs/`, `outputs/` |
 | `/secrets` | `massed.token`, `ssh_key`, `hf_token` |
 
 Both volumes outlive the container, so the durable control-plane state is the whole of `/data` and `/secrets`; back up `control.sqlite` while the service is stopped.
@@ -108,7 +99,7 @@ server {
 ```
 
 The service caps every request body at 96 MiB on every path (`MAX_TELA_BODY_BYTES` in `control/src/constants.ts`, applied as `maxRequestBodySize` on `Bun.serve`), so no proxy setting can widen it and a body over the cap is refused whichever path it targets.
-The `/tela/v1/videos` location matches that cap because a submission body carries base64 reference frames, while every other path keeps nginx's 1m default, and each path admits the credential named for it: `/healthz`, `/api/auth/login`, and the web UI's static files need none, `/tela/*` stands outside the session router and needs a Tela link's bearer secret, every other `/api/*` route needs the session cookie, and `/host/*` and `/artifacts/{name}` need the launch token `launchSecrets.issue(sessionId)` issues for one session (`control/src/launch-secrets.ts`), which the instance holds as its own `HOST_LAUNCH_TOKEN` shell variable.
+The `/tela/v1/videos` location matches that cap because a submission body carries base64 reference frames, while every other path keeps nginx's 1m default, and each path admits the credential named for it: `/healthz`, `/api/auth/login`, and the web UI's static files need none, `/tela/*` stands outside the session router and needs a Tela link's bearer secret, every other `/api/*` route needs the session cookie, and `/host/*` needs the launch token `launchSecrets.issue(sessionId)` issues for one session (`control/src/launch-secrets.ts`), which the instance holds as its own `HOST_LAUNCH_TOKEN` shell variable.
 The session router caps a body at its own 1 MiB (`MAX_ROUTER_BODY_BYTES`) only where the request method matches a registered route and passes that route's auth and CSRF checks: there the declared `content-length` is refused before a byte is read and an observed body is cancelled at the cap with the same 413, while a body on a `GET` or on a mutating request to an unknown or unauthorised path reaches no router check, so the service itself bounds it only with `Bun.serve`'s 96 MiB `maxRequestBodySize`; on the paths above, the proxy refuses such a body at its 1m default before the service sees it.
 `proxy_request_buffering off` hands the submission body to the control plane as it arrives instead of spooling up to 96 MiB per connection into the proxy's temp files, and the façade reads a submission body only after it has accepted the bearer secret.
 Caddy applies no default body limit, so the block below sets one on each path.
@@ -136,7 +127,7 @@ A mount under a path prefix therefore needs the proxy to redirect `/prefix` to `
 The single-origin blocks above serve the UI at `/`, which already ends with a slash.
 
 A proxy in its own stack joins the stack's external `traefik` network, where the control service answers to `control_control`: that is what `docker stack deploy` names `<stack>_<service>`, and the Swarm service name is what another stack resolves on a shared overlay network.
-Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`, `<publicOrigin>/artifacts/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
+Set `web.publicOrigin` to the exact external HTTPS origin: the service builds the host fetch URLs (`<publicOrigin>/host/...`) and its `Secure` session cookie from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
 
 ## First-run admin and users
 
@@ -223,6 +214,7 @@ Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be r
 
 ## Irreversible steps
 
+- **Moving the engine digest changes every later instance boot.** Each instance pulls the digest-pinned `TELA_IMAGE` from `ghcr.io/micahzoltu/tela` at boot, so an instance already running keeps the image it pulled, and rolling the digest back means restoring the previous reference in `host/env.sh` and `controlConstants.host.telaImage` and redeploying the control plane.
 - **A migration runs on start.** A new image migrates `control.sqlite` in place, migrations are immutable, and there is no down migration; back up the database before deploying if you may need the old one.
 - **Terminating the instance destroys everything on it.** `POST /api/instance/terminate` waits for the in-flight job, tears the host down, and terminates; queued jobs stay queued for the next instance, media already collected under `/data/outputs` survives, and anything uncollected does not.
 - **A record whose vendor instance was torn down is not restartable.** A record left in `error` with a termination time keeps the vendor id it had, so the dashboard offers Launch for it instead of Restart and Terminate, and `POST /api/instance/restart` answers `409` with its reason rather than asking Massed about an instance that is gone.

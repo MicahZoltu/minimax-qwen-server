@@ -35,7 +35,7 @@ A logged-in user can also queue a Tela request with `POST /api/queue` as `params
 
 ## Running it
 
-The control plane ships as a Docker image built by CI and deployed on a Docker Swarm host behind a TLS-terminating reverse proxy; the Tela engine image is built by hand from the operator's fork and staged beside it.
-`docs/deployment.md` is the operator runbook: required external setup, both image builds, the stack deploy, the runtime settings and secrets, the Tela links, and what is irreversible.
+The control plane ships as a Docker image built by CI and deployed on a Docker Swarm host behind a TLS-terminating reverse proxy; each instance pulls the digest-pinned Tela engine image from `ghcr.io/micahzoltu/tela` at boot with no registry credential.
+`docs/deployment.md` is the operator runbook: required external setup, the control image build, the public engine image package, the stack deploy, the runtime settings and secrets, the Tela links, and what is irreversible.
 
 `CONTRIBUTING.md` covers the development environment, the commands that validate a change, and the conventions; `AGENTS.md` holds the engineering rules.

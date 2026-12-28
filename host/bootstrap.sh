@@ -3,7 +3,7 @@ set -euo pipefail
 
 EXIT_USAGE=2
 EXIT_PREFLIGHT=10
-EXIT_ARTIFACTS=30
+EXIT_SECRETS=30
 EXIT_IMAGE=40
 EXIT_CONTAINERS=50
 EXIT_MODELS=60
@@ -75,28 +75,6 @@ if ! reexec_as_login_user; then
 	printf 'bootstrap: cannot run as login user %s; continuing as root\n' "$(login_user_name)" >&2
 fi
 
-is_plain_filename() {
-	local name="$1"
-	[ -n "$name" ] || return 1
-	case "$name" in
-	.|..|*/*|*\\*|*..*) return 1 ;;
-	esac
-	return 0
-}
-
-require_plain_filename() {
-	local name="$1" description="$2"
-	if ! is_plain_filename "$name"; then
-		printf 'usage: %s must be a plain filename (got: %s)\n' "$description" "$name" >&2
-		return 1
-	fi
-	return 0
-}
-
-if ! require_plain_filename "$TELA_IMAGE_TARBALL" TELA_IMAGE_TARBALL; then
-	exit "$EXIT_USAGE"
-fi
-
 HOST_PHASE=bootstrapping
 HOST_READY=false
 HOST_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -128,7 +106,7 @@ ensure_work_dirs() {
 		privileged mkdir -p "$WORK_DIR" || return 1
 		privileged chown "$(id -un):$(id -gn)" "$WORK_DIR" || return 1
 	fi
-	mkdir -p "$HOST_STATE_DIR" "$MODEL_DIR" "$IMAGE_DIR" "$SCRATCH_DIR"
+	mkdir -p "$HOST_STATE_DIR" "$MODEL_DIR" "$SCRATCH_DIR"
 }
 
 # A payload that stayed root owns the state directory itself, while the control plane runs status.sh over SSH as the login user, which reads host.env and writes status.json here.
@@ -405,20 +383,6 @@ fetch_hf_models() {
 	return 0
 }
 
-fetch_tela_image() {
-	[ -n "$ARTIFACT_BASE_URL" ] || return 1
-	local archive_tmp="$IMAGE_DIR/$TELA_IMAGE_TARBALL.tmp.$$"
-	if ! curl -fsSL --retry "$FETCH_RETRIES" --retry-delay "$FETCH_RETRY_SLEEP_SEC" -H "Authorization: Bearer ${HOST_LAUNCH_TOKEN}" -o "$archive_tmp" "$ARTIFACT_BASE_URL/$TELA_IMAGE_TARBALL"; then
-		rm -f "$archive_tmp"
-		return 1
-	fi
-	if ! mv -f "$archive_tmp" "$IMAGE_DIR/$TELA_IMAGE_TARBALL"; then
-		rm -f "$archive_tmp"
-		return 1
-	fi
-	return 0
-}
-
 wait_healthy() {
 	local waited=0
 	while [ "$waited" -lt "$HEALTH_TIMEOUT_SEC" ]; do
@@ -477,31 +441,30 @@ fi
 check_disk "$EXIT_PREFLIGHT" preflight
 
 reachable "$CONTROL_URL" || fail "$EXIT_PREFLIGHT" preflight "control plane unreachable: ${CONTROL_URL:-<unset>}"
-reachable "$ARTIFACT_BASE_URL" || fail "$EXIT_PREFLIGHT" preflight "artifact server unreachable: ${ARTIFACT_BASE_URL:-<unset>}"
+reachable https://ghcr.io || fail "$EXIT_PREFLIGHT" preflight "ghcr.io unreachable"
 reachable "https://huggingface.co" || fail "$EXIT_PREFLIGHT" preflight "huggingface.co unreachable"
 
 step harden-ssh
 harden_ssh || printf 'bootstrap: SSH password-auth hardening did not apply\n' >&2
 
-step fetch-artifacts
+step fetch-secrets
 
-check_disk "$EXIT_ARTIFACTS" fetch-artifacts
+check_disk "$EXIT_SECRETS" fetch-secrets
 load_launch_secrets
 if [ -z "$TELA_API_KEY" ]; then
-	fail "$EXIT_ARTIFACTS" fetch-artifacts "launch secrets did not include TELA_API_KEY"
+	fail "$EXIT_SECRETS" fetch-secrets "launch secrets did not include TELA_API_KEY"
 fi
 write_host_state "$STATE_FILE" || true
-fetch_tela_image || fail "$EXIT_ARTIFACTS" fetch-artifacts "tela image artifact fetch failed"
-check_disk "$EXIT_ARTIFACTS" fetch-artifacts
+check_disk "$EXIT_SECRETS" fetch-secrets
 
-step load-image
+step pull-image
 
-check_disk "$EXIT_IMAGE" load-image
+check_disk "$EXIT_IMAGE" pull-image
 
-docker_cmd load -i "$IMAGE_DIR/$TELA_IMAGE_TARBALL" || fail "$EXIT_IMAGE" load-image "tela docker load failed"
-docker_cmd image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" load-image "image $TELA_IMAGE not present after load"
+docker_cmd pull "$TELA_IMAGE" || fail "$EXIT_IMAGE" pull-image "tela image pull failed"
+docker_cmd image inspect "$TELA_IMAGE" >/dev/null 2>&1 || fail "$EXIT_IMAGE" pull-image "image $TELA_IMAGE not present after pull"
 
-check_disk "$EXIT_IMAGE" load-image
+check_disk "$EXIT_IMAGE" pull-image
 
 step fetch-models
 
