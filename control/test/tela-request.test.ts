@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_TELA_BODY_BYTES, MAX_TELA_INPUT_BYTES, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
+import { MAX_TELA_BODY_BYTES, MAX_TELA_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
 import { MAX_STAGED_INPUTS, parseTelaRequest, targetTakesList } from "../src/tela-request.ts";
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
@@ -38,6 +38,30 @@ describe("tela request parser", () => {
 		expect(parsed.request.refs).toBeUndefined();
 	});
 
+	test("keeps the media type parameters when staging a data URI", () => {
+		const uri = `data:text/plain;charset=utf-8;base64,${Buffer.from("hi").toString("base64")}`;
+		const parsed = parseTelaRequest({ prompt: "x", first_frame: uri });
+
+		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+		expect(parsed.inputs[0]?.mime).toBe("text/plain;charset=utf-8");
+	});
+
+	test("caps the media-type section a data URI may stage", () => {
+		const payload = Buffer.from(PNG_BYTES).toString("base64");
+		const fits = `image/png;${"a".repeat(MAX_TELA_MEDIA_TYPE_CHARS - "image/png;".length - ";base64".length)};base64`;
+		expect(fits.length).toBe(MAX_TELA_MEDIA_TYPE_CHARS);
+		const staged = parseTelaRequest({ prompt: "x", first_frame: `data:${fits},${payload}` });
+		if (staged.kind !== "ok") throw new Error(`expected a valid request, got ${staged.message}`);
+		expect(staged.inputs).toHaveLength(1);
+		expect(staged.inputs[0]?.mime.length).toBe(MAX_TELA_MEDIA_TYPE_CHARS - ";base64".length);
+
+		const overCap = `${fits}a`;
+		const passed = parseTelaRequest({ prompt: "x", first_frame: `data:${overCap},${payload}` });
+		if (passed.kind !== "ok") throw new Error(`expected a valid request, got ${passed.message}`);
+		expect(passed.inputs).toEqual([]);
+		expect(passed.request.first_frame).toBe(`data:${overCap},${payload}`);
+	});
+
 	test("accepts a data URI whose base64 payload carries whitespace", () => {
 		const payload = Buffer.from([1, 2, 3]).toString("base64");
 		const uri = `data:image/png;base64,${payload.slice(0, 2)}\n${payload.slice(2)}`;
@@ -72,6 +96,15 @@ describe("tela request parser", () => {
 		expect(parsed.inputs[0]?.target).toBe("refs");
 		expect(parsed.inputs[0]?.position).toBe(1);
 		expect(parsed.inputs[0]?.bytes).toEqual(PNG_BYTES);
+	});
+
+	test("leaves an array in a single-value target untouched instead of staging it with a position", () => {
+		const body = { prompt: "x", first_frame: [PNG_URI], last_frame: [PNG_URI, "https://example/x.png"] };
+		const parsed = parseTelaRequest(body);
+
+		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+		expect(parsed.request).toEqual(body);
+		expect(parsed.inputs).toEqual([]);
 	});
 
 	test("stages a bare data URI string in refs with a null position that restores it as a string", () => {
@@ -138,6 +171,17 @@ describe("tela request parser", () => {
 		if (overCap.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(overCap.param).toBeNull();
 		expect(overCap.message).toContain(String(MAX_TELA_REQUEST_PARAMS_BYTES / 1024));
+	});
+
+	test("refuses a request whose pass-through params are nested too deeply to serialize", () => {
+		let nested: unknown = 1;
+		for (let level = 0; level < 100_000; level += 1) {
+			nested = [nested];
+		}
+		const parsed = parseTelaRequest({ prompt: "x", note: nested });
+		if (parsed.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(parsed.param).toBeNull();
+		expect(parsed.message).toContain("request params");
 	});
 
 	test("bounds the decoded media a single request may carry", () => {

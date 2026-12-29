@@ -1,5 +1,28 @@
 #!/usr/bin/env bash
-# Sourced by bootstrap.sh and teardown.sh so every writer preserves the state schema, including the engine API key up.sh reloads, and refreshes status.json the same way.
+# Sourced by bootstrap.sh, teardown.sh, and up.sh so every writer preserves the state schema, including the engine API key and the engine launch values up.sh reloads, and refreshes status.json the same way.
+
+# The values write_host_state persists for the engine launch up.sh reloads, named once here so the writer and the reload cannot drift apart.
+HOST_STATE_ENGINE_NAMES=(TELA_API_KEY TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA_SAMPLER TELA_SIGMA_KNOTS)
+
+# The four launch values the control plane always sets as one coherent group, reloaded together so a hand-run up.sh cannot pair one launch's link with another launch's sampler.
+HOST_STATE_LAUNCH_NAMES=(TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA_SAMPLER TELA_SIGMA_KNOTS)
+
+# Fills the launch values the caller left empty from the state file, so a run that did not receive the launch's injected variables still starts the engine with them; the four launch values are taken as one group keyed on TELA_LORA_DOWNLOAD alone, so an empty caller link takes all four from the state file and a non-empty one leaves all four exactly as the caller set them, which means a caller that passed only a link keeps its empty strength, sampler, and knots and then fails the serve-args check; TELA_API_KEY is filled on its own because it is independent.
+reload_host_state_engine_values() {
+	local state_file="$1" name value
+	[ -f "$state_file" ] || return 0
+	local names=()
+	if [ -z "${TELA_API_KEY:-}" ]; then
+		names+=(TELA_API_KEY)
+	fi
+	if [ -z "${TELA_LORA_DOWNLOAD:-}" ]; then
+		names+=("${HOST_STATE_LAUNCH_NAMES[@]}")
+	fi
+	for name in "${names[@]}"; do
+		value="$(set +eu; . "$state_file" >/dev/null 2>&1 || exit 0; printf '%s' "${!name:-}")"
+		printf -v "$name" '%s' "$value"
+	done
+}
 
 # The control plane reads host.env over SSH as the login user, so a payload that is still root hands the file to that account; the state directory itself was handed over before the first write, and a payload that runs as the login user owns the file already.
 hand_state_file_to_login_user() {
@@ -13,7 +36,7 @@ hand_state_file_to_login_user() {
 }
 
 write_host_state() {
-	local state_file="$1"
+	local state_file="$1" name
 	HOST_UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	local tmp="$state_file.tmp.$$"
 	{
@@ -24,7 +47,9 @@ write_host_state() {
 		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
 		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
 		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
-		printf 'TELA_API_KEY=%q\n' "$TELA_API_KEY"
+		for name in "${HOST_STATE_ENGINE_NAMES[@]}"; do
+			printf '%s=%q\n' "$name" "${!name}"
+		done
 	} >"$tmp" 2>/dev/null || {
 		rm -f "$tmp"
 		return 1

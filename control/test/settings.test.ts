@@ -207,14 +207,14 @@ describe("validateRuntimeSettings", () => {
 });
 
 describe("parseHuggingFaceLoraLink", () => {
-	test("normalises the operator's blob link into the repository, file, destination, and revision", () => {
+	test("normalises the operator's blob link into the repository, path, and revision", () => {
 		const parsed = parseHuggingFaceLoraLink(EXAMPLE_LORA_LINK);
 		if (parsed.kind !== "ok") throw new Error(`expected the link to parse: ${parsed.message}`);
 
 		expect(parsed.reference).toEqual({
 			repo: "Comfy-Org/MiniMax-H3",
 			repoPath: "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
-			destPath: "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+			fileName: "pika_h3_flex_ref2va_v1_bf16.safetensors",
 			revision: "main",
 		});
 	});
@@ -233,6 +233,7 @@ describe("parseHuggingFaceLoraLink", () => {
 		["https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors", "huggingface.co"],
 		["http://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors", "https"],
 		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/../pika.safetensors", ".."],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika..v2.safetensors", ".."],
 		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika.bin", ".safetensors"],
 		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main", "huggingface.co/<owner>/<repo>"],
 		["https://huggingface.co/Comfy-Org/MiniMax-H3/raw/main/loras/pika.safetensors", "huggingface.co/<owner>/<repo>"],
@@ -277,6 +278,31 @@ describe("validateRuntimeSettings tela", () => {
 		});
 	});
 
+	test("stores the sampler and knots without the surrounding whitespace they were accepted with", () => {
+		const validated = validateRuntimeSettings(
+			{ tela: { sampler: "  euler  ", sigmaKnots: " 1.0 , 0.0 " } },
+			defaultRuntimeSettings(),
+		);
+
+		expect(validated.tela.sampler).toBe("euler");
+		expect(validated.tela.sigmaKnots).toBe("1.0,0.0");
+	});
+
+	test("accepts exponent forms for sigma knots", () => {
+		const validated = validateRuntimeSettings(
+			{ tela: { sigmaKnots: " 1e0 , 5.0e-1 , 0.0 " } },
+			defaultRuntimeSettings(),
+		);
+
+		expect(validated.tela.sigmaKnots).toBe("1e0,5.0e-1,0.0");
+	});
+
+	test("refuses a sampler that carries only whitespace", () => {
+		expect(() =>
+			validateRuntimeSettings({ tela: { sampler: "   " } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.sampler must be a non-empty string/);
+	});
+
 	test("refuses a LoRA link outside huggingface.co", () => {
 		const patch = {
 			tela: { loraUrl: "https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors" },
@@ -300,6 +326,60 @@ describe("validateRuntimeSettings tela", () => {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);
+		}
+	});
+
+	test("refuses an over-long launch value, a hexadecimal knot, and a launch value that starts with -", () => {
+		const long = "lcm".repeat(400);
+		const longKnots = Array.from({ length: 400 }, () => "0.5").join(",");
+		expect(() =>
+			validateRuntimeSettings({ tela: { sampler: long } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.sampler must be at most 1024 characters/);
+		expect(() =>
+			validateRuntimeSettings({ tela: { sigmaKnots: longKnots } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.sigmaKnots must be at most 1024 characters/);
+		expect(() =>
+			validateRuntimeSettings(
+				{ tela: { loraUrl: `https://huggingface.co/${long}/MiniMax-H3/blob/main/loras/pika.safetensors` } },
+				defaultRuntimeSettings(),
+			),
+		).toThrow(/settings\.tela\.loraUrl must be at most 1024 characters/);
+		for (const sigmaKnots of ["0x10,0x20", "1.0,0b1", "1.0,Infinity", "1.0,1e999"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);
+		}
+		for (const sigmaKnots of ["-1.0,0.0", "-1e-3,0.0"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sigmaKnots must not start with -/);
+		}
+		for (const sampler of ["-lcm", "--sampler"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sampler } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sampler must not start with -/);
+		}
+	});
+
+	test("refuses control characters in the sampler, sigma knots, and LoRA link before they are parsed or stored", () => {
+		for (const sampler of ["lcm\n--extra", "lcm\r", "lcm\u0000"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sampler } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sampler must not contain control characters/);
+		}
+		for (const sigmaKnots of ["1.0,0.0\n", "1.0,0.0\r", "1.0,\t0.0"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sigmaKnots must not contain control characters/);
+		}
+		for (const loraUrl of [
+			EXAMPLE_LORA_LINK.replace("loras/", "lo\tras/"),
+			EXAMPLE_LORA_LINK.replace("loras/", "lo\nas/"),
+			`${EXAMPLE_LORA_LINK}\n`,
+		]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { loraUrl } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.loraUrl must not contain control characters/);
 		}
 	});
 });

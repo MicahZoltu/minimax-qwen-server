@@ -37,7 +37,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
 }
 
 function record(ref: string, overrides: Partial<StagedInputRecord> = {}): StagedInputRecord {
-	return { index: 0, ref, mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, ...overrides };
+	return { index: 0, position: null, ref, mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, ...overrides };
 }
 
 // The retention rule is only observable through what the prune keeps, so each case prunes one job's only staged input.
@@ -117,21 +117,57 @@ describe("staged-input references", () => {
 		).toThrow(/duplicate index/);
 	});
 
-	test("accepts a row with a position or without one and refuses an invalid position", () => {
+	test("normalizes an absent position to its rank in a list target and to null in a single-value target, and refuses an invalid position", () => {
 		const parsed = parseStagedInputs(
 			[
-				record("ref-a", { target: "refs", position: 2 }),
-				record("ref-b", { index: 1, target: "refs", position: null }),
-				record("ref-c", { index: 2, target: "refs" }),
+				{ index: 5, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: OWNER_ID },
+				{ index: 2, ref: "ref-b", mime: "image/png", target: "refs", ownerUserId: OWNER_ID },
+				record("frame-a", { index: 7, target: "first_frame", position: null }),
+				{ index: 6, ref: "frame-b", mime: "image/png", target: "last_frame", ownerUserId: OWNER_ID },
 			],
 			OWNER_ID,
 		);
-		expect(parsed.map((entry) => entry.position)).toEqual([2, null, undefined]);
+		expect(parsed.map((entry) => entry.position)).toEqual([1, 0, null, null]);
+
+		expect(
+			parseStagedInputs([record("ref-a", { target: "refs", position: null })], OWNER_ID).map(
+				(entry) => entry.position,
+			),
+		).toEqual([null]);
 
 		for (const position of [-1, 1.5, "0"]) {
 			const badRow = { index: 0, ref: "ref-a", mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, position };
 			expect(() => parseStagedInputs([badRow], OWNER_ID)).toThrow(/params\.inputs\[0\]\.position is invalid/);
 		}
+	});
+
+	test("refuses a position on a single-value target", () => {
+		for (const target of ["first_frame", "last_frame"] as const) {
+			expect(() => parseStagedInputs([record("frame", { target, position: 0 })], OWNER_ID)).toThrow(
+				/tela params\.inputs has a position on single-value target/,
+			);
+		}
+	});
+
+	test("refuses a refs group that mixes a null position with a numbered one", () => {
+		expect(() =>
+			parseStagedInputs(
+				[
+					record("ref-a", { target: "refs", position: 0 }),
+					record("ref-b", { index: 1, target: "refs", position: null }),
+				],
+				OWNER_ID,
+			),
+		).toThrow(/mixes a null position with a numbered one for refs/);
+		expect(() =>
+			parseStagedInputs(
+				[
+					{ index: 0, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: OWNER_ID },
+					record("ref-b", { index: 1, target: "refs", position: null }),
+				],
+				OWNER_ID,
+			),
+		).toThrow(/mixes a null position with a numbered one for refs/);
 	});
 
 	test("refuses a duplicate position within one target", () => {

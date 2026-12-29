@@ -386,9 +386,12 @@ pull_tela_image() {
 fetch_hf_file() {
 	local repo="$1" repo_path="$2" dest_path="$3" revision="${4:-}"
 	local dest="$MODEL_DIR/$dest_path"
+	# The repository, repository path, and revision the downloaded bytes came from are recorded beside them, so one destination holds two links' bytes only when the link that would fetch it is the one already there, and any change to the link downloads again.
+	local identity="$repo|$repo_path|$revision"
+	local marker="$dest.identity"
 	local stage="$SCRATCH_DIR/fetch/$(basename "$repo_path").$$"
 	local tmp="$dest.tmp.$$"
-	if [ -s "$dest" ]; then
+	if [ -s "$dest" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$identity" ]; then
 		return 0
 	fi
 	mkdir -p "$(dirname "$dest")" || return 1
@@ -413,6 +416,10 @@ fetch_hf_file() {
 	fi
 	if ! mv -f "$tmp" "$dest"; then
 		rm -f "$tmp"
+		rm -rf "$stage"
+		return 1
+	fi
+	if ! printf '%s' "$identity" >"$marker"; then
 		rm -rf "$stage"
 		return 1
 	fi
@@ -448,27 +455,17 @@ fetch_tela_models() {
 	return 1
 }
 
-# The quadruple's destPath is relative to TELA_MODELS and must sit under loras/, so a stored link cannot place a downloaded file anywhere else under the models root.
+# parse_tela_lora_download in host/env.sh refuses a quadruple whose destPath is not under loras/, so a stored link cannot place a downloaded file anywhere else under the models root.
 download_tela_lora() {
-	local repo repo_path dest_path revision
-	IFS='|' read -r repo repo_path dest_path revision <<<"$TELA_LORA_DOWNLOAD"
-	if [ -z "$repo" ] || [ -z "$repo_path" ] || [ -z "$dest_path" ] || [ -z "$revision" ]; then
-		printf 'bootstrap: TELA_LORA_DOWNLOAD must carry repo|repoPath|destPath|revision\n' >&2
+	local fields_text fields repo repo_path dest_path revision
+	if ! fields_text="$(parse_tela_lora_download)"; then
 		return 1
 	fi
-	case "$dest_path" in
-	*..*)
-		printf 'bootstrap: lora destination %s carries ..\n' "$dest_path" >&2
-		return 1
-		;;
-	esac
-	case "$dest_path" in
-	loras/*) ;;
-	*)
-		printf 'bootstrap: lora destination %s is not under loras/\n' "$dest_path" >&2
-		return 1
-		;;
-	esac
+	mapfile -t fields <<<"$fields_text"
+	repo="${fields[0]}"
+	repo_path="${fields[1]}"
+	dest_path="${fields[2]}"
+	revision="${fields[3]}"
 	ensure_hf_cli || return 1
 	fetch_hf_file "$repo" "$repo_path" "$dest_path" "$revision"
 }

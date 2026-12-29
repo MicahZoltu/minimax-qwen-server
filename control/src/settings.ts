@@ -64,7 +64,8 @@ export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 export interface HuggingFaceLoraReference {
 	repo: string;
 	repoPath: string;
-	destPath: string;
+	// The last segment of repoPath, which the link has already proved is a .safetensors file name; a caller composing a host path uses this instead of re-deriving the segment.
+	fileName: string;
 	revision: string;
 }
 
@@ -81,7 +82,7 @@ function invalidLoraLink(message: string): HuggingFaceLoraLink {
 	return { kind: "invalid", message };
 }
 
-// The settings save and the pre-launch refusal call this same parser, so the stored link and the repository, revision, and destination the host downloads cannot disagree.
+// The settings save and the pre-launch refusal call this same parser, so the stored link and the repository, repository path, and revision the host downloads cannot disagree.
 export function parseHuggingFaceLoraLink(value: string): HuggingFaceLoraLink {
 	const url = tryParseUrl(value);
 	if (url === null) return invalidLoraLink("must be an absolute https URL on huggingface.co");
@@ -98,9 +99,12 @@ export function parseHuggingFaceLoraLink(value: string): HuggingFaceLoraLink {
 		return invalidLoraLink(HUGGING_FACE_LINK_SHAPE);
 	}
 	if (mode !== "blob" && mode !== "resolve") return invalidLoraLink(HUGGING_FACE_LINK_SHAPE);
-	if (![owner, repository, revision, ...pathParts].every((part) => HUGGING_FACE_SEGMENT.test(part))) {
+	const fields = [owner, repository, revision, ...pathParts];
+	if (!fields.every((part) => HUGGING_FACE_SEGMENT.test(part))) {
 		return invalidLoraLink("must have a plausible owner, repository, revision, and file path");
 	}
+	// The host refuses any destination path containing .., so a segment like pika..v2.safetensors is refused here rather than at boot.
+	if (fields.some((part) => part.includes(".."))) return invalidLoraLink("must not contain .. in any path segment");
 	const fileName = pathParts.slice(-1)[0];
 	if (fileName === undefined || !fileName.endsWith(".safetensors")) {
 		return invalidLoraLink("must name a .safetensors file");
@@ -110,7 +114,7 @@ export function parseHuggingFaceLoraLink(value: string): HuggingFaceLoraLink {
 		reference: {
 			repo: `${owner}/${repository}`,
 			repoPath: pathParts.join("/"),
-			destPath: `loras/${fileName}`,
+			fileName,
 			revision,
 		},
 	};
@@ -151,11 +155,17 @@ function optionalString(value: unknown, where: string): string | null {
 	return requireString(value, where);
 }
 
+// Linux caps one argv entry at 128 KiB, so an engine argument anywhere near that length is nonsense already, and a value above this cap is refused at save instead of inside `docker run`, whose refusal names the engine rather than the setting.
+const MAX_LAUNCH_VALUE_CHARS = 1024;
+
 function optionalLoraUrl(value: unknown, where: string): string | null {
 	if (value === null || value === undefined) return null;
 	if (typeof value !== "string") throw new Error(`${where} must be a string`);
-	const link = value.trim();
+	const link = requireNoControlCharacters(value, where).trim();
 	if (link.length === 0) return null;
+	if (link.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
 	const parsed = parseHuggingFaceLoraLink(link);
 	if (parsed.kind === "invalid") throw new Error(`${where} ${parsed.message}`);
 	return link;
@@ -168,17 +178,30 @@ function requireLoraStrength(value: unknown, where: string): number {
 	return value;
 }
 
+// Number() also reads hexadecimal and binary literals, so the plain-decimal pattern is what makes the validator's promise of finite numbers true.
+const PLAIN_DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 function isFiniteNumberText(text: string): boolean {
 	const trimmed = text.trim();
-	return trimmed.length > 0 && Number.isFinite(Number(trimmed));
+	return trimmed.length > 0 && PLAIN_DECIMAL_NUMBER.test(trimmed) && Number.isFinite(Number(trimmed));
 }
 
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
+// A control character is refused before the value is stored: sampler and sigma knots reach the engine through host/env.sh's one-argument-per-line encoding, where a control character would split one value into several argv entries, and the URL parser strips ASCII tab and newline from a LoRA link, so a link carrying one would validate but be stored with the character still in it.
+function requireNoControlCharacters(value: string, where: string): string {
+	if (CONTROL_CHARACTER.test(value)) throw new Error(`${where} must not contain control characters`);
+	return value;
+}
+
+// The returned string is the one that was validated: each part is trimmed here rather than left for the engine to read, and the control characters are refused before that trimming so a tab cannot reach the engine through the part that carries it.
 function requireSigmaKnots(value: unknown, where: string): string {
 	const message = `${where} must be at least two comma-separated finite numbers`;
 	if (typeof value !== "string") throw new Error(message);
-	const parts = value.split(",");
+	requireNoControlCharacters(value, where);
+	const parts = value.split(",").map((part) => part.trim());
 	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new Error(message);
-	return value;
+	return parts.join(",");
 }
 
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -204,11 +227,28 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 	const massedSettings: MassedRuntimeSettings = {
 		extraSshKeyName: optionalString(massed.extraSshKeyName, "settings.massed.extraSshKeyName"),
 	};
+	// The value is trimmed after the control characters are refused, so the stored sampler is exactly the string this validator checked.
+	const sampler = requireNoControlCharacters(
+		requireString(tela.sampler, "settings.tela.sampler"),
+		"settings.tela.sampler",
+	).trim();
+	if (sampler.length === 0) throw new Error("settings.tela.sampler must be a non-empty string");
+	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`settings.tela.sampler must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	// A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
+	if (sampler.startsWith("-")) throw new Error("settings.tela.sampler must not start with -");
+	const sigmaKnots = requireSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots");
+	if (sigmaKnots.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`settings.tela.sigmaKnots must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	// A leading - reaches the engine as "--knots -1.0,0.0", where an argv parser reads the next token as an option rather than as the knots' value.
+	if (sigmaKnots.startsWith("-")) throw new Error("settings.tela.sigmaKnots must not start with -");
 	const telaSettings: TelaRuntimeSettings = {
 		loraUrl: optionalLoraUrl(tela.loraUrl, "settings.tela.loraUrl"),
 		loraStrength: requireLoraStrength(tela.loraStrength, "settings.tela.loraStrength"),
-		sampler: requireString(tela.sampler, "settings.tela.sampler"),
-		sigmaKnots: requireSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots"),
+		sampler,
+		sigmaKnots,
 	};
 
 	return { web: webSettings, massed: massedSettings, tela: telaSettings };

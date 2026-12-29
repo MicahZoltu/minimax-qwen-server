@@ -87,7 +87,7 @@ async function readStagedFile(files: StagedInputReader, path: string): Promise<F
 }
 
 interface StagedUri {
-	position: number | null | undefined;
+	position: number | null;
 	uri: string;
 }
 
@@ -155,7 +155,8 @@ async function buildRequestBody(
 		}
 		const positioned: Array<{ position: number; uri: string }> = [];
 		for (const entry of staged) {
-			if (typeof entry.position === "number") positioned.push({ position: entry.position, uri: entry.uri });
+			if (entry.position === null) continue;
+			positioned.push({ position: entry.position, uri: entry.uri });
 		}
 		positioned.sort((left, right) => left.position - right.position);
 		for (const entry of positioned) {
@@ -163,11 +164,6 @@ async function buildRequestBody(
 				throw new AdapterError(`staged input position ${entry.position} is past the end of ${target}`);
 			}
 			list.splice(entry.position, 0, entry.uri);
-		}
-		// A row written before positions were recorded appends its staged entries in index order, which is the order this group carries them in.
-		for (const entry of staged) {
-			if (entry.position !== undefined) continue;
-			list.push(entry.uri);
 		}
 		body[target] = list;
 	}

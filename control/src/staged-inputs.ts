@@ -14,8 +14,8 @@ import { isTerminalJobStatus, type Job } from "./types.ts";
 // A staged input is an opaque reference the control plane issues; `ref` names one file directly under the inputs root and no caller ever chooses it.
 export interface StagedInputRecord {
 	index: number;
-	// Absent on a row stored before positions were recorded; null restores the target's own string value.
-	position?: number | null;
+	// Null marks a value the client sent as a bare string, which restores the target's own string value; an absent stored position normalizes to the record's rank in a list-valued target and to null in a single-value target.
+	position: number | null;
 	ref: string;
 	mime: string;
 	target: StagedInputTarget;
@@ -74,14 +74,22 @@ function stagedInputPath(inputsRoot: string, ref: string): string | null {
 	return confinePath(inputsRoot, join(inputsRoot, ref));
 }
 
+// A row stored before positions were recorded omits the field; normalization below gives it its rank within the target group ordered by index, and null for a single-value target, which carries no position.
+interface StagedInputRow {
+	index: number;
+	position: number | null | undefined;
+	ref: string;
+	mime: string;
+	target: StagedInputTarget;
+}
+
 export function parseStagedInputs(value: unknown, ownerUserId: number): StagedInputRecord[] {
 	if (value === undefined) return [];
 	if (!Array.isArray(value)) throw new StagedInputError("tela params.inputs is not an array");
-	const inputs: StagedInputRecord[] = [];
+	const rows: StagedInputRow[] = [];
 	const seenIndexes = new Set<number>();
 	const seenRefs = new Set<string>();
 	const seenSingles = new Set<StagedInputTarget>();
-	const seenPositions = new Map<StagedInputTarget, Set<number | null>>();
 	for (const [entryIndex, entry] of value.entries()) {
 		if (!isRecord(entry)) {
 			throw new StagedInputError(`tela params.inputs[${entryIndex}] is not an object`);
@@ -129,15 +137,10 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 		if (recordOwner !== ownerUserId) {
 			throw new StagedInputError(`tela params.inputs[${entryIndex}] is staged for another owner`);
 		}
-		if (inputPosition !== undefined) {
-			const positions = seenPositions.get(target) ?? new Set<number | null>();
-			if (positions.has(inputPosition)) {
-				throw new StagedInputError(`tela params.inputs has duplicate position ${String(inputPosition)} for ${target}`);
-			}
-			positions.add(inputPosition);
-			seenPositions.set(target, positions);
-		}
 		if (!targetTakesList(target)) {
+			if (typeof inputPosition === "number") {
+				throw new StagedInputError(`tela params.inputs has a position on single-value target ${target}`);
+			}
 			if (seenSingles.has(target)) {
 				throw new StagedInputError(`tela params.inputs has duplicate target ${target}`);
 			}
@@ -145,11 +148,47 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 		}
 		seenIndexes.add(index);
 		seenRefs.add(ref);
-		const parsedInput: StagedInputRecord = { index, ref, mime, target, ownerUserId };
-		if (inputPosition !== undefined) parsedInput.position = inputPosition;
-		inputs.push(parsedInput);
+		rows.push({ index, position: inputPosition, ref, mime, target });
 	}
-	return inputs;
+	const groups = new Map<StagedInputTarget, StagedInputRow[]>();
+	for (const row of rows) {
+		const group = groups.get(row.target) ?? [];
+		group.push(row);
+		groups.set(row.target, group);
+	}
+	const inputsByRow = new Map<StagedInputRow, StagedInputRecord>();
+	for (const [target, group] of groups) {
+		const ordered = [...group].sort((left, right) => left.index - right.index);
+		const normalized = ordered.map((row, rank) => ({
+			row,
+			position: row.position === undefined ? (targetTakesList(target) ? rank : null) : row.position,
+		}));
+		const hasNull = normalized.some((entry) => entry.position === null);
+		const hasNumber = normalized.some((entry) => entry.position !== null);
+		if (hasNull && hasNumber) {
+			throw new StagedInputError(`tela params.inputs mixes a null position with a numbered one for ${target}`);
+		}
+		const seenPositions = new Set<number | null>();
+		for (const { row, position } of normalized) {
+			if (seenPositions.has(position)) {
+				throw new StagedInputError(`tela params.inputs has duplicate position ${String(position)} for ${target}`);
+			}
+			seenPositions.add(position);
+			inputsByRow.set(row, {
+				index: row.index,
+				position,
+				ref: row.ref,
+				mime: row.mime,
+				target,
+				ownerUserId,
+			});
+		}
+	}
+	return rows.map((row) => {
+		const record = inputsByRow.get(row);
+		if (record === undefined) throw new StagedInputError("tela params.inputs row was not normalized");
+		return record;
+	});
 }
 
 export function resolveStagedInputPath(inputsRoot: string, record: StagedInputRecord): string | null {

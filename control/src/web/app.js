@@ -1101,7 +1101,6 @@ function reloadSettings() {
 	});
 }
 
-// A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
 // The link is sent as null when the field is blank because the server reads null as "no LoRA", and the strength is converted here because the validator refuses a string.
 function telaPayloadFromForm() {
 	return {
@@ -1112,6 +1111,7 @@ function telaPayloadFromForm() {
 	};
 }
 
+// A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
 function settingsPayload(publicOrigin, extraSshKeyName, tela) {
 	const payload = { web: { publicOrigin: publicOrigin }, tela: tela };
 	if (state.sshKeysLoaded) payload.massed = { extraSshKeyName: extraSshKeyName };

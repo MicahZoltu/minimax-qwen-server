@@ -1,4 +1,4 @@
-import { MAX_TELA_INPUT_BYTES, MAX_TELA_REQUEST_PARAMS_BYTES } from "./constants.ts";
+import { MAX_TELA_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS, MAX_TELA_REQUEST_PARAMS_BYTES } from "./constants.ts";
 
 export const STAGED_INPUT_TARGETS = ["first_frame", "last_frame", "refs"] as const;
 
@@ -9,8 +9,10 @@ export const MAX_STAGED_INPUTS = 64;
 
 export interface StagedInputDraft {
 	index: number;
+	// A staged array entry's position is its index in the client's original array, which is why reassembly splices staged entries in ascending position order; null marks a bare string value that replaces the whole target.
 	position: number | null;
 	target: StagedInputTarget;
+	// The media type and any parameters the client wrote, with each ; separated part trimmed of surrounding whitespace and the trailing base64 token dropped, so a staged value rebuilds as data:<mime>;base64,... rather than as the text the client wrote (data:image/png ;base64, replays as data:image/png;base64,...).
 	mime: string;
 	bytes: Uint8Array;
 }
@@ -23,6 +25,10 @@ type DecodedUri =
 	| { kind: "ok"; mime: string; bytes: Uint8Array }
 	| { kind: "pass-through" }
 	| { kind: "over-budget"; message: string };
+
+type SerializedRequestParams =
+	| { kind: "serialized"; text: string }
+	| { kind: "too-deep" };
 
 function unreachableTarget(target: never): never {
 	throw new Error(`unhandled tela input target: ${String(target)}`);
@@ -47,16 +53,20 @@ function decodedSize(payload: string): number {
 	return (payload.length / 4) * 3 - padding;
 }
 
-// Only a well-formed base64 data URI with a media type can be staged; every other value belongs to the engine's request contract and passes through untouched.
+// Only a well-formed base64 data URI whose media-type section fits MAX_TELA_MEDIA_TYPE_CHARS can be staged, and the staged mime keeps the media type's parameters; every other value belongs to the engine's request contract and passes through untouched, where the params cap bounds it.
 function decodeDataUri(value: unknown, budgetBytes: number): DecodedUri {
 	if (typeof value !== "string" || !value.startsWith("data:")) return { kind: "pass-through" };
 	const comma = value.indexOf(",");
 	if (comma === -1) return { kind: "pass-through" };
-	const parameters = value.slice(5, comma).split(";").map((part) => part.trim().toLowerCase());
-	if (parameters.pop() !== "base64") return { kind: "pass-through" };
-	const mime = parameters[0] ?? "";
+	const mediaType = value.slice(5, comma);
+	if (mediaType.length > MAX_TELA_MEDIA_TYPE_CHARS) return { kind: "pass-through" };
+	const parameters = mediaType.split(";").map((part) => part.trim());
+	if (parameters.pop()?.toLowerCase() !== "base64") return { kind: "pass-through" };
+	const mime = parameters.join(";");
 	if (mime.length === 0) return { kind: "pass-through" };
-	const payload = value.slice(comma + 1).replace(/\s+/g, "");
+	// A maximal data URI carries a payload of hundreds of MiB, so a payload with no whitespace in it is decoded from the one slice taken here instead of being copied a second time by a replace that would change nothing.
+	const rawPayload = value.slice(comma + 1);
+	const payload = /\s/.test(rawPayload) ? rawPayload.replace(/\s+/g, "") : rawPayload;
 	if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
 		return { kind: "pass-through" };
 	}
@@ -66,7 +76,23 @@ function decodeDataUri(value: unknown, budgetBytes: number): DecodedUri {
 			message: `exceeds the ${MAX_TELA_INPUT_BYTES / (1024 * 1024)} MiB of decoded media a request may carry`,
 		};
 	}
-	return { kind: "ok", mime, bytes: new Uint8Array(Buffer.from(payload, "base64")) };
+	// Buffer.from decodes into a Buffer that already satisfies the Uint8Array contract, so wrapping it in new Uint8Array would copy the whole decoded input a second time.
+	return { kind: "ok", mime, bytes: Buffer.from(payload, "base64") };
+}
+
+// JSON.stringify reports a value nested deeply enough to exhaust the stack only by throwing a RangeError, which a pass-through value that JSON.parse accepted can carry, so this boundary translates that failure into a typed result the caller refuses as an invalid request; any other exception is a programming error and propagates.
+function serializeRequestParams(params: Record<string, unknown>): SerializedRequestParams {
+	let text: string | undefined;
+	try {
+		text = JSON.stringify(params);
+	} catch (error) {
+		if (error instanceof RangeError) return { kind: "too-deep" };
+		throw error;
+	}
+	if (text === undefined) {
+		throw new Error("JSON.stringify returned no text for a request params object");
+	}
+	return { kind: "serialized", text };
 }
 
 function tooManyInputs(param: string): TelaRequestParse {
@@ -87,6 +113,8 @@ export function parseTelaRequest(body: Record<string, unknown>): TelaRequestPars
 		const value = body[target];
 		if (value === undefined) continue;
 		if (Array.isArray(value)) {
+			// A single-value target carries one value, so an array there has no staged form: only a list-valued target produces a numbered position, and an array in a frame target passes through to the engine untouched.
+			if (!targetTakesList(target)) continue;
 			let stagedAny = false;
 			const remaining: unknown[] = [];
 			for (const [position, entry] of value.entries()) {
@@ -123,7 +151,15 @@ export function parseTelaRequest(body: Record<string, unknown>): TelaRequestPars
 		inputs.push({ index: inputs.length, position: null, target, mime: decoded.mime, bytes: decoded.bytes });
 	}
 	// The request reaches the jobs row and every queue event, so its serialized size is bounded here rather than by the body limit that let it in.
-	if (Buffer.byteLength(JSON.stringify(request), "utf8") > MAX_TELA_REQUEST_PARAMS_BYTES) {
+	const serialized = serializeRequestParams(request);
+	if (serialized.kind === "too-deep") {
+		return {
+			kind: "invalid",
+			param: null,
+			message: "request params are nested too deeply to store",
+		};
+	}
+	if (Buffer.byteLength(serialized.text, "utf8") > MAX_TELA_REQUEST_PARAMS_BYTES) {
 		return {
 			kind: "invalid",
 			param: null,

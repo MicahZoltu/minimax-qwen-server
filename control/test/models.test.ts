@@ -304,6 +304,54 @@ describe("tela adapter", () => {
 		expect(JSON.stringify(sent.refs)).toBe(JSON.stringify(submittedRefs));
 	});
 
+	test("reassembles two staged refs entries before a trailing pass-through value in order", async () => {
+		const firstBytes = new Uint8Array([1, 2, 3]);
+		const secondBytes = new Uint8Array([4, 5]);
+		const firstUri = `data:image/png;base64,${Buffer.from(firstBytes).toString("base64")}`;
+		const secondUri = `data:image/png;base64,${Buffer.from(secondBytes).toString("base64")}`;
+		const submittedRefs = [firstUri, secondUri, "https://example/trailing.png"];
+		const parsed = parseTelaRequest({ prompt: "x", refs: submittedRefs });
+		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+		const [firstDraft, secondDraft] = parsed.inputs;
+		if (firstDraft === undefined || secondDraft === undefined) throw new Error("expected two staged inputs");
+		stagedFiles.set("/staged/ref-a", firstDraft.bytes);
+		stagedFiles.set("/staged/ref-b", secondDraft.bytes);
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: parsed.request,
+				inputs: [
+					{
+						index: firstDraft.index,
+						position: firstDraft.position,
+						ref: "ref-a",
+						mime: firstDraft.mime,
+						target: firstDraft.target,
+						ownerUserId: 7,
+					},
+					{
+						index: secondDraft.index,
+						position: secondDraft.position,
+						ref: "ref-b",
+						mime: secondDraft.mime,
+						target: secondDraft.target,
+						ownerUserId: 7,
+					},
+				],
+			},
+		});
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		const sent = requireRecord(JSON.parse(String(post.body)), "submit body");
+		expect(sent.refs).toEqual([firstUri, secondUri, "https://example/trailing.png"]);
+	});
+
 	test("reassembles a job row written before positions were recorded", async () => {
 		stagedFiles.set("/staged/first", new Uint8Array([1]));
 		stagedFiles.set("/staged/ref-a", new Uint8Array([2]));

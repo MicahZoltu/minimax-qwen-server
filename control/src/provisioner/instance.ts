@@ -156,9 +156,10 @@ export function buildLaunchCommand(
 		HOST_SESSION_ID: sessionId,
 		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
-	// The payload fetch runs before any host script exists, so a failed fetch writes the host.env state file host/state.sh writes with HOST_ERROR set; the path resolves as host/env.sh does, the write is guarded so set -e cannot skip the record, and the excerpt matches host/env.sh failure_excerpt.
+	// The payload fetch runs before any host script exists, so host/state.sh's write_host_state is not available here and this writer stays inline: its fields are the seven header fields that writer emits plus the five names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
+	// The path resolves as host/env.sh does, the write is guarded so set -e cannot skip the record, and the excerpt matches host/env.sh failure_excerpt.
 	const payloadFailure =
-		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true; chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
+		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\nTELA_LORA_DOWNLOAD=%q\\nTELA_LORA_STRENGTH=%q\\nTELA_SAMPLER=%q\\nTELA_SIGMA_KNOTS=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}" "${TELA_LORA_DOWNLOAD:-}" "${TELA_LORA_STRENGTH:-}" "${TELA_SAMPLER:-}" "${TELA_SIGMA_KNOTS:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true; chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
 	const payloadFetch =
 		'state_dir="${HOST_STATE_DIR:-/scratch/state}"; state_file="$state_dir/host.env"; errfile="/tmp/host-payload.err.$$"; curl_status=0; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz 2>"$errfile" || curl_status=$?; if [ "$curl_status" -ne 0 ]; then detail="$(tr -s \'[:space:]\' \' \' <"$errfile" 2>/dev/null || true)"; rm -f "$errfile"; detail="${detail# }"; detail="${detail% }"; if [ "${#detail}" -gt 300 ]; then detail="${detail:0:300}..."; fi; if [ -z "$detail" ]; then detail="curl exit $curl_status"; else detail="curl exit $curl_status: $detail"; fi; launch_fail "launch payload fetch failed: $detail"; fi; rm -f "$errfile";';
 	const inner =
@@ -298,6 +299,7 @@ type SshPollOutcome =
 	| { kind: "unreachable"; reason: string };
 
 // The host treats the quadruple as a path under its models root, so an invalid stored link fails here rather than reaching the host with a partial value; launchRefusal refuses the same link before a launch calls this.
+// The provisioner owns the host layout, so the loras/ destination is composed here from the link's file name rather than by the settings parser.
 function loraDownloadValue(loraUrl: string | null): string {
 	if (loraUrl === null) return "";
 	const parsed = parseHuggingFaceLoraLink(loraUrl);
@@ -305,7 +307,7 @@ function loraDownloadValue(loraUrl: string | null): string {
 		throw new ProvisionError("boot", `settings.tela.loraUrl ${parsed.message}`);
 	}
 	const reference = parsed.reference;
-	return `${reference.repo}|${reference.repoPath}|${reference.destPath}|${reference.revision}`;
+	return `${reference.repo}|${reference.repoPath}|loras/${reference.fileName}|${reference.revision}`;
 }
 
 function neverBootedReason(error: string | null): string {

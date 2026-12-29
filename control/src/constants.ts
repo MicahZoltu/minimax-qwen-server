@@ -1,7 +1,7 @@
 import { TELA_MODEL } from "./model-identity.ts";
 import type { SshTunnels } from "./types.ts";
 
-// The largest Tela request body the façade accepts, equal to the engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`, which control/test/host-env.test.ts checks): the 220 MiB of decoded media one request may carry below inflates to about 293 MiB of base64, and the params allowance adds another 256 KiB, leaving room inside 300 MiB for the data-URI prefixes and the JSON around them, so this body cap binds first and the engine never refuses a body the control plane accepted.
+// The largest Tela request body the façade accepts, which the engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`) sits at or above — control/test/host-env.test.ts pins that the engine's limit is at least this large, not that the two are equal: the 220 MiB of decoded media one request may carry below inflates to about 293 MiB of base64, and the params allowance adds another 256 KiB, leaving room inside 300 MiB for the data-URI prefixes and the JSON around them, so this body cap binds first and the engine never refuses a body the control plane accepted.
 export const MAX_TELA_BODY_BYTES = 300 * 1024 * 1024;
 
 // A job keeps its request for as long as its row exists and re-serializes it into every queue event, so the params one request may store are capped far below the body a reference frame may fill.
@@ -9,6 +9,9 @@ export const MAX_TELA_REQUEST_PARAMS_BYTES = 256 * 1024;
 
 // Decoding the base64 inputs of one body holds several copies of its wire bytes at once, so the decoded bytes one request may carry are capped below the body limit; 220 MiB of decoded media inflates to about 293 MiB of base64, which leaves room inside the 300 MiB body for the JSON around it, so the body cap binds first and the engine's `TELA_MAX_BODY_MB` never refuses a body the control plane accepted.
 export const MAX_TELA_INPUT_BYTES = 220 * 1024 * 1024;
+
+// The media-type section of a data URI becomes the staged mime the job row's params store and every job listing parses, so its length is capped generously enough for a media type with parameters and a charset; a longer section is not staged and passes through to the engine, where the params cap bounds it.
+export const MAX_TELA_MEDIA_TYPE_CHARS = 256;
 
 export const TELA_SUBMISSION_LIMIT = 20;
 export const TELA_SUBMISSION_WINDOW_MS = 60 * 60_000;

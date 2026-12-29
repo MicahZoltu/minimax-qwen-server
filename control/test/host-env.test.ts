@@ -66,6 +66,23 @@ function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 	return result.stdout.slice(0, -1).split("\n");
 }
 
+function serveArgsFailure(overrides: Partial<ServeArgsEnv> = {}): { status: number | null; stderr: string } {
+	const env = {
+		...process.env,
+		TELA_API_KEY: "test-key",
+		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
+		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
+		TELA_SAMPLER: overrides.sampler ?? "",
+		TELA_SIGMA_KNOTS: overrides.sigmaKnots ?? "",
+	};
+	const result = spawnSync(
+		"bash",
+		["-c", 'set -euo pipefail; source "$1/host/env.sh"; tela_serve_args', "_", REPO_ROOT],
+		{ encoding: "utf8", env },
+	);
+	return { status: result.status, stderr: result.stderr };
+}
+
 describe("host engine serve arguments", () => {
 	test("prints the base serve argv with block-sparse attention when no LoRA is set", () => {
 		expect(serveArgs()).toEqual([
@@ -79,6 +96,42 @@ describe("host engine serve arguments", () => {
 			"--spark",
 			"on",
 		]);
+	});
+
+	test("refuses a malformed quadruple or an empty strength, sampler, or knots before printing serve args", () => {
+		const valid: Partial<ServeArgsEnv> = {
+			loraStrength: "1",
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.0",
+		};
+		for (const loraDownload of [
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main|extra",
+			"|loras/x.safetensors|loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3||loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors||main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|other/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/../x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/pika..v2.safetensors|main",
+		]) {
+			const refused = serveArgsFailure({ ...valid, loraDownload });
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain("TELA_LORA_DOWNLOAD");
+		}
+		for (const [overrides, missing] of [
+			[{ sampler: "" }, "TELA_SAMPLER"],
+			[{ sigmaKnots: "" }, "TELA_SIGMA_KNOTS"],
+			[{ loraStrength: "" }, "TELA_LORA_STRENGTH"],
+		] as const) {
+			const refused = serveArgsFailure({
+				...valid,
+				loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
+				...overrides,
+			});
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain(missing);
+		}
 	});
 
 	test("appends the LoRA trio with --spark on when a LoRA download is set", () => {
@@ -349,6 +402,91 @@ describe("host injected variables", () => {
 	});
 });
 
+// The reload reads only the env file and touches no container, so a temporary state file exercises it directly.
+function reloadEngineValues(caller: Record<string, string>, stateLines: string): string[] {
+	const root = mkdtempSync(join(tmpdir(), "host-reload-"));
+	try {
+		const stateFile = join(root, "host.env");
+		writeFileSync(stateFile, stateLines);
+		const env = { ...process.env };
+		for (const name of [
+			"TELA_API_KEY",
+			"TELA_LORA_DOWNLOAD",
+			"TELA_LORA_STRENGTH",
+			"TELA_SAMPLER",
+			"TELA_SIGMA_KNOTS",
+		]) {
+			env[name] = caller[name] ?? "";
+		}
+		const script = `
+set -euo pipefail
+source "$1/host/state.sh"
+reload_host_state_engine_values "$2"
+printf '%s\n' "$TELA_API_KEY" "$TELA_LORA_DOWNLOAD" "$TELA_LORA_STRENGTH" "$TELA_SAMPLER" "$TELA_SIGMA_KNOTS"
+`;
+		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, stateFile], { encoding: "utf8", env });
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		return result.stdout.slice(0, -1).split("\n");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+describe("host state reload", () => {
+	const STATE = [
+		"TELA_API_KEY=file-key",
+		"TELA_LORA_DOWNLOAD='Comfy-Org/MiniMax-H3|loras/old.safetensors|loras/old.safetensors|main'",
+		"TELA_LORA_STRENGTH=0.5",
+		"TELA_SAMPLER=old-sampler",
+		"TELA_SIGMA_KNOTS='1.0,0.0'",
+		"",
+	].join("\n");
+
+	test("takes all four launch values from the state file when the caller passed no link, and fills an empty engine key", () => {
+		const out = reloadEngineValues({}, STATE);
+		expect(out).toEqual([
+			"file-key",
+			"Comfy-Org/MiniMax-H3|loras/old.safetensors|loras/old.safetensors|main",
+			"0.5",
+			"old-sampler",
+			"1.0,0.0",
+		]);
+	});
+
+	test("keeps all four of the caller's launch values when the caller passed a link, and still fills the engine key", () => {
+		const out = reloadEngineValues(
+			{
+				TELA_LORA_DOWNLOAD: "Comfy-Org/MiniMax-H3|loras/new.safetensors|loras/new.safetensors|main",
+				TELA_LORA_STRENGTH: "1",
+				TELA_SAMPLER: "euler",
+				TELA_SIGMA_KNOTS: "1.0,0.5,0.0",
+			},
+			STATE,
+		);
+		expect(out).toEqual([
+			"file-key",
+			"Comfy-Org/MiniMax-H3|loras/new.safetensors|loras/new.safetensors|main",
+			"1",
+			"euler",
+			"1.0,0.5,0.0",
+		]);
+	});
+
+	test("takes no launch value from a state file holding none, even for a lone sampler the caller set, and keeps a caller engine key", () => {
+		const blankState = [
+			"TELA_API_KEY=file-key",
+			"TELA_LORA_DOWNLOAD=''",
+			"TELA_LORA_STRENGTH=''",
+			"TELA_SAMPLER=''",
+			"TELA_SIGMA_KNOTS=''",
+			"",
+		].join("\n");
+		const out = reloadEngineValues({ TELA_API_KEY: "passed-key", TELA_SAMPLER: "euler" }, blankState);
+		expect(out).toEqual(["passed-key", "", "", "", ""]);
+	});
+});
+
 // Only the function definitions are sourced, so the boot flow itself never runs and the fetch helpers can be exercised against a stub CLI.
 function bootstrapFunctions(): string {
 	const out: string[] = [];
@@ -449,6 +587,23 @@ describe("host LoRA fetch", () => {
 		}
 	});
 
+	test("downloads again when another repository, path, or revision names the same destination", () => {
+		const harness = makeLoraFetchHarness();
+		try {
+			const first = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main");
+			expect(first.status).toBe(0);
+
+			const second = harness.run("ideogram-ai/Ideogram-4.6-dev-Comfy|loras/x.safetensors|loras/x.safetensors|main");
+
+			expect(second.status).toBe(0);
+			const downloaded = join(harness.modelDir, "loras", "x.safetensors");
+			expect(readFileSync(downloaded, "utf8")).toContain("ideogram-ai/Ideogram-4.6-dev-Comfy");
+			expect(readFileSync(harness.logFile, "utf8").trim().split("\n")).toHaveLength(2);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
 	test("skips the fetch entirely when no LoRA link is configured", () => {
 		const harness = makeLoraFetchHarness();
 		try {
@@ -461,12 +616,16 @@ describe("host LoRA fetch", () => {
 		}
 	});
 
-	test("refuses a quadruple with a missing part or a destination outside loras/", () => {
+	test("refuses a quadruple with a missing or fifth part or a destination outside loras/", () => {
 		const harness = makeLoraFetchHarness();
 		try {
 			const missing = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors");
 			expect(missing.status).toBe(1);
 			expect(missing.modelsFailure).toContain("TELA_LORA_DOWNLOAD");
+
+			const extraSeparator = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main|extra");
+			expect(extraSeparator.status).toBe(1);
+			expect(extraSeparator.modelsFailure).toContain("TELA_LORA_DOWNLOAD");
 
 			const outside = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|other/x.safetensors|main");
 			expect(outside.status).toBe(1);
