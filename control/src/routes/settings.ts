@@ -15,9 +15,9 @@ export function isPlainError(error: unknown): error is Error {
 }
 
 const ENVELOPE_KEY = "runtime";
-const BARE_KEYS = ["web", "massed"];
+const BARE_KEYS = ["web", "massed", "tela"];
 
-// PUT /api/settings takes the bare {web, massed} document the admin UI sends and the {"runtime": {...}} envelope GET returns; any other top-level key is refused instead of ignored, so a mis-shaped write cannot answer 200 while leaving the settings at their previous values.
+// PUT /api/settings takes the bare {web, massed, tela} document the admin UI sends and the {"runtime": {...}} envelope GET returns; any other top-level key is refused instead of ignored, so a mis-shaped write cannot answer 200 while leaving the settings at their previous values.
 function unwrapSettingsPatch(payload: Record<string, unknown>): unknown {
 	const keys = Object.keys(payload);
 	if (keys.includes(ENVELOPE_KEY)) {

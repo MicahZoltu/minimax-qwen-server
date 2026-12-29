@@ -92,6 +92,12 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			keyOwner: "control-plane",
 			storedPublicKeyLine: CONTROL_KEY_LINE,
 		},
+		tela: {
+			loraUrl: null,
+			loraStrength: 1.0,
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+		},
 	};
 	return { ...base, ...overrides };
 }

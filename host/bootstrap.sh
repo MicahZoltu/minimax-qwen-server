@@ -384,7 +384,7 @@ pull_tela_image() {
 }
 
 fetch_hf_file() {
-	local repo="$1" repo_path="$2" dest_path="$3"
+	local repo="$1" repo_path="$2" dest_path="$3" revision="${4:-}"
 	local dest="$MODEL_DIR/$dest_path"
 	local stage="$SCRATCH_DIR/fetch/$(basename "$repo_path").$$"
 	local tmp="$dest.tmp.$$"
@@ -394,7 +394,11 @@ fetch_hf_file() {
 	mkdir -p "$(dirname "$dest")" || return 1
 	rm -rf "$stage"
 	mkdir -p "$stage" || return 1
-	if ! hf_cli download "$repo" "$repo_path" --local-dir "$stage"; then
+	local args=(download "$repo" "$repo_path" --local-dir "$stage")
+	if [ -n "$revision" ]; then
+		args+=(--revision "$revision")
+	fi
+	if ! hf_cli "${args[@]}"; then
 		rm -rf "$stage"
 		return 1
 	fi
@@ -439,6 +443,49 @@ fetch_tela_models() {
 	excerpt="$(failure_excerpt "$output")"
 	if [ -z "$excerpt" ]; then
 		excerpt="model fetch exited ${status}"
+	fi
+	MODELS_FAILURE="$excerpt"
+	return 1
+}
+
+# The quadruple's destPath is relative to TELA_MODELS and must sit under loras/, so a stored link cannot place a downloaded file anywhere else under the models root.
+download_tela_lora() {
+	local repo repo_path dest_path revision
+	IFS='|' read -r repo repo_path dest_path revision <<<"$TELA_LORA_DOWNLOAD"
+	if [ -z "$repo" ] || [ -z "$repo_path" ] || [ -z "$dest_path" ] || [ -z "$revision" ]; then
+		printf 'bootstrap: TELA_LORA_DOWNLOAD must carry repo|repoPath|destPath|revision\n' >&2
+		return 1
+	fi
+	case "$dest_path" in
+	*..*)
+		printf 'bootstrap: lora destination %s carries ..\n' "$dest_path" >&2
+		return 1
+		;;
+	esac
+	case "$dest_path" in
+	loras/*) ;;
+	*)
+		printf 'bootstrap: lora destination %s is not under loras/\n' "$dest_path" >&2
+		return 1
+		;;
+	esac
+	ensure_hf_cli || return 1
+	fetch_hf_file "$repo" "$repo_path" "$dest_path" "$revision"
+}
+
+# The HF CLI's own output becomes the step's error message through the excerpt, as for the fixed model fetch; a blank quadruple downloads nothing so the engine runs on its base checkpoint.
+fetch_tela_lora() {
+	local output status=0 excerpt
+	if [ -z "$TELA_LORA_DOWNLOAD" ]; then
+		return 0
+	fi
+	output="$(download_tela_lora 2>&1)" || status=$?
+	if [ "$status" -eq 0 ]; then
+		return 0
+	fi
+	excerpt="$(failure_excerpt "$output")"
+	if [ -z "$excerpt" ]; then
+		excerpt="lora fetch exited ${status}"
 	fi
 	MODELS_FAILURE="$excerpt"
 	return 1
@@ -550,6 +597,7 @@ step fetch-models
 
 check_disk "$EXIT_MODELS" fetch-models
 fetch_tela_models || fail "$EXIT_MODELS" fetch-models "model fetch failed: ${MODELS_FAILURE}"
+fetch_tela_lora || fail "$EXIT_MODELS" fetch-models "model fetch failed: ${MODELS_FAILURE}"
 check_disk "$EXIT_MODELS" fetch-models
 
 step start-containers

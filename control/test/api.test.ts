@@ -2331,6 +2331,12 @@ describe("settings and secrets routes", () => {
 		expect(requireRecord(data.runtime, "runtime")).toEqual({
 			web: { publicOrigin: "http://localhost" },
 			massed: { extraSshKeyName: null },
+			tela: {
+				loraUrl: null,
+				loraStrength: 1.0,
+				sampler: "lcm",
+				sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			},
 		});
 	});
 
@@ -2344,6 +2350,7 @@ describe("settings and secrets routes", () => {
 		expect(ok.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
 		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
+		expect(settingsStore.runtime().tela).toEqual(defaultRuntimeSettings().tela);
 
 		const bad = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
@@ -2368,6 +2375,28 @@ describe("settings and secrets routes", () => {
 		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
 
+	test("saves the normalised LoRA link and rejects a link outside huggingface.co", async () => {
+		const example = "https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors";
+		const ok = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+				tela: { loraUrl: ` ${example} ` },
+			}),
+		);
+
+		expect(ok.status).toBe(200);
+		expect(settingsStore.runtime().tela.loraUrl).toBe(example);
+
+		const bad = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+				tela: { loraUrl: "https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors" },
+			}),
+		);
+
+		expect(bad.status).toBe(400);
+		expect(settingsStore.runtime().tela.loraUrl).toBe(example);
+	});
 	test("reports a settings store write failure to the client with its redacted reason", async () => {
 		const failing = makeContext(store, {
 			settingsStore: {

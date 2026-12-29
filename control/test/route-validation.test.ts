@@ -213,3 +213,20 @@ describe("log route response shape", () => {
 		expect(lines.every((line) => typeof line === "string")).toBe(true);
 	});
 });
+
+describe("settings route tela validation", () => {
+	test("rejects a LoRA link outside huggingface.co with the field path in the error", async () => {
+		const res = await context.router.handle(
+			jsonMutate("/api/settings", "PUT", {
+				web: { publicOrigin: "https://control.example" },
+				tela: { loraUrl: "https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors" },
+			}),
+		);
+
+		expect(res.status).toBe(400);
+		const body = requireRecord(await res.json(), "response body");
+		expect(requireString(body.error, "error")).toBe(
+			"settings.tela.loraUrl must be an absolute https URL on huggingface.co",
+		);
+	});
+});

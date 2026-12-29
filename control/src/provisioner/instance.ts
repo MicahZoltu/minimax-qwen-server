@@ -32,7 +32,7 @@ import {
 	shellQuote,
 	type Sleep,
 } from "../remote/ssh.ts";
-import type { SettingsProvider } from "../settings.ts";
+import { parseHuggingFaceLoraLink, type SettingsProvider } from "../settings.ts";
 import type {
 	GpuSku,
 	HostState,
@@ -296,6 +296,17 @@ type SshPollOutcome =
 	| { kind: "reachable" }
 	| { kind: "superseded" }
 	| { kind: "unreachable"; reason: string };
+
+// The host treats the quadruple as a path under its models root, so an invalid stored link fails here rather than reaching the host with a partial value; launchRefusal refuses the same link before a launch calls this.
+function loraDownloadValue(loraUrl: string | null): string {
+	if (loraUrl === null) return "";
+	const parsed = parseHuggingFaceLoraLink(loraUrl);
+	if (parsed.kind === "invalid") {
+		throw new ProvisionError("boot", `settings.tela.loraUrl ${parsed.message}`);
+	}
+	const reference = parsed.reference;
+	return `${reference.repo}|${reference.repoPath}|${reference.destPath}|${reference.revision}`;
+}
 
 function neverBootedReason(error: string | null): string {
 	return error === null ? "instance never booted" : `instance never booted: ${error}`;
@@ -1066,8 +1077,13 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private launchEnv(): Record<string, string> {
+		const tela = this.settings.tela;
 		return {
 			HOST_LOGIN_USER: resolveSshUser(this.knownSshUser(), this.constants.ssh.user),
+			TELA_LORA_DOWNLOAD: loraDownloadValue(tela.loraUrl),
+			TELA_LORA_STRENGTH: String(tela.loraStrength),
+			TELA_SAMPLER: tela.sampler,
+			TELA_SIGMA_KNOTS: tela.sigmaKnots,
 		};
 	}
 

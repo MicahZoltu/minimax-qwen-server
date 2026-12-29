@@ -7,6 +7,7 @@ import {
 	SETTINGS_KV_KEY,
 	defaultRuntimeSettings,
 	mergeSettings,
+	parseHuggingFaceLoraLink,
 	runtimeFromSettings,
 	unconfiguredSettingsWarnings,
 	validateRuntimeSettings,
@@ -22,6 +23,14 @@ const SSH_PRIVATE_KEY = [
 	"-----END OPENSSH PRIVATE KEY-----",
 ].join("\n");
 const PUBLIC_ORIGIN_ERROR = /settings\.web\.publicOrigin must be an absolute http or https origin/;
+const EXAMPLE_LORA_LINK =
+	"https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors";
+const TELA_DEFAULTS = {
+	loraUrl: null,
+	loraStrength: 1.0,
+	sampler: "lcm",
+	sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+};
 
 class FlakyKvStore implements SettingsKvStore {
 	private readonly values = new Map<string, string>();
@@ -58,6 +67,7 @@ describe("DbSettingsStore", () => {
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "http://localhost" },
 			massed: { extraSshKeyName: null },
+			tela: TELA_DEFAULTS,
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(settingsStore.runtime()));
 
@@ -89,6 +99,7 @@ describe("DbSettingsStore", () => {
 		expect(next).toEqual({
 			web: { publicOrigin: "https://control.example" },
 			massed: { extraSshKeyName: "laptop" },
+			tela: TELA_DEFAULTS,
 		});
 	});
 
@@ -140,6 +151,7 @@ describe("stored legacy settings", () => {
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "https://control.example" },
 			massed: { extraSshKeyName: "laptop" },
+			tela: TELA_DEFAULTS,
 		});
 		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(legacy));
 	});
@@ -158,6 +170,7 @@ describe("validateRuntimeSettings", () => {
 		const validated = validateRuntimeSettings({ massed: { extraSshKeyName: "laptop" } }, defaults);
 		expect(validated.massed.extraSshKeyName).toBe("laptop");
 		expect(validated.web.publicOrigin).toBe(defaults.web.publicOrigin);
+		expect(validated.tela).toEqual(defaults.tela);
 	});
 
 	test("accepts http and https origins", () => {
@@ -193,6 +206,104 @@ describe("validateRuntimeSettings", () => {
 	});
 });
 
+describe("parseHuggingFaceLoraLink", () => {
+	test("normalises the operator's blob link into the repository, file, destination, and revision", () => {
+		const parsed = parseHuggingFaceLoraLink(EXAMPLE_LORA_LINK);
+		if (parsed.kind !== "ok") throw new Error(`expected the link to parse: ${parsed.message}`);
+
+		expect(parsed.reference).toEqual({
+			repo: "Comfy-Org/MiniMax-H3",
+			repoPath: "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+			destPath: "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+			revision: "main",
+		});
+	});
+
+	test("accepts the resolve link form and keeps a pinned commit revision", () => {
+		const parsed = parseHuggingFaceLoraLink(
+			"https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/0123456789abcdef/loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+		);
+		if (parsed.kind !== "ok") throw new Error(`expected the link to parse: ${parsed.message}`);
+
+		expect(parsed.reference.revision).toBe("0123456789abcdef");
+		expect(parsed.reference.repoPath).toBe("loras/pika_h3_flex_ref2va_v1_bf16.safetensors");
+	});
+
+	const refusals: Array<[string, string]> = [
+		["https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors", "huggingface.co"],
+		["http://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors", "https"],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/../pika.safetensors", ".."],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika.bin", ".safetensors"],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main", "huggingface.co/<owner>/<repo>"],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/raw/main/loras/pika.safetensors", "huggingface.co/<owner>/<repo>"],
+		["https://huggingface.co/Comfy-Org/..H3/blob/main/loras/pika.safetensors", "plausible"],
+		["https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors?x=1", "query"],
+	];
+	for (const [link, fragment] of refusals) {
+		test(`refuses ${link}`, () => {
+			const parsed = parseHuggingFaceLoraLink(link);
+			if (parsed.kind !== "invalid") throw new Error("expected the link to be refused");
+
+			expect(parsed.message).toContain(fragment);
+		});
+	}
+});
+
+describe("validateRuntimeSettings tela", () => {
+	test("stores a blank LoRA link as null and keeps the defaults", () => {
+		const validated = validateRuntimeSettings({ tela: { loraUrl: "  " } }, defaultRuntimeSettings());
+
+		expect(validated.tela).toEqual(TELA_DEFAULTS);
+	});
+
+	test("stores the trimmed link with the operator's strength, sampler, and knots", () => {
+		const validated = validateRuntimeSettings(
+			{
+				tela: {
+					loraUrl: ` ${EXAMPLE_LORA_LINK} `,
+					loraStrength: 0.8,
+					sampler: "euler",
+					sigmaKnots: "1.0,0.0",
+				},
+			},
+			defaultRuntimeSettings(),
+		);
+
+		expect(validated.tela).toEqual({
+			loraUrl: EXAMPLE_LORA_LINK,
+			loraStrength: 0.8,
+			sampler: "euler",
+			sigmaKnots: "1.0,0.0",
+		});
+	});
+
+	test("refuses a LoRA link outside huggingface.co", () => {
+		const patch = {
+			tela: { loraUrl: "https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors" },
+		};
+
+		expect(() => validateRuntimeSettings(patch, defaultRuntimeSettings())).toThrow(
+			/settings\.tela\.loraUrl must be an absolute https URL on huggingface\.co/,
+		);
+	});
+
+	test("refuses a strength that is not a finite number above zero", () => {
+		for (const loraStrength of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { loraStrength } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.loraStrength must be a finite number above zero/);
+		}
+	});
+
+	test("refuses knots that are not at least two comma-separated finite numbers", () => {
+		for (const sigmaKnots of ["1.0", "", "1.0,abc", "1.0,", "1.0, 0.0, "]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);
+		}
+	});
+});
+
 describe("unconfiguredSettingsWarnings", () => {
 	test("reports no warnings for a fully configured install", () => {
 		expect(unconfiguredSettingsWarnings(makeSettings())).toEqual([]);
@@ -219,6 +330,7 @@ describe("runtimeFromSettings", () => {
 		expect(runtime).toEqual({
 			web: { publicOrigin: "https://control.example:8443" },
 			massed: { extraSshKeyName: null },
+			tela: TELA_DEFAULTS,
 		});
 	});
 });
@@ -233,6 +345,7 @@ describe("mergeSettings", () => {
 		const settings = mergeSettings(runtime, secrets, SECRETS_DIR, null);
 		expect(settings.web.publicOrigin).toBe("http://localhost");
 		expect(settings.massed.token).toBe("token");
+		expect(settings.tela).toEqual(TELA_DEFAULTS);
 		expect(settings.ssh.privateKeyPath).toBe("/control-test/secrets/ssh_key");
 	});
 

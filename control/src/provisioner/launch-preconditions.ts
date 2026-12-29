@@ -1,5 +1,5 @@
 import type { ControlConstants } from "../constants.ts";
-import { unconfiguredSettingsWarnings } from "../settings.ts";
+import { parseHuggingFaceLoraLink, unconfiguredSettingsWarnings } from "../settings.ts";
 import type { Settings } from "../types.ts";
 
 const DIGEST_HEX = /^[0-9a-f]{64}$/;
@@ -19,5 +19,10 @@ export function imageReferenceRefusal(reference: string): string | null {
 export function launchRefusal(settings: Settings, constants: ControlConstants): string | null {
 	const [firstWarning] = unconfiguredSettingsWarnings(settings);
 	if (firstWarning !== undefined) return firstWarning;
+	const loraUrl = settings.tela.loraUrl;
+	if (loraUrl !== null) {
+		const parsed = parseHuggingFaceLoraLink(loraUrl);
+		if (parsed.kind === "invalid") return `settings.tela.loraUrl ${parsed.message}`;
+	}
 	return imageReferenceRefusal(constants.host.telaImage);
 }

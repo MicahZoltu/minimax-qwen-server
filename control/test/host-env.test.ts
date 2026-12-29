@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_TELA_BODY_BYTES, controlConstants } from "../src/constants.ts";
@@ -8,6 +8,7 @@ import { imageReferenceRefusal } from "../src/provisioner/launch-preconditions.t
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const HOST_ENV = readFileSync(join(REPO_ROOT, "host", "env.sh"), "utf8");
+const BOOTSTRAP = readFileSync(join(REPO_ROOT, "host", "bootstrap.sh"), "utf8");
 
 function hostEnvValue(name: string): string {
 	for (const line of HOST_ENV.split("\n")) {
@@ -322,5 +323,176 @@ describe("host failure excerpt", () => {
 		const limit = Number(hostEnvValue("FAILURE_EXCERPT_CHARS"));
 		const excerpt = failureExcerpt("x".repeat(limit + 50));
 		expect(excerpt).toBe(`${"x".repeat(limit)}...`);
+	});
+});
+
+function hostInjectedNames(): string[] {
+	const matched = /HOST_INJECTED_NAMES=\(([^)]*)\)/.exec(HOST_ENV);
+	if (matched === null) throw new Error("host/env.sh does not set HOST_INJECTED_NAMES");
+	return (matched[1] ?? "").split(/\s+/).filter((name) => name.length > 0);
+}
+
+describe("host injected variables", () => {
+	test("lists every injected variable in the order the sudo re-exec carries them without the login user", () => {
+		expect(hostInjectedNames()).toEqual([
+			"CONTROL_URL",
+			"HOST_LAUNCH_TOKEN",
+			"HOST_SESSION_ID",
+			"HF_TOKEN",
+			"TELA_API_KEY",
+			"TELA_LORA_DOWNLOAD",
+			"TELA_LORA_STRENGTH",
+			"TELA_SAMPLER",
+			"TELA_SIGMA_KNOTS",
+		]);
+		expect(hostInjectedNames()).not.toContain("HOST_LOGIN_USER");
+	});
+});
+
+// Only the function definitions are sourced, so the boot flow itself never runs and the fetch helpers can be exercised against a stub CLI.
+function bootstrapFunctions(): string {
+	const out: string[] = [];
+	let capturing = false;
+	for (const line of BOOTSTRAP.split("\n")) {
+		if (/^[A-Za-z_][A-Za-z0-9_]*\(\) \{$/.test(line)) capturing = true;
+		if (capturing) out.push(line);
+		if (capturing && line === "}") capturing = false;
+	}
+	return `${out.join("\n")}\n`;
+}
+
+interface LoraFetchHarness {
+	root: string;
+	modelDir: string;
+	logFile: string;
+	run(loraDownload: string, failWith?: string): { status: number | null; modelsFailure: string };
+}
+
+function makeLoraFetchHarness(): LoraFetchHarness {
+	const root = mkdtempSync(join(tmpdir(), "host-lora-"));
+	const bin = join(root, "bin");
+	mkdirSync(bin, { recursive: true });
+	const logFile = join(root, "hf.log");
+	const functionsFile = join(root, "bootstrap-functions.sh");
+	writeFileSync(functionsFile, bootstrapFunctions());
+	writeFileSync(
+		join(bin, "hf"),
+		`#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$HF_STUB_LOG"
+if [ -n "\${HF_STUB_STDERR:-}" ]; then
+	printf '%s\\n' "$HF_STUB_STDERR" >&2
+	exit 1
+fi
+repo="$2"
+repo_path="$3"
+shift 3
+local_dir=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--local-dir)
+		local_dir="$2"
+		shift 2
+		;;
+	--revision)
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+mkdir -p "$local_dir/$(dirname "$repo_path")"
+printf 'stub %s %s\\n' "$repo" "$repo_path" >"$local_dir/$repo_path"
+`,
+		{ mode: 0o755 },
+	);
+	const command =
+		'set -euo pipefail; source "$1/host/env.sh"; source "$2"; MODEL_DIR="$3/models"; SCRATCH_DIR="$3/scratch"; HF_VENV_DIR="$3/no-venv"; MODELS_FAILURE=""; status=0; fetch_tela_lora || status=$?; printf "%s" "$MODELS_FAILURE"; exit "$status"';
+	const run = (loraDownload: string, failWith = ""): { status: number | null; modelsFailure: string } => {
+		const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, root], {
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PATH: `${bin}:${process.env.PATH ?? ""}`,
+				TELA_LORA_DOWNLOAD: loraDownload,
+				HF_STUB_LOG: logFile,
+				HF_STUB_STDERR: failWith,
+			},
+		});
+		return { status: result.status, modelsFailure: result.stdout };
+	};
+	return { root, modelDir: join(root, "models"), logFile, run };
+}
+
+describe("host LoRA fetch", () => {
+	test("downloads the quadruple file at its revision into loras/ and skips the download on a second boot", () => {
+		const harness = makeLoraFetchHarness();
+		try {
+			const quadruple = "Comfy-Org/MiniMax-H3|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|main";
+			const first = harness.run(quadruple);
+
+			expect(first.status).toBe(0);
+			expect(first.modelsFailure).toBe("");
+			const downloaded = join(harness.modelDir, "loras", "pika_h3_flex_ref2va_v1_bf16.safetensors");
+			expect(readFileSync(downloaded, "utf8")).toContain("MiniMax-H3");
+			const invocations = readFileSync(harness.logFile, "utf8").trim().split("\n");
+			expect(invocations).toHaveLength(1);
+			expect(invocations[0]).toContain("--revision main");
+
+			const second = harness.run(quadruple);
+
+			expect(second.status).toBe(0);
+			expect(readFileSync(harness.logFile, "utf8").trim().split("\n")).toHaveLength(1);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	test("skips the fetch entirely when no LoRA link is configured", () => {
+		const harness = makeLoraFetchHarness();
+		try {
+			const result = harness.run("");
+
+			expect(result.status).toBe(0);
+			expect(existsSync(harness.logFile)).toBe(false);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	test("refuses a quadruple with a missing part or a destination outside loras/", () => {
+		const harness = makeLoraFetchHarness();
+		try {
+			const missing = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors");
+			expect(missing.status).toBe(1);
+			expect(missing.modelsFailure).toContain("TELA_LORA_DOWNLOAD");
+
+			const outside = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|other/x.safetensors|main");
+			expect(outside.status).toBe(1);
+			expect(outside.modelsFailure).toContain("loras/");
+
+			const traversal = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/../x.safetensors|main");
+			expect(traversal.status).toBe(1);
+			expect(traversal.modelsFailure).toContain("..");
+			expect(existsSync(harness.logFile)).toBe(false);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	test("carries the HF CLI failure output into the models failure excerpt", () => {
+		const harness = makeLoraFetchHarness();
+		try {
+			const result = harness.run(
+				"Comfy-Org/MiniMax-H3|loras/missing.safetensors|loras/missing.safetensors|main",
+				"Repository Not Found for Comfy-Org/MiniMax-H3",
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.modelsFailure).toContain("Repository Not Found for Comfy-Org/MiniMax-H3");
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
 	});
 });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { imageReferenceRefusal, launchRefusal } from "../src/provisioner/launch-preconditions.ts";
-import { unconfiguredSettingsWarnings } from "../src/settings.ts";
+import { defaultRuntimeSettings, unconfiguredSettingsWarnings } from "../src/settings.ts";
 import { makeConstants, makeSettings } from "./fakes.ts";
 
 const DIGEST = "a".repeat(64);
@@ -77,6 +77,28 @@ describe("launchRefusal", () => {
 		const warning = unconfiguredSettingsWarnings(settings)[0];
 		if (warning === undefined) throw new Error("expected an unconfigured settings warning");
 		expect(launchRefusal(settings, constants)).toBe(warning);
+	});
+
+	test("refuses a stored LoRA link that cannot be normalised with the settings path", () => {
+		const settings = makeSettings({
+			tela: {
+				...defaultRuntimeSettings().tela,
+				loraUrl: "https://example.com/Comfy-Org/MiniMax-H3/blob/main/loras/pika.safetensors",
+			},
+		});
+		const refusal = launchRefusal(settings, makeConstants());
+		if (refusal === null) throw new Error("expected the stored LoRA link to refuse the launch");
+		expect(refusal).toBe("settings.tela.loraUrl must be an absolute https URL on huggingface.co");
+	});
+
+	test("returns null when the origin, the pinned image, and the LoRA link are configured", () => {
+		const settings = makeSettings({
+			tela: {
+				...defaultRuntimeSettings().tela,
+				loraUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+			},
+		});
+		expect(launchRefusal(settings, makeConstants())).toBeNull();
 	});
 
 	test("returns null when the origin and the pinned image are configured", () => {

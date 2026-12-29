@@ -307,6 +307,12 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			keyOwner: "control-plane",
 			storedPublicKeyLine: CONTROL_KEY_LINE,
 		},
+		tela: {
+			loraUrl: null,
+			loraStrength: 1.0,
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+		},
 	};
 	return { ...base, ...overrides };
 }
@@ -878,6 +884,59 @@ describe("InstanceProvisioner launch preconditions", () => {
 		expect(record.lastError).toContain("not digest-pinned");
 		expect(massed.launchCalls).toHaveLength(0);
 		expect(massed.inventoryCalls).toBe(0);
+	});
+});
+
+describe("InstanceProvisioner engine launch environment", () => {
+	test("passes the LoRA quadruple and engine settings from the stored link", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({
+			tela: {
+				loraUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+				loraStrength: 1.0,
+				sampler: "lcm",
+				sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			},
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		const command = massed.launchCalls[0]?.command ?? "";
+		expect(command).toContain(
+			"TELA_LORA_DOWNLOAD='Comfy-Org/MiniMax-H3|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|main'",
+		);
+		expect(command).toContain("TELA_LORA_STRENGTH='1'");
+		expect(command).toContain("TELA_SAMPLER='lcm'");
+		expect(command).toContain("TELA_SIGMA_KNOTS='1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'");
+		const envPrefix = command.slice(0, command.indexOf(" bash -lc "));
+		const envNames = envPrefix.split(" ").map((pair) => pair.split("=")[0]);
+		expect([...envNames].sort()).toEqual([
+			"CONTROL_URL",
+			"HOST_LAUNCH_TOKEN",
+			"HOST_LOGIN_USER",
+			"HOST_SESSION_ID",
+			"TELA_LORA_DOWNLOAD",
+			"TELA_LORA_STRENGTH",
+			"TELA_SAMPLER",
+			"TELA_SIGMA_KNOTS",
+		]);
+	});
+
+	test("leaves the LoRA download empty when no link is configured", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		const command = massed.launchCalls[0]?.command ?? "";
+		expect(command).toContain("TELA_LORA_DOWNLOAD=''");
+		expect(command).toContain("TELA_LORA_STRENGTH='1'");
+		expect(command).toContain("TELA_SAMPLER='lcm'");
+		expect(command).toContain("TELA_SIGMA_KNOTS='1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'");
 	});
 });
 

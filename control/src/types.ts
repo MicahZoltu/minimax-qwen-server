@@ -510,6 +510,14 @@ export interface MassedSettings extends MassedRuntimeSettings {
 	token: string | null;
 }
 
+export interface TelaRuntimeSettings {
+	// null runs the engine on its base checkpoint with no LoRA.
+	loraUrl: string | null;
+	loraStrength: number;
+	sampler: string;
+	sigmaKnots: string;
+}
+
 export type SshTunnels = Record<TunnelName, number>;
 
 // Only a private key the control plane generated itself is registered and attached under the control-plane key name; a key the operator supplied is theirs and is attached only when they name it in massed.extraSshKeyName.
@@ -525,10 +533,12 @@ export interface SshSettings {
 export interface RuntimeSettings {
 	web: WebRuntimeSettings;
 	massed: MassedRuntimeSettings;
+	tela: TelaRuntimeSettings;
 }
 
 export interface Settings {
 	web: WebRuntimeSettings;
 	massed: MassedSettings;
 	ssh: SshSettings;
+	tela: TelaRuntimeSettings;
 }
