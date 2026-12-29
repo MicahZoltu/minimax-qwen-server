@@ -7,7 +7,7 @@ import { TELA_MODEL } from "../model-identity.ts";
 import { redactText } from "../redaction.ts";
 import { json, matchRoute, readTextLimited, requestUrl, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
-import { parseTelaRequest } from "../tela-request.ts";
+import { parseTelaRequest, type StagedInputDraft } from "../tela-request.ts";
 import type { Job, JobStatus, User } from "../types.ts";
 import {
 	bearerToken,
@@ -51,10 +51,12 @@ type TelaHandler = (
 
 type BodyRead = { kind: "ok"; value: unknown } | { kind: "rejected"; response: Response };
 
-type BodyRejection =
-	| { kind: "too-large" }
-	| { kind: "busy" }
-	| { kind: "invalid"; message: string };
+type BodyRejection = { kind: "too-large" } | { kind: "invalid"; message: string };
+
+// The read body stays inside the step that reads and parses it, so nothing holds the request's data-URI strings once its pass-through params and its decoded inputs are in hand.
+type VideoRequest =
+	| { kind: "ok"; request: Record<string, unknown>; inputs: StagedInputDraft[] }
+	| { kind: "rejected"; response: Response };
 
 // The slots a body may be read in, shared out so one bearer holder cannot occupy them all: a slow upload reaches this limiter through the streaming proxy, and without the per-user share a single link holder could hold every slot until the read deadline on each request.
 interface BodyReadSlots {
@@ -226,28 +228,30 @@ async function createVideo(
 	if (queueAtCapacity(ctx)) {
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
-	const body = await admittedBodyRead(ctx, req, bodyReads, user.id);
-	if (body.kind === "rejected") return body.response;
-	if (!isRecord(body.value)) {
-		return errorEnvelope(400, "invalid_request_error", "invalid_request", "request body must be a JSON object");
+	// The slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission.
+	// It is held until this submission's own teardown rather than released when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body, and staging writes it out.
+	if (!bodyReads.acquire(user.id)) {
+		return errorEnvelope(429, "rate_limit_error", "too_many_requests", "too many concurrent request bodies");
 	}
-	const parsed = parseTelaRequest(body.value);
-	if (parsed.kind === "invalid") {
-		return errorEnvelope(400, "invalid_request_error", "invalid_request", parsed.message, parsed.param);
+	try {
+		const request = await readVideoRequest(ctx, req, user.id);
+		if (request.kind === "rejected") return request.response;
+		const outcome = await submitJob(ctx, user.id, request.inputs, (stagedInputs) => ({
+			ownerUserId: user.id,
+			model: TELA_MODEL,
+			kind: VIDEO_KIND,
+			params: { request: request.request, inputs: stagedInputs },
+		}));
+		if (outcome.kind === "over-cap") {
+			return errorEnvelope(429, "rate_limit_error", "too_many_requests", outcome.message);
+		}
+		if (outcome.kind === "stage-failed") {
+			return errorEnvelope(500, "server_error", "internal_error", `failed to stage the request inputs: ${outcome.message}`);
+		}
+		return json(videoResponse(ctx, outcome.job), 202);
+	} finally {
+		bodyReads.release(user.id);
 	}
-	const outcome = await submitJob(ctx, user.id, parsed.inputs, (stagedInputs) => ({
-		ownerUserId: user.id,
-		model: TELA_MODEL,
-		kind: VIDEO_KIND,
-		params: { request: parsed.request, inputs: stagedInputs },
-	}));
-	if (outcome.kind === "over-cap") {
-		return errorEnvelope(429, "rate_limit_error", "too_many_requests", outcome.message);
-	}
-	if (outcome.kind === "stage-failed") {
-		return errorEnvelope(500, "server_error", "internal_error", `failed to stage the request inputs: ${outcome.message}`);
-	}
-	return json(videoResponse(ctx, outcome.job), 202);
 }
 
 async function getVideo(
@@ -443,16 +447,6 @@ function rejectBody(rejection: BodyRejection): BodyRead {
 					`request body exceeds ${MAX_TELA_BODY_BYTES / (1024 * 1024)} MiB`,
 				),
 			};
-		case "busy":
-			return {
-				kind: "rejected",
-				response: errorEnvelope(
-					429,
-					"rate_limit_error",
-					"too_many_requests",
-					"too many concurrent request bodies",
-				),
-			};
 		case "invalid":
 			return {
 				kind: "rejected",
@@ -461,30 +455,40 @@ function rejectBody(rejection: BodyRejection): BodyRead {
 	}
 }
 
-// The body-read slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission; an admitted request is charged before its body is read, so an over-quota caller is refused without a read while a body that arrives malformed still spends one.
-async function admittedBodyRead(
-	ctx: AppContext,
-	req: Request,
-	bodyReads: BodyReadSlots,
-	userId: number,
-): Promise<BodyRead> {
-	if (!bodyReads.acquire(userId)) return rejectBody({ kind: "busy" });
-	try {
-		if (!ctx.submissions.admit(userId, ctx.now())) {
-			return {
-				kind: "rejected",
-				response: errorEnvelope(
-					429,
-					"rate_limit_error",
-					"too_many_requests",
-					"too many submissions; retry later",
-				),
-			};
-		}
-		return await readJsonBody(ctx, req);
-	} finally {
-		bodyReads.release(userId);
+// An admitted request is charged before its body is read, so an over-quota caller is refused without a read while a body that arrives malformed still spends one.
+async function readAdmittedBody(ctx: AppContext, req: Request, userId: number): Promise<BodyRead> {
+	if (!ctx.submissions.admit(userId, ctx.now())) {
+		return {
+			kind: "rejected",
+			response: errorEnvelope(
+				429,
+				"rate_limit_error",
+				"too_many_requests",
+				"too many submissions; retry later",
+			),
+		};
 	}
+	return await readJsonBody(ctx, req);
+}
+
+// The parsed body holds every data-URI string the client sent, which is hundreds of MiB for a maximal submission, so the body is read and parsed in this one step: only the request's pass-through params and the decoded inputs leave it, and those strings are collectable before the inputs are written to disk.
+async function readVideoRequest(ctx: AppContext, req: Request, userId: number): Promise<VideoRequest> {
+	const body = await readAdmittedBody(ctx, req, userId);
+	if (body.kind === "rejected") return body;
+	if (!isRecord(body.value)) {
+		return {
+			kind: "rejected",
+			response: errorEnvelope(400, "invalid_request_error", "invalid_request", "request body must be a JSON object"),
+		};
+	}
+	const parsed = parseTelaRequest(body.value);
+	if (parsed.kind === "invalid") {
+		return {
+			kind: "rejected",
+			response: errorEnvelope(400, "invalid_request_error", "invalid_request", parsed.message, parsed.param),
+		};
+	}
+	return parsed;
 }
 
 async function readJsonBody(ctx: AppContext, req: Request): Promise<BodyRead> {

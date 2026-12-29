@@ -173,6 +173,55 @@ describe("tela request parser", () => {
 		expect(overCap.message).toContain(String(MAX_TELA_REQUEST_PARAMS_BYTES / 1024));
 	});
 
+	test("refuses a large pass-through field without serializing the whole request", () => {
+		let serialized = false;
+		const probe = {
+			toJSON: () => {
+				serialized = true;
+				return "x";
+			},
+		};
+
+		const overCap = parseTelaRequest({ prompt: "x", note: "a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES), probe });
+		if (overCap.kind !== "invalid") throw new Error("expected the request to be rejected");
+		// The size is refused from the lengths the request already holds, so the serialized copy the exact measurement would build is never made.
+		expect(serialized).toBe(false);
+
+		const fits = parseTelaRequest({ prompt: "x", probe });
+		if (fits.kind !== "ok") throw new Error(`expected a valid request, got ${fits.message}`);
+		expect(serialized).toBe(true);
+	});
+
+	test("accepts exactly what the exact serialized measurement accepts", () => {
+		const shapes: Array<(pad: string) => Record<string, unknown>> = [
+			(pad) => ({ prompt: "x", note: pad }),
+			(pad) => ({ prompt: "x", refs: ["https://example/x.png", pad] }),
+		];
+		for (const shape of shapes) {
+			const empty = Buffer.byteLength(JSON.stringify(shape("")), "utf8");
+			const atCap = shape("a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES - empty));
+			expect(Buffer.byteLength(JSON.stringify(atCap), "utf8")).toBe(MAX_TELA_REQUEST_PARAMS_BYTES);
+			const accepted = parseTelaRequest(atCap);
+			if (accepted.kind !== "ok") throw new Error(`expected a valid request, got ${accepted.message}`);
+			expect(accepted.request).toEqual(atCap);
+
+			const overCap = shape("a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES - empty + 1));
+			expect(Buffer.byteLength(JSON.stringify(overCap), "utf8")).toBe(MAX_TELA_REQUEST_PARAMS_BYTES + 1);
+			const refused = parseTelaRequest(overCap);
+			if (refused.kind !== "invalid") throw new Error("expected the request to be rejected");
+			expect(refused.param).toBeNull();
+			expect(refused.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+		}
+	});
+
+	test("refuses a multi-byte pass-through field the length bound lets through", () => {
+		// A character outside ASCII is one UTF-16 unit but more than one byte of serialized JSON, so the exact measurement still refuses what the length bound passes.
+		const refused = parseTelaRequest({ prompt: "x", note: "é".repeat(MAX_TELA_REQUEST_PARAMS_BYTES - 100) });
+		if (refused.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(refused.param).toBeNull();
+		expect(refused.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+	});
+
 	test("refuses a request whose pass-through params are nested too deeply to serialize", () => {
 		let nested: unknown = 1;
 		for (let level = 0; level < 100_000; level += 1) {

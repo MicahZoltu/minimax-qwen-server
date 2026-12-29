@@ -1063,6 +1063,16 @@ describe("malformed tela responses", () => {
 	});
 });
 
+// A body a read can pull in the given chunks, closed once they have all been delivered.
+function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			for (const chunk of chunks) controller.enqueue(chunk);
+			controller.close();
+		},
+	});
+}
+
 describe("bounded response reads", () => {
 	test("stops at the limit instead of buffering the whole body", async () => {
 		expect(await readBoundedBody(new Response(new Uint8Array(16)), 8)).toEqual({ kind: "too-large" });
@@ -1106,6 +1116,35 @@ describe("bounded response reads", () => {
 			}),
 		);
 		expect(await readBoundedBody(observed, 8)).toEqual({ kind: "too-large" });
+	});
+
+	test("reads a body that declares its own length into the one buffer it is reported in", async () => {
+		const declared = new Response(streamOf([new Uint8Array([1, 2]), new Uint8Array([3, 4]), new Uint8Array([5])]), {
+			headers: { "content-length": "5" },
+		});
+
+		expect(await readBoundedBody(declared, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3, 4, 5]) });
+	});
+
+	test("reports a body that does not arrive at its declared length at the size that arrived", async () => {
+		const shorter = new Response(streamOf([new Uint8Array([1, 2])]), { headers: { "content-length": "6" } });
+		expect(await readBoundedBody(shorter, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2]) });
+
+		// The body outgrows the buffer its declared length sized, so the bytes that already arrived move into chunks and the read finishes the way a body with no usable declared length does.
+		const longer = new Response(streamOf([new Uint8Array([1, 2]), new Uint8Array([3, 4, 5, 6])]), {
+			headers: { "content-length": "2" },
+		});
+		expect(await readBoundedBody(longer, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3, 4, 5, 6]) });
+
+		// A declaration that is no whole number of bytes sizes no buffer, so the body collects as chunks and the observed total still bounds it.
+		const fractional = new Response(streamOf([new Uint8Array([1, 2, 3])]), { headers: { "content-length": "1.5" } });
+		expect(await readBoundedBody(fractional, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3]) });
+
+		const outgrown = new Response(
+			streamOf([new Uint8Array(4), new Uint8Array(4), new Uint8Array(4)]),
+			{ headers: { "content-length": "4" } },
+		);
+		expect(await readBoundedBody(outgrown, 8)).toEqual({ kind: "too-large" });
 	});
 });
 

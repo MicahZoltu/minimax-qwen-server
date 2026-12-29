@@ -95,6 +95,30 @@ function serializeRequestParams(params: Record<string, unknown>): SerializedRequ
 	return { kind: "serialized", text };
 }
 
+// JSON.stringify materialises the whole serialized request, which for a request carrying a large pass-through field is a second full copy of it, so the lengths of the strings the request already holds give a lower bound that refuses a clearly over-cap request without building that copy: every character of a JSON string becomes at least one UTF-8 byte, and the braces alone are two.
+function paramsLowerBoundBytes(params: Record<string, unknown>): number {
+	let bound = 2;
+	const pending: unknown[] = Object.values(params);
+	while (pending.length > 0) {
+		const value = pending.pop();
+		if (typeof value === "string") {
+			bound += value.length;
+			continue;
+		}
+		if (!Array.isArray(value)) continue;
+		for (const entry of value) pending.push(entry);
+	}
+	return bound;
+}
+
+function paramsTooLarge(): TelaRequestParse {
+	return {
+		kind: "invalid",
+		param: null,
+		message: `request params exceed ${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`,
+	};
+}
+
 function tooManyInputs(param: string): TelaRequestParse {
 	return {
 		kind: "invalid",
@@ -151,6 +175,7 @@ export function parseTelaRequest(body: Record<string, unknown>): TelaRequestPars
 		inputs.push({ index: inputs.length, position: null, target, mime: decoded.mime, bytes: decoded.bytes });
 	}
 	// The request reaches the jobs row and every queue event, so its serialized size is bounded here rather than by the body limit that let it in.
+	if (paramsLowerBoundBytes(request) > MAX_TELA_REQUEST_PARAMS_BYTES) return paramsTooLarge();
 	const serialized = serializeRequestParams(request);
 	if (serialized.kind === "too-deep") {
 		return {
@@ -159,12 +184,6 @@ export function parseTelaRequest(body: Record<string, unknown>): TelaRequestPars
 			message: "request params are nested too deeply to store",
 		};
 	}
-	if (Buffer.byteLength(serialized.text, "utf8") > MAX_TELA_REQUEST_PARAMS_BYTES) {
-		return {
-			kind: "invalid",
-			param: null,
-			message: `request params exceed ${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`,
-		};
-	}
+	if (Buffer.byteLength(serialized.text, "utf8") > MAX_TELA_REQUEST_PARAMS_BYTES) return paramsTooLarge();
 	return { kind: "ok", request, inputs };
 }

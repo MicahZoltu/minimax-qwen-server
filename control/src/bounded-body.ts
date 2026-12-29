@@ -45,6 +45,25 @@ async function discardBody(cancel: () => Promise<void> | undefined): Promise<voi
 	} catch {}
 }
 
+// Only a whole number of bytes inside the limit can size the body buffer up front; any other declaration — missing, fractional, negative, or over the limit — leaves the read collecting chunks, and the observed total still bounds it.
+function declaredCapacity(declaredBytes: number | null, limitBytes: number): number | null {
+	if (declaredBytes === null) return null;
+	if (!Number.isInteger(declaredBytes)) return null;
+	if (declaredBytes < 0 || declaredBytes > limitBytes) return null;
+	return declaredBytes;
+}
+
+// Chunks are joined in one allocation and one copy, instead of the join's buffer plus the second full copy a Uint8Array wrapper of it would make.
+function joinChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return bytes;
+}
+
 // Reads a body up to a byte limit; a declared or observed length over the limit stops the read and cancels the stream, so an oversized body is never buffered whole, and no read starts or waits past a supplied deadline.
 export function readBoundedBody(source: BoundedSource, limitBytes: number): Promise<BoundedBytes>;
 export function readBoundedBody(source: BoundedSource, options: BoundedReadOptions): Promise<BoundedRead>;
@@ -54,15 +73,17 @@ export async function readBoundedBody(
 ): Promise<BoundedRead> {
 	const settings = typeof options === "number" ? { limitBytes: options } : options;
 	const stream = source.body;
+	const limitBytes = settings.limitBytes;
 	const declared = source.headers.get("content-length");
-	if (declared !== null) {
-		const length = Number(declared);
-		if (Number.isFinite(length) && length > settings.limitBytes) {
-			await discardBody(() => stream?.cancel());
-			return { kind: "too-large" };
-		}
+	const declaredBytes = declared === null ? null : Number(declared);
+	if (declaredBytes !== null && Number.isFinite(declaredBytes) && declaredBytes > limitBytes) {
+		await discardBody(() => stream?.cancel());
+		return { kind: "too-large" };
 	}
 	if (stream === null) return { kind: "bytes", bytes: new Uint8Array() };
+	// A declared length sizes the one body buffer, so each chunk is copied into its final place and released as the read advances instead of every chunk staying resident until a join allocates a second full copy of the body.
+	const capacity = declaredCapacity(declaredBytes, limitBytes);
+	let body: Uint8Array | null = capacity === null ? null : new Uint8Array(capacity);
 	const chunks: Uint8Array[] = [];
 	let total = 0;
 	const reader = stream.getReader();
@@ -81,15 +102,27 @@ export async function readBoundedBody(
 				return { kind: "timed-out" };
 			}
 			if (chunk.done) break;
-			total += chunk.value.byteLength;
-			if (total > settings.limitBytes) {
+			const arrived = chunk.value.byteLength;
+			total += arrived;
+			if (total > limitBytes) {
 				await discardBody(() => reader.cancel());
 				return { kind: "too-large" };
+			}
+			if (body !== null && total <= body.byteLength) {
+				body.set(chunk.value, total - arrived);
+				continue;
+			}
+			if (body !== null) {
+				// The body outran the length it declared, so what the buffer already holds moves into the chunk list and the rest of the read joins chunks the way a body with no declared length does.
+				chunks.push(body.slice(0, total - arrived));
+				body = null;
 			}
 			chunks.push(chunk.value);
 		}
 	} finally {
 		armed?.clear();
 	}
-	return { kind: "bytes", bytes: new Uint8Array(Buffer.concat(chunks)) };
+	// A body shorter than its declared length is reported at its observed size, so bytes that never arrived are not reported as zeros.
+	if (body !== null) return { kind: "bytes", bytes: total === body.byteLength ? body : body.slice(0, total) };
+	return { kind: "bytes", bytes: joinChunks(chunks, total) };
 }

@@ -608,6 +608,52 @@ describe("video submission", () => {
 		expect(accepted.map((res) => res.status)).toEqual([202, 202]);
 	});
 
+	test("holds the body-read slots until the submissions have staged their inputs", async () => {
+		const carolId = store.createUser({ username: "carol", passwordHash: "h" }).id;
+		store.setTelaSecret(carolId, hashToken("carol-secret"));
+		let releaseWrites: () => void = () => {};
+		const writeGate = new Promise<void>((resolve) => {
+			releaseWrites = resolve;
+		});
+		let writesStarted = 0;
+		let secondWriteStarted: () => void = () => {};
+		const bothWriting = new Promise<void>((resolve) => {
+			secondWriteStarted = resolve;
+		});
+		const writeFile = harness.files.writeFile.bind(harness.files);
+		// A write held in flight keeps the submission past its body read, which is where the memory one request holds is at its largest.
+		harness.files.writeFile = async (path, bytes) => {
+			writesStarted += 1;
+			if (writesStarted === 2) secondWriteStarted();
+			await writeGate;
+			return writeFile(path, bytes);
+		};
+
+		const inFlight = [
+			facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), context),
+			facade.handle(
+				withSecret("bob-secret", "/v1/videos", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: videoBody({ first_frame: PNG_URI }),
+				}),
+				context,
+			),
+		];
+		await bothWriting;
+
+		// Both slots are held by submissions that have already read their bodies, so a third caller is refused while they stage.
+		const contended = await facade.handle(carolRequest(), context);
+		expect(contended.status).toBe(429);
+		expect(requireRecord((await jsonRecord(contended)).error, "error").message).toBe(
+			"too many concurrent request bodies",
+		);
+		expect(store.listJobs()).toHaveLength(0);
+
+		releaseWrites();
+		expect((await Promise.all(inFlight)).map((res) => res.status)).toEqual([202, 202]);
+	});
+
 	test("answers a submission whose body read reaches its deadline with the documented 400", async () => {
 		// The clock steps five minutes per read, past the two-minute body-read deadline, so the read ends without two minutes of wall time.
 		let clock = 1_800_000_000_000;
