@@ -40,14 +40,16 @@ start_tela() {
 		printf 'ERROR: TELA_API_KEY is not set; refusing to start an unauthenticated engine\n' >&2
 		exit 1
 	fi
+	local serve_args=()
 	remove_container
+	mapfile -t serve_args < <(tela_serve_args)
 	docker_cmd run -d --name "$TELA_CONTAINER" \
 		--gpus "device=${GPU_ID}" \
 		-p "127.0.0.1:${TELA_PORT}:80" \
 		-e "TELA_MODELS=$TELA_MODELS" \
 		-v "$MODEL_DIR:$TELA_MODELS" \
 		"$TELA_IMAGE" \
-		serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB"
+		"${serve_args[@]}"
 	assert_running "$TELA_CONTAINER"
 }
 

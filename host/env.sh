@@ -34,6 +34,9 @@ export TELA_CONTAINER=tela
 export TELA_MODELS=/models
 export TELA_CHECKPOINT=minimax_h3_ref2va_pruned_int8_convrot.safetensors
 export TELA_MAX_BODY_MB=300
+export TELA_SPARK=on
+# The LoRA placement mode for the INT8 checkpoint: fold is the INT8/BF16 placement mode and NVFP4 needs branch.
+export TELA_LORA_MODE=fold
 
 # repo|repoPath|destPath, destPath relative to TELA_MODELS.
 TELA_HF_DOWNLOADS=(
@@ -53,9 +56,28 @@ export HOST_LOGIN_USER="${HOST_LOGIN_USER:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
+# repo|repoPath|destPath|revision, destPath relative to TELA_MODELS; blank when no LoRA link is set.
+export TELA_LORA_DOWNLOAD="${TELA_LORA_DOWNLOAD:-}"
+export TELA_LORA_STRENGTH="${TELA_LORA_STRENGTH:-}"
+export TELA_SAMPLER="${TELA_SAMPLER:-}"
+export TELA_SIGMA_KNOTS="${TELA_SIGMA_KNOTS:-}"
 
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo rather than keeping a second list; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved.
-HOST_INJECTED_NAMES=(CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY)
+HOST_INJECTED_NAMES=(CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA_SAMPLER TELA_SIGMA_KNOTS)
+
+# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the LoRA trio is appended only when TELA_LORA_DOWNLOAD names a quadruple.
+tela_serve_args() {
+	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
+	local repo repo_path dest_path revision
+	if [ -z "$TELA_LORA_DOWNLOAD" ]; then
+		printf '%s\n' "${args[@]}"
+		return 0
+	fi
+	IFS='|' read -r repo repo_path dest_path revision <<<"$TELA_LORA_DOWNLOAD"
+	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE" --sampler "$TELA_SAMPLER" --knots "$TELA_SIGMA_KNOTS")
+	printf '%s\n' "${args[@]}"
+	return 0
+}
 
 # The first launch after a fresh deployment has no instance record to report a login user from, so the payload falls back to the account Massed injected its launch key into: a regular account (uid at least 1000, never the 65534 nobody) whose authorized_keys is non-empty. The newest key file wins, because that is the key written at this launch, and byte order on the account name settles a tie between two files written within the same second.
 discover_login_user() {

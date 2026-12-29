@@ -28,8 +28,8 @@ An admin creates a per-user Tela link in Settings -> Users (or with `POST /api/u
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
 ```
 
-`first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 64 MiB of decoded media inside a body of at most 96 MiB); the control plane stages them as files under `/data/inputs` before queuing, so no base64 is stored in the database.
-The control plane checks the request's shape and the caps it needs to stage, queue, and decode it: at most 16 media inputs and at most 256 KiB of serialized `params.request`.
+`first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 220 MiB of decoded media inside a body of at most 300 MiB); the control plane stages them as files under `/data/inputs` before queuing, so no base64 is stored in the database.
+The control plane stages and queues the request and lets the engine judge the rest, keeping only the caps it needs to do that: at most 64 staged inputs and at most 256 KiB of serialized `params.request`.
 Prompt length and the numeric field ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
 The engine's refusal reaches the job error.
 The response is `202` with the video object; poll `GET /tela/v1/videos/{id}` until `status` is `completed`, then download `GET /tela/v1/videos/{id}/content`.

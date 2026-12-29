@@ -86,7 +86,7 @@ server {
 	}
 
 	location = /tela/v1/videos {
-		client_max_body_size 96m;
+		client_max_body_size 300m;
 		proxy_request_buffering off;
 		proxy_pass http://control_control:80;
 		proxy_http_version 1.1;
@@ -98,14 +98,15 @@ server {
 }
 ```
 
-The service caps every request body at 96 MiB on every path (`MAX_TELA_BODY_BYTES` in `control/src/constants.ts`, applied as `maxRequestBodySize` on `Bun.serve`), so no proxy setting can widen it and a body over the cap is refused whichever path it targets.
-The Tela request parser checks the request's shape — a non-empty `prompt` and whole-number numeric fields — together with the caps it needs to stage and queue the request (`MAX_REQUEST_INPUTS` in `control/src/tela-request.ts`, plus `MAX_TELA_INPUT_BYTES` and `MAX_TELA_REQUEST_PARAMS_BYTES` in `control/src/constants.ts`).
+The service caps every request body at 300 MiB on every path (`MAX_TELA_BODY_BYTES` in `control/src/constants.ts`, applied as `maxRequestBodySize` on `Bun.serve`), so no proxy setting can widen it and a body over the cap is refused whichever path it targets.
+The Tela request parser stages and queues the request and lets the engine judge the rest: any well-formed base64 `data:` URI in `first_frame`, `last_frame`, or `refs` becomes a staged file, and every other field and value reaches the engine as the client sent it.
+The caps that remain are what the control plane needs to stage and queue a request: `MAX_STAGED_INPUTS` in `control/src/tela-request.ts` bounds the staged inputs of one request (one file and one `params.inputs` row entry each), `MAX_TELA_INPUT_BYTES` in `control/src/constants.ts` bounds the decoded media one request may carry, and `MAX_TELA_REQUEST_PARAMS_BYTES` in `control/src/constants.ts` bounds the stored request that is re-serialized into every queue event.
 Prompt length and the numeric ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
 The engine's refusal reaches the job error.
 The `/tela/v1/videos` location matches that cap because a submission body carries base64 reference frames, while every other path keeps nginx's 1m default, and each path admits the credential named for it: `/healthz`, `/api/auth/login`, and the web UI's static files need none, `/tela/*` stands outside the session router and needs a Tela link's bearer secret, every other `/api/*` route needs the session cookie, and `/host/*` needs the launch token `launchSecrets.issue(sessionId)` issues for one session (`control/src/launch-secrets.ts`), which the instance holds as its own `HOST_LAUNCH_TOKEN` shell variable; that token lives only in the control plane's memory, so a control plane restarted since the launch no longer holds the pass its running instance would present on its next boot.
 The pass lives `2 × provision.bootTimeoutSec` — two boot allowances, 4800 s for the default 2400 s, as `launchTokenTtlMs` in `control/src/launch-secrets.ts` computes it — measured from the launch, renewed when the instance is restarted, and revoked when the launch settles in error or terminated; renewal never extends the pass past `LAUNCH_TOKEN_MAX_AGE_MS` in `control/src/launch-secrets.ts`, a day from its original issue.
-The session router caps a body at its own 1 MiB (`MAX_ROUTER_BODY_BYTES`) only where the request method matches a registered route and passes that route's auth and CSRF checks: there the declared `content-length` is refused before a byte is read and an observed body is cancelled at the cap with the same 413, while a body on a `GET` or on a mutating request to an unknown or unauthorised path reaches no router check, so the service itself bounds it only with `Bun.serve`'s 96 MiB `maxRequestBodySize`; on the paths above, the proxy refuses such a body at its 1m default before the service sees it.
-`proxy_request_buffering off` hands the submission body to the control plane as it arrives instead of spooling up to 96 MiB per connection into the proxy's temp files, and the façade reads a submission body only after it has accepted the bearer secret.
+The session router caps a body at its own 1 MiB (`MAX_ROUTER_BODY_BYTES`) only where the request method matches a registered route and passes that route's auth and CSRF checks: there the declared `content-length` is refused before a byte is read and an observed body is cancelled at the cap with the same 413, while a body on a `GET` or on a mutating request to an unknown or unauthorised path reaches no router check, so the service itself bounds it only with `Bun.serve`'s 300 MiB `maxRequestBodySize`; on the paths above, the proxy refuses such a body at its 1m default before the service sees it.
+`proxy_request_buffering off` hands the submission body to the control plane as it arrives instead of spooling up to 300 MiB per connection into the proxy's temp files, and the façade reads a submission body only after it has accepted the bearer secret.
 Caddy applies no default body limit, so the block below sets one on each path.
 
 ```caddyfile
@@ -114,7 +115,7 @@ control.example {
 	@other not path /tela/v1/videos
 
 	request_body @videos {
-		max_size 96MiB
+		max_size 300MiB
 	}
 	request_body @other {
 		max_size 1MiB
@@ -127,11 +128,11 @@ control.example {
 `request_body` needs Caddy 2.10 or newer; on an older Caddy the service's own caps are the only enforcement.
 
 A hosting edge in front of the origin, such as Cloudflare, adds limits the blocks above do not describe, because they belong to the edge's plan rather than to this service; the repository cannot detect an edge, so confirm your plan's current numbers.
-The edge's proxy write timeout — about 30 s on Cloudflare — bounds how long the upload of one request body may take, so a submission near the 96 MiB cap finishes inside it only at roughly 27 Mbit/s of upload and is otherwise cut mid-flight, which the browser shows as a failed request with no response.
+The edge's proxy write timeout — about 30 s on Cloudflare — bounds how long the upload of one request body may take, so a submission near the 300 MiB cap finishes inside it only at roughly 84 Mbit/s of upload and is otherwise cut mid-flight, which the browser shows as a failed request with no response.
 No ~30 s timer bounds the control plane's submission upload path: the only 30 s timeouts the control plane holds — `STATUS_TIMEOUT_MS` in `control/src/provisioner/instance.ts` for an instance status read and `DEFAULT_GUARD_TIMEOUT_MS` in `control/src/queue/admission.ts` for a host admission guard — bound no request body, and the service bounds a submission body read with its own two-minute deadline, `MAX_TELA_BODY_READ_MS` in `control/src/routes/tela.ts`, past which that read ends and the request is answered `400 invalid_request_error` with the message `request body read timed out`.
 `Bun.serve`'s `idleTimeout` of 60 s in `control/src/index.ts` closes that connection first: the timer runs from the start of the request rather than from the last byte received, so a submission body still in flight at about a minute is cut with no response from the service, and the `400` above reaches a caller only where the runtime's idle timeout sits above the two-minute deadline.
 Of those limits the edge's write timeout is the one that binds first, so a ~30 s upload failure is the edge's timeout and not the service's: the upload has to outlast 60 s to meet the service's idle timeout, and two minutes to meet its read deadline.
-Its request-body ceiling sits near 100 MB on the common plans, just under the service's 96 MiB cap (about 100.7 MB), so on those plans the edge's ceiling is the tighter of the two and a body in the band between them is refused by the edge rather than by the service.
+Its request-body ceiling sits near 100 MB on the common plans, well under the service's 300 MiB cap (about 314.6 MB), so on those plans the edge's ceiling is the tighter of the two and a body in the band between them is refused by the edge rather than by the service.
 Its origin read timeout — about 100 s — makes the edge answer its own HTML page when the origin has not replied by then.
 
 Because an edge's read timeout is shorter than a boot, `POST /api/instance/launch` answers `202` as soon as the request is admitted rather than waiting for the boot.

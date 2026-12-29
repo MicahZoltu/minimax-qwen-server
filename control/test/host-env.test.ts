@@ -38,6 +38,76 @@ describe("host env agreement", () => {
 	});
 });
 
+type ServeArgsEnv = {
+	loraDownload: string;
+	loraStrength: string;
+	sampler: string;
+	sigmaKnots: string;
+};
+
+function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
+	const env = {
+		...process.env,
+		TELA_API_KEY: "test-key",
+		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
+		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
+		TELA_SAMPLER: overrides.sampler ?? "",
+		TELA_SIGMA_KNOTS: overrides.sigmaKnots ?? "",
+	};
+	const result = spawnSync(
+		"bash",
+		["-c", 'set -euo pipefail; source "$1/host/env.sh"; tela_serve_args', "_", REPO_ROOT],
+		{ encoding: "utf8", env },
+	);
+	expect(result.stderr).toBe("");
+	expect(result.status).toBe(0);
+	expect(result.stdout.endsWith("\n")).toBe(true);
+	return result.stdout.slice(0, -1).split("\n");
+}
+
+describe("host engine serve arguments", () => {
+	test("prints the base serve argv with block-sparse attention when no LoRA is set", () => {
+		expect(serveArgs()).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+		]);
+	});
+
+	test("appends the LoRA trio with --spark on when a LoRA download is set", () => {
+		expect(
+			serveArgs({
+				loraDownload: "Comfy-Org/MiniMax-H3|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|main",
+				loraStrength: "1",
+				sampler: "lcm",
+				sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			}),
+		).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+			"--lora",
+			"/models/loras/pika_h3_flex_ref2va_v1_bf16.safetensors:1:fold",
+			"--sampler",
+			"lcm",
+			"--knots",
+			"1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+		]);
+	});
+});
+
 // The readiness decision for the engine's health document, which `status.sh` reports to the control plane's admission check, so a table of bodies exercises it without an engine.
 function engineHealthReady(body: string): boolean {
 	const result = spawnSync(
