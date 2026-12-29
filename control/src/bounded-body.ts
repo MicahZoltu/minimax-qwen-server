@@ -81,7 +81,7 @@ export async function readBoundedBody(
 		return { kind: "too-large" };
 	}
 	if (stream === null) return { kind: "bytes", bytes: new Uint8Array() };
-	// A declared length sizes the one body buffer, so each chunk is copied into its final place and released as the read advances instead of every chunk staying resident until a join allocates a second full copy of the body.
+	// A declared length sizes the one body buffer, so each chunk is copied into its final place and released as the read advances instead of every chunk staying resident until a join; joinChunks above carries the cost a join would add.
 	const capacity = declaredCapacity(declaredBytes, limitBytes);
 	let body: Uint8Array | null = capacity === null ? null : new Uint8Array(capacity);
 	const chunks: Uint8Array[] = [];

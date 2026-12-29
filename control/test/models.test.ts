@@ -297,7 +297,9 @@ describe("tela adapter", () => {
 				],
 			},
 		});
+
 		await adapter.submit(job, makeCtx(fetchImpl));
+
 		const post = captured[0];
 		if (post === undefined) throw new Error("expected a submit request");
 		const sent = requireRecord(JSON.parse(String(post.body)), "submit body");
@@ -345,7 +347,9 @@ describe("tela adapter", () => {
 				],
 			},
 		});
+
 		await adapter.submit(job, makeCtx(fetchImpl));
+
 		const post = captured[0];
 		if (post === undefined) throw new Error("expected a submit request");
 		const sent = requireRecord(JSON.parse(String(post.body)), "submit body");
@@ -372,7 +376,9 @@ describe("tela adapter", () => {
 				],
 			},
 		});
+
 		await adapter.submit(job, makeCtx(fetchImpl));
+
 		const post = captured[0];
 		if (post === undefined) throw new Error("expected a submit request");
 		expect(JSON.parse(String(post.body))).toEqual({
@@ -396,7 +402,9 @@ describe("tela adapter", () => {
 				inputs: [{ index: 0, position: null, ref: "only", mime: "image/png", target: "refs", ownerUserId: 7 }],
 			},
 		});
+
 		await adapter.submit(job, makeCtx(fetchImpl));
+
 		const post = captured[0];
 		if (post === undefined) throw new Error("expected a submit request");
 		expect(JSON.parse(String(post.body))).toEqual({
@@ -1126,7 +1134,7 @@ describe("bounded response reads", () => {
 		expect(await readBoundedBody(declared, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2, 3, 4, 5]) });
 	});
 
-	test("reports a body that does not arrive at its declared length at the size that arrived", async () => {
+	test("reports the bytes that arrive under a short, long, or fractional declared length, and refuses a body over the bound", async () => {
 		const shorter = new Response(streamOf([new Uint8Array([1, 2])]), { headers: { "content-length": "6" } });
 		expect(await readBoundedBody(shorter, 8)).toEqual({ kind: "bytes", bytes: new Uint8Array([1, 2]) });
 

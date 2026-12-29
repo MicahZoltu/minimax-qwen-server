@@ -9,6 +9,7 @@ import { imageReferenceRefusal } from "../src/provisioner/launch-preconditions.t
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const HOST_ENV = readFileSync(join(REPO_ROOT, "host", "env.sh"), "utf8");
 const BOOTSTRAP = readFileSync(join(REPO_ROOT, "host", "bootstrap.sh"), "utf8");
+const UP_SH = readFileSync(join(REPO_ROOT, "host", "up.sh"), "utf8");
 
 function hostEnvValue(name: string): string {
 	for (const line of HOST_ENV.split("\n")) {
@@ -159,6 +160,75 @@ describe("host engine serve arguments", () => {
 			"--knots",
 			"1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
 		]);
+	});
+});
+
+// up.sh runs start_tela at the bottom of the file, so the function body is extracted and run with stubs that record docker calls without touching a container.
+function upFunction(name: string): string {
+	const out: string[] = [];
+	let capturing = false;
+	for (const line of UP_SH.split("\n")) {
+		if (line === `${name}() {`) capturing = true;
+		if (capturing) out.push(line);
+		if (capturing && line === "}") capturing = false;
+	}
+	if (out.length === 0) throw new Error(`host/up.sh does not define ${name}`);
+	return `${out.join("\n")}\n`;
+}
+
+function startTela(loraDownload: string): { status: number | null; dockerCall: string; stderr: string } {
+	const root = mkdtempSync(join(tmpdir(), "host-start-tela-"));
+	try {
+		const functionsFile = join(root, "up-functions.sh");
+		writeFileSync(functionsFile, upFunction("start_tela"));
+		const dockerLog = join(root, "docker.log");
+		const script = `
+set -euo pipefail
+source "$1/host/env.sh"
+source "$2"
+DOCKER_LOG="$4"
+TELA_API_KEY=test-key
+TELA_LORA_DOWNLOAD="$3"
+TELA_LORA_STRENGTH=1
+TELA_SAMPLER=lcm
+TELA_SIGMA_KNOTS=1.0,0.0
+remove_container() { :; }
+docker_cmd() { printf '%s\\n' "$@" >> "$DOCKER_LOG"; }
+assert_running() { :; }
+start_tela
+`;
+		const result = spawnSync(
+			"bash",
+			["-c", script, "_", REPO_ROOT, functionsFile, loraDownload, dockerLog],
+			{ encoding: "utf8" },
+		);
+		return {
+			status: result.status,
+			dockerCall: existsSync(dockerLog) ? readFileSync(dockerLog, "utf8") : "",
+			stderr: result.stderr,
+		};
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+describe("host engine start", () => {
+	test("aborts before docker run when tela_serve_args refuses a malformed LoRA quadruple", () => {
+		const refused = startTela("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors");
+
+		expect(refused.status).toBe(1);
+		expect(refused.stderr).toContain("TELA_LORA_DOWNLOAD");
+		expect(refused.dockerCall).toBe("");
+	});
+
+	test("passes the serve argv to docker run when tela_serve_args succeeds", () => {
+		const started = startTela("");
+
+		expect(started.status).toBe(0);
+		const argv = started.dockerCall.slice(0, -1).split("\n");
+		expect(argv.slice(0, 3)).toEqual(["run", "-d", "--name"]);
+		expect(argv).toContain("serve");
+		expect(argv).toContain("test-key");
 	});
 });
 
@@ -382,7 +452,10 @@ describe("host failure excerpt", () => {
 function hostInjectedNames(): string[] {
 	const matched = /HOST_INJECTED_NAMES=\(([^)]*)\)/.exec(HOST_ENV);
 	if (matched === null) throw new Error("host/env.sh does not set HOST_INJECTED_NAMES");
-	return (matched[1] ?? "").split(/\s+/).filter((name) => name.length > 0);
+	return (matched[1] ?? "")
+		.split(/\s+/)
+		.map((name) => name.replace(/^"|"$/g, ""))
+		.filter((name) => name.length > 0);
 }
 
 describe("host injected variables", () => {

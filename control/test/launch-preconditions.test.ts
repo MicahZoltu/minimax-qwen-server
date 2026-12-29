@@ -79,7 +79,7 @@ describe("launchRefusal", () => {
 		expect(launchRefusal(settings, constants)).toBe(warning);
 	});
 
-	test("refuses a stored LoRA link that cannot be normalised with the settings path", () => {
+	test("refuses a stored LoRA link that cannot be normalized with the settings path", () => {
 		const settings = makeSettings({
 			tela: {
 				...defaultRuntimeSettings().tela,

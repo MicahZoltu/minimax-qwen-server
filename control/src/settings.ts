@@ -129,9 +129,11 @@ function requireRecord(value: unknown, where: string): Record<string, unknown> {
 	return value;
 }
 
+const NON_EMPTY_STRING_MESSAGE = "must be a non-empty string";
+
 function requireString(value: unknown, where: string): string {
 	if (typeof value !== "string" || value.length === 0) {
-		throw new Error(`${where} must be a non-empty string`);
+		throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
 	}
 	return value;
 }
@@ -158,26 +160,6 @@ function optionalString(value: unknown, where: string): string | null {
 // Linux caps one argv entry at 128 KiB, so an engine argument anywhere near that length is nonsense already, and a value above this cap is refused at save instead of inside `docker run`, whose refusal names the engine rather than the setting.
 const MAX_LAUNCH_VALUE_CHARS = 1024;
 
-function optionalLoraUrl(value: unknown, where: string): string | null {
-	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(`${where} must be a string`);
-	const link = requireNoControlCharacters(value, where).trim();
-	if (link.length === 0) return null;
-	if (link.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
-	}
-	const parsed = parseHuggingFaceLoraLink(link);
-	if (parsed.kind === "invalid") throw new Error(`${where} ${parsed.message}`);
-	return link;
-}
-
-function requireLoraStrength(value: unknown, where: string): number {
-	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-		throw new Error(`${where} must be a finite number above zero`);
-	}
-	return value;
-}
-
 // Number() also reads hexadecimal and binary literals, so the plain-decimal pattern is what makes the validator's promise of finite numbers true.
 const PLAIN_DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
@@ -194,14 +176,58 @@ function requireNoControlCharacters(value: string, where: string): string {
 	return value;
 }
 
+function optionalLoraUrl(value: unknown, where: string): string | null {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "string") throw new Error(`${where} must be a string`);
+	const link = requireNoControlCharacters(value, where).trim();
+	if (link.length === 0) return null;
+	if (link.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	const parsed = parseHuggingFaceLoraLink(link);
+	if (parsed.kind === "invalid") throw new Error(`${where} ${parsed.message}`);
+	return link;
+}
+
+// The admin panel sends the strength as the operator's raw text, so a numeric string is parsed here and stored as the number the engine receives; a blank, non-numeric, or non-positive value is refused with the same message an out-of-range number gets.
+function requireLoraStrength(value: unknown, where: string): number {
+	const message = `${where} must be a finite number above zero`;
+	if (typeof value === "number") {
+		if (!Number.isFinite(value) || value <= 0) throw new Error(message);
+		return value;
+	}
+	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new Error(message);
+	const strength = Number(value.trim());
+	if (strength <= 0) throw new Error(message);
+	return strength;
+}
+
+// The sampler is trimmed after the control characters are refused, so the returned string is exactly the one this validator checked.
+// A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
+function requireSampler(value: unknown, where: string): string {
+	const sampler = requireNoControlCharacters(requireString(value, where), where).trim();
+	if (sampler.length === 0) throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
+	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	if (sampler.startsWith("-")) throw new Error(`${where} must not start with -`);
+	return sampler;
+}
+
 // The returned string is the one that was validated: each part is trimmed here rather than left for the engine to read, and the control characters are refused before that trimming so a tab cannot reach the engine through the part that carries it.
+// A leading - reaches the engine as "--knots -1.0,0.0", where an argv parser reads the next token as an option rather than as the knots' value.
 function requireSigmaKnots(value: unknown, where: string): string {
 	const message = `${where} must be at least two comma-separated finite numbers`;
 	if (typeof value !== "string") throw new Error(message);
 	requireNoControlCharacters(value, where);
 	const parts = value.split(",").map((part) => part.trim());
 	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new Error(message);
-	return parts.join(",");
+	const knots = parts.join(",");
+	if (knots.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	if (knots.startsWith("-")) throw new Error(`${where} must not start with -`);
+	return knots;
 }
 
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -227,28 +253,11 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 	const massedSettings: MassedRuntimeSettings = {
 		extraSshKeyName: optionalString(massed.extraSshKeyName, "settings.massed.extraSshKeyName"),
 	};
-	// The value is trimmed after the control characters are refused, so the stored sampler is exactly the string this validator checked.
-	const sampler = requireNoControlCharacters(
-		requireString(tela.sampler, "settings.tela.sampler"),
-		"settings.tela.sampler",
-	).trim();
-	if (sampler.length === 0) throw new Error("settings.tela.sampler must be a non-empty string");
-	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`settings.tela.sampler must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
-	}
-	// A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
-	if (sampler.startsWith("-")) throw new Error("settings.tela.sampler must not start with -");
-	const sigmaKnots = requireSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots");
-	if (sigmaKnots.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`settings.tela.sigmaKnots must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
-	}
-	// A leading - reaches the engine as "--knots -1.0,0.0", where an argv parser reads the next token as an option rather than as the knots' value.
-	if (sigmaKnots.startsWith("-")) throw new Error("settings.tela.sigmaKnots must not start with -");
 	const telaSettings: TelaRuntimeSettings = {
 		loraUrl: optionalLoraUrl(tela.loraUrl, "settings.tela.loraUrl"),
 		loraStrength: requireLoraStrength(tela.loraStrength, "settings.tela.loraStrength"),
-		sampler,
-		sigmaKnots,
+		sampler: requireSampler(tela.sampler, "settings.tela.sampler"),
+		sigmaKnots: requireSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots"),
 	};
 
 	return { web: webSettings, massed: massedSettings, tela: telaSettings };

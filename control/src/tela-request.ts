@@ -129,7 +129,6 @@ function tooManyInputs(param: string): TelaRequestParse {
 
 export function parseTelaRequest(body: Record<string, unknown>): TelaRequestParse {
 	// Every key other than the staged targets, and every value in a staged target that `decodeDataUri` cannot stage, reaches the engine as the client sent it: `buildRequestBody` in `control/src/models/tela.ts` replays the whole request and only adds the staged media back, so the engine's request contract is open-ended from here.
-	// The params cap at the end of this function is what bounds those keys.
 	const request: Record<string, unknown> = { ...body };
 	const inputs: StagedInputDraft[] = [];
 	let inputBytes = 0;

@@ -888,7 +888,7 @@ describe("InstanceProvisioner launch preconditions", () => {
 });
 
 describe("InstanceProvisioner engine launch environment", () => {
-	test("passes the LoRA quadruple and engine settings from the stored link", async () => {
+	test("passes the LoRA quadruple, the engine settings, and the complete launch env name list from the stored link", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner({

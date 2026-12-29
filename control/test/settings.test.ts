@@ -207,7 +207,7 @@ describe("validateRuntimeSettings", () => {
 });
 
 describe("parseHuggingFaceLoraLink", () => {
-	test("normalises the operator's blob link into the repository, path, and revision", () => {
+	test("normalizes the operator's blob link into the repository, path, and revision", () => {
 		const parsed = parseHuggingFaceLoraLink(EXAMPLE_LORA_LINK);
 		if (parsed.kind !== "ok") throw new Error(`expected the link to parse: ${parsed.message}`);
 
@@ -278,6 +278,17 @@ describe("validateRuntimeSettings tela", () => {
 		});
 	});
 
+	test("accepts the strength as the operator's numeric text and stores the number it denotes", () => {
+		for (const [text, strength] of [[" 0.8 ", 0.8], ["5.0e-1", 0.5]] as const) {
+			const validated = validateRuntimeSettings(
+				{ tela: { loraStrength: text } },
+				defaultRuntimeSettings(),
+			);
+
+			expect(validated.tela.loraStrength).toBe(strength);
+		}
+	});
+
 	test("stores the sampler and knots without the surrounding whitespace they were accepted with", () => {
 		const validated = validateRuntimeSettings(
 			{ tela: { sampler: "  euler  ", sigmaKnots: " 1.0 , 0.0 " } },
@@ -321,6 +332,14 @@ describe("validateRuntimeSettings tela", () => {
 		}
 	});
 
+	test("refuses a strength sent as text that is blank, non-numeric, or not above zero", () => {
+		for (const loraStrength of ["", "   ", "abc", "0", "-1", "1e999", "0x10", "Infinity", "1,5"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { loraStrength } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.loraStrength must be a finite number above zero/);
+		}
+	});
+
 	test("refuses knots that are not at least two comma-separated finite numbers", () => {
 		for (const sigmaKnots of ["1.0", "", "1.0,abc", "1.0,", "1.0, 0.0, "]) {
 			expect(() =>
@@ -332,28 +351,34 @@ describe("validateRuntimeSettings tela", () => {
 	test("refuses an over-long launch value, a hexadecimal knot, and a launch value that starts with -", () => {
 		const long = "lcm".repeat(400);
 		const longKnots = Array.from({ length: 400 }, () => "0.5").join(",");
+
 		expect(() =>
 			validateRuntimeSettings({ tela: { sampler: long } }, defaultRuntimeSettings()),
 		).toThrow(/settings\.tela\.sampler must be at most 1024 characters/);
+
 		expect(() =>
 			validateRuntimeSettings({ tela: { sigmaKnots: longKnots } }, defaultRuntimeSettings()),
 		).toThrow(/settings\.tela\.sigmaKnots must be at most 1024 characters/);
+
 		expect(() =>
 			validateRuntimeSettings(
 				{ tela: { loraUrl: `https://huggingface.co/${long}/MiniMax-H3/blob/main/loras/pika.safetensors` } },
 				defaultRuntimeSettings(),
 			),
 		).toThrow(/settings\.tela\.loraUrl must be at most 1024 characters/);
+
 		for (const sigmaKnots of ["0x10,0x20", "1.0,0b1", "1.0,Infinity", "1.0,1e999"]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);
 		}
+
 		for (const sigmaKnots of ["-1.0,0.0", "-1e-3,0.0"]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sigmaKnots must not start with -/);
 		}
+
 		for (const sampler of ["-lcm", "--sampler"]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sampler } }, defaultRuntimeSettings()),

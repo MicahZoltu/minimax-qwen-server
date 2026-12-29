@@ -104,6 +104,7 @@ server {
 
 The service caps every request body at 300 MiB on every path (`MAX_TELA_BODY_BYTES` in `control/src/constants.ts`, applied as `maxRequestBodySize` on `Bun.serve`), so no proxy setting can widen it and a body over the cap is refused whichever path it targets.
 The Tela request parser stages and queues the request and lets the engine judge the rest: any well-formed base64 `data:` URI in `first_frame`, `last_frame`, or a string entry of `refs` becomes a staged file, and every other value reaches the engine as the client sent it, including an array in `first_frame` or `last_frame`, which has no staged form.
+A `data:` URI whose media-type section exceeds `MAX_TELA_MEDIA_TYPE_CHARS` in `control/src/constants.ts` (256) is not staged either and reaches the engine as the client sent it.
 The caps that remain are what the control plane needs to stage and queue a request: `MAX_STAGED_INPUTS` in `control/src/tela-request.ts` bounds the staged inputs of one request (one file and one `params.inputs` row entry each), `MAX_TELA_INPUT_BYTES` in `control/src/constants.ts` bounds the decoded media one request may carry, and `MAX_TELA_REQUEST_PARAMS_BYTES` in `control/src/constants.ts` bounds the stored request that is re-serialized into every queue event.
 Prompt length and the numeric ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
 The engine's refusal reaches the job error.
@@ -221,11 +222,12 @@ The admin Settings tab edits the six runtime settings, which live in SQLite:
 | --- | --- |
 | `web.publicOrigin` | The exact external HTTPS origin. |
 | `massed.extraSshKeyName` | Optional. The Massed name of your own SSH key to attach to every instance, chosen in Settings -> Secrets from the account's registered keys; the empty "attach no extra key" choice attaches none. |
-| `tela.loraUrl` | Optional. The Hugging Face LoRA link in `Settings -> Runtime`; default `null`, which runs the engine on its base checkpoint with no LoRA. |
-| `tela.loraStrength` | The LoRA strength in `Settings -> Runtime`; default `1.0`. |
-| `tela.sampler` | The sampler in `Settings -> Runtime`; default `lcm`. Applies only while `tela.loraUrl` is set: a blank link starts the engine without `--sampler`, so in the default deployment, where no link is set, changing this value does nothing until a link is saved. |
-| `tela.sigmaKnots` | The comma-separated sigma schedule in `Settings -> Runtime`; default `1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0`. Applies only while `tela.loraUrl` is set: a blank link starts the engine without `--knots`, so in the default deployment, where no link is set, changing this value does nothing until a link is saved. |
+| `tela.loraUrl` | Optional. The Hugging Face LoRA link in Settings -> Runtime; default `null`, which runs the engine on its base checkpoint with no LoRA. |
+| `tela.loraStrength` | The LoRA strength in Settings -> Runtime; default `1.0`. |
+| `tela.sampler` | The sampler in Settings -> Runtime; default `lcm`. |
+| `tela.sigmaKnots` | The comma-separated sigma schedule in Settings -> Runtime; default `1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0`. |
 
+`tela.loraStrength`, `tela.sampler`, and `tela.sigmaKnots` apply only while `tela.loraUrl` is set: a blank link starts the engine with none of `--lora`, `--sampler`, or `--knots`, so in the default deployment, where no link is set, changing them does nothing until a link is saved.
 The four `tela` settings reach the engine through the environment of the launch command that starts the instance's payload, so a saved change applies to a new launch and not to an instance already running: a Massed restart re-runs that launch-time startup command and keeps `/scratch`, so the engine comes back on the launch-time link, strength, sampler, and sigma schedule while the settings page reports the saved ones. Applying a saved `tela` setting therefore means terminating the instance and launching again.
 The launch image is not one of them: the `imageId` and `imageName` settings an earlier build offered named Massed's own boot image for the GPU instance — the vendor's VM image id and its name, not a Docker image, so neither the control image this repository builds nor the Tela engine image was ever set there — and `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers") instead, so every launch uses it and changing it means editing that constant and re-deploying the control plane.
 Massed's plain Ubuntu 24.04 base image is the other 24.04 choice and would not do: `host/bootstrap.sh` fails preflight with `nvidia-smi not found` on an instance without the driver, and the payload installs only the NVIDIA container toolkit for Docker and never a driver, so the image has to carry one.

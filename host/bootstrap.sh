@@ -456,7 +456,7 @@ fetch_tela_models() {
 }
 
 # parse_tela_lora_download in host/env.sh refuses a quadruple whose destPath is not under loras/, so a stored link cannot place a downloaded file anywhere else under the models root.
-download_tela_lora() {
+fetch_hf_lora() {
 	local fields_text fields repo repo_path dest_path revision
 	if ! fields_text="$(parse_tela_lora_download)"; then
 		return 1
@@ -476,7 +476,7 @@ fetch_tela_lora() {
 	if [ -z "$TELA_LORA_DOWNLOAD" ]; then
 		return 0
 	fi
-	output="$(download_tela_lora 2>&1)" || status=$?
+	output="$(fetch_hf_lora 2>&1)" || status=$?
 	if [ "$status" -eq 0 ]; then
 		return 0
 	fi

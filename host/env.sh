@@ -36,7 +36,7 @@ export TELA_CHECKPOINT=minimax_h3_ref2va_pruned_int8_convrot.safetensors
 export TELA_MAX_BODY_MB=300
 export TELA_SPARK=on
 # The LoRA placement mode for the INT8 checkpoint: fold is the INT8/BF16 placement mode and NVFP4 needs branch.
-TELA_LORA_MODE=fold
+export TELA_LORA_MODE=fold
 
 # repo|repoPath|destPath, destPath relative to TELA_MODELS.
 TELA_HF_DOWNLOADS=(
@@ -49,14 +49,13 @@ TELA_HF_DOWNLOADS=(
 	"Comfy-Org/MiniMax-H3|vae/minimax_h3_audio_vae_fp32.safetensors|vae/minimax_h3_audio_vae_fp32.safetensors"
 )
 
-# Injected by the control plane for this launch; not operator configuration.
+# Injected by the control plane; not operator configuration.
 export CONTROL_URL="${CONTROL_URL:-}"
 export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
 export HOST_LOGIN_USER="${HOST_LOGIN_USER:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
 export TELA_API_KEY="${TELA_API_KEY:-}"
-# Operator configuration the control plane relays from the runtime settings.
 # repo|repoPath|destPath|revision, destPath relative to TELA_MODELS; blank when no LoRA link is set.
 export TELA_LORA_DOWNLOAD="${TELA_LORA_DOWNLOAD:-}"
 export TELA_LORA_STRENGTH="${TELA_LORA_STRENGTH:-}"
@@ -64,40 +63,50 @@ export TELA_SAMPLER="${TELA_SAMPLER:-}"
 export TELA_SIGMA_KNOTS="${TELA_SIGMA_KNOTS:-}"
 
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved, and host/state.sh names the subset it persists separately, in HOST_STATE_ENGINE_NAMES.
-HOST_INJECTED_NAMES=(CONTROL_URL HOST_LAUNCH_TOKEN HOST_SESSION_ID HF_TOKEN TELA_API_KEY TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA_SAMPLER TELA_SIGMA_KNOTS)
+HOST_INJECTED_NAMES=(
+	"CONTROL_URL"
+	"HOST_LAUNCH_TOKEN"
+	"HOST_SESSION_ID"
+	"HF_TOKEN"
+	"TELA_API_KEY"
+	"TELA_LORA_DOWNLOAD"
+	"TELA_LORA_STRENGTH"
+	"TELA_SAMPLER"
+	"TELA_SIGMA_KNOTS"
+)
 
-# Reads TELA_LORA_DOWNLOAD as repo|repoPath|destPath|revision and prints the four fields one per line in that order for the caller to read back; it refuses a value whose | separator count is not three, whose repo, repoPath, destPath, or revision is empty, whose destPath is not under loras/ or carries .., or that carries a newline the line-delimited hand-back cannot represent. destPath is relative to TELA_MODELS, so the loras/ prefix is what keeps a downloaded file under the models root's loras directory.
+# Prints the quadruple's four fields one per line in the order TELA_LORA_DOWNLOAD carries them, so the caller reads each field back by its line.
 parse_tela_lora_download() {
 	local repo repo_path dest_path revision separators
 	case "$TELA_LORA_DOWNLOAD" in
 	*$'\n'*)
-		printf 'parse_tela_lora_download: TELA_LORA_DOWNLOAD must be a single line\n' >&2
+		printf 'host: TELA_LORA_DOWNLOAD must be a single line\n' >&2
 		return 1
 		;;
 	esac
 	separators="${TELA_LORA_DOWNLOAD//[^|]/}"
 	IFS='|' read -r repo repo_path dest_path revision <<<"$TELA_LORA_DOWNLOAD"
 	if [ "${#separators}" -ne 3 ] || [ -z "$repo" ] || [ -z "$repo_path" ] || [ -z "$dest_path" ] || [ -z "$revision" ]; then
-		printf 'parse_tela_lora_download: TELA_LORA_DOWNLOAD must carry repo|repoPath|destPath|revision with a non-empty repo, repoPath, destPath, and revision\n' >&2
+		printf 'host: TELA_LORA_DOWNLOAD must carry repo|repoPath|destPath|revision with a non-empty repo, repoPath, destPath, and revision\n' >&2
 		return 1
 	fi
 	case "$dest_path" in
 	*..*)
-		printf 'parse_tela_lora_download: TELA_LORA_DOWNLOAD destination %s carries ..\n' "$dest_path" >&2
+		printf 'host: TELA_LORA_DOWNLOAD destination %s carries ..\n' "$dest_path" >&2
 		return 1
 		;;
 	esac
 	case "$dest_path" in
 	loras/*) ;;
 	*)
-		printf 'parse_tela_lora_download: TELA_LORA_DOWNLOAD destination %s is not under loras/\n' "$dest_path" >&2
+		printf 'host: TELA_LORA_DOWNLOAD destination %s is not under loras/\n' "$dest_path" >&2
 		return 1
 		;;
 	esac
 	printf '%s\n' "$repo" "$repo_path" "$dest_path" "$revision"
 }
 
-# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line with no newline or other control character, and the LoRA trio is appended only when parse_tela_lora_download accepts TELA_LORA_DOWNLOAD and the strength, sampler, and knots are all set.
+# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line, and parse_tela_lora_download refuses a newline in TELA_LORA_DOWNLOAD for that reason.
 tela_serve_args() {
 	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
 	local fields_text fields dest_path
@@ -111,7 +120,7 @@ tela_serve_args() {
 	mapfile -t fields <<<"$fields_text"
 	dest_path="${fields[2]}"
 	if [ -z "$TELA_LORA_STRENGTH" ] || [ -z "$TELA_SAMPLER" ] || [ -z "$TELA_SIGMA_KNOTS" ]; then
-		printf 'tela_serve_args: TELA_LORA_STRENGTH, TELA_SAMPLER, and TELA_SIGMA_KNOTS must be set when TELA_LORA_DOWNLOAD is set\n' >&2
+		printf 'host: TELA_LORA_STRENGTH, TELA_SAMPLER, and TELA_SIGMA_KNOTS must be set when TELA_LORA_DOWNLOAD is set\n' >&2
 		return 1
 	fi
 	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE" --sampler "$TELA_SAMPLER" --knots "$TELA_SIGMA_KNOTS")

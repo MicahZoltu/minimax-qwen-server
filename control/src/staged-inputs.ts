@@ -14,7 +14,7 @@ import { isTerminalJobStatus, type Job } from "./types.ts";
 // A staged input is an opaque reference the control plane issues; `ref` names one file directly under the inputs root and no caller ever chooses it.
 export interface StagedInputRecord {
 	index: number;
-	// Null marks a value the client sent as a bare string, which restores the target's own string value; an absent stored position normalizes to the record's rank in a list-valued target and to null in a single-value target.
+	// Null marks a value the client sent as a bare string, which restores the target's own string value.
 	position: number | null;
 	ref: string;
 	mime: string;
@@ -164,8 +164,8 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 			position: row.position === undefined ? (targetTakesList(target) ? rank : null) : row.position,
 		}));
 		const hasNull = normalized.some((entry) => entry.position === null);
-		const hasNumber = normalized.some((entry) => entry.position !== null);
-		if (hasNull && hasNumber) {
+		const hasNumberedPosition = normalized.some((entry) => entry.position !== null);
+		if (hasNull && hasNumberedPosition) {
 			throw new StagedInputError(`tela params.inputs mixes a null position with a numbered one for ${target}`);
 		}
 		const seenPositions = new Set<number | null>();

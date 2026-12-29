@@ -7,10 +7,10 @@ export const MAX_TELA_BODY_BYTES = 300 * 1024 * 1024;
 // A job keeps its request for as long as its row exists and re-serializes it into every queue event, so the params one request may store are capped far below the body a reference frame may fill.
 export const MAX_TELA_REQUEST_PARAMS_BYTES = 256 * 1024;
 
-// Decoding the base64 inputs of one body holds several copies of its wire bytes at once, so the decoded bytes one request may carry are capped below the body limit; 220 MiB of decoded media inflates to about 293 MiB of base64, which leaves room inside the 300 MiB body for the JSON around it, so the body cap binds first and the engine's `TELA_MAX_BODY_MB` never refuses a body the control plane accepted.
+// Decoding the base64 inputs of one body holds several copies of its wire bytes at once, so the decoded bytes one request may carry are capped at 220 MiB below the body limit; `MAX_TELA_BODY_BYTES` above explains why that inflated body still fits inside the cap.
 export const MAX_TELA_INPUT_BYTES = 220 * 1024 * 1024;
 
-// The media-type section of a data URI becomes the staged mime the job row's params store and every job listing parses, so its length is capped generously enough for a media type with parameters and a charset; a longer section is not staged and passes through to the engine, where the params cap bounds it.
+// The media-type section of a data URI becomes the staged mime the job row's params store and every job listing parses, so its length is capped generously enough for a media type with parameters and a charset; a longer section is not staged and passes through to the engine.
 export const MAX_TELA_MEDIA_TYPE_CHARS = 256;
 
 export const TELA_SUBMISSION_LIMIT = 20;

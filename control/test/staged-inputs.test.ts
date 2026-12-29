@@ -127,6 +127,7 @@ describe("staged-input references", () => {
 			],
 			OWNER_ID,
 		);
+
 		expect(parsed.map((entry) => entry.position)).toEqual([1, 0, null, null]);
 
 		expect(

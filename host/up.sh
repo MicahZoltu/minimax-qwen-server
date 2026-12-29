@@ -6,7 +6,6 @@ source "$HOST_ROOT/env.sh"
 source "$HOST_ROOT/state.sh"
 source "$HOST_ROOT/containers.sh"
 
-# up.sh can also be run by hand over SSH without the launch's injected variables, so the engine API key and the four launch values are reloaded from the state file; the file holds the launch-time values, so this restores what the launch recorded rather than a setting saved since. The four launch values are taken as one group keyed on TELA_LORA_DOWNLOAD alone, so an empty caller link takes all four from the state file and a non-empty one leaves all four exactly as the caller set them, which means a caller that passed only a link keeps its empty strength, sampler, and knots and then fails tela_serve_args; TELA_API_KEY is filled on its own because it is independent.
 reload_host_state_engine_values "$STATE_FILE"
 
 usage() {
@@ -40,8 +39,10 @@ start_tela() {
 		printf 'ERROR: TELA_API_KEY is not set; refusing to start an unauthenticated engine\n' >&2
 		exit 1
 	fi
-	local serve_args=() serve_args_text
-	if ! serve_args_text="$(tela_serve_args)"; then
+	local serve_args=()
+	local serve_args_text
+	if ! serve_args_text="$(tela_serve_args 2>&1)"; then
+		printf 'ERROR: %s\n' "$(failure_excerpt "$serve_args_text")" >&2
 		exit 1
 	fi
 	mapfile -t serve_args <<<"$serve_args_text"

@@ -1101,11 +1101,10 @@ function reloadSettings() {
 	});
 }
 
-// The link is sent as null when the field is blank because the server reads null as "no LoRA", and the strength is converted here because the validator refuses a string.
 function telaPayloadFromForm() {
 	return {
 		loraUrl: $("setLoraUrl").value.trim() || null,
-		loraStrength: Number($("setLoraStrength").value.trim()),
+		loraStrength: $("setLoraStrength").value.trim(),
 		sampler: $("setSampler").value.trim(),
 		sigmaKnots: $("setSigmaKnots").value.trim()
 	};

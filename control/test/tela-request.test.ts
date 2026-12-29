@@ -248,7 +248,7 @@ describe("tela request parser", () => {
 		const pair = parseTelaRequest({ prompt: "x", first_frame: uri, refs: [uri] });
 		if (pair.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(pair.param).toBe("refs[0]");
-		expect(pair.message).toBe("refs[0] exceeds the 220 MiB of decoded media a request may carry");
+		expect(pair.message).toBe(`refs[0] exceeds the ${MAX_TELA_INPUT_BYTES / (1024 * 1024)} MiB of decoded media a request may carry`);
 
 		// An input that overruns the whole allowance by itself names the same cap.
 		const overPayloadChars = Math.ceil((MAX_TELA_INPUT_BYTES + 1) / 3) * 4;
@@ -258,7 +258,7 @@ describe("tela request parser", () => {
 		});
 		if (over.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(over.param).toBe("first_frame");
-		expect(over.message).toBe("first_frame exceeds the 220 MiB of decoded media a request may carry");
+		expect(over.message).toBe(`first_frame exceeds the ${MAX_TELA_INPUT_BYTES / (1024 * 1024)} MiB of decoded media a request may carry`);
 	});
 
 	test("names the media cap when the first input leaves under a whole MiB", () => {
@@ -268,7 +268,7 @@ describe("tela request parser", () => {
 		const parsed = parseTelaRequest({ prompt: "x", first_frame: nearFull, refs: [PNG_URI] });
 		if (parsed.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(parsed.param).toBe("refs[0]");
-		expect(parsed.message).toBe("refs[0] exceeds the 220 MiB of decoded media a request may carry");
+		expect(parsed.message).toBe(`refs[0] exceeds the ${MAX_TELA_INPUT_BYTES / (1024 * 1024)} MiB of decoded media a request may carry`);
 	});
 
 	test("keeps media at the decoded-input cap inside the body cap once base64 encoded", () => {
@@ -291,7 +291,7 @@ describe("tela request parser", () => {
 		expect(parsed.request).toEqual(body);
 	});
 
-	test("keeps a request without media inputs intact", () => {
+	test("keeps a request without staged inputs intact", () => {
 		const parsed = parseTelaRequest({ prompt: "only text" });
 		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
 		expect(parsed.request).toEqual({ prompt: "only text" });

@@ -7,7 +7,7 @@ HOST_STATE_ENGINE_NAMES=(TELA_API_KEY TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA
 # The four launch values the control plane always sets as one coherent group, reloaded together so a hand-run up.sh cannot pair one launch's link with another launch's sampler.
 HOST_STATE_LAUNCH_NAMES=(TELA_LORA_DOWNLOAD TELA_LORA_STRENGTH TELA_SAMPLER TELA_SIGMA_KNOTS)
 
-# Fills the launch values the caller left empty from the state file, so a run that did not receive the launch's injected variables still starts the engine with them; the four launch values are taken as one group keyed on TELA_LORA_DOWNLOAD alone, so an empty caller link takes all four from the state file and a non-empty one leaves all four exactly as the caller set them, which means a caller that passed only a link keeps its empty strength, sampler, and knots and then fails the serve-args check; TELA_API_KEY is filled on its own because it is independent.
+# Fills the launch values the caller left empty from the state file, so a run that did not receive the launch's injected variables still starts the engine with them; the four launch values are taken as one group keyed on TELA_LORA_DOWNLOAD alone, so a caller that passed only a link fails the serve-args check; TELA_API_KEY is filled on its own because it is independent.
 reload_host_state_engine_values() {
 	local state_file="$1" name value
 	[ -f "$state_file" ] || return 0

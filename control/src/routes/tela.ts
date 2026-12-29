@@ -53,12 +53,11 @@ type BodyRead = { kind: "ok"; value: unknown } | { kind: "rejected"; response: R
 
 type BodyRejection = { kind: "too-large" } | { kind: "invalid"; message: string };
 
-// The read body stays inside the step that reads and parses it, so nothing holds the request's data-URI strings once its pass-through params and its decoded inputs are in hand.
 type VideoRequest =
 	| { kind: "ok"; request: Record<string, unknown>; inputs: StagedInputDraft[] }
 	| { kind: "rejected"; response: Response };
 
-// The slots a body may be read in, shared out so one bearer holder cannot occupy them all: a slow upload reaches this limiter through the streaming proxy, and without the per-user share a single link holder could hold every slot until the read deadline on each request.
+// The slots a request holds from its body read through parse and staging until its own teardown, shared out so one bearer holder cannot occupy them all: a slow upload reaches this limiter through the streaming proxy, and without the per-user share a single link holder could hold every slot for as long as its requests run.
 interface BodyReadSlots {
 	acquire(userId: number): boolean;
 	release(userId: number): void;
@@ -229,7 +228,7 @@ async function createVideo(
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
 	// The slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission.
-	// It is held until this submission's own teardown rather than released when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body, and staging writes it out.
+	// It stays held for the lifetime `BodyReadSlots` states rather than releasing when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body, and staging writes it out.
 	if (!bodyReads.acquire(user.id)) {
 		return errorEnvelope(429, "rate_limit_error", "too_many_requests", "too many concurrent request bodies");
 	}
