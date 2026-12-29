@@ -41,6 +41,10 @@ To move the engine version, bump the digest in `host/env.sh` and `controlConstan
 
 The instance fetches its own model weights on every boot because there is no persistent volume: `host/bootstrap.sh` `fetch_hf_models` downloads the seven files `TELA_HF_DOWNLOADS` in `host/env.sh` lists into `$MODEL_DIR` with `hf download` using the `hfToken` secret — the four reference-to-video files from `Comfy-Org/MiniMax-H3` (51.5 GB) that the one checkpoint `host/up.sh` launches the engine with loads, and the three Ideogram 4.6 files from `ideogram-ai/Ideogram-4.6-dev-Comfy` (about 18 GB) that hold the image-generation models, about 70 GB in all. The façade routes video only for now, so no request loads the Ideogram files yet.
 `host/env.sh` owns the model download pins; change them there, not in a doc.
+The same `fetch-models` step downloads the LoRA that `tela.loraUrl` names, through the same `hf` CLI and `hfToken`, into `$MODEL_DIR/loras` at the revision the link pins; a download that fails ends the boot with the CLI's own excerpt, and a blank link downloads nothing.
+`host/up.sh` launches the engine with `--spark on` (`TELA_SPARK` in `host/env.sh`), upstream's recommended block-sparse top-k attention setting, which saves compute at near-parity quality and must be passed explicitly because `--checkpoint` disables the engine's default preset.
+A configured LoRA starts the engine with `--lora /models/loras/<file>:<strength>:fold` plus `--sampler` and `--knots` from `tela.loraStrength`, `tela.sampler`, and `tela.sigmaKnots`, with `fold` the placement mode for the INT8 checkpoint.
+A blank link passes none of those flags, leaving the engine on its base checkpoint with its own sampler and sigma schedule.
 
 ## Deploy on the Swarm host
 
@@ -211,12 +215,16 @@ Your own SSH key is optional and is for reaching the instance yourself when you 
 Register it in the Massed console or with `POST https://vm.massedcompute.com/api/v1/ssh-keys` as `{name, publicKey}` using the account token as `Authorization: Bearer <token>`, pick it in Settings -> Secrets from the "SSH key to attach to every instance" dropdown, which sets `massed.extraSshKeyName` to that key's `name`, and every launch attaches it beside the control plane's key.
 A stored key of your own needs that setting: the control plane attaches no key it cannot name, so the SSH-key prerequisite row reports a stored key it did not generate until `massed.extraSshKeyName` names it.
 
-The admin Settings tab edits the two runtime settings, which live in SQLite:
+The admin Settings tab edits the six runtime settings, which live in SQLite:
 
 | Setting | Meaning |
 | --- | --- |
 | `web.publicOrigin` | The exact external HTTPS origin. |
 | `massed.extraSshKeyName` | Optional. The Massed name of your own SSH key to attach to every instance, chosen in Settings -> Secrets from the account's registered keys; the empty "attach no extra key" choice attaches none. |
+| `tela.loraUrl` | Optional. The Hugging Face LoRA link in `Settings -> Runtime`; default `null`, which runs the engine on its base checkpoint with no LoRA. |
+| `tela.loraStrength` | The LoRA strength in `Settings -> Runtime`; default `1.0`. |
+| `tela.sampler` | The sampler in `Settings -> Runtime`; default `lcm`. |
+| `tela.sigmaKnots` | The comma-separated sigma schedule in `Settings -> Runtime`; default `1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0`. |
 
 The launch image is not one of them: the `imageId` and `imageName` settings an earlier build offered named Massed's own boot image for the GPU instance — the vendor's VM image id and its name, not a Docker image, so neither the control image this repository builds nor the Tela engine image was ever set there — and `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers") instead, so every launch uses it and changing it means editing that constant and re-deploying the control plane.
 Massed's plain Ubuntu 24.04 base image is the other 24.04 choice and would not do: `host/bootstrap.sh` fails preflight with `nvidia-smi not found` on an instance without the driver, and the payload installs only the NVIDIA container toolkit for Docker and never a driver, so the image has to carry one.

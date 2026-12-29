@@ -851,6 +851,10 @@ function setSshKeySelectPending() {
 function renderSettings(settings) {
 	state.runtime = settings;
 	$("setPublicOrigin").value = settings.web.publicOrigin;
+	$("setLoraUrl").value = settings.tela.loraUrl || "";
+	$("setLoraStrength").value = String(settings.tela.loraStrength);
+	$("setSampler").value = settings.tela.sampler;
+	$("setSigmaKnots").value = settings.tela.sigmaKnots;
 	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
 	if (state.sshKeysLoaded) renderSshKeyOptions();
 }
@@ -1098,13 +1102,23 @@ function reloadSettings() {
 }
 
 // A save sent before the SSH key listing answers holds only the placeholder option, so it leaves the key name out of the document and the stored name untouched.
-function settingsPayload(publicOrigin, extraSshKeyName) {
-	const payload = { web: { publicOrigin: publicOrigin } };
+// The link is sent as null when the field is blank because the server reads null as "no LoRA", and the strength is converted here because the validator refuses a string.
+function telaPayloadFromForm() {
+	return {
+		loraUrl: $("setLoraUrl").value.trim() || null,
+		loraStrength: Number($("setLoraStrength").value.trim()),
+		sampler: $("setSampler").value.trim(),
+		sigmaKnots: $("setSigmaKnots").value.trim()
+	};
+}
+
+function settingsPayload(publicOrigin, extraSshKeyName, tela) {
+	const payload = { web: { publicOrigin: publicOrigin }, tela: tela };
 	if (state.sshKeysLoaded) payload.massed = { extraSshKeyName: extraSshKeyName };
 	return payload;
 }
 
-// A key-select save repaints the runtime state and the select alone, because the origin input holds text the operator may still be typing and has not saved.
+// A key-select save repaints the runtime state and the select alone, because the runtime inputs hold text the operator may still be typing and has not saved.
 function applySavedKey(runtime) {
 	state.runtime = runtime;
 	if (state.sshKeysLoaded) renderSshKeyOptions();
@@ -1129,12 +1143,12 @@ function onSubmitSettings(event) {
 	event.preventDefault();
 	// A failed settings load leaves the form empty, so it refuses to save; a key listing that has not answered yet is covered by settingsPayload, which leaves the key name out of the document.
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(settingsPayload($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null), renderSettings);
+	return saveSettings(settingsPayload($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null, telaPayloadFromForm()), renderSettings);
 }
 
 function onExtraSshKeyChange() {
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null), applySavedKey);
+	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
 }
 
 // The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Settings reads why the check failed without leaving the panel.

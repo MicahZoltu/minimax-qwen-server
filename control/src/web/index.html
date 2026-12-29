@@ -142,6 +142,19 @@
 					<label class="wide">Public origin
 						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
 					</label>
+					<label class="wide">Hugging Face LoRA link (blank = no LoRA)
+						<input id="setLoraUrl" type="text" placeholder="https://huggingface.co/<owner>/<repo>/blob/<revision>/<path>">
+					</label>
+					<label>LoRA strength
+						<input id="setLoraStrength" type="text" placeholder="1.0">
+					</label>
+					<label>Sampler
+						<input id="setSampler" type="text" placeholder="lcm">
+					</label>
+					<label>Sigma schedule
+						<input id="setSigmaKnots" type="text">
+						<span class="muted">Comma-separated; applies only while a LoRA link is set.</span>
+					</label>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
 
