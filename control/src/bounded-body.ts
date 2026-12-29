@@ -45,7 +45,8 @@ export async function discardBody(cancel: () => Promise<void> | undefined): Prom
 	} catch {}
 }
 
-// The initial buffer a declared length may size is capped so a request that declares a huge body and sends nothing cannot pin that much memory before the first chunk arrives.
+// A declared length may size the initial body buffer only up to 1 MiB, which confines that seeded path to a body of at most that size that arrives whole in its seeding chunk.
+// Nothing is allocated before bytes arrive and the seed is sized to the bytes that arrived, so a larger body collects chunks and pays the copy joinChunks makes; a higher ceiling would spare that copy for a body arriving whole in one chunk, but would let the buffer each in-flight read seeds reach the declared length.
 const MAX_INITIAL_BODY_ALLOCATION_BYTES = 1024 * 1024;
 
 // Only a whole number of bytes inside the limit can size the initial body buffer; any other declaration — missing, fractional, negative, or over the limit — leaves the read collecting chunks, and the observed total still bounds it. The allocation is capped at MAX_INITIAL_BODY_ALLOCATION_BYTES, and a body that outgrows the buffer joins the same chunk list.
@@ -84,7 +85,7 @@ export async function readBoundedBody(
 		return { kind: "too-large" };
 	}
 	if (stream === null) return { kind: "bytes", bytes: new Uint8Array() };
-	// A declared length seeds a bounded initial buffer, and a body that arrives whole in the chunk that seeds it is reported from that buffer with no copy; a body that outgrows the buffer moves into the chunk list, and joinChunks above carries the cost a join would add.
+	// A declared length seeds a bounded initial buffer, and a body that arrives whole in the chunk that seeds it is reported from that buffer without a join, at the cost of the one copy that fills the seed; a body that outgrows the buffer moves into the chunk list, and joinChunks above carries the cost a join would add.
 	let pendingCapacity = declaredCapacity(declaredBytes, limitBytes);
 	let body: Uint8Array | null = null;
 	const chunks: Uint8Array[] = [];
