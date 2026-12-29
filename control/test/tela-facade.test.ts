@@ -3,6 +3,8 @@ import { hashToken } from "../src/auth.ts";
 import type { AppContext } from "../src/context.ts";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
+import { engineExcerptDeadline } from "../src/models/support.ts";
+import { TelaAdapter } from "../src/models/tela.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { registerRoutes } from "../src/routes/index.ts";
@@ -32,11 +34,14 @@ import {
 	requireString,
 	type Harness,
 } from "./fakes.ts";
+import { MockTela } from "./mock-tela.ts";
 
 const SECRET = "tela-facade-secret";
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
 const PNG_URI = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64")}`;
 const JPEG_URI = `data:image/jpeg;base64,${Buffer.from([255, 216, 255]).toString("base64")}`;
+const WAV_BYTES = new TextEncoder().encode("RIFF....WAVE");
+const WAV_URI = `data:audio/wav;base64,${Buffer.from(WAV_BYTES).toString("base64")}`;
 const INPUTS_ROOT = "/tmp/control-test/inputs";
 
 let store: Store;
@@ -365,6 +370,54 @@ describe("video submission", () => {
 		expect(harness.dispatcher.pumps).toBe(1);
 		expect(harness.watchdog.touches).toEqual([{ userId: ownerId, kind: "submit" }]);
 		expect(harness.sse.bufferedCount).toBeGreaterThan(0);
+	});
+
+	test("stages an audio/wav refs data URI and sends it back to the engine in the same position", async () => {
+		const refs = ["https://example/lead.png", WAV_URI, "https://example/tail.png"];
+		const body = videoBody({ refs });
+
+		const res = await facade.handle(postVideo(body), context);
+
+		expect(res.status).toBe(202);
+		expectCors(res);
+		const id = requireString((await jsonRecord(res)).id, "video id");
+		const job = store.getJob(id);
+		expect(job?.status).toBe("queued");
+		const inputs = requireArray(job?.params.inputs, "params.inputs");
+		expect(inputs).toHaveLength(1);
+		const input = requireRecord(inputs[0], "inputs[0]");
+		expect(input.target).toBe("refs");
+		expect(input.position).toBe(1);
+		expect(input.mime).toBe("audio/wav");
+		const ref = requireString(input.ref, "ref");
+		expect(harness.files.files.get(`${INPUTS_ROOT}/${ref}`)).toEqual(WAV_BYTES);
+
+		if (job === null) throw new Error("job not found");
+		const mock = new MockTela({ apiKey: "tela-engine-key" });
+		const adapter = new TelaAdapter({
+			recorder: { record: (recorded) => ({ id: 1, ...recorded }) },
+			baseUrl: () => "http://tela.test",
+			apiKey: () => "tela-engine-key",
+			fetch: mock.fetch,
+			sleep: async () => {},
+			inputsDir: INPUTS_ROOT,
+			stagedFiles: harness.files,
+			writeOutput: async (dir, filename) => ({ kind: "written", path: `${dir}/${filename}` }),
+			logger: new Logger("error", () => {}, null),
+			excerptReadDeadline: () => engineExcerptDeadline(() => 0),
+		});
+		await adapter.submit(job, {
+			outputsDir: "/tmp/control-test/outputs",
+			fetch: mock.fetch,
+			now: () => "2026-01-01T00:00:00.000Z",
+			signal: new AbortController().signal,
+		});
+
+		const post = mock.requests.find((entry) => entry.method === "POST" && entry.path === "/v1/videos");
+		expect(post).toBeDefined();
+		const sent = requireRecord(post?.body, "engine request body");
+		expect(sent.refs).toEqual(refs);
+		expect(sent).toEqual(requireRecord(JSON.parse(body), "submitted request"));
 	});
 
 	test("queues an over-range prompt and width with the values unchanged", async () => {
