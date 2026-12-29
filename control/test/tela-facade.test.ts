@@ -12,11 +12,12 @@ import {
 	MAX_MEDIA_BYTES,
 	MAX_RETAINED_OUTPUT_BYTES,
 	MAX_STAGED_INPUT_BYTES,
+	MAX_TELA_BODY_BYTES,
 	MAX_TELA_REQUEST_PARAMS_BYTES,
 	TELA_SUBMISSION_LIMIT,
 	TELA_SUBMISSION_WINDOW_MS,
 } from "../src/constants.ts";
-import { MAX_REQUEST_INPUTS } from "../src/tela-request.ts";
+import { MAX_STAGED_INPUTS } from "../src/tela-request.ts";
 import {
 	enqueueJob,
 	grantSession,
@@ -380,14 +381,6 @@ describe("video submission", () => {
 		const cases: Array<[string, string | null]> = [
 			["not json", null],
 			[JSON.stringify(["a"]), null],
-			[videoBody({ prompt: "  " }), "prompt"],
-			[videoBody({ width: 12.5 }), "width"],
-			[videoBody({ seed: "abc" }), "seed"],
-			[videoBody({ first_frame: "not-a-data-uri" }), "first_frame"],
-			[videoBody({ refs: "data:image/png;base64,AAAA" }), "refs"],
-			[videoBody({ refs: ["data:image/tiff;base64,AAAA"] }), "refs[0]"],
-			[videoBody({ first_frame: "data:image/png,AAAA" }), "first_frame"],
-			[videoBody({ first_frame: "data:image/png;base64,***" }), "first_frame"],
 			[videoBody({ note: "a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES) }), null],
 		];
 		for (const [body, param] of cases) {
@@ -405,7 +398,7 @@ describe("video submission", () => {
 	test("refuses a body over the size cap and a full queue", async () => {
 		const oversized = authed("/v1/videos", {
 			method: "POST",
-			headers: { "content-type": "application/json", "content-length": String(300 * 1024 * 1024) },
+			headers: { "content-type": "application/json", "content-length": String(MAX_TELA_BODY_BYTES + 1) },
 			body: "{}",
 		});
 		const tooLarge = await facade.handle(oversized, context);
@@ -420,8 +413,8 @@ describe("video submission", () => {
 		expect(store.listJobs()).toHaveLength(0);
 	});
 
-	test("rejects a request that names more media inputs than the cap allows and stages nothing", async () => {
-		const refs = Array.from({ length: MAX_REQUEST_INPUTS + 1 }, () => JPEG_URI);
+	test("rejects a request that names more staged inputs than the cap allows and stages nothing", async () => {
+		const refs = Array.from({ length: MAX_STAGED_INPUTS + 1 }, () => JPEG_URI);
 
 		const res = await facade.handle(postVideo(videoBody({ refs })), context);
 
@@ -429,7 +422,7 @@ describe("video submission", () => {
 		expectCors(res);
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.code).toBe("invalid_request");
-		expect(error.param).toBe(`refs[${MAX_REQUEST_INPUTS}]`);
+		expect(error.param).toBe(`refs[${MAX_STAGED_INPUTS}]`);
 		expect(store.listJobs()).toHaveLength(0);
 		expect(harness.files.files.size).toBe(0);
 	});
@@ -696,7 +689,10 @@ describe("video submission", () => {
 		const fresh = makeContext(store);
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
-			const malformed = await windowed.handle(postVideo(videoBody({ prompt: "  " })), fresh.context);
+			const malformed = await windowed.handle(
+				postVideo(videoBody({ note: "a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES) })),
+				fresh.context,
+			);
 			expect(malformed.status).toBe(400);
 		}
 

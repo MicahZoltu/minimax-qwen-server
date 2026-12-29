@@ -12,8 +12,9 @@ import {
 	isRetryableError,
 } from "../src/models/support.ts";
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
+import { parseTelaRequest } from "../src/tela-request.ts";
 import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
-import { defineFetch, requestUrl } from "./fakes.ts";
+import { defineFetch, requestUrl, requireRecord } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
 
 const OUTPUTS_DIR = "/control-test/outputs";
@@ -227,9 +228,9 @@ describe("tela adapter", () => {
 			params: {
 				request: { prompt: "x" },
 				inputs: [
-					{ index: 0, ref: "first", mime: "image/png", target: "first_frame", ownerUserId: 7 },
-					{ index: 1, ref: "last", mime: "image/jpeg", target: "last_frame", ownerUserId: 7 },
-					{ index: 2, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: 7 },
+					{ index: 0, position: null, ref: "first", mime: "image/png", target: "first_frame", ownerUserId: 7 },
+					{ index: 1, position: null, ref: "last", mime: "image/jpeg", target: "last_frame", ownerUserId: 7 },
+					{ index: 2, position: 0, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: 7 },
 				],
 			},
 		});
@@ -255,7 +256,7 @@ describe("tela adapter", () => {
 		const job = makeJob({
 			params: {
 				request: { prompt: "tela-staged:0" },
-				inputs: [{ index: 0, ref: "single", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
+				inputs: [{ index: 0, position: null, ref: "single", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
 			},
 		});
 		await adapter.submit(job, makeCtx(fetchImpl));
@@ -264,6 +265,95 @@ describe("tela adapter", () => {
 		expect(JSON.parse(String(post.body))).toEqual({
 			prompt: "tela-staged:0",
 			first_frame: "data:image/png;base64,AQ==",
+		});
+	});
+
+	test("reassembles a mixed refs array byte-identical to the submitted array", async () => {
+		const stagedUri = `data:image/png;base64,${Buffer.from([1, 2, 3]).toString("base64")}`;
+		const submittedRefs = ["https://example/x.png", stagedUri, { a: 1 }];
+		const parsed = parseTelaRequest({ prompt: "x", refs: submittedRefs });
+		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+		const draft = parsed.inputs[0];
+		if (draft === undefined) throw new Error("expected one staged input");
+		stagedFiles.set("/staged/ref-a", draft.bytes);
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: parsed.request,
+				inputs: [
+					{
+						index: draft.index,
+						position: draft.position,
+						ref: "ref-a",
+						mime: draft.mime,
+						target: draft.target,
+						ownerUserId: 7,
+					},
+				],
+			},
+		});
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		const sent = requireRecord(JSON.parse(String(post.body)), "submit body");
+		expect(JSON.stringify(sent.refs)).toBe(JSON.stringify(submittedRefs));
+	});
+
+	test("reassembles a job row written before positions were recorded", async () => {
+		stagedFiles.set("/staged/first", new Uint8Array([1]));
+		stagedFiles.set("/staged/ref-a", new Uint8Array([2]));
+		stagedFiles.set("/staged/ref-b", new Uint8Array([3]));
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: { prompt: "x" },
+				inputs: [
+					{ index: 0, ref: "first", mime: "image/png", target: "first_frame", ownerUserId: 7 },
+					{ index: 1, ref: "ref-a", mime: "image/png", target: "refs", ownerUserId: 7 },
+					{ index: 2, ref: "ref-b", mime: "image/jpeg", target: "refs", ownerUserId: 7 },
+				],
+			},
+		});
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		expect(JSON.parse(String(post.body))).toEqual({
+			prompt: "x",
+			first_frame: "data:image/png;base64,AQ==",
+			refs: ["data:image/png;base64,Ag==", "data:image/jpeg;base64,Aw=="],
+		});
+	});
+
+	test("restores a staged refs value that arrived as a bare data URI string", async () => {
+		stagedFiles.set("/staged/only", new Uint8Array([1]));
+		const captured: Captured[] = [];
+		const fetchImpl = fakeFetch(
+			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
+			captured,
+		);
+		const adapter = makeAdapter(fetchImpl);
+		const job = makeJob({
+			params: {
+				request: { prompt: "x" },
+				inputs: [{ index: 0, position: null, ref: "only", mime: "image/png", target: "refs", ownerUserId: 7 }],
+			},
+		});
+		await adapter.submit(job, makeCtx(fetchImpl));
+		const post = captured[0];
+		if (post === undefined) throw new Error("expected a submit request");
+		expect(JSON.parse(String(post.body))).toEqual({
+			prompt: "x",
+			refs: "data:image/png;base64,AQ==",
 		});
 	});
 

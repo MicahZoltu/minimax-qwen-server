@@ -1002,7 +1002,7 @@ describe("queue routes", () => {
 			mutate(MEMBER_TOKEN, "/api/queue", {
 				model: "tela",
 				kind: "x",
-				params: { request: { prompt: "  " } },
+				params: { request: "not an object" },
 			}),
 		);
 		expect(badRequest.status).toBe(400);

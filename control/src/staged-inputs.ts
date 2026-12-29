@@ -14,6 +14,8 @@ import { isTerminalJobStatus, type Job } from "./types.ts";
 // A staged input is an opaque reference the control plane issues; `ref` names one file directly under the inputs root and no caller ever chooses it.
 export interface StagedInputRecord {
 	index: number;
+	// Absent on a row stored before positions were recorded; null restores the target's own string value.
+	position?: number | null;
 	ref: string;
 	mime: string;
 	target: StagedInputTarget;
@@ -79,41 +81,61 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 	const seenIndexes = new Set<number>();
 	const seenRefs = new Set<string>();
 	const seenSingles = new Set<StagedInputTarget>();
-	for (const [position, entry] of value.entries()) {
+	const seenPositions = new Map<StagedInputTarget, Set<number | null>>();
+	for (const [entryIndex, entry] of value.entries()) {
 		if (!isRecord(entry)) {
-			throw new StagedInputError(`tela params.inputs[${position}] is not an object`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}] is not an object`);
 		}
 		const index = entry.index;
 		const ref = entry.ref;
 		const mime = entry.mime;
 		const target = entry.target;
 		const recordOwner = entry.ownerUserId;
+		const rawPosition = entry.position;
 		if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
-			throw new StagedInputError(`tela params.inputs[${position}].index is invalid`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].index is invalid`);
 		}
 		if (seenIndexes.has(index)) {
 			throw new StagedInputError(`tela params.inputs has duplicate index ${index}`);
 		}
+		let inputPosition: number | null | undefined;
+		if (rawPosition === undefined) {
+			inputPosition = undefined;
+		} else if (rawPosition === null) {
+			inputPosition = null;
+		} else if (typeof rawPosition === "number" && Number.isInteger(rawPosition) && rawPosition >= 0) {
+			inputPosition = rawPosition;
+		} else {
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].position is invalid`);
+		}
 		if (typeof ref !== "string" || ref.length === 0) {
-			throw new StagedInputError(`tela params.inputs[${position}].ref is invalid`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].ref is invalid`);
 		}
 		if (!isStagedRef(ref)) {
-			throw new StagedInputError(`tela params.inputs[${position}].ref is not a single file name`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].ref is not a single file name`);
 		}
 		if (seenRefs.has(ref)) {
 			throw new StagedInputError(`tela params.inputs has duplicate ref ${ref}`);
 		}
 		if (typeof mime !== "string" || mime.length === 0) {
-			throw new StagedInputError(`tela params.inputs[${position}].mime is invalid`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].mime is invalid`);
 		}
 		if (!isStagedInputTarget(target)) {
-			throw new StagedInputError(`tela params.inputs[${position}].target is invalid`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].target is invalid`);
 		}
 		if (typeof recordOwner !== "number" || !Number.isInteger(recordOwner)) {
-			throw new StagedInputError(`tela params.inputs[${position}].ownerUserId is invalid`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].ownerUserId is invalid`);
 		}
 		if (recordOwner !== ownerUserId) {
-			throw new StagedInputError(`tela params.inputs[${position}] is staged for another owner`);
+			throw new StagedInputError(`tela params.inputs[${entryIndex}] is staged for another owner`);
+		}
+		if (inputPosition !== undefined) {
+			const positions = seenPositions.get(target) ?? new Set<number | null>();
+			if (positions.has(inputPosition)) {
+				throw new StagedInputError(`tela params.inputs has duplicate position ${String(inputPosition)} for ${target}`);
+			}
+			positions.add(inputPosition);
+			seenPositions.set(target, positions);
 		}
 		if (!targetTakesList(target)) {
 			if (seenSingles.has(target)) {
@@ -123,7 +145,9 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 		}
 		seenIndexes.add(index);
 		seenRefs.add(ref);
-		inputs.push({ index, ref, mime, target, ownerUserId });
+		const parsedInput: StagedInputRecord = { index, ref, mime, target, ownerUserId };
+		if (inputPosition !== undefined) parsedInput.position = inputPosition;
+		inputs.push(parsedInput);
 	}
 	return inputs;
 }
@@ -182,7 +206,14 @@ export async function stageInputs(
 			await removeStagedFiles(files, inputsRoot, staged);
 			return { kind: "failed", description: written.description };
 		}
-		staged.push({ index: draft.index, ref, mime: draft.mime, target: draft.target, ownerUserId });
+		staged.push({
+			index: draft.index,
+			position: draft.position,
+			ref,
+			mime: draft.mime,
+			target: draft.target,
+			ownerUserId,
+		});
 	}
 	return { kind: "staged", inputs: staged };
 }

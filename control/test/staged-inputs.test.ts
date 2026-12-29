@@ -116,6 +116,44 @@ describe("staged-input references", () => {
 			parseStagedInputs([record("ref-a"), record("ref-b", { target: "refs" })], OWNER_ID),
 		).toThrow(/duplicate index/);
 	});
+
+	test("accepts a row with a position or without one and refuses an invalid position", () => {
+		const parsed = parseStagedInputs(
+			[
+				record("ref-a", { target: "refs", position: 2 }),
+				record("ref-b", { index: 1, target: "refs", position: null }),
+				record("ref-c", { index: 2, target: "refs" }),
+			],
+			OWNER_ID,
+		);
+		expect(parsed.map((entry) => entry.position)).toEqual([2, null, undefined]);
+
+		for (const position of [-1, 1.5, "0"]) {
+			const badRow = { index: 0, ref: "ref-a", mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, position };
+			expect(() => parseStagedInputs([badRow], OWNER_ID)).toThrow(/params\.inputs\[0\]\.position is invalid/);
+		}
+	});
+
+	test("refuses a duplicate position within one target", () => {
+		expect(() =>
+			parseStagedInputs(
+				[
+					record("ref-a", { target: "refs", position: 2 }),
+					record("ref-b", { index: 1, target: "refs", position: 2 }),
+				],
+				OWNER_ID,
+			),
+		).toThrow(/tela params\.inputs has duplicate position 2 for refs/);
+		expect(() =>
+			parseStagedInputs(
+				[
+					record("ref-a", { target: "refs", position: null }),
+					record("ref-b", { index: 1, target: "refs", position: null }),
+				],
+				OWNER_ID,
+			),
+		).toThrow(/tela params\.inputs has duplicate position null for refs/);
+	});
 });
 
 describe("staging and releasing files", () => {
@@ -126,14 +164,15 @@ describe("staging and releasing files", () => {
 			INPUTS_ROOT,
 			OWNER_ID,
 			[
-				{ index: 0, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1, 2]) },
-				{ index: 1, target: "refs", mime: "image/jpeg", bytes: new Uint8Array([3]) },
+				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1, 2]) },
+				{ index: 1, position: 0, target: "refs", mime: "image/jpeg", bytes: new Uint8Array([3]) },
 			],
 			[],
 		);
 
 		if (result.kind !== "staged") throw new Error("expected staged inputs");
 		expect(result.inputs).toHaveLength(2);
+		expect(result.inputs.map((entry) => entry.position)).toEqual([null, 0]);
 		const refs = result.inputs.map((entry) => entry.ref);
 		expect(new Set(refs).size).toBe(2);
 		for (const entry of result.inputs) {
@@ -151,8 +190,8 @@ describe("staging and releasing files", () => {
 			INPUTS_ROOT,
 			OWNER_ID,
 			[
-				{ index: 0, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
-				{ index: 1, target: "refs", mime: "image/png", bytes: new Uint8Array([2]) },
+				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
+				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2]) },
 			],
 			[],
 		);

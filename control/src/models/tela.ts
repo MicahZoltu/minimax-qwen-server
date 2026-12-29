@@ -7,7 +7,7 @@ import {
 	StagedInputError,
 	type StagedInputRecord,
 } from "../staged-inputs.ts";
-import { targetTakesList } from "../tela-request.ts";
+import { targetTakesList, type StagedInputTarget } from "../tela-request.ts";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -86,6 +86,11 @@ async function readStagedFile(files: StagedInputReader, path: string): Promise<F
 	}
 }
 
+interface StagedUri {
+	position: number | null | undefined;
+	uri: string;
+}
+
 async function buildRequestBody(
 	telaRequest: Record<string, unknown>,
 	job: Job,
@@ -101,8 +106,7 @@ async function buildRequestBody(
 		throw error;
 	}
 	if (inputs.length === 0) return telaRequest;
-	const body: Record<string, unknown> = { ...telaRequest };
-	const lists = new Map<string, string[]>();
+	const stagedByTarget = new Map<StagedInputTarget, StagedUri[]>();
 	for (const input of [...inputs].sort((left, right) => left.index - right.index)) {
 		const path = resolveStagedInputPath(inputsRoot, input);
 		if (path === null) {
@@ -118,15 +122,55 @@ async function buildRequestBody(
 			throw new AdapterError(`failed to read staged input ${input.index}`);
 		}
 		const uri = `data:${input.mime};base64,${Buffer.from(result.bytes).toString("base64")}`;
-		if (!targetTakesList(input.target)) {
-			body[input.target] = uri;
+		const group = stagedByTarget.get(input.target) ?? [];
+		group.push({ position: input.position, uri });
+		stagedByTarget.set(input.target, group);
+	}
+	const body: Record<string, unknown> = { ...telaRequest };
+	for (const [target, staged] of stagedByTarget) {
+		const stringEntry = staged.find((entry) => entry.position === null);
+		if (stringEntry !== undefined) {
+			if (staged.length !== 1) {
+				throw new AdapterError(`staged inputs for ${target} mix a single value with array entries`);
+			}
+			body[target] = stringEntry.uri;
 			continue;
 		}
-		const list = lists.get(input.target) ?? [];
-		list.push(uri);
-		lists.set(input.target, list);
+		if (!targetTakesList(target)) {
+			const entry = staged[0];
+			if (entry === undefined || staged.length !== 1) {
+				throw new AdapterError(`staged inputs for ${target} must name one image`);
+			}
+			body[target] = entry.uri;
+			continue;
+		}
+		const existing = telaRequest[target];
+		let list: unknown[];
+		if (existing === undefined) {
+			list = [];
+		} else if (Array.isArray(existing)) {
+			list = [...existing];
+		} else {
+			throw new AdapterError(`tela request ${target} is not an array for its staged inputs`);
+		}
+		const positioned: Array<{ position: number; uri: string }> = [];
+		for (const entry of staged) {
+			if (typeof entry.position === "number") positioned.push({ position: entry.position, uri: entry.uri });
+		}
+		positioned.sort((left, right) => left.position - right.position);
+		for (const entry of positioned) {
+			if (entry.position > list.length) {
+				throw new AdapterError(`staged input position ${entry.position} is past the end of ${target}`);
+			}
+			list.splice(entry.position, 0, entry.uri);
+		}
+		// A row written before positions were recorded appends its staged entries in index order, which is the order this group carries them in.
+		for (const entry of staged) {
+			if (entry.position !== undefined) continue;
+			list.push(entry.uri);
+		}
+		body[target] = list;
 	}
-	for (const [target, list] of lists) body[target] = list;
 	return body;
 }
 
