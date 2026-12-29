@@ -1,10 +1,11 @@
 import { join, relative, resolve, sep } from "node:path";
-import { MAX_STAGED_INPUT_BYTES } from "./constants.ts";
+import { MAX_STAGED_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS } from "./constants.ts";
 import { newId } from "./ids.ts";
 import { isRecord } from "./models/support.ts";
 import { confinePath } from "./path-guard.ts";
 import {
 	STAGED_INPUT_TARGETS,
+	hasControlCharacters,
 	targetTakesList,
 	type StagedInputDraft,
 	type StagedInputTarget,
@@ -127,6 +128,13 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 		}
 		if (typeof mime !== "string" || mime.length === 0) {
 			throw new StagedInputError(`tela params.inputs[${entryIndex}].mime is invalid`);
+		}
+		// The staged mime becomes the data: prefix replayed to the engine and rides in every job view, so the reader establishes the bounds the writer applies to it instead of trusting the stored row.
+		if (mime.length > MAX_TELA_MEDIA_TYPE_CHARS) {
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].mime is too long`);
+		}
+		if (hasControlCharacters(mime)) {
+			throw new StagedInputError(`tela params.inputs[${entryIndex}].mime carries a control character`);
 		}
 		if (!isStagedInputTarget(target)) {
 			throw new StagedInputError(`tela params.inputs[${entryIndex}].target is invalid`);

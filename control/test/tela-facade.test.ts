@@ -100,6 +100,27 @@ function slowVideoRequest(secret: string = SECRET): { request: Request; finish: 
 	};
 }
 
+// A request whose body reports whether it was cancelled, so a refusal can be shown to stop the stream rather than drain it.
+function cancelProbe(
+	secret: string,
+	path: string,
+	init: RequestInit = {},
+): { request: Request; cancelled: () => boolean } {
+	let cancelled = false;
+	const request = withSecret(secret, path, {
+		...init,
+		body: new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array(16));
+			},
+			cancel() {
+				cancelled = true;
+			},
+		}),
+	});
+	return { request, cancelled: () => cancelled };
+}
+
 function postVideo(body: string = videoBody()): Request {
 	return authed("/v1/videos", {
 		method: "POST",
@@ -231,6 +252,65 @@ describe("façade envelope", () => {
 		expect(submit.status).toBe(403);
 		expect(store.listJobs()).toHaveLength(0);
 		expect(harness.files.files.size).toBe(0);
+	});
+
+	test("cancels the body of a request it refuses before reading it", async () => {
+		const refused = cancelProbe("wrong-secret", "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		expect((await facade.handle(refused.request, context)).status).toBe(401);
+		expect(refused.cancelled()).toBe(true);
+		const unknown = cancelProbe(SECRET, "/nope", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		expect((await facade.handle(unknown.request, context)).status).toBe(404);
+		expect(unknown.cancelled()).toBe(true);
+		// The path resolves outside the /tela prefix before any route lookup, which is the façade's other not-found exit.
+		const outside = cancelProbe(SECRET, "/../nope", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		expect((await facade.handle(outside.request, context)).status).toBe(404);
+		expect(outside.cancelled()).toBe(true);
+		store.updateUser(ownerId, { mustChangePassword: true });
+		const gated = cancelProbe(SECRET, "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		expect((await facade.handle(gated.request, context)).status).toBe(403);
+		expect(gated.cancelled()).toBe(true);
+	});
+
+	test("cancels the body of a request the thrown-handler 500 answers", async () => {
+		// A queue depth read that throws stands in for a handler failing after routing, which is the state the façade's catch answers over with the body still open.
+		context.queue.depth = () => {
+			throw new Error("queue store unavailable");
+		};
+		const thrown = cancelProbe(SECRET, "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		const res = await facade.handle(thrown.request, context);
+		expect(res.status).toBe(500);
+		expectCors(res);
+		const error = requireRecord((await jsonRecord(res)).error, "error");
+		expect(error.type).toBe("server_error");
+		expect(error.code).toBe("internal_error");
+		expect(error.message).toBe("internal error");
+		expect(thrown.cancelled()).toBe(true);
+	});
+
+	test("cancels the body a preflight and a route that reads none never read", async () => {
+		const preflight = cancelProbe(SECRET, "/v1/videos", { method: "OPTIONS" });
+		expect((await facade.handle(preflight.request, context)).status).toBe(200);
+		expect(preflight.cancelled()).toBe(true);
+		// The health route answers from control-plane state, so its response is the one that would otherwise leave the body the client sent open.
+		const health = cancelProbe(SECRET, "/health");
+		const res = await facade.handle(health.request, context);
+		expect(res.status).toBe(200);
+		expect(health.cancelled()).toBe(true);
 	});
 
 	test("answers 404 with CORS for unknown routes and never redirects", async () => {
@@ -606,6 +686,51 @@ describe("video submission", () => {
 		second.finish(videoBody());
 		const accepted = await Promise.all(held);
 		expect(accepted.map((res) => res.status)).toEqual([202, 202]);
+	});
+
+	test("cancels the body of a submission it refuses before reading it", async () => {
+		const full = makeContext(store, {
+			constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }),
+		});
+		enqueueJob(store, otherId);
+		const queueFull = cancelProbe(SECRET, "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		const refusedFull = await facade.handle(queueFull.request, full.context);
+		expect(refusedFull.status).toBe(429);
+		expect(requireRecord((await jsonRecord(refusedFull)).error, "error").code).toBe("queue_full");
+		expect(queueFull.cancelled()).toBe(true);
+
+		// The same bearer holder's slow first body occupies its only slot, so the second request is refused without a read.
+		const inFlight = slowVideoRequest();
+		const held = [facade.handle(inFlight.request, context)];
+		await Promise.resolve();
+		const busy = cancelProbe(SECRET, "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		const refusedBusy = await facade.handle(busy.request, context);
+		expect(refusedBusy.status).toBe(429);
+		expect(requireRecord((await jsonRecord(refusedBusy)).error, "error").code).toBe("too_many_requests");
+		expect(busy.cancelled()).toBe(true);
+		inFlight.finish(videoBody());
+		expect((await Promise.all(held)).map((res) => res.status)).toEqual([202]);
+
+		const clocked = makeContext(store, { now: () => 1_800_000_000_000 });
+		const windowed = createTelaFacade();
+		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
+			expect((await windowed.handle(postVideo(), clocked.context)).status).toBe(202);
+		}
+		const overQuota = cancelProbe(SECRET, "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		const refusedQuota = await windowed.handle(overQuota.request, clocked.context);
+		expect(refusedQuota.status).toBe(429);
+		expectCors(refusedQuota);
+		expect(requireRecord((await jsonRecord(refusedQuota)).error, "error").code).toBe("too_many_requests");
+		expect(overQuota.cancelled()).toBe(true);
 	});
 
 	test("holds the body-read slots until the submissions have staged their inputs", async () => {

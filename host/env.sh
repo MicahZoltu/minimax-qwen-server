@@ -33,7 +33,8 @@ export TELA_PORT=8765
 export TELA_CONTAINER=tela
 export TELA_MODELS=/models
 export TELA_CHECKPOINT=minimax_h3_ref2va_pruned_int8_convrot.safetensors
-export TELA_MAX_BODY_MB=300
+# The control plane caps a Tela request body at 300 MiB (MAX_TELA_BODY_BYTES in control/src/constants.ts), so this sits above that cap whether the engine reads the unit as a decimal or a binary megabyte, and the engine never refuses a body the façade accepted.
+export TELA_MAX_BODY_MB=315
 export TELA_SPARK=on
 # The LoRA placement mode for the INT8 checkpoint: fold is the INT8/BF16 placement mode and NVFP4 needs branch.
 export TELA_LORA_MODE=fold
@@ -75,12 +76,18 @@ HOST_INJECTED_NAMES=(
 	"TELA_SIGMA_KNOTS"
 )
 
-# Prints the quadruple's four fields one per line in the order TELA_LORA_DOWNLOAD carries them, so the caller reads each field back by its line.
+# Prints the quadruple's four fields one per line in the order TELA_LORA_DOWNLOAD carries them, so the caller reads each field back by its line; a field that is absolute or carries .. and a destination outside loras/ or naming no file under it are refused, a revision beginning with - is refused because the hf CLI would read it as an option, any control character in the value is refused because each field is read back by its line and passed to the hf CLI as an argument, and because bootstrap.sh builds $stage/$repo_path from them and moves the download to the destination under the models root; each refusal names the variable and the reason without the operator's value, because the message reaches stderr and from there the instance record that every signed-in member reads.
 parse_tela_lora_download() {
 	local repo repo_path dest_path revision separators
 	case "$TELA_LORA_DOWNLOAD" in
 	*$'\n'*)
 		printf 'host: TELA_LORA_DOWNLOAD must be a single line\n' >&2
+		return 1
+		;;
+	esac
+	case "$TELA_LORA_DOWNLOAD" in
+	*[[:cntrl:]]*)
+		printf 'host: TELA_LORA_DOWNLOAD must not contain control characters\n' >&2
 		return 1
 		;;
 	esac
@@ -90,23 +97,81 @@ parse_tela_lora_download() {
 		printf 'host: TELA_LORA_DOWNLOAD must carry repo|repoPath|destPath|revision with a non-empty repo, repoPath, destPath, and revision\n' >&2
 		return 1
 	fi
-	case "$dest_path" in
+	case "$repo" in
+	/*)
+		printf 'host: TELA_LORA_DOWNLOAD repository must be relative\n' >&2
+		return 1
+		;;
 	*..*)
-		printf 'host: TELA_LORA_DOWNLOAD destination %s carries ..\n' "$dest_path" >&2
+		printf 'host: TELA_LORA_DOWNLOAD repository must not carry ..\n' >&2
+		return 1
+		;;
+	esac
+	case "$repo_path" in
+	/*)
+		printf 'host: TELA_LORA_DOWNLOAD repository path must be relative\n' >&2
+		return 1
+		;;
+	*..*)
+		printf 'host: TELA_LORA_DOWNLOAD repository path must not carry ..\n' >&2
+		return 1
+		;;
+	esac
+	case "$dest_path" in
+	/*)
+		printf 'host: TELA_LORA_DOWNLOAD destination must be relative\n' >&2
+		return 1
+		;;
+	*..*)
+		printf 'host: TELA_LORA_DOWNLOAD destination must not carry ..\n' >&2
 		return 1
 		;;
 	esac
 	case "$dest_path" in
 	loras/*) ;;
 	*)
-		printf 'host: TELA_LORA_DOWNLOAD destination %s is not under loras/\n' "$dest_path" >&2
+		printf 'host: TELA_LORA_DOWNLOAD destination must be under loras/\n' >&2
+		return 1
+		;;
+	esac
+	if [ -z "${dest_path#loras/}" ]; then
+		printf 'host: TELA_LORA_DOWNLOAD destination must name a file under loras/\n' >&2
+		return 1
+	fi
+	case "$revision" in
+	-*)
+		printf 'host: TELA_LORA_DOWNLOAD revision must not begin with -\n' >&2
 		return 1
 		;;
 	esac
 	printf '%s\n' "$repo" "$repo_path" "$dest_path" "$revision"
 }
 
-# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line, and parse_tela_lora_download refuses a newline in TELA_LORA_DOWNLOAD for that reason.
+# The serve argv is printed one argument per line so an argument's spaces survive the caller reading it back as an array, so a value carrying a newline or any other control character would split into two arguments and a value beginning with - would be read as the next engine option; each is refused with the name of the variable that carried the value and without the value itself.
+require_serve_arg_value() {
+	local name="$1" value="$2"
+	case "$value" in
+	-*)
+		printf 'host: %s must not begin with -\n' "$name" >&2
+		return 1
+		;;
+	esac
+	case "$value" in
+	*$'\n'*)
+		printf 'host: %s must be a single line\n' "$name" >&2
+		return 1
+		;;
+	esac
+	case "$value" in
+	*[[:cntrl:]]*)
+		printf 'host: %s must not contain control characters\n' "$name" >&2
+		return 1
+		;;
+	esac
+	return 0
+}
+
+# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for the three values it prints.
 tela_serve_args() {
 	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
 	local fields_text fields dest_path
@@ -123,6 +188,9 @@ tela_serve_args() {
 		printf 'host: TELA_LORA_STRENGTH, TELA_SAMPLER, and TELA_SIGMA_KNOTS must be set when TELA_LORA_DOWNLOAD is set\n' >&2
 		return 1
 	fi
+	require_serve_arg_value TELA_LORA_STRENGTH "$TELA_LORA_STRENGTH" || return 1
+	require_serve_arg_value TELA_SAMPLER "$TELA_SAMPLER" || return 1
+	require_serve_arg_value TELA_SIGMA_KNOTS "$TELA_SIGMA_KNOTS" || return 1
 	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE" --sampler "$TELA_SAMPLER" --knots "$TELA_SIGMA_KNOTS")
 	printf '%s\n' "${args[@]}"
 	return 0

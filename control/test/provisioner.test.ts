@@ -486,6 +486,28 @@ describe("buildLaunchCommand", () => {
 			rmSync(temp, { recursive: true, force: true });
 		}
 	});
+
+	// The inline writer must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
+	test("creates the failure state file private under a permissive ambient umask", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				launchToken: "launch-token",
+			});
+			const script = `umask 022; chmod() { :; }; export -f chmod; curl() { return 22; }; export -f curl; ${command}`;
+			const result = spawnSync("bash", ["-c", script], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+			expect(result.status).toBe(1);
+			const stateFile = join(temp, "state", "host.env");
+			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("InstanceProvisioner launch sequence", () => {

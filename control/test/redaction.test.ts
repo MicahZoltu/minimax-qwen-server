@@ -60,6 +60,20 @@ describe("redaction", () => {
 		const text = JSON.stringify(redacted);
 		expect(text).toContain('"nested":{"password":"[redacted]"}');
 	});
+
+	test("scrubs the TELA launch settings a vendor can echo in a startup command", () => {
+		const command = [
+			"TELA_LORA_DOWNLOAD='Ideogram-4.6|loras/pika.safetensors|loras/pika.safetensors|main'",
+			"TELA_LORA_STRENGTH=0.8",
+			"TELA_SAMPLER=euler",
+			"TELA_SIGMA_KNOTS='1.0,0.0'",
+		].join(" ");
+		const scrubbed = redactText(command);
+		expect(scrubbed).toBe(
+			"TELA_LORA_DOWNLOAD=[redacted] TELA_LORA_STRENGTH=[redacted] TELA_SAMPLER=[redacted] TELA_SIGMA_KNOTS=[redacted]",
+		);
+		expect(redactFields({ TELA_SAMPLER: "euler" })).toEqual({ TELA_SAMPLER: "[redacted]" });
+	});
 });
 
 describe("operator local value scrub", () => {

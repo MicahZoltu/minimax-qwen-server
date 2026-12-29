@@ -66,6 +66,25 @@ function authed(path: string, init: RequestInit = {}): Request {
 	return request(path, { ...init, headers });
 }
 
+// A request whose body reports whether it was cancelled, so a refusal can be shown to stop the stream rather than drain it.
+function bodyCancelProbe(
+	path: string,
+	init: RequestInit = {},
+	withSession = false,
+): { request: Request; cancelled: () => boolean } {
+	let cancelled = false;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new Uint8Array(16));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const build = withSession ? authed : request;
+	return { request: build(path, { ...init, body }), cancelled: () => cancelled };
+}
+
 describe("authentication gate", () => {
 	test("rejects unauthenticated requests to protected routes", async () => {
 		const router = buildRouter(null);
@@ -144,6 +163,30 @@ describe("csrf guard", () => {
 			authed("/api/mutate", { method: "POST", headers: { [CSRF_HEADER]: "1" } }),
 		);
 		expect(res.status).toBe(200);
+	});
+
+	test("requires the csrf header on a PUT route and leaves the handler the body it read", async () => {
+		const router = buildRouter(ADMIN);
+		router.add("PUT", "/api/settings", async (req) => json({ body: await body(req) }));
+		const refused = await router.handle(
+			authed("/api/settings", {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: "{}",
+			}),
+		);
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toEqual({ error: "forbidden" });
+
+		const allowed = await router.handle(
+			authed("/api/settings", {
+				method: "PUT",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ web: { publicOrigin: "https://control.example" } }),
+			}),
+		);
+		expect(allowed.status).toBe(200);
+		expect(await allowed.json()).toEqual({ body: { web: { publicOrigin: "https://control.example" } } });
 	});
 
 	test("does not require csrf for read requests", async () => {
@@ -247,6 +290,148 @@ describe("routing", () => {
 		const observed = await router.handle(oversized);
 		expect(observed.status).toBe(413);
 		expect(await observed.json()).toEqual({ error: "request body too large" });
+		expect(invoked).toBe(false);
+	});
+
+	test("cancels the body of a request refused for its declared length", async () => {
+		const router = buildRouter(MEMBER);
+		router.add("POST", "/api/echo", () => json({ ok: true }));
+		let cancelled = false;
+		const req = new Request("https://localhost/api/echo", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				[CSRF_HEADER]: "1",
+				"content-length": String(MAX_ROUTER_BODY_BYTES + 1),
+			},
+			body: new ReadableStream({
+				start(controller) {
+					controller.enqueue(new Uint8Array(16));
+				},
+				cancel() {
+					cancelled = true;
+				},
+			}),
+		});
+		const res = await router.handle(req);
+		expect(res.status).toBe(413);
+		expect(await res.json()).toEqual({ error: "request body too large" });
+		expect(cancelled).toBe(true);
+	});
+
+	test("cancels the body of a request refused without reading it", async () => {
+		const router = buildRouter(null);
+		router.add("GET", "/api/only-get", () => json({ ok: true }));
+		router.add("POST", "/api/protected", () => json({ ok: true }));
+		for (const [path, status] of [
+			["/api/protected", 401],
+			["/api/only-get", 405],
+			["/api/missing", 404],
+			["/missing.txt", 404],
+		] as const) {
+			const probe = bodyCancelProbe(path, { method: "POST" });
+			const res = await router.handle(probe.request);
+			expect(res.status).toBe(status);
+			expect(probe.cancelled()).toBe(true);
+		}
+		// The static fallback answers a GET whose target and index are both missing, so the only body it can carry is one the client sent.
+		const fallback = bodyCancelProbe("/missing.html");
+		expect((await router.handle(fallback.request)).status).toBe(404);
+		expect(fallback.cancelled()).toBe(true);
+		const memberRouter = buildRouter(MEMBER);
+		memberRouter.add("POST", "/api/mutate", () => json({ ok: true }));
+		const csrf = bodyCancelProbe("/api/mutate", { method: "POST" }, true);
+		expect((await memberRouter.handle(csrf.request)).status).toBe(403);
+		expect(csrf.cancelled()).toBe(true);
+	});
+
+	test("cancels the body of a request the thrown-handler 500 answers", async () => {
+		const failingAuth = new Router(
+			{
+				auth: {
+					validate: async () => {
+						throw new Error("session store unavailable");
+					},
+				},
+			},
+			{ webDir: WEB_DIR, files: new FakeFileAccess(), trustProxy: false, logError: () => {} },
+		);
+		failingAuth.add("POST", "/api/protected", () => json({ ok: true }));
+		const unauthenticated = bodyCancelProbe("/api/protected", { method: "POST" }, true);
+		expect((await failingAuth.handle(unauthenticated.request)).status).toBe(500);
+		expect(unauthenticated.cancelled()).toBe(true);
+
+		// A method the router reads no body for reaches the handler with the body still open, which is the state the throwing handler answers over.
+		const router = buildRouter(MEMBER);
+		router.add("GET", "/api/boom", () => {
+			throw new Error("store write failed");
+		});
+		const thrown = bodyCancelProbe("/api/boom", { method: "GET" }, true);
+		expect((await router.handle(thrown.request)).status).toBe(500);
+		expect(thrown.cancelled()).toBe(true);
+	});
+
+	test("cancels the body of a static file response", async () => {
+		const files = new FakeFileAccess();
+		const script = new Uint8Array([1, 2, 3]);
+		const index = new Uint8Array([4, 5]);
+		files.files.set(join(WEB_DIR, "app.js"), script);
+		files.files.set(join(WEB_DIR, "index.html"), index);
+		const router = buildRouter(null, false, files);
+
+		// A GET whose path names a static file is answered with that file, and the body the client sent is cancelled rather than drained.
+		const matched = bodyCancelProbe("/app.js");
+		const matchedRes = await router.handle(matched.request);
+		expect(matchedRes.status).toBe(200);
+		expect(new Uint8Array(await matchedRes.arrayBuffer())).toEqual(script);
+		expect(matched.cancelled()).toBe(true);
+
+		// A GET whose path names no file falls back to index.html, and that response cancels the body the same way.
+		const fallback = bodyCancelProbe("/missing.html");
+		const fallbackRes = await router.handle(fallback.request);
+		expect(fallbackRes.status).toBe(200);
+		expect(new Uint8Array(await fallbackRes.arrayBuffer())).toEqual(index);
+		expect(fallback.cancelled()).toBe(true);
+	});
+
+	test("cancels the body of a response whose handler reads no body", async () => {
+		const router = buildRouter(MEMBER);
+		router.add("GET", "/api/unchanged", () => json({ ok: true }));
+		// GET is a method dispatch reads no body for, so the handler's answer is the response that would otherwise leave the body the client sent open.
+		const probe = bodyCancelProbe("/api/unchanged", { method: "GET" }, true);
+		const res = await router.handle(probe.request);
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ ok: true });
+		expect(probe.cancelled()).toBe(true);
+	});
+
+	test("refuses a declared oversized body before any route check or body read", async () => {
+		const router = buildRouter(null);
+		let invoked = false;
+		router.add("POST", "/api/protected", () => {
+			invoked = true;
+			return json({ ok: true });
+		});
+		router.add(
+			"POST",
+			"/api/auth/login",
+			() => {
+				invoked = true;
+				return json({ ok: true });
+			},
+			{ public: true },
+		);
+		const oversized = (path: string): Request =>
+			request(path, {
+				method: "POST",
+				headers: { "content-length": String(MAX_ROUTER_BODY_BYTES + 1) },
+				body: "{}",
+			});
+		for (const path of ["/api/protected", "/api/auth/login", "/api/missing", "/"]) {
+			const res = await router.handle(oversized(path));
+			expect(res.status).toBe(413);
+			expect(await res.json()).toEqual({ error: "request body too large" });
+		}
 		expect(invoked).toBe(false);
 	});
 

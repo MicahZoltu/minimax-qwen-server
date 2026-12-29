@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_TELA_BODY_BYTES, MAX_TELA_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
-import { MAX_STAGED_INPUTS, parseTelaRequest, targetTakesList } from "../src/tela-request.ts";
+import { MAX_STAGED_INPUTS, MAX_TELA_REQUEST_PARAMS_DEPTH, parseTelaRequest, targetTakesList } from "../src/tela-request.ts";
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
 const PNG_URI = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64")}`;
@@ -60,6 +60,20 @@ describe("tela request parser", () => {
 		if (passed.kind !== "ok") throw new Error(`expected a valid request, got ${passed.message}`);
 		expect(passed.inputs).toEqual([]);
 		expect(passed.request.first_frame).toBe(`data:${overCap},${payload}`);
+	});
+
+	test("leaves a data URI whose media-type section carries a control character unstaged", () => {
+		const payload = Buffer.from(PNG_BYTES).toString("base64");
+		const uris = [
+			`data:image/png;charset=ut\nf-8;base64,${payload}`,
+			`data:image/png\u0000;base64,${payload}`,
+		];
+		for (const uri of uris) {
+			const parsed = parseTelaRequest({ prompt: "x", first_frame: uri });
+			if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
+			expect(parsed.inputs).toEqual([]);
+			expect(parsed.request.first_frame).toBe(uri);
+		}
 	});
 
 	test("accepts a data URI whose base64 payload carries whitespace", () => {
@@ -192,10 +206,93 @@ describe("tela request parser", () => {
 		expect(serialized).toBe(true);
 	});
 
+	test("refuses a large field nested in an object without serializing the whole request", () => {
+		let serialized = false;
+		const probe = {
+			toJSON: () => {
+				serialized = true;
+				return "x";
+			},
+		};
+
+		const overCap = parseTelaRequest({ prompt: "x", note: { pad: "a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES) }, probe });
+		if (overCap.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(overCap.param).toBeNull();
+		expect(overCap.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+		// The size is refused from the lengths the nested object already holds, so the serialized copy the exact measurement would build is never made.
+		expect(serialized).toBe(false);
+
+		const fits = parseTelaRequest({ prompt: "x", note: { pad: "a" }, probe });
+		if (fits.kind !== "ok") throw new Error(`expected a valid request, got ${fits.message}`);
+		expect(serialized).toBe(true);
+	});
+
+	test("refuses an over-cap pass-through array of primitives without serializing the whole request", () => {
+		let serialized = false;
+		const probe = {
+			toJSON: () => {
+				serialized = true;
+				return "x";
+			},
+		};
+
+		// A pass-through array of numbers carries no string length to count, so the refusal comes from the punctuation and one byte per number rather than from the serialized copy.
+		const numbers = Array.from({ length: MAX_TELA_REQUEST_PARAMS_BYTES }, () => 0);
+		const overCap = parseTelaRequest({ prompt: "x", n: numbers, probe });
+		if (overCap.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(overCap.param).toBeNull();
+		expect(overCap.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+		expect(serialized).toBe(false);
+
+		const fits = parseTelaRequest({ prompt: "x", n: [0, 0, 0], probe });
+		if (fits.kind !== "ok") throw new Error(`expected a valid request, got ${fits.message}`);
+		expect(serialized).toBe(true);
+
+		// The bound only under-counts, so a request carrying numbers at the cap itself is still accepted by the exact measurement.
+		const emptySize = Buffer.byteLength(JSON.stringify({ prompt: "x", n: [0, 0, 0], pad: "" }), "utf8");
+		const atCap = { prompt: "x", n: [0, 0, 0], pad: "a".repeat(MAX_TELA_REQUEST_PARAMS_BYTES - emptySize) };
+		expect(Buffer.byteLength(JSON.stringify(atCap), "utf8")).toBe(MAX_TELA_REQUEST_PARAMS_BYTES);
+		const accepted = parseTelaRequest(atCap);
+		if (accepted.kind !== "ok") throw new Error(`expected a valid request, got ${accepted.message}`);
+		expect(accepted.request).toEqual(atCap);
+	});
+
+	test("refuses an over-cap array without walking its entries", () => {
+		// A body like {"x":[0,0,0,...]} carries tens of millions of entries well inside the body cap, so an over-cap array is refused on its length before any of its entries is read or pushed.
+		const huge: unknown[] = [];
+		huge.length = MAX_TELA_REQUEST_PARAMS_BYTES * 100;
+		Object.defineProperty(huge, 3, {
+			get() {
+				throw new Error("the walk read an entry of an over-cap array");
+			},
+		});
+		const refused = parseTelaRequest({ prompt: "x", n: huge });
+		if (refused.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(refused.param).toBeNull();
+		expect(refused.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+	});
+
+	test("refuses an over-cap object without reading its members", () => {
+		// A body like {"k0":0,"k1":0,...} carries tens of millions of own keys well inside the body cap, so an over-cap object is refused while its keys are walked, without the key/value pair array Object.entries would build for it and without reading a member past the cap.
+		const huge: Record<string, unknown> = {};
+		for (let index = 0; index < 100_000; index += 1) huge[`k${index}`] = 0;
+		Object.defineProperty(huge, "zzz-last", {
+			enumerable: true,
+			get() {
+				throw new Error("the walk read a member of an over-cap object");
+			},
+		});
+		const refused = parseTelaRequest({ prompt: "x", note: huge });
+		if (refused.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(refused.param).toBeNull();
+		expect(refused.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
+	});
+
 	test("accepts exactly what the exact serialized measurement accepts", () => {
 		const shapes: Array<(pad: string) => Record<string, unknown>> = [
 			(pad) => ({ prompt: "x", note: pad }),
 			(pad) => ({ prompt: "x", refs: ["https://example/x.png", pad] }),
+			(pad) => ({ prompt: "x", note: { pad } }),
 		];
 		for (const shape of shapes) {
 			const empty = Buffer.byteLength(JSON.stringify(shape("")), "utf8");
@@ -222,15 +319,41 @@ describe("tela request parser", () => {
 		expect(refused.message).toContain(`${MAX_TELA_REQUEST_PARAMS_BYTES / 1024} KiB`);
 	});
 
-	test("refuses a request whose pass-through params are nested too deeply to serialize", () => {
+	test("refuses a request whose pass-through params are nested too deeply to store", () => {
+		let serialized = false;
+		const probe = {
+			toJSON: () => {
+				serialized = true;
+				return "x";
+			},
+		};
 		let nested: unknown = 1;
 		for (let level = 0; level < 100_000; level += 1) {
 			nested = [nested];
 		}
-		const parsed = parseTelaRequest({ prompt: "x", note: nested });
+		const parsed = parseTelaRequest({ prompt: "x", note: nested, probe });
 		if (parsed.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(parsed.param).toBeNull();
-		expect(parsed.message).toContain("request params");
+		expect(parsed.message).toBe("request params are nested too deeply to store");
+		// The depth the walk counts refuses the request, so the serialization that would recurse over the value never runs and no RangeError is thrown.
+		expect(serialized).toBe(false);
+	});
+
+	test("accepts nesting at its depth bound and refuses the level past it", () => {
+		const nest = (depths: number): unknown => {
+			let value: unknown = 1;
+			for (let level = 0; level < depths; level += 1) value = [value];
+			return value;
+		};
+		const atBound = nest(MAX_TELA_REQUEST_PARAMS_DEPTH);
+		const accepted = parseTelaRequest({ prompt: "x", note: atBound });
+		if (accepted.kind !== "ok") throw new Error(`expected a valid request, got ${accepted.message}`);
+		expect(accepted.request).toEqual({ prompt: "x", note: atBound });
+
+		const refused = parseTelaRequest({ prompt: "x", note: nest(MAX_TELA_REQUEST_PARAMS_DEPTH + 1) });
+		if (refused.kind !== "invalid") throw new Error("expected the request to be rejected");
+		expect(refused.param).toBeNull();
+		expect(refused.message).toBe("request params are nested too deeply to store");
 	});
 
 	test("bounds the decoded media a single request may carry", () => {

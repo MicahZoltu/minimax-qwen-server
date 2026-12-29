@@ -1,6 +1,6 @@
 import { extname, join, resolve } from "node:path";
 import type { AuthUser } from "./auth.ts";
-import { readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
+import { discardBody, readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
 import { parseJsonText } from "./json.ts";
 import { errorMessage } from "./logger.ts";
 import { confinePath } from "./path-guard.ts";
@@ -13,7 +13,7 @@ export const CSRF_HEADER = "x-control-csrf";
 const CSRF_VALUE = "1";
 export const MAX_ROUTER_BODY_BYTES = 1024 * 1024;
 const PLACEHOLDER_ORIGIN = "http://control.invalid";
-const MUTATING_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 // The only reason an unauthenticated caller ever receives from a failed request, and the fallback for a throw that carries no message of its own, which would otherwise leave the page showing nothing at all.
 const GENERIC_FAILURE = "internal error";
@@ -146,6 +146,14 @@ export async function readTextLimited(req: Request, options: BoundedReadOptions)
 	const read = await readBoundedBody(req, options);
 	if (read.kind !== "bytes") return read;
 	return { kind: "text", text: new TextDecoder().decode(read.bytes) };
+}
+
+// Only a finite declared length over the limit refuses, which is the same check `readBoundedBody` applies to the same header once a route reads the body.
+function declaresOversizedBody(req: Request, limitBytes: number): boolean {
+	const declared = req.headers.get("content-length");
+	if (declared === null) return false;
+	const bytes = Number(declared);
+	return Number.isFinite(bytes) && bytes > limitBytes;
 }
 
 async function readJsonBody(req: Request): Promise<JsonBodyRead> {
@@ -294,23 +302,37 @@ export class Router<C extends RouterContext = RouterContext> {
 	}
 
 	async handle(req: Request, socketIp = "unknown"): Promise<Response> {
+		// No route reads a body past MAX_ROUTER_BODY_BYTES, so a request declaring more than that is refused before a byte of it is read: an unknown path, a request that fails a route's auth or CSRF check, and a read method all return before any route's body read, where only the service-level maxRequestBodySize would bound them.
+		// The body of a request refused here is cancelled the way readBoundedBody cancels an oversized one, so the runtime stops pulling it instead of draining it.
+		if (declaresOversizedBody(req, MAX_ROUTER_BODY_BYTES)) {
+			await discardBody(() => req.body?.cancel());
+			return json({ error: "request body too large" }, 413);
+		}
 		const pathname = requestUrl(req.url).pathname;
 		const info: RequestInfo = {
 			clientIp: resolveClientIp(req, socketIp, this.trustProxy),
 			user: null,
 		};
 		const lookup = this.findRoute(req, splitPath(pathname));
+		// Every response this router answers without reading the body — the refusals here, in dispatch, in serveStatic, and in the catch below, plus the static file responses serveStatic returns — cancels the body the same way, because a chunked body declares no length and an uncancelled one is bounded only by the service-level maxRequestBodySize.
 		try {
-			if (lookup.kind === "method-mismatch") return json({ error: "method not allowed" }, 405);
+			if (lookup.kind === "method-mismatch") {
+				await discardBody(() => req.body?.cancel());
+				return json({ error: "method not allowed" }, 405);
+			}
 			if (lookup.kind === "matched") {
 				return await this.dispatch(req, lookup.route, lookup.params, info);
 			}
-			if (pathname.startsWith("/api")) return json({ error: "not found" }, 404);
+			if (pathname.startsWith("/api")) {
+				await discardBody(() => req.body?.cancel());
+				return json({ error: "not found" }, 404);
+			}
 			return await this.serveStatic(req, pathname);
 		} catch (error) {
 			// This is the HTTP request boundary: a thrown handler error must become a response rather than crash the server, and the reason travels back for the page to present only to a caller that authenticated, because any other caller would be handed internal paths and SQL verbatim.
 			// The dispatch records the session user only once `auth.validate` answered with one, so a session lookup that threw leaves the caller unauthenticated and the generic reason is the only one it receives.
 			this.logError("request failed", error);
+			await discardBody(() => req.body?.cancel());
 			return json({ error: info.user === null ? GENERIC_FAILURE : failureReason(error) }, 500);
 		}
 	}
@@ -339,13 +361,21 @@ export class Router<C extends RouterContext = RouterContext> {
 		if (!route.public) {
 			const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
 			const user = await this.ctx.auth.validate(token);
-			if (user === null) return json({ error: "unauthorized" }, 401);
+			if (user === null) {
+				await discardBody(() => req.body?.cancel());
+				return json({ error: "unauthorized" }, 401);
+			}
 			info.user = user;
 			if (user.mustChangePassword && !route.passwordChangeAllowed) {
+				await discardBody(() => req.body?.cancel());
 				return json({ error: "password change required" }, 403);
 			}
-			if (route.admin && !user.isAdmin) return json({ error: "forbidden" }, 403);
+			if (route.admin && !user.isAdmin) {
+				await discardBody(() => req.body?.cancel());
+				return json({ error: "forbidden" }, 403);
+			}
 			if (isMutating(req.method) && req.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
+				await discardBody(() => req.body?.cancel());
 				return json({ error: "forbidden" }, 403);
 			}
 		}
@@ -353,16 +383,24 @@ export class Router<C extends RouterContext = RouterContext> {
 			const read = await readJsonBody(req);
 			if (read.kind === "too-large") return json({ error: "request body too large" }, 413);
 		}
-		return await route.handler(req, params, this.ctx, info);
+		const response = await route.handler(req, params, this.ctx, info);
+		// A response that read no body leaves a chunked upload bounded only by the service-level maxRequestBodySize, so it cancels the body the way the refusals above do; a body the handler read itself is already spent, and the catch in `handle` covers a handler that throws.
+		if (!req.bodyUsed) await discardBody(() => req.body?.cancel());
+		return response;
 	}
 
 	private async serveStatic(req: Request, pathname: string): Promise<Response> {
 		if (req.method !== "GET" && req.method !== "HEAD") {
+			await discardBody(() => req.body?.cancel());
 			return json({ error: "not found" }, 404);
 		}
 		const target = resolveStaticPath(this.webDir, pathname);
-		if (target === null) return json({ error: "not found" }, 404);
+		if (target === null) {
+			await discardBody(() => req.body?.cancel());
+			return json({ error: "not found" }, 404);
+		}
 		if (this.files.exists(target)) {
+			await discardBody(() => req.body?.cancel());
 			return new Response(await this.files.readFile(target), {
 				headers: {
 					"content-type": CONTENT_TYPES[extname(target)] ?? "application/octet-stream",
@@ -371,10 +409,12 @@ export class Router<C extends RouterContext = RouterContext> {
 		}
 		const index = join(this.webDir, "index.html");
 		if (this.files.exists(index)) {
+			await discardBody(() => req.body?.cancel());
 			return new Response(await this.files.readFile(index), {
 				headers: { "content-type": "text/html; charset=utf-8" },
 			});
 		}
+		await discardBody(() => req.body?.cancel());
 		return json({ error: "not found" }, 404);
 	}
 }

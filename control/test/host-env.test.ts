@@ -31,6 +31,8 @@ describe("host env agreement", () => {
 		const engineLimitMb = Number(hostEnvValue("TELA_MAX_BODY_MB"));
 		expect(Number.isFinite(engineLimitMb)).toBe(true);
 		expect(engineLimitMb * 1024 * 1024).toBeGreaterThanOrEqual(MAX_TELA_BODY_BYTES);
+		// The engine reads the flag as either a binary or a decimal megabyte, so the smaller reading has to clear the cap as well.
+		expect(engineLimitMb * 1_000_000).toBeGreaterThanOrEqual(MAX_TELA_BODY_BYTES);
 	});
 
 	test("the engine image reference matches the pinned control-plane constant", () => {
@@ -115,6 +117,14 @@ describe("host engine serve arguments", () => {
 			"Comfy-Org/MiniMax-H3|loras/x.safetensors|other/x.safetensors|main",
 			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/../x.safetensors|main",
 			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/pika..v2.safetensors|main",
+			"Comfy-Org/../evil|loras/x.safetensors|loras/x.safetensors|main",
+			"/Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|../x.safetensors|loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|/etc/passwd|loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|/loras/x.safetensors|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/|main",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|--api-key",
+			"Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|-",
 		]) {
 			const refused = serveArgsFailure({ ...valid, loraDownload });
 			expect(refused.status).not.toBe(0);
@@ -133,6 +143,74 @@ describe("host engine serve arguments", () => {
 			expect(refused.status).not.toBe(0);
 			expect(refused.stderr).toContain(missing);
 		}
+	});
+
+	test("refuses a malformed LoRA quadruple without echoing the operator's field values", () => {
+		const valid: Partial<ServeArgsEnv> = {
+			loraStrength: "1",
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.0",
+		};
+		// The refusal reaches stderr and, through the boot failure, the instance record every signed-in member reads, so it names the variable and the reason instead of the field value.
+		for (const loraDownload of [
+			"/secret-repo|loras/x.safetensors|loras/x.safetensors|main",
+			"secret-repo/..|loras/x.safetensors|loras/x.safetensors|main",
+			"Comfy-Org|/secret-repo/x.safetensors|loras/x.safetensors|main",
+			"Comfy-Org|secret-repo/..|loras/x.safetensors|main",
+			"Comfy-Org|loras/x.safetensors|/secret-repo/x.safetensors|main",
+			"Comfy-Org|loras/x.safetensors|loras/secret-repo..safetensors|main",
+			"Comfy-Org|loras/x.safetensors|other/secret-repo.safetensors|main",
+			"Comfy-Org|loras/x.safetensors|loras/x.safetensors|-secret-repo",
+		]) {
+			const refused = serveArgsFailure({ ...valid, loraDownload });
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain("TELA_LORA_DOWNLOAD");
+			expect(refused.stderr).not.toContain("secret-repo");
+		}
+	});
+
+	test("refuses a strength, sampler, or knots value that carries a newline or reads as an option", () => {
+		const valid: Partial<ServeArgsEnv> = {
+			loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
+			loraStrength: "1",
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.0",
+		};
+		for (const [overrides, named] of [
+			[{ sampler: "lcm\n--api-key" }, "TELA_SAMPLER"],
+			[{ sampler: "--api-key" }, "TELA_SAMPLER"],
+			[{ sigmaKnots: "1.0,\n0.0" }, "TELA_SIGMA_KNOTS"],
+			[{ sigmaKnots: "-1.0,0.0" }, "TELA_SIGMA_KNOTS"],
+			[{ loraStrength: "1\n--spark" }, "TELA_LORA_STRENGTH"],
+			[{ loraStrength: "-1" }, "TELA_LORA_STRENGTH"],
+		] as const) {
+			const refused = serveArgsFailure({ ...valid, ...overrides });
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain(named);
+		}
+	});
+
+	test("refuses a strength, sampler, knots, or LoRA field carrying a control character other than a newline", () => {
+		const valid: Partial<ServeArgsEnv> = {
+			loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
+			loraStrength: "1",
+			sampler: "lcm",
+			sigmaKnots: "1.0,0.0",
+		};
+		for (const [overrides, named] of [
+			[{ sampler: "lcm\r" }, "TELA_SAMPLER"],
+			[{ sampler: "lcm\tx" }, "TELA_SAMPLER"],
+			[{ sigmaKnots: "1.0,\t0.0" }, "TELA_SIGMA_KNOTS"],
+			[{ loraStrength: "1\u0007" }, "TELA_LORA_STRENGTH"],
+			[{ loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x\r.safetensors|main" }, "TELA_LORA_DOWNLOAD"],
+			[{ loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|ma\tin" }, "TELA_LORA_DOWNLOAD"],
+		] as const) {
+			const refused = serveArgsFailure({ ...valid, ...overrides });
+			expect(refused.status).not.toBe(0);
+			expect(refused.stderr).toContain(named);
+		}
+		// A space is not a control character and the settings validators accept one around the knots, so this refusal stays limited to control characters.
+		expect(serveArgs({ ...valid, sigmaKnots: "1.0, 0.0" }).at(-1)).toBe("1.0, 0.0");
 	});
 
 	test("appends the LoRA trio with --spark on when a LoRA download is set", () => {
@@ -475,6 +553,52 @@ describe("host injected variables", () => {
 	});
 });
 
+// write_host_state must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
+function writeStateFile(umask: string): { mode: string; content: string; stderr: string } {
+	const root = mkdtempSync(join(tmpdir(), "host-state-write-"));
+	try {
+		const stateFile = join(root, "host.env");
+		const script = `
+set -euo pipefail
+umask ${umask}
+source "$1/host/env.sh"
+source "$1/host/state.sh"
+chmod() { :; }
+HOST_PHASE=running
+HOST_READY=true
+HOST_SESSION_ID=session
+HOST_STARTED_AT=2026-01-01T00:00:00Z
+HOST_BOOTSTRAP_STEP=7
+HOST_ERROR=""
+TELA_API_KEY=tela-key
+TELA_LORA_DOWNLOAD=""
+TELA_LORA_STRENGTH=""
+TELA_SAMPLER=""
+TELA_SIGMA_KNOTS=""
+write_host_state "$2"
+stat -c %a "$2"
+`;
+		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, stateFile], { encoding: "utf8" });
+		return {
+			mode: result.stdout.trim(),
+			content: existsSync(stateFile) ? readFileSync(stateFile, "utf8") : "",
+			stderr: result.stderr,
+		};
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+describe("host state write", () => {
+	test("creates the state file private under a permissive ambient umask", () => {
+		const written = writeStateFile("022");
+
+		expect(written.stderr).toBe("");
+		expect(written.mode).toBe("600");
+		expect(written.content).toContain("TELA_API_KEY=tela-key");
+	});
+});
+
 // The reload reads only the env file and touches no container, so a temporary state file exercises it directly.
 function reloadEngineValues(caller: Record<string, string>, stateLines: string): string[] {
 	const root = mkdtempSync(join(tmpdir(), "host-reload-"));
@@ -572,20 +696,23 @@ function bootstrapFunctions(): string {
 	return `${out.join("\n")}\n`;
 }
 
-interface LoraFetchHarness {
+interface FetchHarness {
 	root: string;
 	modelDir: string;
 	logFile: string;
-	run(loraDownload: string, failWith?: string): { status: number | null; modelsFailure: string };
+	run(
+		loraDownload: string,
+		failWith?: string,
+		extraEnv?: Record<string, string>,
+	): { status: number | null; modelsFailure: string; stderr: string };
+	runModels(
+		downloads: readonly string[],
+		failWith?: string,
+	): { status: number | null; modelsFailure: string; stderr: string };
 }
 
-function makeLoraFetchHarness(): LoraFetchHarness {
-	const root = mkdtempSync(join(tmpdir(), "host-lora-"));
-	const bin = join(root, "bin");
-	mkdirSync(bin, { recursive: true });
-	const logFile = join(root, "hf.log");
-	const functionsFile = join(root, "bootstrap-functions.sh");
-	writeFileSync(functionsFile, bootstrapFunctions());
+// The stub hf CLI logs each invocation, fails with HF_STUB_STDERR where that is set, and otherwise writes a stub download into the --local-dir it was given.
+function writeHfStub(bin: string, logFile: string): void {
 	writeFileSync(
 		join(bin, "hf"),
 		`#!/usr/bin/env bash
@@ -618,27 +745,53 @@ printf 'stub %s %s\\n' "$repo" "$repo_path" >"$local_dir/$repo_path"
 `,
 		{ mode: 0o755 },
 	);
-	const command =
-		'set -euo pipefail; source "$1/host/env.sh"; source "$2"; MODEL_DIR="$3/models"; SCRATCH_DIR="$3/scratch"; HF_VENV_DIR="$3/no-venv"; MODELS_FAILURE=""; status=0; fetch_tela_lora || status=$?; printf "%s" "$MODELS_FAILURE"; exit "$status"';
-	const run = (loraDownload: string, failWith = ""): { status: number | null; modelsFailure: string } => {
+}
+
+function makeFetchHarness(): FetchHarness {
+	const root = mkdtempSync(join(tmpdir(), "host-fetch-"));
+	const bin = join(root, "bin");
+	mkdirSync(bin, { recursive: true });
+	const logFile = join(root, "hf.log");
+	const functionsFile = join(root, "bootstrap-functions.sh");
+	writeFileSync(functionsFile, bootstrapFunctions());
+	writeHfStub(bin, logFile);
+	const runCommand = (
+		body: string,
+		failWith: string,
+		extraEnv: Record<string, string>,
+	): { status: number | null; modelsFailure: string; stderr: string } => {
+		const command = `set -euo pipefail; source "$1/host/env.sh"; source "$2"; MODEL_DIR="$3/models"; SCRATCH_DIR="$3/scratch"; HF_VENV_DIR="$3/no-venv"; MODELS_FAILURE=""; status=0; ${body}; printf "%s" "$MODELS_FAILURE"; exit "$status"`;
 		const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, root], {
 			encoding: "utf8",
 			env: {
 				...process.env,
 				PATH: `${bin}:${process.env.PATH ?? ""}`,
-				TELA_LORA_DOWNLOAD: loraDownload,
 				HF_STUB_LOG: logFile,
 				HF_STUB_STDERR: failWith,
+				...extraEnv,
 			},
 		});
-		return { status: result.status, modelsFailure: result.stdout };
+		return { status: result.status, modelsFailure: result.stdout, stderr: result.stderr };
 	};
-	return { root, modelDir: join(root, "models"), logFile, run };
+	return {
+		root,
+		modelDir: join(root, "models"),
+		logFile,
+		run: (loraDownload, failWith = "", extraEnv = {}) =>
+			runCommand("fetch_tela_lora || status=$?", failWith, { TELA_LORA_DOWNLOAD: loraDownload, ...extraEnv }),
+		runModels: (downloads, failWith = "") =>
+			// TELA_HF_DOWNLOADS is a bash array in host/env.sh and cannot travel in the environment, so the harness assigns it after sourcing that file.
+			runCommand(
+				`TELA_HF_DOWNLOADS=(${downloads.map((triple) => `'${triple}'`).join(" ")}); fetch_tela_models || status=$?`,
+				failWith,
+				{},
+			),
+	};
 }
 
 describe("host LoRA fetch", () => {
 	test("downloads the quadruple file at its revision into loras/ and skips the download on a second boot", () => {
-		const harness = makeLoraFetchHarness();
+		const harness = makeFetchHarness();
 		try {
 			const quadruple = "Comfy-Org/MiniMax-H3|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|main";
 			const first = harness.run(quadruple);
@@ -661,7 +814,7 @@ describe("host LoRA fetch", () => {
 	});
 
 	test("downloads again when another repository, path, or revision names the same destination", () => {
-		const harness = makeLoraFetchHarness();
+		const harness = makeFetchHarness();
 		try {
 			const first = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main");
 			expect(first.status).toBe(0);
@@ -678,7 +831,7 @@ describe("host LoRA fetch", () => {
 	});
 
 	test("skips the fetch entirely when no LoRA link is configured", () => {
-		const harness = makeLoraFetchHarness();
+		const harness = makeFetchHarness();
 		try {
 			const result = harness.run("");
 
@@ -690,39 +843,171 @@ describe("host LoRA fetch", () => {
 	});
 
 	test("refuses a quadruple with a missing or fifth part or a destination outside loras/", () => {
-		const harness = makeLoraFetchHarness();
+		const harness = makeFetchHarness();
 		try {
 			const missing = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors");
 			expect(missing.status).toBe(1);
-			expect(missing.modelsFailure).toContain("TELA_LORA_DOWNLOAD");
+			expect(missing.stderr).toContain("TELA_LORA_DOWNLOAD");
+			expect(missing.modelsFailure).toBe("lora fetch failed with exit 1");
 
 			const extraSeparator = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main|extra");
 			expect(extraSeparator.status).toBe(1);
-			expect(extraSeparator.modelsFailure).toContain("TELA_LORA_DOWNLOAD");
+			expect(extraSeparator.stderr).toContain("TELA_LORA_DOWNLOAD");
+			expect(extraSeparator.modelsFailure).toBe("lora fetch failed with exit 1");
 
 			const outside = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|other/x.safetensors|main");
 			expect(outside.status).toBe(1);
-			expect(outside.modelsFailure).toContain("loras/");
+			expect(outside.stderr).toContain("loras/");
 
 			const traversal = harness.run("Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/../x.safetensors|main");
 			expect(traversal.status).toBe(1);
-			expect(traversal.modelsFailure).toContain("..");
+			expect(traversal.stderr).toContain("..");
+			expect(traversal.modelsFailure).toBe("lora fetch failed with exit 1");
 			expect(existsSync(harness.logFile)).toBe(false);
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
 		}
 	});
 
-	test("carries the HF CLI failure output into the models failure excerpt", () => {
-		const harness = makeLoraFetchHarness();
+	test("keeps the HF CLI failure output off the models failure message that reaches members", () => {
+		const harness = makeFetchHarness();
 		try {
 			const result = harness.run(
 				"Comfy-Org/MiniMax-H3|loras/missing.safetensors|loras/missing.safetensors|main",
-				"Repository Not Found for Comfy-Org/MiniMax-H3",
+				"Repository Not Found for Comfy-Org/MiniMax-H3 using token hf_lora_secret",
 			);
 
 			expect(result.status).toBe(1);
-			expect(result.modelsFailure).toContain("Repository Not Found for Comfy-Org/MiniMax-H3");
+			expect(result.modelsFailure).toBe("lora fetch failed with exit 1");
+			expect(result.modelsFailure).not.toContain("Comfy-Org/MiniMax-H3");
+			expect(result.modelsFailure).not.toContain("missing.safetensors");
+			expect(result.modelsFailure).not.toContain("hf_lora_secret");
+			expect(result.stderr).toContain("Repository Not Found for Comfy-Org/MiniMax-H3");
+			expect(result.stderr).not.toContain("hf_lora_secret");
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	test("scrubs the configured HF token by its literal value when it carries no hf_ shape", () => {
+		const harness = makeFetchHarness();
+		try {
+			const token = "secret[token]*value$1";
+			const result = harness.run(
+				"Comfy-Org/MiniMax-H3|loras/missing.safetensors|loras/missing.safetensors|main",
+				`Repository Not Found using token ${token}`,
+				{ HF_TOKEN: token },
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("using token [redacted]");
+			expect(result.stderr).not.toContain(token);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("host model fetch", () => {
+	test("keeps the HF CLI failure output off the models failure message that reaches members", () => {
+		const harness = makeFetchHarness();
+		try {
+			const result = harness.runModels(
+				["ideogram-ai/Ideogram-4.6-dev-Comfy|diffusion_models/missing.safetensors|diffusion_models/missing.safetensors"],
+				"Repository Not Found for ideogram-ai/Ideogram-4.6-dev-Comfy using token hf_model_secret",
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.modelsFailure).toBe("model fetch failed with exit 1");
+			expect(result.modelsFailure).not.toContain("ideogram-ai/Ideogram-4.6-dev-Comfy");
+			expect(result.modelsFailure).not.toContain("missing.safetensors");
+			expect(result.modelsFailure).not.toContain("hf_model_secret");
+			expect(result.stderr).toContain("Repository Not Found for ideogram-ai/Ideogram-4.6-dev-Comfy");
+			expect(result.stderr).not.toContain("hf_model_secret");
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+});
+
+// The start and pull paths keep their scrubbed detail on the instance's stderr, because their failure text becomes HOST_ERROR and therefore lastError, which every signed-in member reads; a stub up.sh and a stub docker runner stand in for the tools those paths call.
+function makeSecretFailureHarness(): {
+	root: string;
+	run(
+		body: string,
+		failure: "CONTAINERS_FAILURE" | "PULL_FAILURE",
+		stubOutput: string,
+		extraEnv?: Record<string, string>,
+	): { status: number | null; failure: string; stderr: string };
+} {
+	const root = mkdtempSync(join(tmpdir(), "host-secret-failure-"));
+	const hostDir = join(root, "host");
+	mkdirSync(hostDir, { recursive: true });
+	writeFileSync(
+		join(hostDir, "up.sh"),
+		"#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$SECRET_STUB_OUTPUT\" >&2\nexit 1\n",
+		{ mode: 0o755 },
+	);
+	const functionsFile = join(root, "bootstrap-functions.sh");
+	writeFileSync(functionsFile, bootstrapFunctions());
+	return {
+		root,
+		run: (body, failure, stubOutput, extraEnv = {}) => {
+			const command = `set -euo pipefail; source "$1/host/env.sh"; source "$2"; HOST_ROOT="$3"; CONTAINERS_FAILURE=""; PULL_FAILURE=""; status=0; docker_cmd() { printf '%s\\n' "$SECRET_STUB_OUTPUT"; return 1; }; ${body}; printf "%s" "$${failure}"; exit "$status"`;
+			const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, hostDir], {
+				encoding: "utf8",
+				env: { ...process.env, SECRET_STUB_OUTPUT: stubOutput, ...extraEnv },
+			});
+			return { status: result.status, failure: result.stdout, stderr: result.stderr };
+		},
+	};
+}
+
+describe("host container start", () => {
+	test("scrubs the start log and keeps it off the containers failure message that reaches members", () => {
+		const harness = makeSecretFailureHarness();
+		try {
+			const token = "tela[api]*key$1";
+			const result = harness.run(
+				"start_tela_container || status=$?",
+				"CONTAINERS_FAILURE",
+				[
+					"ERROR: container tela is not running; last log lines:",
+					`engine listening with key ${token}`,
+					"engine load failed using token hf_engine_secret",
+				].join("\n"),
+				{ TELA_API_KEY: token },
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.failure).toBe("up.sh exited 1");
+			expect(result.failure).not.toContain("engine");
+			expect(result.failure).not.toContain(token);
+			expect(result.stderr).toContain("engine listening with key [redacted]");
+			expect(result.stderr).not.toContain(token);
+			expect(result.stderr).not.toContain("hf_engine_secret");
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("host image pull", () => {
+	test("scrubs the pull output that becomes the pull failure message", () => {
+		const harness = makeSecretFailureHarness();
+		try {
+			const token = "tela[api]*key$1";
+			const result = harness.run(
+				"pull_tela_image || status=$?",
+				"PULL_FAILURE",
+				`Error response from daemon: unauthorized for ghcr.io using key ${token} and token hf_pull_secret`,
+				{ TELA_API_KEY: token },
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.failure).toContain("unauthorized for ghcr.io using key [redacted]");
+			expect(result.failure).not.toContain(token);
+			expect(result.failure).not.toContain("hf_pull_secret");
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
 		}

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_TELA_MEDIA_TYPE_CHARS } from "../src/constants.ts";
 import {
 	StagedInputError,
 	createStagedInputDiscarder,
@@ -146,6 +147,21 @@ describe("staged-input references", () => {
 		for (const target of ["first_frame", "last_frame"] as const) {
 			expect(() => parseStagedInputs([record("frame", { target, position: 0 })], OWNER_ID)).toThrow(
 				/tela params\.inputs has a position on single-value target/,
+			);
+		}
+	});
+
+	test("refuses a stored mime over the media-type cap or carrying a control character", () => {
+		const fits = "a".repeat(MAX_TELA_MEDIA_TYPE_CHARS);
+		expect(parseStagedInputs([record("ref-a", { mime: fits })], OWNER_ID)[0]?.mime).toBe(fits);
+		const overLong = "a".repeat(MAX_TELA_MEDIA_TYPE_CHARS + 1);
+		expect(() => parseStagedInputs([record("ref-a", { mime: overLong })], OWNER_ID)).toThrow(
+			/mime is too long/,
+		);
+		for (const mime of ["image/png\u0000", "image/png\r\n", "image/png\u009f"]) {
+			expect(() => parseStagedInputs([record("ref-a", { mime })], OWNER_ID)).toThrow(StagedInputError);
+			expect(() => parseStagedInputs([record("ref-a", { mime })], OWNER_ID)).toThrow(
+				/mime carries a control character/,
 			);
 		}
 	});

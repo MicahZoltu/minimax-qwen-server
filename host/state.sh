@@ -39,18 +39,22 @@ write_host_state() {
 	local state_file="$1" name
 	HOST_UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	local tmp="$state_file.tmp.$$"
-	{
-		printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
-		printf 'HOST_READY=%q\n' "$HOST_READY"
-		printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
-		printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
-		printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
-		printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
-		printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
-		for name in "${HOST_STATE_ENGINE_NAMES[@]}"; do
-			printf '%s=%q\n' "$name" "${!name}"
-		done
-	} >"$tmp" 2>/dev/null || {
+	# The file carries TELA_API_KEY, so it is created under a tight umask: written under the ambient one, it would stay readable to others for the moment before a chmod made it private.
+	(
+		umask 077
+		{
+			printf 'HOST_PHASE=%q\n' "$HOST_PHASE"
+			printf 'HOST_READY=%q\n' "$HOST_READY"
+			printf 'HOST_SESSION_ID=%q\n' "$HOST_SESSION_ID"
+			printf 'HOST_STARTED_AT=%q\n' "$HOST_STARTED_AT"
+			printf 'HOST_UPDATED_AT=%q\n' "$HOST_UPDATED_AT"
+			printf 'HOST_BOOTSTRAP_STEP=%q\n' "$HOST_BOOTSTRAP_STEP"
+			printf 'HOST_ERROR=%q\n' "$HOST_ERROR"
+			for name in "${HOST_STATE_ENGINE_NAMES[@]}"; do
+				printf '%s=%q\n' "$name" "${!name}"
+			done
+		} >"$tmp"
+	) 2>/dev/null || {
 		rm -f "$tmp"
 		return 1
 	}

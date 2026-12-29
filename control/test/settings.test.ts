@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
+import { parseJsonText } from "../src/json.ts";
 import {
 	DbSettingsStore,
 	SETTINGS_KV_KEY,
@@ -171,6 +172,17 @@ describe("validateRuntimeSettings", () => {
 		expect(validated.massed.extraSshKeyName).toBe("laptop");
 		expect(validated.web.publicOrigin).toBe(defaults.web.publicOrigin);
 		expect(validated.tela).toEqual(defaults.tela);
+	});
+
+	test("ignores a patch that carries its own __proto__ key instead of merging it into a prototype", () => {
+		const defaults = defaultRuntimeSettings();
+		const parsed = parseJsonText('{"__proto__":{"web":{"publicOrigin":"https://evil.example"}}}');
+		if (parsed.kind !== "parsed") throw new Error("expected the patch to parse");
+
+		const validated = validateRuntimeSettings(parsed.value, defaults);
+
+		expect(validated).toEqual(defaults);
+		expect(Object.getPrototypeOf(validated)).toBe(Object.prototype);
 	});
 
 	test("accepts http and https origins", () => {
@@ -387,12 +399,12 @@ describe("validateRuntimeSettings tela", () => {
 	});
 
 	test("refuses control characters in the sampler, sigma knots, and LoRA link before they are parsed or stored", () => {
-		for (const sampler of ["lcm\n--extra", "lcm\r", "lcm\u0000"]) {
+		for (const sampler of ["lcm\n--extra", "lcm\r", "lcm\u0000", "lcm\u0080"]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sampler } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sampler must not contain control characters/);
 		}
-		for (const sigmaKnots of ["1.0,0.0\n", "1.0,0.0\r", "1.0,\t0.0"]) {
+		for (const sigmaKnots of ["1.0,0.0\n", "1.0,0.0\r", "1.0,\t0.0", "1.0,\u009f0.0"]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sigmaKnots must not contain control characters/);
@@ -401,10 +413,24 @@ describe("validateRuntimeSettings tela", () => {
 			EXAMPLE_LORA_LINK.replace("loras/", "lo\tras/"),
 			EXAMPLE_LORA_LINK.replace("loras/", "lo\nas/"),
 			`${EXAMPLE_LORA_LINK}\n`,
+			`${EXAMPLE_LORA_LINK}\u009f`,
 		]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { loraUrl } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.loraUrl must not contain control characters/);
+		}
+	});
+
+	test("refuses spaces, quotes, and shell metacharacters in the sampler and sigma knots", () => {
+		for (const sampler of ["lc m", "lcm'", 'lcm"', "lcm|id", "lcm;rm", "lcm$x"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sampler } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sampler must contain only letters, digits, dots, dashes, and underscores/);
+		}
+		for (const sigmaKnots of ["1.0,0.0;rm", "1.0,0.0|id", "1.0,0.0'", '1.0,0.0"', "1.0,$0.0"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);
 		}
 	});
 });

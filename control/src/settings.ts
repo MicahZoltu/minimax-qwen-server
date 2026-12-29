@@ -168,7 +168,11 @@ function isFiniteNumberText(text: string): boolean {
 	return trimmed.length > 0 && PLAIN_DECIMAL_NUMBER.test(trimmed) && Number.isFinite(Number(trimmed));
 }
 
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
+
+// A sampler name and a sigma schedule carry only the token characters their values need, so a value with a space, quote, or shell metacharacter is refused at save instead of relying on downstream shell quoting.
+const SAMPLER_TOKEN = /^[A-Za-z0-9_.-]+$/;
+const SIGMA_KNOTS_CHARSET = /^[0-9eE+., -]+$/;
 
 // A control character is refused before the value is stored: sampler and sigma knots reach the engine through host/env.sh's one-argument-per-line encoding, where a control character would split one value into several argv entries, and the URL parser strips ASCII tab and newline from a LoRA link, so a link carrying one would validate but be stored with the character still in it.
 function requireNoControlCharacters(value: string, where: string): string {
@@ -211,15 +215,20 @@ function requireSampler(value: unknown, where: string): string {
 		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
 	if (sampler.startsWith("-")) throw new Error(`${where} must not start with -`);
+	if (!SAMPLER_TOKEN.test(sampler)) {
+		throw new Error(`${where} must contain only letters, digits, dots, dashes, and underscores`);
+	}
 	return sampler;
 }
 
 // The returned string is the one that was validated: each part is trimmed here rather than left for the engine to read, and the control characters are refused before that trimming so a tab cannot reach the engine through the part that carries it.
 // A leading - reaches the engine as "--knots -1.0,0.0", where an argv parser reads the next token as an option rather than as the knots' value.
+// Only digits, signs, decimal points, exponent letters, commas, and the spaces trimming accepts around each part may appear, so quotes and shell metacharacters are refused at save.
 function requireSigmaKnots(value: unknown, where: string): string {
 	const message = `${where} must be at least two comma-separated finite numbers`;
 	if (typeof value !== "string") throw new Error(message);
 	requireNoControlCharacters(value, where);
+	if (!SIGMA_KNOTS_CHARSET.test(value)) throw new Error(message);
 	const parts = value.split(",").map((part) => part.trim());
 	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new Error(message);
 	const knots = parts.join(",");
@@ -235,6 +244,8 @@ function deepMerge(base: unknown, patch: unknown): unknown {
 	if (!isRecord(base)) return patch;
 	const merged: Record<string, unknown> = { ...base };
 	for (const [key, value] of Object.entries(patch)) {
+		// A patch arrives as parsed JSON, so it can carry its own __proto__ key, and assigning that key invokes the prototype setter instead of creating a property; the keys naming a prototype are dropped rather than merged.
+		if (key === "__proto__" || key === "constructor") continue;
 		merged[key] = deepMerge(base[key], value);
 	}
 	return merged;

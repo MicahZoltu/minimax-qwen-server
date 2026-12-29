@@ -368,14 +368,14 @@ load_launch_secrets() {
 	return 0
 }
 
-# Docker's own pull output becomes the step's error message through the excerpt; the image reference is public, so no secret reaches it.
+# Docker's own pull output becomes the step's error message through the excerpt, which is scrubbed like the model paths because a registry or transport error can echo a credential, while the registry's own reason stays readable beside the public image reference.
 pull_tela_image() {
 	local output status=0 excerpt
 	output="$(docker_cmd pull "$TELA_IMAGE" 2>&1)" || status=$?
 	if [ "$status" -eq 0 ]; then
 		return 0
 	fi
-	excerpt="$(failure_excerpt "$output")"
+	excerpt="$(failure_excerpt "$(scrub_hf_tokens "$output")")"
 	if [ -z "$excerpt" ]; then
 		excerpt="docker pull exited $status"
 	fi
@@ -440,18 +440,31 @@ fetch_hf_models() {
 	return 0
 }
 
-# The HF CLI's own output becomes the step's error message through the excerpt; the model repositories are public, so no secret reaches it.
+# Instance stderr lands in the vendor console log the admin reads, and the HF CLI echoes the token it authenticated with, so every token-shaped run becomes a placeholder while the repository, revision, and exit status beside it stay readable.
+# The configured tokens' shapes are constrained nowhere, so the scrub is the only gate and each configured one is replaced literally as well, by shell substitution rather than a sed pattern because a token's own characters would break a pattern built from it; the Tela API key joins the HF token here because the engine is started with it and a line of its log can echo it.
+# The scrub runs before the excerpt is capped, because a cap cutting inside a token would leave a prefix of the credential standing.
+scrub_hf_tokens() {
+	local text="${1:-}" token
+	for token in "${HF_TOKEN:-}" "${TELA_API_KEY:-}"; do
+		if [ -n "$token" ]; then
+			text="${text//"$token"/[redacted]}"
+		fi
+	done
+	printf '%s' "$text" | sed -E 's/hf_[A-Za-z0-9_]+/[redacted]/g'
+}
+
+# The HF CLI's own output names the configured model repositories and files and can echo the HF token, while MODELS_FAILURE becomes HOST_ERROR and therefore lastError, which every signed-in member reads, so the detail stays on this instance's stderr for the admin and the step error carries only the exit status beside the step name the record already holds.
 fetch_tela_models() {
 	local output status=0 excerpt
 	output="$(fetch_hf_models 2>&1)" || status=$?
 	if [ "$status" -eq 0 ]; then
 		return 0
 	fi
-	excerpt="$(failure_excerpt "$output")"
-	if [ -z "$excerpt" ]; then
-		excerpt="model fetch exited ${status}"
+	excerpt="$(failure_excerpt "$(scrub_hf_tokens "$output")")"
+	if [ -n "$excerpt" ]; then
+		printf 'bootstrap: model fetch failed with exit %s: %s\n' "$status" "$excerpt" >&2
 	fi
-	MODELS_FAILURE="$excerpt"
+	MODELS_FAILURE="model fetch failed with exit ${status}"
 	return 1
 }
 
@@ -470,7 +483,7 @@ fetch_hf_lora() {
 	fetch_hf_file "$repo" "$repo_path" "$dest_path" "$revision"
 }
 
-# The HF CLI's own output becomes the step's error message through the excerpt, as for the fixed model fetch; a blank quadruple downloads nothing so the engine runs on its base checkpoint.
+# The CLI's output names the configured repository and file and can echo the HF token, while MODELS_FAILURE becomes HOST_ERROR and therefore lastError, which every signed-in member reads, so the detail stays on this instance's stderr for the admin and the step error carries only the exit status; a blank quadruple downloads nothing so the engine runs on its base checkpoint.
 fetch_tela_lora() {
 	local output status=0 excerpt
 	if [ -z "$TELA_LORA_DOWNLOAD" ]; then
@@ -480,26 +493,26 @@ fetch_tela_lora() {
 	if [ "$status" -eq 0 ]; then
 		return 0
 	fi
-	excerpt="$(failure_excerpt "$output")"
-	if [ -z "$excerpt" ]; then
-		excerpt="lora fetch exited ${status}"
+	excerpt="$(failure_excerpt "$(scrub_hf_tokens "$output")")"
+	if [ -n "$excerpt" ]; then
+		printf 'bootstrap: lora fetch failed with exit %s: %s\n' "$status" "$excerpt" >&2
 	fi
-	MODELS_FAILURE="$excerpt"
+	MODELS_FAILURE="lora fetch failed with exit ${status}"
 	return 1
 }
 
-# up.sh names a refused start on stderr and dumps the container log behind it, so its output becomes the step's error message through the excerpt.
+# up.sh names a refused start on stderr and dumps the container log behind it, whose lines the engine started with the Tela API key can echo, while CONTAINERS_FAILURE becomes HOST_ERROR and therefore lastError, which every signed-in member reads, so the scrubbed detail stays on this instance's stderr for the admin and the step error carries only the exit status beside the step name the record already holds.
 start_tela_container() {
 	local output status=0 excerpt
 	output="$(bash "$HOST_ROOT/up.sh" tela 2>&1)" || status=$?
 	if [ "$status" -eq 0 ]; then
 		return 0
 	fi
-	excerpt="$(failure_excerpt "$output")"
-	if [ -z "$excerpt" ]; then
-		excerpt="up.sh exited ${status}"
+	excerpt="$(failure_excerpt "$(scrub_hf_tokens "$output")")"
+	if [ -n "$excerpt" ]; then
+		printf 'bootstrap: container start failed with exit %s: %s\n' "$status" "$excerpt" >&2
 	fi
-	CONTAINERS_FAILURE="$excerpt"
+	CONTAINERS_FAILURE="up.sh exited ${status}"
 	return 1
 }
 
@@ -593,7 +606,7 @@ check_disk "$EXIT_IMAGE" pull-image
 step fetch-models
 
 check_disk "$EXIT_MODELS" fetch-models
-fetch_tela_models || fail "$EXIT_MODELS" fetch-models "model fetch failed: ${MODELS_FAILURE}"
+fetch_tela_models || fail "$EXIT_MODELS" fetch-models "${MODELS_FAILURE}"
 fetch_tela_lora || fail "$EXIT_MODELS" fetch-models "model fetch failed: ${MODELS_FAILURE}"
 check_disk "$EXIT_MODELS" fetch-models
 

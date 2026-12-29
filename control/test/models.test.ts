@@ -1154,6 +1154,25 @@ describe("bounded response reads", () => {
 		);
 		expect(await readBoundedBody(outgrown, 8)).toEqual({ kind: "too-large" });
 	});
+
+	test("reads a body whose declared length exceeds the initial allocation ceiling", async () => {
+		const declaredEmpty = new Response(streamOf([]), { headers: { "content-length": String(8 * 1024 * 1024) } });
+		expect(await readBoundedBody(declaredEmpty, 8 * 1024 * 1024)).toEqual({
+			kind: "bytes",
+			bytes: new Uint8Array(),
+		});
+
+		const chunk = new Uint8Array(1024 * 1024).fill(7);
+		const overCeiling = new Response(streamOf([chunk, chunk]), {
+			headers: { "content-length": String(2 * chunk.byteLength) },
+		});
+		const result = await readBoundedBody(overCeiling, 8 * 1024 * 1024);
+		expect(result.kind).toBe("bytes");
+		if (result.kind !== "bytes") throw new Error("expected bytes");
+		expect(result.bytes.byteLength).toBe(2 * chunk.byteLength);
+		expect(result.bytes[0]).toBe(7);
+		expect(result.bytes[result.bytes.byteLength - 1]).toBe(7);
+	});
 });
 
 describe("adapter error classification", () => {

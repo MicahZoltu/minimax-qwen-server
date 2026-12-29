@@ -1,4 +1,5 @@
 import { hashToken } from "../auth.ts";
+import { discardBody } from "../bounded-body.ts";
 import type { AppContext } from "../context.ts";
 import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
@@ -117,6 +118,8 @@ async function handleTelaRequest(
 		return withCors(await dispatch(req, ctx, routes));
 	} catch (error) {
 		ctx.logger.error("tela request failed", { error: errorMessage(error) });
+		// A thrown handler answers without reading the body, so this cancels it the way the router's own catch does: a chunked upload declares no length and would otherwise be bounded only by the service-level maxRequestBodySize.
+		await discardBody(() => req.body?.cancel());
 		return withCors(errorEnvelope(500, "server_error", "internal_error", "internal error"));
 	}
 }
@@ -126,11 +129,19 @@ async function dispatch(
 	ctx: AppContext,
 	routes: readonly TelaRoute[],
 ): Promise<Response> {
-	if (req.method === "OPTIONS") return new Response(null, { status: 200 });
+	if (req.method === "OPTIONS") {
+		await discardBody(() => req.body?.cancel());
+		return new Response(null, { status: 200 });
+	}
 	const segments = splitPath(requestUrl(req.url).pathname);
-	if (segments[0] !== TELA_MODEL) return notFoundEnvelope();
+	if (segments[0] !== TELA_MODEL) {
+		await discardBody(() => req.body?.cancel());
+		return notFoundEnvelope();
+	}
 	const user = authenticate(req, ctx);
+	// A refusal here answers without reading the body, so it cancels it the way the router's own refusals do: a chunked upload declares no length and would otherwise be bounded only by the service-level maxRequestBodySize.
 	if (user === null) {
+		await discardBody(() => req.body?.cancel());
 		return errorEnvelope(
 			401,
 			"authentication_error",
@@ -140,6 +151,7 @@ async function dispatch(
 	}
 	// The router refuses an account flagged must-change-password on every route but the password change itself, and a Tela link must not be the way around that gate.
 	if (user.mustChangePassword) {
+		await discardBody(() => req.body?.cancel());
 		return errorEnvelope(
 			403,
 			"authentication_error",
@@ -148,8 +160,14 @@ async function dispatch(
 		);
 	}
 	const matched = matchTelaRoute(req.method, segments.slice(1), routes);
-	if (matched === null) return notFoundEnvelope();
-	return await matched.route.handler(req, matched.params, ctx, user);
+	if (matched === null) {
+		await discardBody(() => req.body?.cancel());
+		return notFoundEnvelope();
+	}
+	const response = await matched.route.handler(req, matched.params, ctx, user);
+	// A response that read no body leaves a chunked upload bounded only by the service-level maxRequestBodySize, so it cancels the body the way the refusals above do; the catch in `handleTelaRequest` covers a handler that throws.
+	if (!req.bodyUsed) await discardBody(() => req.body?.cancel());
+	return response;
 }
 
 function matchTelaRoute(
@@ -225,11 +243,13 @@ async function createVideo(
 	bodyReads: BodyReadSlots,
 ): Promise<Response> {
 	if (queueAtCapacity(ctx)) {
+		await discardBody(() => req.body?.cancel());
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
 	// The slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission.
 	// It stays held for the lifetime `BodyReadSlots` states rather than releasing when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body, and staging writes it out.
 	if (!bodyReads.acquire(user.id)) {
+		await discardBody(() => req.body?.cancel());
 		return errorEnvelope(429, "rate_limit_error", "too_many_requests", "too many concurrent request bodies");
 	}
 	try {
@@ -457,6 +477,7 @@ function rejectBody(rejection: BodyRejection): BodyRead {
 // An admitted request is charged before its body is read, so an over-quota caller is refused without a read while a body that arrives malformed still spends one.
 async function readAdmittedBody(ctx: AppContext, req: Request, userId: number): Promise<BodyRead> {
 	if (!ctx.submissions.admit(userId, ctx.now())) {
+		await discardBody(() => req.body?.cancel());
 		return {
 			kind: "rejected",
 			response: errorEnvelope(
