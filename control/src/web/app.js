@@ -6,6 +6,9 @@ const MIN_PASSWORD_LENGTH = 8;
 // An edge's HTML error page can run far past one error line, so a non-JSON excerpt is capped.
 const MAX_REPLY_EXCERPT_CHARS = 200;
 
+// The line a region shows for an empty answer rides the same keyed reconcile as its rows, so it carries a key of its own.
+const EMPTY_STATE_KEY = "empty-state";
+
 // The change-password route answers 401 for a wrong current password, which is an answer about the credential typed into the form rather than an expired session, so the page tells the two apart by the message the route gives.
 const WRONG_CURRENT_PASSWORD_ERROR = "current password is incorrect";
 
@@ -36,7 +39,8 @@ const state = {
 	runtime: null,
 	instance: null,
 	lastFocused: null,
-	errorWrites: {}
+	errorWrites: {},
+	renderedFields: {}
 };
 
 function $(id) {
@@ -61,8 +65,119 @@ function option(value, label) {
 	return node;
 }
 
-function cell(value, className) {
-	return make("td", className, value === null || value === undefined ? "\u2014" : value);
+function setText(node, value) {
+	const text = value === null || value === undefined ? "\u2014" : String(value);
+	if (node.textContent !== text) node.textContent = text;
+}
+
+function setClassName(node, className) {
+	if (node.className !== className) node.className = className;
+}
+
+function setHidden(node, hidden) {
+	if (node.hidden !== hidden) node.hidden = hidden;
+}
+
+function emptyStateRow(columnCount, message) {
+	const row = make("tr");
+	const messageCell = make("td", "muted", message);
+	messageCell.colSpan = columnCount;
+	row.appendChild(messageCell);
+	return row;
+}
+
+// A keyed region keeps the nodes its last answer created, so a refresh rewrites only the text and classes that changed and leaves scroll position, focus, and the field the operator is typing into where they were; a placeholder carries no key and leaves with the first answer.
+function reconcileKeyed(container, entries, createNodes, updateNodes) {
+	const groups = new Map();
+	Array.from(container.children).forEach(function (child) {
+		const key = child.dataset.key;
+		if (key === undefined) {
+			child.remove();
+			return;
+		}
+		const group = groups.get(key);
+		if (group === undefined) groups.set(key, [child]);
+		else group.push(child);
+	});
+	let cursor = container.firstElementChild;
+	entries.forEach(function (entry) {
+		const key = String(entry.key);
+		let nodes = groups.get(key);
+		if (nodes === undefined) {
+			nodes = createNodes(entry);
+			nodes.forEach(function (node) { node.dataset.key = key; });
+		} else {
+			groups.delete(key);
+		}
+		updateNodes(nodes, entry);
+		if (nodes[0] === cursor) {
+			cursor = nodes[nodes.length - 1].nextElementSibling;
+			return;
+		}
+		nodes.forEach(function (node) { container.insertBefore(node, cursor); });
+	});
+	groups.forEach(function (nodes) {
+		nodes.forEach(function (node) { node.remove(); });
+	});
+}
+
+// A definition list's fields are keyed like rows, so a value that did not change keeps its nodes and the order comes from the entries rather than from the previous render.
+function renderFields(definitionList, entries) {
+	reconcileKeyed(definitionList, entries, function () {
+		return [make("dt"), make("dd")];
+	}, function (nodes, entry) {
+		const labelled = entry.label !== undefined;
+		setText(nodes[0], labelled ? entry.label : "");
+		setHidden(nodes[0], !labelled);
+		setText(nodes[1], entry.value);
+		setClassName(nodes[1], [entry.mono ? "mono" : "", entry.className || ""].filter(Boolean).join(" "));
+	});
+}
+
+// A select's options are keyed by their value like any other region, so a listing that answers again rewrites only the options that changed instead of emptying a list the operator may have open.
+function reconcileOptions(select, options) {
+	reconcileKeyed(select, options, function (entry) {
+		return [option(entry.key, entry.label)];
+	}, function (nodes, entry) {
+		setText(nodes[0], entry.label);
+	});
+}
+
+// A region's spinner belongs to its first load: it sits in the slot the first answer will fill, and once the region holds an answer a later read leaves that answer on screen.
+function regionLoadingLine() {
+	const line = make("div", "region-loading");
+	line.dataset.loading = "true";
+	line.appendChild(make("span", "spinner"));
+	return line;
+}
+
+function showTableLoading(body, columnCount) {
+	if (body.querySelector("[data-key], [data-loading]") !== null) return;
+	const row = make("tr");
+	row.dataset.loading = "true";
+	const spanningCell = make("td");
+	spanningCell.colSpan = columnCount;
+	spanningCell.appendChild(regionLoadingLine());
+	row.appendChild(spanningCell);
+	body.appendChild(row);
+}
+
+function showFieldsLoading(definitionList) {
+	if (definitionList.querySelector("[data-key], [data-loading]") !== null) return;
+	definitionList.appendChild(regionLoadingLine());
+}
+
+function showLogLoading(logView) {
+	if (logView.textContent !== "" || logView.querySelector("[data-loading]") !== null) return;
+	const spinner = make("span", "spinner");
+	spinner.dataset.loading = "true";
+	logView.appendChild(spinner);
+}
+
+function withdrawRegionLoading(container) {
+	container.querySelectorAll("[data-loading]").forEach(function (node) {
+		node.remove();
+	});
 }
 
 function dismissButton(onDismiss) {
@@ -221,6 +336,7 @@ function showLogin() {
 	clearTelaLinks();
 	clearOwnTelaLink();
 	clearErrors();
+	state.renderedFields = {};
 	setUserMenuOpen(false);
 	// The views belong to the account that just left, so the next sign-in starts on the Overview; refreshAll() reads everything the Overview needs, while the views behind the other nav items reload when they are selected.
 	selectTab("dashboard");
@@ -361,10 +477,12 @@ function refreshDashboard() {
 }
 
 function loadInstance() {
+	showFieldsLoading($("instanceInfo"));
 	return api("api/instance").then(function (data) {
 		state.instance = data;
 		renderInstance(data);
 	}).catch(function (err) {
+		withdrawRegionLoading($("instanceInfo"));
 		setError("instanceError", err.message);
 	}).then(loadCost);
 }
@@ -378,48 +496,24 @@ function readCost(path) {
 }
 
 function loadCost() {
+	showFieldsLoading($("costInfo"));
 	return Promise.all([readCost("api/instance/availability"), readCost("api/instance/balance")]).then(function (results) {
-		renderCost(results[0], results[1]);
+		renderFields($("costInfo"), costEntries(results[0], results[1]));
 	});
 }
 
 function renderInstance(view) {
-	const dl = $("instanceInfo");
-	clear(dl);
 	const status = view.status || "absent";
-	const dd = make("dd", status === "ready" ? "ok" : status === "error" ? "bad" : "warn", status);
-	dl.appendChild(make("dt", null, "Status"));
-	dl.appendChild(dd);
-	if (view.derived) {
-		dl.appendChild(make("dt", null, "Derived"));
-		dl.appendChild(make("dd", null, view.derived));
-	}
-	if (view.uuid) {
-		dl.appendChild(make("dt", null, "UUID"));
-		dl.appendChild(make("dd", "mono", view.uuid));
-	}
-	if (view.ip) {
-		dl.appendChild(make("dt", null, "IP"));
-		dl.appendChild(make("dd", "mono", view.ip));
-	}
-	if (view.productName) {
-		dl.appendChild(make("dt", null, "Product"));
-		dl.appendChild(make("dd", null, view.productName));
-	}
-	dl.appendChild(make("dt", null, "Price"));
-	dl.appendChild(make("dd", null, centsText(view.priceCentsPerHour) + " / hr"));
-	if (view.launchedAt) {
-		dl.appendChild(make("dt", null, "Launched"));
-		dl.appendChild(make("dd", null, view.launchedAt));
-	}
-	if (view.launchWarning) {
-		dl.appendChild(make("dt", null, "Warning"));
-		dl.appendChild(make("dd", "warn", view.launchWarning));
-	}
-	if (view.lastError) {
-		dl.appendChild(make("dt", null, "Last error"));
-		dl.appendChild(make("dd", "bad", view.lastError));
-	}
+	const entries = [{ key: "status", label: "Status", value: status, className: status === "ready" ? "ok" : status === "error" ? "bad" : "warn" }];
+	if (view.derived) entries.push({ key: "derived", label: "Derived", value: view.derived });
+	if (view.uuid) entries.push({ key: "uuid", label: "UUID", value: view.uuid, mono: true });
+	if (view.ip) entries.push({ key: "ip", label: "IP", value: view.ip, mono: true });
+	if (view.productName) entries.push({ key: "product", label: "Product", value: view.productName });
+	entries.push({ key: "price", label: "Price", value: centsText(view.priceCentsPerHour) + " / hr" });
+	if (view.launchedAt) entries.push({ key: "launched", label: "Launched", value: view.launchedAt });
+	if (view.launchWarning) entries.push({ key: "warning", label: "Warning", value: view.launchWarning, className: "warn" });
+	if (view.lastError) entries.push({ key: "lastError", label: "Last error", value: view.lastError, className: "bad" });
+	renderFields($("instanceInfo"), entries);
 	applyInstanceActions();
 }
 
@@ -444,117 +538,135 @@ function applyInstanceActions() {
 	$("terminateBtn").hidden = !allowed.terminate;
 }
 
-function renderCost(availability, balance) {
-	const dl = $("costInfo");
-	clear(dl);
+// Each read the cost block shows answers with either its payload or the reason it failed, so a read the page could not complete still names why instead of leaving its rows out of the panel.
+function costEntries(availability, balance) {
+	const entries = [];
 	if (!availability.ok) {
 		// A capacity read the page could not complete keeps its row and names the failure the way the balance read beside it does.
-		dl.appendChild(make("dt", null, "Capacity"));
-		dl.appendChild(make("dd", "bad", availability.message));
+		entries.push({ key: "capacity", label: "Capacity", value: availability.message, className: "bad" });
 	} else if (availability.data && availability.data.availability) {
-		renderCapacity(dl, availability.data.availability);
+		appendCapacityEntries(entries, availability.data.availability);
 	}
-	dl.appendChild(make("dt", null, "Balance"));
 	if (!balance.ok) {
 		// Both amounts come from one answer, so a failed read names the same reason on both rows instead of showing an amount the page made up.
-		dl.appendChild(make("dd", "bad", balance.message));
-		dl.appendChild(make("dt", null, "Session spend"));
-		dl.appendChild(make("dd", "muted", balance.message));
-		return;
+		entries.push({ key: "balance", label: "Balance", value: balance.message, className: "bad" });
+		entries.push({ key: "spend", label: "Session spend", value: balance.message, className: "muted" });
+		return entries;
 	}
 	const cost = balance.data || {};
 	if (cost.balance && cost.balance.status === "available") {
-		dl.appendChild(make("dd", null, centsText(cost.balance.cents)));
+		entries.push({ key: "balance", label: "Balance", value: centsText(cost.balance.cents) });
 	} else {
 		// The balance read names why it cannot answer, so the page repeats that reason rather than a status word it invented, and a payload that carries no reason says the control plane reported none rather than naming one it never sent.
 		const reason = cost.balance && cost.balance.reason ? cost.balance.reason : "the control plane reported no reason";
-		dl.appendChild(make("dd", "muted", reason));
+		entries.push({ key: "balance", label: "Balance", value: reason, className: "muted" });
 	}
-	dl.appendChild(make("dt", null, "Session spend"));
-	dl.appendChild(make("dd", null, centsText(cost.spendCents)));
+	entries.push({ key: "spend", label: "Session spend", value: centsText(cost.spendCents) });
+	return entries;
 }
 
 // A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
-function renderCapacity(dl, a) {
-	dl.appendChild(make("dt", null, "Capacity"));
-	dl.appendChild(make("dd", a.launchable ? "ok" : "bad", a.launchable ? "available" : "unavailable"));
+// A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
+function appendCapacityEntries(entries, a) {
+	entries.push({ key: "capacity", label: "Capacity", value: a.launchable ? "available" : "unavailable", className: a.launchable ? "ok" : "bad" });
 	const readFailure = a.inventoryRead === "failed" ? "vendor inventory read failed" + (a.inventoryReadReason ? ": " + a.inventoryReadReason : "") : "";
 	const refusal = a.refusal || readFailure;
-	if (refusal) {
-		dl.appendChild(make("dt", null, "Refusal"));
-		dl.appendChild(make("dd", "bad", refusal));
-	}
-	if (a.productName) {
-		dl.appendChild(make("dt", null, "Product"));
-		dl.appendChild(make("dd", null, a.productName));
-	}
+	if (refusal) entries.push({ key: "refusal", label: "Refusal", value: refusal, className: "bad" });
+	if (a.productName) entries.push({ key: "product", label: "Product", value: a.productName });
 	if (a.regionsWithCapacityAvailable && a.regionsWithCapacityAvailable.length) {
-		dl.appendChild(make("dt", null, "Regions"));
-		dl.appendChild(make("dd", null, a.regionsWithCapacityAvailable.join(", ")));
+		entries.push({ key: "regions", label: "Regions", value: a.regionsWithCapacityAvailable.join(", ") });
 	}
 }
 
 function loadQueue() {
+	showTableLoading($("queueBody"), 6);
 	return api("api/queue").then(function (data) {
 		state.queue = itemsOf(data, "jobs");
 		renderQueue();
 	}).catch(function (err) {
+		withdrawRegionLoading($("queueBody"));
 		setError("queueError", err.message);
 	});
 }
 
-function renderQueue() {
-	const body = $("queueBody");
-	clear(body);
-	$("queueDepth").textContent = state.queue.length + " job(s)";
-	if (!state.queue.length) {
-		const tr = make("tr");
-		const td = make("td", "muted", "Queue is empty.");
-		td.colSpan = 6;
-		tr.appendChild(td);
-		body.appendChild(tr);
-		return;
-	}
-	state.queue.forEach(function (job, index) {
-		const tr = make("tr");
-		tr.appendChild(cell(index, "num"));
-		tr.appendChild(make("td", "mono", job.model + "/" + job.kind + " " + shortId(job.id)));
-		tr.appendChild(cell(job.owner));
-		const tagTd = make("td");
-		if (job.tag) tagTd.appendChild(make("span", "tag", job.tag));
-		tr.appendChild(tagTd);
-		tr.appendChild(make("td", "status status-" + job.status, job.status));
-		const actions = make("td");
-		if (job.status === "queued") {
-			const up = make("button", "ghost small", "\u2191");
-			up.type = "button";
-			up.addEventListener("click", function () { moveJob(job.id, index - 1); });
-			actions.appendChild(up);
-			actions.appendChild(document.createTextNode(" "));
-			const down = make("button", "ghost small", "\u2193");
-			down.type = "button";
-			down.addEventListener("click", function () { moveJob(job.id, index + 1); });
-			actions.appendChild(down);
-			actions.appendChild(document.createTextNode(" "));
-			const bump = make("button", "ghost small", "Bump");
-			bump.type = "button";
-			bump.addEventListener("click", function () { bumpJob(job.id); });
-			actions.appendChild(bump);
-			actions.appendChild(document.createTextNode(" "));
-			const cancel = make("button", "ghost small danger", "Cancel");
-			cancel.type = "button";
-			cancel.addEventListener("click", function () { cancelJob(job.id); });
-			actions.appendChild(cancel);
-		}
-		tr.appendChild(actions);
-		body.appendChild(tr);
+const QUEUE_ACTIONS = [
+	{ action: "up", label: "\u2191", className: "ghost small" },
+	{ action: "down", label: "\u2193", className: "ghost small" },
+	{ action: "bump", label: "Bump", className: "ghost small" },
+	{ action: "cancel", label: "Cancel", className: "ghost small danger" }
+];
+
+function queueEntries() {
+	if (state.queue.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
+	return state.queue.map(function (job, index) {
+		return { key: job.id, job: job, index: index };
 	});
 }
 
-function moveJob(id, position) {
-	if (position < 0) return Promise.resolve();
+function createQueueRow(entry) {
+	if (entry.empty) return [emptyStateRow(6, "Queue is empty.")];
+	const row = make("tr");
+	row.appendChild(make("td", "num"));
+	row.appendChild(make("td", "mono"));
+	row.appendChild(make("td"));
+	const tagCell = make("td");
+	tagCell.appendChild(make("span", "tag"));
+	row.appendChild(tagCell);
+	row.appendChild(make("td"));
+	const actions = make("td");
+	QUEUE_ACTIONS.forEach(function (spec) {
+		const button = make("button", spec.className, spec.label);
+		button.type = "button";
+		button.dataset.queueAction = spec.action;
+		actions.appendChild(button);
+		actions.appendChild(document.createTextNode(" "));
+	});
+	row.appendChild(actions);
+	return [row];
+}
+
+function updateQueueRow(nodes, entry) {
+	if (entry.empty) return;
+	const cells = nodes[0].cells;
+	const job = entry.job;
+	setText(cells[0], entry.index);
+	setText(cells[1], job.model + "/" + job.kind + " " + shortId(job.id));
+	setText(cells[2], job.owner);
+	const tag = cells[3].firstElementChild;
+	setText(tag, job.tag || "");
+	setHidden(tag, !job.tag);
+	setText(cells[4], job.status);
+	setClassName(cells[4], "status status-" + job.status);
+	const queued = job.status === "queued";
+	Array.from(cells[5].children).forEach(function (button) {
+		setHidden(button, !queued);
+	});
+}
+
+function renderQueue() {
+	setText($("queueDepth"), state.queue.length + " job(s)");
+	reconcileKeyed($("queueBody"), queueEntries(), createQueueRow, updateQueueRow);
+}
+
+// The queue body carries one click listener for every row the reconcile keeps, reuses, or drops.
+function onQueueAction(event) {
+	const button = event.target.closest("button[data-queue-action]");
+	if (button === null) return;
+	const row = button.closest("tr");
+	if (row === null) return;
+	const action = button.dataset.queueAction;
+	if (action === "up") moveJob(row.dataset.key, -1);
+	if (action === "down") moveJob(row.dataset.key, 1);
+	if (action === "bump") bumpJob(row.dataset.key);
+	if (action === "cancel") cancelJob(row.dataset.key);
+}
+
+// The row's buttons carry their job's id rather than the row's position, so a reorder or a refresh never leaves a button aiming at the position its row used to hold.
+function moveJob(id, offset) {
+	const index = state.queue.findIndex(function (job) { return job.id === id; });
+	if (index < 0 || index + offset < 0) return Promise.resolve();
 	setError("queueError", "");
-	return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: position } })
+	return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } })
 		.then(loadQueue)
 		.catch(function (err) { setError("queueError", err.message); });
 }
@@ -579,10 +691,12 @@ function loadOutputs() {
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
+	showTableLoading($("outputsBody"), 7);
 	return api("api/outputs" + (query ? "?" + query : "")).then(function (data) {
 		state.outputs = itemsOf(data, "outputs");
 		renderOutputs();
 	}).catch(function (err) {
+		withdrawRegionLoading($("outputsBody"));
 		setError("outputsError", err.message);
 	});
 }
@@ -592,40 +706,67 @@ function applyOutputFilters() {
 	return loadOutputs();
 }
 
-function renderOutputs() {
-	const body = $("outputsBody");
-	clear(body);
-	if (!state.outputs.length) {
-		const tr = make("tr");
-		const td = make("td", "muted", "No outputs.");
-		td.colSpan = 7;
-		tr.appendChild(td);
-		body.appendChild(tr);
-		return;
-	}
-	state.outputs.forEach(function (output) {
-		const tr = make("tr");
-		tr.appendChild(cell(output.id));
-		tr.appendChild(cell(output.owner));
-		tr.appendChild(cell(output.model));
-		tr.appendChild(make("td", "mono", output.filename));
-		tr.appendChild(cell(humanBytes(output.sizeBytes), "num"));
-		tr.appendChild(make("td", "status status-" + output.state, output.state));
-		const preview = make("td");
-		if (output.state === "available") {
-			const view = make("button", "ghost small", "View");
-			view.type = "button";
-			view.addEventListener("click", function () { openPreview(output); });
-			preview.appendChild(view);
-			preview.appendChild(document.createTextNode(" "));
-			const dl = make("a", null, "Download");
-			dl.href = apiUrl("api/outputs/" + output.id + "/content");
-			dl.setAttribute("download", "");
-			preview.appendChild(dl);
-		}
-		tr.appendChild(preview);
-		body.appendChild(tr);
+function outputEntries() {
+	if (state.outputs.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
+	return state.outputs.map(function (output) {
+		return { key: output.id, output: output };
 	});
+}
+
+function createOutputRow(entry) {
+	if (entry.empty) return [emptyStateRow(7, "No outputs.")];
+	const row = make("tr");
+	row.appendChild(make("td"));
+	row.appendChild(make("td"));
+	row.appendChild(make("td"));
+	row.appendChild(make("td", "mono"));
+	row.appendChild(make("td", "num"));
+	row.appendChild(make("td"));
+	const previewCell = make("td");
+	const view = make("button", "ghost small", "View");
+	view.type = "button";
+	view.dataset.outputAction = "view";
+	previewCell.appendChild(view);
+	previewCell.appendChild(document.createTextNode(" "));
+	const download = make("a", null, "Download");
+	download.setAttribute("download", "");
+	previewCell.appendChild(download);
+	row.appendChild(previewCell);
+	return [row];
+}
+
+function updateOutputRow(nodes, entry) {
+	if (entry.empty) return;
+	const output = entry.output;
+	const cells = nodes[0].cells;
+	setText(cells[0], output.id);
+	setText(cells[1], output.owner);
+	setText(cells[2], output.model);
+	setText(cells[3], output.filename);
+	setText(cells[4], humanBytes(output.sizeBytes));
+	setText(cells[5], output.state);
+	setClassName(cells[5], "status status-" + output.state);
+	const available = output.state === "available";
+	const view = cells[6].children[0];
+	const download = cells[6].children[1];
+	setHidden(view, !available);
+	setHidden(download, !available);
+	const href = apiUrl("api/outputs/" + output.id + "/content");
+	if (download.getAttribute("href") !== href) download.setAttribute("href", href);
+}
+
+function renderOutputs() {
+	reconcileKeyed($("outputsBody"), outputEntries(), createOutputRow, updateOutputRow);
+}
+
+// The preview button reads its output from the listing the row was drawn from, so a refresh between the draw and the click still previews the output the row names.
+function onOutputAction(event) {
+	const button = event.target.closest("button[data-output-action]");
+	if (button === null) return;
+	const row = button.closest("tr");
+	if (row === null) return;
+	const output = state.outputs.find(function (item) { return String(item.id) === row.dataset.key; });
+	if (output !== undefined) openPreview(output);
 }
 
 function openPreview(output) {
@@ -666,12 +807,12 @@ function loadJobs() {
 		state.jobs = itemsOf(data, "jobs");
 		const select = $("logJobSelect");
 		const current = select.value;
-		clear(select);
-		select.appendChild(option("", "Select a job\u2026"));
+		const options = [{ key: "", label: "Select a job\u2026" }];
 		state.jobs.forEach(function (job) {
-			select.appendChild(option(job.id, job.model + " \u00b7 " + shortId(job.id) + " \u00b7 " + job.status));
+			options.push({ key: job.id, label: job.model + " \u00b7 " + shortId(job.id) + " \u00b7 " + job.status });
 		});
-		if (current) select.value = current;
+		reconcileOptions(select, options);
+		if (select.value !== current) select.value = current;
 	}).catch(function (err) {
 		errorNotice("Failed to load jobs: " + err.message);
 	});
@@ -679,10 +820,16 @@ function loadJobs() {
 
 // The status read feeds both the Logs view's snapshot and the Overview's prerequisites, so the caller names the error line that shows a failure of the read: the Logs view names its own line and the Overview names its own.
 function loadStatus(errorSlot) {
+	showFieldsLoading($("prereqInfo"));
+	showLogLoading($("statusView"));
 	return api("api/status").then(function (data) {
-		$("statusView").textContent = JSON.stringify(data, null, 2);
+		withdrawRegionLoading($("prereqInfo"));
+		withdrawRegionLoading($("statusView"));
+		setText($("statusView"), JSON.stringify(data, null, 2));
 		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
+		withdrawRegionLoading($("prereqInfo"));
+		withdrawRegionLoading($("statusView"));
 		setError(errorSlot, err.message);
 	});
 }
@@ -698,43 +845,45 @@ function refreshStatusSnapshot() {
 }
 
 function renderPrerequisites(report) {
-	const dl = $("prereqInfo");
-	clear(dl);
+	const entries = [];
 	if (!report) {
-		dl.appendChild(make("dd", "muted", "not yet probed"));
-		return;
+		entries.push({ key: "unprobed", value: "not yet probed", className: "muted" });
+	} else {
+		(report.items || []).forEach(function (item) {
+			entries.push({ key: item.name, label: item.name, value: (item.ok ? "ok" : "fail") + (item.detail ? " \u00b7 " + item.detail : ""), className: item.ok ? "ok" : "bad" });
+		});
 	}
-	(report.items || []).forEach(function (item) {
-		dl.appendChild(make("dt", null, item.name));
-		dl.appendChild(make("dd", item.ok ? "ok" : "bad", (item.ok ? "ok" : "fail") + (item.detail ? " \u00b7 " + item.detail : "")));
-	});
+	renderFields($("prereqInfo"), entries);
 }
 
 function loadJobLog() {
 	const id = $("logJobSelect").value;
 	const view = $("jobLogView");
 	if (!id) {
-		view.textContent = "";
+		setText(view, "");
 		return Promise.resolve();
 	}
 	return api("api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
 		const lines = itemsOf(data, "lines");
-		view.textContent = lines.map(function (line) {
+		setText(view, lines.map(function (line) {
 			return (line.ts || "") + " [" + line.stream + "] " + line.line;
-		}).join("\n");
+		}).join("\n"));
 	}).catch(function (err) {
-		view.textContent = err.message;
+		setText(view, err.message);
 	});
 }
 
 function loadControlLog() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
+	showLogLoading($("controlLogView"));
 	return api("api/logs").then(function (data) {
+		withdrawRegionLoading($("controlLogView"));
 		const lines = itemsOf(data, "lines");
-		$("controlLogView").textContent = lines.join("\n");
+		setText($("controlLogView"), lines.join("\n"));
 		// The error line holds until the user dismisses it, so opening the view again clears it only once this read has come back.
 		setError("controlLogError", "");
 	}).catch(function (err) {
+		withdrawRegionLoading($("controlLogView"));
 		setError("controlLogError", err.message);
 	});
 }
@@ -903,37 +1052,49 @@ function cancelPasswordChange() {
 // The select holds the previous visit's key options until the Massed listing answers again, and a pick in that window has no key list to save against, so the wait shows as a disabled select holding only the placeholder.
 function setSshKeySelectPending() {
 	const select = $("setExtraSshKeyName");
-	clear(select);
-	select.appendChild(option("", "attach no extra key"));
+	reconcileOptions(select, [{ key: "", label: "attach no extra key" }]);
+	select.value = "";
 	select.disabled = true;
+}
+
+// A refresh rewrites only the fields the operator has not touched since the last answer, so a save or a reload that lands while a field is being typed into leaves the typed text alone.
+function setFieldValue(input, value) {
+	const text = value === null || value === undefined ? "" : String(value);
+	if (input.value !== text) {
+		const rendered = state.renderedFields[input.id];
+		if (rendered !== undefined && input.value !== rendered) return;
+		input.value = text;
+	}
+	state.renderedFields[input.id] = text;
 }
 
 function renderSettings(settings) {
 	state.runtime = settings;
-	$("setPublicOrigin").value = settings.web.publicOrigin;
-	$("setLoraUrl").value = settings.tela.loraUrl || "";
-	$("setLoraStrength").value = String(settings.tela.loraStrength);
-	$("setSampler").value = settings.tela.sampler || "";
-	$("setSigmaKnots").value = settings.tela.sigmaKnots || "";
-	$("setSteps").value = settings.tela.steps ?? "";
-	$("setShift").value = settings.tela.shift || "";
-	$("setCfg").value = settings.tela.cfg ?? "";
+	setFieldValue($("setPublicOrigin"), settings.web.publicOrigin);
+	setFieldValue($("setLoraUrl"), settings.tela.loraUrl || "");
+	setFieldValue($("setLoraStrength"), settings.tela.loraStrength);
+	setFieldValue($("setSampler"), settings.tela.sampler || "");
+	setFieldValue($("setSigmaKnots"), settings.tela.sigmaKnots || "");
+	setFieldValue($("setSteps"), settings.tela.steps ?? "");
+	setFieldValue($("setShift"), settings.tela.shift || "");
+	setFieldValue($("setCfg"), settings.tela.cfg ?? "");
 	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
 	if (state.sshKeysLoaded) renderSshKeyOptions();
 }
 
+// The key listing answers again on every Admin reload, so the select's options are matched by name and rewritten in place: a list the operator has open stays open and the key they picked stays picked.
 function renderSshKeyOptions() {
 	const select = $("setExtraSshKeyName");
-	const current = state.runtime && state.runtime.massed ? state.runtime.massed.extraSshKeyName || "" : select.value;
-	clear(select);
-	select.appendChild(option("", "attach no extra key"));
+	const stored = state.runtime && state.runtime.massed ? state.runtime.massed.extraSshKeyName || "" : select.value;
+	const options = [{ key: "", label: "attach no extra key" }];
 	state.sshKeys.forEach(function (key) {
-		select.appendChild(option(key.name, key.name));
+		options.push({ key: key.name, label: key.name });
 	});
 	// A saved name the account no longer registers stays offered, so the select shows what is stored and saving does not silently drop it.
-	const registered = state.sshKeys.some(function (key) { return key.name === current; });
-	if (current && !registered) select.appendChild(option(current, current + " (not registered)"));
-	select.value = current;
+	const registered = state.sshKeys.some(function (key) { return key.name === stored; });
+	if (stored && !registered) options.push({ key: stored, label: stored + " (not registered)" });
+	reconcileOptions(select, options);
+	if (select.value !== stored) select.value = stored;
 	select.disabled = false;
 }
 
@@ -961,8 +1122,8 @@ function loadSecrets() {
 		["massedToken", "hfToken"].forEach(function (name) {
 			const node = $("secretStatus-" + name);
 			const isSet = status[name] === true;
-			node.textContent = isSet ? "set" : "not set";
-			node.className = isSet ? "ok" : "muted";
+			setText(node, isSet ? "set" : "not set");
+			setClassName(node, isSet ? "ok" : "muted");
 		});
 	});
 }
@@ -970,48 +1131,22 @@ function loadSecrets() {
 // A listing answers with the state the server held when it handled the read, so the mint counter captured here tells the render which mints the answer can know about.
 function loadTelaLinks() {
 	const listingSeq = state.telaLinkMintSeq;
+	showTableLoading($("telaLinksBody"), 5);
 	return api("api/users").then(function (data) {
 		state.telaUsers = itemsOf(data, "users");
 		renderTelaLinks(listingSeq);
 	}).catch(function (err) {
+		withdrawRegionLoading($("telaLinksBody"));
 		setError("telaLinksError", err.message);
 	});
 }
 
 function renderTelaLinks(listingSeq) {
 	pruneTelaLinks(listingSeq);
-	const body = $("telaLinksBody");
-	clear(body);
-	if (!state.telaUsers.length) {
-		const tr = make("tr");
-		const td = make("td", "muted", "No users.");
-		td.colSpan = 5;
-		tr.appendChild(td);
-		body.appendChild(tr);
-		return;
-	}
-	state.telaUsers.forEach(function (user) {
-		const tr = make("tr");
-		tr.appendChild(make("td", null, user.username));
-		tr.appendChild(make("td", null, user.isAdmin ? "administrator" : "user"));
-		tr.appendChild(make("td", user.disabled ? "muted" : null, user.disabled ? "disabled" : "active"));
-		tr.appendChild(telaLinkCell(user));
-		const actions = make("td");
-		const hasLink = Boolean(user.telaSecretCreatedAt);
-		const mintOrRotate = make("button", "small", hasLink ? "Rotate" : "Mint");
-		mintOrRotate.type = "button";
-		mintOrRotate.addEventListener("click", function () { rotateTelaSecret(user.id); });
-		actions.appendChild(mintOrRotate);
-		if (hasLink) {
-			actions.appendChild(document.createTextNode(" "));
-			const revoke = make("button", "ghost small danger", "Revoke");
-			revoke.type = "button";
-			revoke.addEventListener("click", function () { revokeTelaSecret(user.id); });
-			actions.appendChild(revoke);
-		}
-		tr.appendChild(actions);
-		body.appendChild(tr);
-	});
+	const entries = state.telaUsers.length === 0
+		? [{ key: EMPTY_STATE_KEY, empty: true }]
+		: state.telaUsers.map(function (user) { return { key: user.id, user: user }; });
+	reconcileKeyed($("telaLinksBody"), entries, createUserRow, updateUserRow);
 }
 
 // A minted link is that account's Tela bearer secret, so it is dropped from the map and from the rows when the session ends: a row left in the DOM keeps its value for whoever signs in on this tab next.
@@ -1035,28 +1170,91 @@ function pruneTelaLinks(listingSeq) {
 	});
 }
 
-// The plaintext link exists only in the response that minted it, so only a link minted in this page session is rendered; a link minted earlier shows that it exists, because the server keeps only its hash and cannot return it again.
-function telaLinkCell(user) {
-	const entry = state.telaLinksByUser[user.id];
-	if (entry === undefined) {
-		const hasLink = Boolean(user.telaSecretCreatedAt);
-		return make("td", hasLink ? "ok" : "muted", hasLink ? "set" : "none");
-	}
-	const link = entry.link;
-	const td = make("td");
-	const input = make("input", "mono");
-	input.type = "text";
-	input.readOnly = true;
-	input.value = link;
-	input.setAttribute("aria-label", "Tela link for " + user.username);
-	td.appendChild(input);
-	td.appendChild(document.createTextNode(" "));
+// A user row is built once with the reveal's field and copy button already in it, so a refresh shows or hides them instead of replacing the cell the operator is copying from.
+function createUserRow(entry) {
+	if (entry.empty) return [emptyStateRow(5, "No users.")];
+	const row = make("tr");
+	row.appendChild(make("td"));
+	row.appendChild(make("td"));
+	row.appendChild(make("td"));
+	const linkCell = make("td");
+	linkCell.appendChild(make("span"));
+	const linkInput = make("input", "mono");
+	linkInput.type = "text";
+	linkInput.readOnly = true;
+	linkCell.appendChild(linkInput);
+	linkCell.appendChild(document.createTextNode(" "));
 	const copy = make("button", "small", "Copy");
 	copy.type = "button";
-	copy.setAttribute("aria-label", "Copy Tela link for " + user.username);
-	copy.addEventListener("click", function () { copyTelaLink(input, link); });
-	td.appendChild(copy);
-	return td;
+	copy.dataset.userAction = "copy";
+	linkCell.appendChild(copy);
+	row.appendChild(linkCell);
+	const actions = make("td");
+	const mint = make("button", "small", "Mint");
+	mint.type = "button";
+	mint.dataset.userAction = "rotate";
+	actions.appendChild(mint);
+	actions.appendChild(document.createTextNode(" "));
+	const revoke = make("button", "ghost small danger", "Revoke");
+	revoke.type = "button";
+	revoke.dataset.userAction = "revoke";
+	actions.appendChild(revoke);
+	row.appendChild(actions);
+	return [row];
+}
+
+// The plaintext link exists only in the response that minted it, so only a link minted in this page session is rendered; a link minted earlier shows that it exists, because the server keeps only its hash and cannot return it again.
+function updateUserRow(nodes, entry) {
+	if (entry.empty) return;
+	const user = entry.user;
+	const cells = nodes[0].cells;
+	setText(cells[0], user.username);
+	setText(cells[1], user.isAdmin ? "administrator" : "user");
+	setText(cells[2], user.disabled ? "disabled" : "active");
+	setClassName(cells[2], user.disabled ? "muted" : "");
+	const hasLink = Boolean(user.telaSecretCreatedAt);
+	const linkState = cells[3].children[0];
+	const linkInput = cells[3].children[1];
+	const copy = cells[3].children[2];
+	const minted = state.telaLinksByUser[user.id];
+	const revealed = minted !== undefined;
+	setHidden(linkState, revealed);
+	setHidden(linkInput, !revealed);
+	setHidden(copy, !revealed);
+	if (revealed) {
+		if (linkInput.value !== minted.link) linkInput.value = minted.link;
+	} else {
+		// The minted link is that account's bearer secret, so a row that no longer shows one keeps no copy of it in the page.
+		if (linkInput.value !== "") linkInput.value = "";
+		setText(linkState, hasLink ? "set" : "none");
+		setClassName(linkState, hasLink ? "ok" : "muted");
+	}
+	const linkLabel = "Tela link for " + user.username;
+	if (linkInput.getAttribute("aria-label") !== linkLabel) linkInput.setAttribute("aria-label", linkLabel);
+	const copyLabel = "Copy Tela link for " + user.username;
+	if (copy.getAttribute("aria-label") !== copyLabel) copy.setAttribute("aria-label", copyLabel);
+	const mint = cells[4].children[0];
+	const revoke = cells[4].children[1];
+	setText(mint, hasLink ? "Rotate" : "Mint");
+	setHidden(revoke, !hasLink);
+}
+
+// The row's buttons carry their user's id, so one listener on the body serves every row the reconcile keeps, reuses, or drops.
+function onUserAction(event) {
+	const button = event.target.closest("button[data-user-action]");
+	if (button === null) return;
+	const row = button.closest("tr");
+	if (row === null) return;
+	const id = row.dataset.key;
+	const action = button.dataset.userAction;
+	if (action === "rotate") rotateTelaSecret(id);
+	if (action === "revoke") revokeTelaSecret(id);
+	if (action === "copy") {
+		const minted = state.telaLinksByUser[id];
+		const linkInput = row.querySelector("input");
+		if (minted === undefined || linkInput === null) return;
+		copyTelaLink(linkInput, minted.link);
+	}
 }
 
 function onCreateUser(event) {
@@ -1137,6 +1335,7 @@ function copyTelaLink(input, link) {
 
 function loadOwnTelaLink() {
 	const readSeq = state.ownTelaLinkMintSeq;
+	showFieldsLoading($("telaLinkInfo"));
 	return api("api/users/me/tela-secret").then(function (data) {
 		const createdAt = data && typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
 		if (state.ownTelaLinkMintSeq === readSeq) {
@@ -1145,25 +1344,23 @@ function loadOwnTelaLink() {
 		}
 		renderOwnTelaLink();
 	}).catch(function (err) {
+		withdrawRegionLoading($("telaLinkInfo"));
 		setError("telaLinkError", err.message);
 	});
 }
 
 function renderOwnTelaLink() {
-	const dl = $("telaLinkInfo");
-	clear(dl);
 	const createdAt = state.ownTelaLinkCreatedAt;
 	const hasLink = Boolean(createdAt || state.ownTelaLink);
-	dl.appendChild(make("dt", null, "Status"));
-	dl.appendChild(make("dd", hasLink ? "ok" : "muted", hasLink ? "set" : "none"));
-	if (createdAt) {
-		dl.appendChild(make("dt", null, "Minted"));
-		dl.appendChild(make("dd", null, createdAt));
-	}
-	$("rotateTelaLinkBtn").textContent = hasLink ? "Rotate link" : "Mint link";
-	$("revokeTelaLinkBtn").hidden = !hasLink;
-	$("telaLinkReveal").hidden = state.ownTelaLink === null;
-	$("telaLinkValue").value = state.ownTelaLink === null ? "" : state.ownTelaLink;
+	const entries = [{ key: "status", label: "Status", value: hasLink ? "set" : "none", className: hasLink ? "ok" : "muted" }];
+	if (createdAt) entries.push({ key: "minted", label: "Minted", value: createdAt });
+	renderFields($("telaLinkInfo"), entries);
+	setText($("rotateTelaLinkBtn"), hasLink ? "Rotate link" : "Mint link");
+	setHidden($("revokeTelaLinkBtn"), !hasLink);
+	setHidden($("telaLinkReveal"), state.ownTelaLink === null);
+	const linkInput = $("telaLinkValue");
+	const link = state.ownTelaLink === null ? "" : state.ownTelaLink;
+	if (linkInput.value !== link) linkInput.value = link;
 }
 
 // The caller runs this before storing the read's own time.
@@ -1428,6 +1625,9 @@ function wire() {
 	$("applyFilters").addEventListener("click", applyOutputFilters);
 	$("loadLog").addEventListener("click", loadJobLog);
 	$("loadControlLog").addEventListener("click", loadControlLog);
+	$("queueBody").addEventListener("click", onQueueAction);
+	$("outputsBody").addEventListener("click", onOutputAction);
+	$("telaLinksBody").addEventListener("click", onUserAction);
 	$("refreshTelaLink").addEventListener("click", reloadOwnTelaLink);
 	$("rotateTelaLinkBtn").addEventListener("click", rotateOwnTelaLink);
 	$("revokeTelaLinkBtn").addEventListener("click", revokeOwnTelaLink);

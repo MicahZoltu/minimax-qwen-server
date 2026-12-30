@@ -605,6 +605,26 @@ button.busy::after {
 	to { transform: rotate(360deg); }
 }
 
+/* A region waiting on its first answer shows the spinner inside the slot that answer will fill, at the height the region's error line already reserves, so the region keeps its shape before and after the answer lands. */
+.region-loading {
+	display: flex;
+	align-items: center;
+	min-height: var(--error-line-height);
+}
+
+/* A field list lays its entries out in two columns, so a spinner standing in for the whole list spans both. */
+.kv > .region-loading { grid-column: 1 / -1; }
+
+.spinner {
+	display: inline-block;
+	width: 12px;
+	height: 12px;
+	border: 2px solid var(--line-strong);
+	border-top-color: var(--accent);
+	border-radius: 50%;
+	animation: control-spin .8s linear infinite;
+}
+
 /* Error lines and notices */
 
 /* A region's error line keeps its slot when empty, so a message appearing or clearing never moves the region's geometry; the hidden attribute still carries the state, and this rule outranks the global display rule. */
@@ -761,7 +781,7 @@ button.busy::after {
 /* The login and change-password labels are the input's siblings rather than its parent, so the space above a label is what pairs each field with its own name. */
 .auth-card > label { margin-top: var(--space-1); color: var(--text-muted); font-size: 12px; }
 
-/* The spinner is the only sign a refresh is running, so reduced motion keeps it on screen and stops it turning rather than hiding it. */
+/* A spinner is the only sign a read is running, so reduced motion keeps it on screen and stops it turning rather than hiding it. */
 @media (prefers-reduced-motion: reduce) {
-	button.busy::after { animation: none; }
+	button.busy::after, .spinner { animation: none; }
 }
