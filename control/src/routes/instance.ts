@@ -103,61 +103,47 @@ export function registerInstance(router: Router<AppContext>): void {
 		});
 	});
 
-	router.add(
-		"POST",
-		"/api/instance/launch",
-		async (req, _params, ctx, info) => {
-			const payload = await body(req);
-			if (payload?.regionName !== undefined && typeof payload.regionName !== "string") {
-				return badRequest("regionName must be a string");
-			}
-			const regionName =
-				typeof payload?.regionName === "string" && payload.regionName.trim().length > 0
-					? payload.regionName.trim()
-					: undefined;
-			touch(info, "instance-op", ctx.watchdog);
-			reportBootFailure(
-				ctx,
-				"launch",
-				ctx.provisioner.ensureInstance(regionName === undefined ? undefined : { regionName }),
-			);
-			return json({ instance: currentView(ctx) }, 202);
-		},
-		{ admin: true },
-	);
+	// The shared instance is deliberately operable by every signed-in member, so none of the three instance operations carries an admin flag; `docs/deployment.md` "A user who queues without administering" carries the rationale.
+	router.add("POST", "/api/instance/launch", async (req, _params, ctx, info) => {
+		const payload = await body(req);
+		if (payload?.regionName !== undefined && typeof payload.regionName !== "string") {
+			return badRequest("regionName must be a string");
+		}
+		const regionName =
+			typeof payload?.regionName === "string" && payload.regionName.trim().length > 0
+				? payload.regionName.trim()
+				: undefined;
+		touch(info, "instance-op", ctx.watchdog);
+		reportBootFailure(
+			ctx,
+			"launch",
+			ctx.provisioner.ensureInstance(regionName === undefined ? undefined : { regionName }),
+		);
+		return json({ instance: currentView(ctx) }, 202);
+	});
 
-	router.add(
-		"POST",
-		"/api/instance/restart",
-		async (_req, _params, ctx, info) => {
-			touch(info, "instance-op", ctx.watchdog);
-			const start = await ctx.provisioner.startRestart();
-			if (start.kind === "refused") return conflict(start.error.message);
-			reportBootFailure(ctx, "restart", start.settled);
-			return json({ instance: currentView(ctx) }, 202);
-		},
-		{ admin: true },
-	);
+	router.add("POST", "/api/instance/restart", async (_req, _params, ctx, info) => {
+		touch(info, "instance-op", ctx.watchdog);
+		const start = await ctx.provisioner.startRestart();
+		if (start.kind === "refused") return conflict(start.error.message);
+		reportBootFailure(ctx, "restart", start.settled);
+		return json({ instance: currentView(ctx) }, 202);
+	});
 
-	router.add(
-		"POST",
-		"/api/instance/terminate",
-		async (_req, _params, ctx, info) => {
-			touch(info, "instance-op", ctx.watchdog);
-			try {
-				const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
-				if (outcome.kind === "drain-timeout") {
-					return conflict(`drain timed out: ${outcome.detail}`);
-				}
-				if (outcome.kind === "busy") return conflict(outcome.detail);
-				await ctx.tunnels.closeAll();
-				return json({ ok: true });
-			} catch (error) {
-				const failure = provisionFailureResponse(error);
-				if (failure !== null) return failure;
-				throw error;
+	router.add("POST", "/api/instance/terminate", async (_req, _params, ctx, info) => {
+		touch(info, "instance-op", ctx.watchdog);
+		try {
+			const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
+			if (outcome.kind === "drain-timeout") {
+				return conflict(`drain timed out: ${outcome.detail}`);
 			}
-		},
-		{ admin: true },
-	);
+			if (outcome.kind === "busy") return conflict(outcome.detail);
+			await ctx.tunnels.closeAll();
+			return json({ ok: true });
+		} catch (error) {
+			const failure = provisionFailureResponse(error);
+			if (failure !== null) return failure;
+			throw error;
+		}
+	});
 }

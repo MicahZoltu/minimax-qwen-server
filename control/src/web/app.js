@@ -415,10 +415,9 @@ function instanceActionVisibility(view) {
 
 function applyInstanceActions() {
 	const allowed = instanceActionVisibility(state.instance);
-	const isAdmin = Boolean(state.user && state.user.isAdmin);
-	$("launchBtn").hidden = !(isAdmin && allowed.launch);
-	$("restartBtn").hidden = !(isAdmin && allowed.restart);
-	$("terminateBtn").hidden = !(isAdmin && allowed.terminate);
+	$("launchBtn").hidden = !allowed.launch;
+	$("restartBtn").hidden = !allowed.restart;
+	$("terminateBtn").hidden = !allowed.terminate;
 }
 
 function renderCost(availability, balance) {

@@ -708,15 +708,80 @@ describe("instance routes", () => {
 		expect(failure).toContain('"reason":"the restart boot failed"');
 	});
 
-	test("gates launch and terminate to admins", async () => {
-		const forbidden = await context.router.handle(
+	test("lets a member launch, restart, and terminate the shared instance", async () => {
+		const launched = await context.router.handle(
 			authed(MEMBER_TOKEN, "/api/instance/launch", {
 				method: "POST",
 				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
 				body: JSON.stringify({}),
 			}),
 		);
-		expect(forbidden.status).toBe(403);
+		expect(launched.status).toBe(202);
+		await immediateSleep(0);
+
+		harness.provisioner.record = makeInstanceRecord();
+		let releaseBoot: () => void = () => {};
+		harness.provisioner.bootGate = new Promise<void>((resolve) => {
+			releaseBoot = resolve;
+		});
+		const restarted = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(restarted.status).toBe(202);
+		expect(await restarted.json()).toMatchObject({ instance: { status: "booting" } });
+		releaseBoot();
+		await immediateSleep(0);
+
+		const terminated = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(terminated.status).toBe(200);
+		expect(await terminated.json()).toEqual({ ok: true });
+		expect(harness.watchdog.touches).toEqual([
+			{ userId: memberId, kind: "instance-op" },
+			{ userId: memberId, kind: "instance-op" },
+			{ userId: memberId, kind: "instance-op" },
+		]);
+
+		const withoutCsrf = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({}),
+			}),
+		);
+		expect(withoutCsrf.status).toBe(403);
+
+		const withoutSession = await context.router.handle(
+			request("/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+		expect(withoutSession.status).toBe(401);
+	});
+
+	test("refuses an instance operation while a password change is pending", async () => {
+		store.updateUser(memberId, { mustChangePassword: true });
+
+		const refused = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toEqual({ error: "password change required" });
+
+		store.updateUser(memberId, { mustChangePassword: false });
 	});
 
 	test("reports availability and balance", async () => {
