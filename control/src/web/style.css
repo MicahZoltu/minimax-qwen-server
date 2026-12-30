@@ -1,4 +1,4 @@
-/* One dark neutral surface ramp with a single accent, one spacing scale, one radius scale, and one state palette for every pill in the app. */
+/* One dark neutral surface ramp with a single accent, one line ramp, one radius scale, and one state palette, each declared once here for the whole stylesheet. */
 :root {
 	--surface-0: #0b0e14;
 	--surface-1: #10141b;
@@ -7,22 +7,24 @@
 	--surface-4: #242d3d;
 	--line: #232b38;
 	--line-strong: #33404f;
+	--line-hover: #3f4d62;
 	--text: #e3e9f2;
 	--text-muted: #8694a8;
 	--accent: #5b93ff;
 	--accent-bright: #74a5ff;
 	--accent-ink: #08101f;
 	--accent-tint: rgba(91, 147, 255, .15);
-	--line-hover: #3f4d62;
+	/* The state trio colours a pill, a plain value, an error line, a notice's edge and a danger button; the three tints fill the pills, and the extra bad steps carry a danger button's own ink and border. */
 	--ok: #48c26a;
 	--warn: #dda23c;
 	--bad: #f26d64;
-	--bad-ink: #ffb2ab;
-	--bad-line: rgba(242, 109, 100, .45);
-	--bad-tint-strong: rgba(242, 109, 100, .24);
 	--ok-tint: rgba(72, 194, 106, .14);
 	--warn-tint: rgba(221, 162, 60, .14);
 	--bad-tint: rgba(242, 109, 100, .14);
+	--bad-ink: #ffb2ab;
+	--bad-line: rgba(242, 109, 100, .45);
+	--bad-tint-strong: rgba(242, 109, 100, .24);
+	/* The spacing steps are the layout scale: the padding and the gaps that frame a card and divide regions come from them, while a control's inner padding, a table cell's or a notice's padding, a stack's short row gap, and fixed geometry such as an icon, a dot or a spinner stay literals sized to the text and border they sit against. */
 	--space-1: 4px;
 	--space-2: 8px;
 	--space-3: 12px;
@@ -36,7 +38,7 @@
 	--sidebar-width: 220px;
 	--card-height: 300px;
 	--log-height: 280px;
-	--error-line-height: 26px;
+	--reserved-slot-height: 26px;
 	--sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -61,7 +63,9 @@ body {
 a { color: var(--accent); text-decoration: none; }
 a:hover { color: var(--accent-bright); text-decoration: underline; }
 .mono { font-family: var(--mono); }
-.helper { margin: 0; color: var(--text-muted); font-size: 12px; }
+/* The muted 12px pair marks secondary text wherever it appears: a helper line, a field label, a definition term, a section tab and the preview title all read at that one size and colour. */
+.helper, .field-inline, .kv dt, .form-grid label, .auth-card > label, .section-tab, .troubleshoot > summary, .modal-title { color: var(--text-muted); font-size: 12px; }
+.helper { margin: 0; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
 .bad { color: var(--bad); }
@@ -117,19 +121,13 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 
 .user-menu { position: relative; }
 
-.user-menu-button {
+/* The account button and the menu items carry ghost for its transparent frame, so each one is named with the region it lives in to outrank ghost's muted text colour. */
+.topbar .user-menu-button {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-2);
-	padding: 5px 8px;
-	background: transparent;
-	border-color: transparent;
+	padding: 5px var(--space-2);
 	color: var(--text);
-}
-
-.user-menu-button:hover {
-	background: var(--surface-3);
-	border-color: var(--line);
 }
 
 .user-menu-name { font-size: 12px; }
@@ -151,15 +149,13 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	box-shadow: 0 14px 34px rgba(0, 0, 0, .5);
 }
 
-.menu-item {
+.menu .menu-item {
 	padding: 6px 10px;
-	background: transparent;
-	border-color: transparent;
 	color: var(--text);
 	text-align: left;
 }
 
-.menu-item:hover {
+.menu .menu-item:hover {
 	background: var(--surface-4);
 	border-color: transparent;
 }
@@ -180,7 +176,7 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
-	padding: 8px 10px;
+	padding: var(--space-2) 10px;
 	background: transparent;
 	border: 0;
 	border-radius: var(--radius-sm);
@@ -193,7 +189,7 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	color: var(--text);
 }
 
-/* The one active nav item is marked by a filled row and a bar on its leading edge. */
+/* Exactly one nav item is active at a time. */
 .nav-item.active {
 	background: var(--accent-tint);
 	color: var(--text);
@@ -257,13 +253,11 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 }
 
 .section-tab {
-	padding: 8px 12px;
+	padding: var(--space-2) var(--space-3);
 	background: transparent;
 	border: 0;
 	border-bottom: 2px solid transparent;
 	border-radius: 0;
-	color: var(--text-muted);
-	font-size: 12px;
 	font-weight: 600;
 }
 
@@ -354,7 +348,7 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 
 /* Restart is a troubleshooting control, so it sits behind a disclosure and reads quieter than Launch and Terminate. */
 .troubleshoot { border-top: 1px dashed var(--line); padding-top: var(--space-3); }
-.troubleshoot > summary { color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.troubleshoot > summary { cursor: pointer; }
 .troubleshoot > * + * { margin-top: var(--space-2); }
 
 .kv {
@@ -365,7 +359,6 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	align-content: start;
 }
 
-.kv dt { color: var(--text-muted); font-size: 12px; }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 /* Tables */
@@ -414,8 +407,6 @@ td {
 	white-space: nowrap;
 	vertical-align: middle;
 }
-
-th.num, td.num { text-align: right; }
 
 tbody tr:hover td { background: var(--surface-3); }
 tbody tr:last-child td { border-bottom: 0; }
@@ -502,8 +493,6 @@ input:disabled, select:disabled, button:disabled {
 	display: flex;
 	flex-direction: column;
 	gap: 5px;
-	color: var(--text-muted);
-	font-size: 12px;
 }
 
 .form-grid .wide { grid-column: 1 / -1; }
@@ -514,8 +503,6 @@ input:disabled, select:disabled, button:disabled {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--space-2);
-	color: var(--text-muted);
-	font-size: 12px;
 }
 
 .control-row {
@@ -533,12 +520,12 @@ input:disabled, select:disabled, button:disabled {
 }
 
 /* A revealed Tela link is the page's main content, so it stretches across the row instead of sitting at an input's default width. */
-#telaLinkValue { flex: 1; min-width: 0; }
+.link-value { flex: 1; min-width: 0; }
 
-/* Buttons: primary, secondary (the default), ghost, danger, quiet. */
+/* Buttons: primary, secondary (the default), ghost, danger, ghost.danger, small, busy. */
 
 button {
-	padding: 6px 12px;
+	padding: 6px var(--space-3);
 	background: var(--surface-3);
 	border: 1px solid var(--line-strong);
 	border-radius: var(--radius-sm);
@@ -588,8 +575,6 @@ button.ghost.danger {
 
 button.ghost.danger:hover { background: var(--bad-tint); border-color: var(--bad-line); }
 
-button.quiet { color: var(--text-muted); }
-
 button.small { padding: 3px 9px; font-size: 12px; }
 
 /* The label keeps its box while its colour goes transparent so the spinner drawn over it never changes the button's width. */
@@ -612,11 +597,13 @@ button.busy::after {
 	to { transform: rotate(360deg); }
 }
 
-/* A region waiting on its first answer shows the spinner inside the slot that answer will fill, at the height the region's error line already reserves, so the region keeps its shape before and after the answer lands. */
+/* Loading */
+
+/* A region waiting on its first answer shows the spinner inside the slot that answer will fill, at the reserved slot height an error line also keeps, so the region holds its shape before and after the answer lands. */
 .region-loading {
 	display: flex;
 	align-items: center;
-	min-height: var(--error-line-height);
+	min-height: var(--reserved-slot-height);
 }
 
 /* A field list lays its entries out in two columns, so a spinner standing in for the whole list spans both. */
@@ -640,7 +627,7 @@ button.busy::after {
 	flex: none;
 	align-items: center;
 	gap: var(--space-3);
-	min-height: var(--error-line-height);
+	min-height: var(--reserved-slot-height);
 	color: var(--bad);
 	font-size: 12px;
 }
@@ -743,9 +730,7 @@ button.busy::after {
 .modal-title {
 	flex: 1;
 	min-width: 0;
-	color: var(--text-muted);
 	font-family: var(--mono);
-	font-size: 12px;
 	overflow-wrap: anywhere;
 }
 
@@ -788,7 +773,7 @@ button.busy::after {
 
 .auth-card h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
 /* The login and change-password labels are the input's siblings rather than its parent, so the space above a label is what pairs each field with its own name. */
-.auth-card > label { margin-top: var(--space-1); color: var(--text-muted); font-size: 12px; }
+.auth-card > label { margin-top: var(--space-1); }
 
 /* A spinner is the only sign a read is running, so reduced motion keeps it on screen and stops it turning rather than hiding it. */
 @media (prefers-reduced-motion: reduce) {

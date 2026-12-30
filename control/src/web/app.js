@@ -12,11 +12,18 @@ const EMPTY_STATE_KEY = "empty-state";
 // The change-password route answers 401 for a wrong current password, which is an answer about the credential typed into the form rather than an expired session, so the page tells the two apart by the message the route gives.
 const WRONG_CURRENT_PASSWORD_ERROR = "current password is incorrect";
 
+// A sign-in whose account has to set a new password first is answered 403 with this message, which opens the change form before the failure is reported.
+const PASSWORD_CHANGE_REQUIRED_ERROR = "password change required";
+
 const SECRET_NAMES = ["massedToken", "hfToken"];
 
 const JOB_SELECT_PLACEHOLDER = "Select a job\u2026";
 
 const SETTINGS_FIELD_IDS = ["setPublicOrigin", "setLoraUrl", "setLoraStrength", "setSampler", "setSigmaKnots", "setSteps", "setShift", "setCfg"];
+
+const NO_EXTRA_SSH_KEY_LABEL = "attach no extra key";
+
+const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"];
 
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
@@ -28,12 +35,10 @@ function apiUrl(path) {
 
 const state = {
 	user: null,
-	connected: false,
 	eventSource: null,
 	tab: "dashboard",
 	queue: [],
 	outputs: [],
-	jobs: [],
 	telaUsers: [],
 	telaLinksByUser: {},
 	telaLinkMintSeq: 0,
@@ -46,7 +51,8 @@ const state = {
 	instance: null,
 	lastFocused: null,
 	errorRevisions: {},
-	regionReads: { instance: 0, cost: 0, queue: 0, outputs: 0, status: 0 },
+	sessionEpoch: 0,
+	regionReads: { instance: 0, cost: 0, queue: 0, outputs: 0, status: 0, settings: 0, secrets: 0, sshKeys: 0, telaLinks: 0, jobs: 0, ownTelaLink: 0, jobLog: 0, controlLog: 0 },
 	renderedFields: {}
 };
 
@@ -56,7 +62,7 @@ function $(id) {
 
 function make(tag, className, text) {
 	const node = document.createElement(tag);
-	if (className) node.className = className;
+	if (className) setClassName(node, className);
 	if (text !== undefined && text !== null) node.textContent = String(text);
 	return node;
 }
@@ -207,21 +213,21 @@ function dismissButton(onDismiss) {
 	return button;
 }
 
-// Every error line keeps the message it was given until the user dismisses it, the session ends, or a retry of the action that wrote it comes back without an error of its own, which is the rule docs/deployment.md "Dashboard readings that are not faults" states.
+// Every error line keeps the message it was given until the operator dismisses it, the session ends, or a retry of the action that wrote it comes back without an error of its own, which is the rule docs/deployment.md "Dashboard readings that are not faults" states.
 function setError(id, message) {
 	const node = $(id);
-	if (!node) return;
+	if (node === null) throw new Error(id + " is not an error line the page carries");
 	state.errorRevisions[id] = (state.errorRevisions[id] || 0) + 1;
 	clear(node);
 	if (!message) {
-		node.hidden = true;
+		setHidden(node, true);
 		return;
 	}
 	node.appendChild(make("span", null, message));
 	node.appendChild(dismissButton(function () {
 		setError(id, "");
 	}));
-	node.hidden = false;
+	setHidden(node, false);
 }
 
 // An action remembers the lines it owns before it starts and never clears one of them on the way in, so the same rule holds at every call site: a line nothing has written since still holds the error the operator was reading and clears when the action comes back clean, while a refusal the action reports meanwhile stays on screen.
@@ -237,13 +243,13 @@ function clearUnchangedErrors(snapshot) {
 
 function showNotice(node, message, className) {
 	clear(node);
-	node.className = className;
+	setClassName(node, className);
 	node.appendChild(make("span", null, message));
 	node.appendChild(dismissButton(function () {
 		clear(node);
-		node.hidden = true;
+		setHidden(node, true);
 	}));
-	node.hidden = false;
+	setHidden(node, false);
 }
 
 function notice(message) {
@@ -257,13 +263,13 @@ function errorNotice(message) {
 function hideNotice(id) {
 	const node = $(id);
 	clear(node);
-	node.hidden = true;
+	setHidden(node, true);
 }
 
 // Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
 // The retained control plane log is the server's own output rather than this account's, and its card hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
 function clearErrors() {
-	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"].forEach(function (id) {
+	ERROR_SLOT_IDS.forEach(function (id) {
 		setError(id, "");
 	});
 	$("controlLogView").textContent = "";
@@ -281,26 +287,32 @@ function replyExcerpt(text) {
 	return flat.slice(0, MAX_REPLY_EXCERPT_CHARS) + "...";
 }
 
+// JSON.parse reports malformed text only by throwing, so this single boundary turns that failure into a typed result that both the response reader and the event listeners branch on instead of catching it themselves.
+function parseJsonText(text) {
+	try {
+		return { ok: true, value: JSON.parse(text) };
+	} catch (err) {
+		return { ok: false };
+	}
+}
+
 function readJson(res) {
 	return res.text().then(function (text) {
 		if (!text) return null;
-		try {
-			return JSON.parse(text);
-		} catch (err) {
-			return { nonJsonText: text };
-		}
+		const parsed = parseJsonText(text);
+		return parsed.ok ? parsed.value : { nonJsonText: text };
 	});
 }
 
 function api(path, options) {
-	const opts = options || {};
-	const method = (opts.method || "GET").toUpperCase();
-	const headers = Object.assign({}, opts.headers || {});
+	const requestOptions = options || {};
+	const method = (requestOptions.method || "GET").toUpperCase();
+	const headers = Object.assign({}, requestOptions.headers || {});
 	if (method !== "GET" && method !== "HEAD") headers[CSRF_HEADER] = "1";
 	const init = { method: method, headers: headers, credentials: "same-origin" };
-	if (opts.json !== undefined) {
+	if (requestOptions.json !== undefined) {
 		headers["Content-Type"] = "application/json";
-		init.body = JSON.stringify(opts.json);
+		init.body = JSON.stringify(requestOptions.json);
 	}
 	return fetch(apiUrl(path), init).then(function (res) {
 		return readJson(res).then(function (data) {
@@ -309,11 +321,11 @@ function api(path, options) {
 				const statusMessage = "HTTP " + res.status + (notJsonExcerpt ? ": " + notJsonExcerpt : "");
 				const message = data && typeof data.error === "string" ? data.error : statusMessage;
 				// The refusal a wrong current password carries is about the credential in the form and not about the session, so only the other 401s end the session.
-				if (res.status === 401 && !opts.public && message !== WRONG_CURRENT_PASSWORD_ERROR) {
+				if (res.status === 401 && !requestOptions.suppressUnauthorizedHandling && message !== WRONG_CURRENT_PASSWORD_ERROR) {
 					handleUnauthorized();
 					throw new Error("Session expired");
 				}
-				if (res.status === 403 && message === "password change required") showChange(true);
+				if (res.status === 403 && message === PASSWORD_CHANGE_REQUIRED_ERROR) showChange(true);
 				throw new Error(message);
 			}
 			return data;
@@ -339,6 +351,19 @@ function isNewestRegionRead(region, seq) {
 	return state.regionReads[region] === seq;
 }
 
+// An action writes to the page only while the session that started it is still the current one, so a failure that arrives after the session ended cannot leave the previous account's error line for the next account to read.
+function sessionEpoch() {
+	return state.sessionEpoch;
+}
+
+function isCurrentSession(epoch) {
+	return state.sessionEpoch === epoch;
+}
+
+function countText(count, singular, plural) {
+	return count + " " + (count === 1 ? singular : plural);
+}
+
 function shortId(id) {
 	return id ? String(id).slice(0, 8) : "\u2014";
 }
@@ -357,10 +382,9 @@ function centsText(cents) {
 }
 
 function setConnection(connected) {
-	state.connected = connected;
 	const node = $("connection");
 	node.textContent = connected ? "connected" : "disconnected";
-	node.className = "conn " + (connected ? "conn-on" : "conn-off");
+	setClassName(node, "conn " + (connected ? "conn-on" : "conn-off"));
 }
 
 // Ending a session drops everything the account that just left put on the page: the next account to sign in on this tab would otherwise see it, and would keep seeing it wherever its own first read fails.
@@ -386,10 +410,11 @@ function clearSession() {
 	state.instance = null;
 	state.queue = [];
 	state.outputs = [];
-	state.jobs = [];
 	state.telaUsers = [];
 	state.sshKeys = [];
 	state.sshKeysLoaded = false;
+	// An action the previous account started belongs to the session that just ended, so a failure it reports for a request still in flight lands nowhere.
+	state.sessionEpoch += 1;
 	// A read the previous account started is no longer the newest read of its region, so its answer lands nowhere.
 	Object.keys(state.regionReads).forEach(function (region) {
 		state.regionReads[region] += 1;
@@ -430,10 +455,10 @@ function showLogin() {
 	setUserMenuOpen(false);
 	// The views belong to the account that just left, so the next sign-in starts on the Overview; refreshAll() reads everything the Overview needs, while the views behind the other nav items reload when they are selected.
 	selectTab("dashboard");
-	$("loginView").hidden = false;
-	$("changeView").hidden = true;
-	$("appView").hidden = true;
-	$("sessionView").hidden = true;
+	setHidden($("loginView"), false);
+	setHidden($("changeView"), true);
+	setHidden($("appView"), true);
+	setHidden($("sessionView"), true);
 	if (state.eventSource) {
 		state.eventSource.close();
 		state.eventSource = null;
@@ -442,15 +467,14 @@ function showLogin() {
 }
 
 function showChange(forced) {
-	$("loginView").hidden = true;
-	$("changeView").hidden = false;
-	$("appView").hidden = true;
-	$("sessionView").hidden = true;
+	setHidden($("loginView"), true);
+	setHidden($("changeView"), false);
+	setHidden($("appView"), true);
+	setHidden($("sessionView"), true);
 	// A forced change is the only way forward, so it offers no way back to the app; a voluntary one is entered from the app and returns there.
-	$("changeSubtitle").textContent = forced
-		? "You must set a new password before continuing."
-		: "Choose a new password for this account.";
-	$("changeCancel").hidden = forced;
+	const subtitle = forced ? "You must set a new password before continuing." : "Choose a new password for this account.";
+	$("changeSubtitle").textContent = subtitle;
+	setHidden($("changeCancel"), forced);
 	setError("changeError", "");
 	if (state.eventSource) {
 		state.eventSource.close();
@@ -464,13 +488,13 @@ function showApp() {
 		showChange(true);
 		return Promise.resolve();
 	}
-	$("loginView").hidden = true;
-	$("changeView").hidden = true;
-	$("appView").hidden = false;
-	$("sessionView").hidden = true;
+	setHidden($("loginView"), true);
+	setHidden($("changeView"), true);
+	setHidden($("appView"), false);
+	setHidden($("sessionView"), true);
 	$("whoami").textContent = state.user ? state.user.username + (state.user.isAdmin ? " (admin)" : "") : "";
 	document.querySelectorAll(".admin-only").forEach(function (node) {
-		node.hidden = !(state.user && state.user.isAdmin);
+		setHidden(node, !(state.user && state.user.isAdmin));
 	});
 	applyInstanceActions();
 	return refreshAll().then(function () {
@@ -514,21 +538,19 @@ function selectAdminSection(name) {
 }
 
 function setUserMenuOpen(open) {
-	$("userMenu").hidden = !open;
+	setHidden($("userMenu"), !open);
 	$("userMenuBtn").setAttribute("aria-expanded", open ? "true" : "false");
 }
 
-// The app opens on the Overview, so the status read it starts on the way in reports its failure on the Overview's own error line rather than on the Logs view's line, which the Overview never shows.
 function refreshAll() {
 	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus("dashboardError")]);
 }
 
-// The instance read and the status snapshot that carries the prerequisites feed the one Overview view, so a refresh of it has to re-read both, and the status read reports its failure on the Overview's own error line rather than on the Logs view's line, which the Overview never shows.
 function loadDashboard() {
 	return Promise.all([loadInstance(), loadStatus("dashboardError")]);
 }
 
-// A prerequisite re-check retries the control-key registration before it probes, so the Re-check button, the Admin Reload and the Overview Refresh all run this one call.
+// A prerequisite re-check retries the control-key registration before it probes.
 function probePrerequisites() {
 	return api("api/prerequisites", { method: "POST" }).then(function (data) {
 		renderPrerequisites(data.prerequisites);
@@ -536,19 +558,20 @@ function probePrerequisites() {
 	});
 }
 
-function setButtonBusy(button, busy) {
-	button.disabled = busy;
-	button.setAttribute("aria-busy", busy ? "true" : "false");
-	button.classList.toggle("busy", busy);
+// A select is a replaced element and cannot paint the ::after a busy button draws its spinner in, so the busy class goes only on the controls that can show it while every control still gets the disabled state and the aria-busy attribute.
+function setControlBusy(control, busy) {
+	control.disabled = busy;
+	control.setAttribute("aria-busy", busy ? "true" : "false");
+	if (control.tagName === "BUTTON") control.classList.toggle("busy", busy);
 }
 
-// A button that drives an async panel action disables itself and shows a spinner until the action settles either way, so a rejected action cannot leave the button stuck busy.
-function withBusyButton(button, action) {
-	setButtonBusy(button, true);
+// A control that drives an async panel action disables itself until the action settles either way, so a rejected action cannot leave it stuck busy.
+function withBusyControl(control, action) {
+	setControlBusy(control, true);
 	return action().then(function () {
-		setButtonBusy(button, false);
+		setControlBusy(control, false);
 	}, function (err) {
-		setButtonBusy(button, false);
+		setControlBusy(control, false);
 		throw err;
 	});
 }
@@ -556,7 +579,7 @@ function withBusyButton(button, action) {
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
 	const errors = errorSnapshot(["dashboardError", "instanceError"]);
-	return withBusyButton($("refreshDashboard"), function () {
+	return withBusyControl($("refreshDashboard"), function () {
 		return recheckPrerequisites().then(function (failure) {
 			return loadDashboard().then(function () {
 				if (failure !== null) setError("dashboardError", failure);
@@ -605,27 +628,27 @@ function loadCost() {
 	});
 }
 
-function renderInstance(view) {
-	const status = view.status || "absent";
+function renderInstance(instance) {
+	const status = instance.status || "absent";
 	const entries = [{ key: "status", label: "Status", value: status, className: status === "ready" ? "ok" : status === "error" ? "bad" : "warn" }];
-	if (view.derived) entries.push({ key: "derived", label: "Derived", value: view.derived });
-	if (view.uuid) entries.push({ key: "uuid", label: "UUID", value: view.uuid, mono: true });
-	if (view.ip) entries.push({ key: "ip", label: "IP", value: view.ip, mono: true });
-	if (view.productName) entries.push({ key: "product", label: "Product", value: view.productName });
-	// The instance view carries a price only once a record exists, so the row waits for one instead of reading "unknown" for the whole of a deployment that has not launched yet.
-	if (typeof view.priceCentsPerHour === "number") entries.push({ key: "price", label: "Price", value: centsText(view.priceCentsPerHour) + " / hr" });
-	if (view.launchedAt) entries.push({ key: "launched", label: "Launched", value: view.launchedAt });
-	if (view.launchWarning) entries.push({ key: "warning", label: "Warning", value: view.launchWarning, className: "warn" });
-	if (view.lastError) entries.push({ key: "lastError", label: "Last error", value: view.lastError, className: "bad" });
+	if (instance.derived) entries.push({ key: "derived", label: "Derived", value: instance.derived });
+	if (instance.uuid) entries.push({ key: "uuid", label: "UUID", value: instance.uuid, mono: true });
+	if (instance.ip) entries.push({ key: "ip", label: "IP", value: instance.ip, mono: true });
+	if (instance.productName) entries.push({ key: "product", label: "Product", value: instance.productName });
+	// The instance record carries a price only once it exists, so the row waits for one instead of reading "unknown" for the whole of a deployment that has not launched yet.
+	if (typeof instance.priceCentsPerHour === "number") entries.push({ key: "price", label: "Price", value: centsText(instance.priceCentsPerHour) + " / hr" });
+	if (instance.launchedAt) entries.push({ key: "launched", label: "Launched", value: instance.launchedAt });
+	if (instance.launchWarning) entries.push({ key: "warning", label: "Warning", value: instance.launchWarning, className: "warn" });
+	if (instance.lastError) entries.push({ key: "lastError", label: "Last error", value: instance.lastError, className: "bad" });
 	renderFields($("instanceInfo"), entries);
 	applyInstanceActions();
 }
 
 // The server acts only on an instance it holds an id for and the vendor only on one it has not torn down, so the buttons follow a live instance: a failure record carrying a termination time names an instance that is already gone, so it offers a fresh launch instead of offering restart and terminate for an instance the vendor no longer has.
-function instanceActionVisibility(view) {
-	const status = view && view.status ? view.status : "absent";
-	const hasInstance = Boolean(view && view.uuid);
-	const terminated = Boolean(view && view.terminatedAt);
+function instanceActionVisibility(instance) {
+	const status = instance && instance.status ? instance.status : "absent";
+	const hasInstance = Boolean(instance && instance.uuid);
+	const terminated = Boolean(instance && instance.terminatedAt);
 	const live = hasInstance && !terminated;
 	// A launching record carries no vendor id until the vendor answers, so a restart has nothing to reboot and is refused, while a terminate is admitted and stops the launch at its next step: keeping it on offer is what lets the page end an accidental launch.
 	const launching = status === "launching" && !terminated;
@@ -637,20 +660,19 @@ function instanceActionVisibility(view) {
 
 function applyInstanceActions() {
 	const allowed = instanceActionVisibility(state.instance);
-	$("launchBtn").hidden = !allowed.launch;
-	$("troubleshoot").hidden = !allowed.restart;
-	$("restartBtn").hidden = !allowed.restart;
-	$("terminateBtn").hidden = !allowed.terminate;
+	setHidden($("launchBtn"), !allowed.launch);
+	setHidden($("troubleshoot"), !allowed.restart);
+	setHidden($("restartBtn"), !allowed.restart);
+	setHidden($("terminateBtn"), !allowed.terminate);
 }
 
-// Each read the cost block shows answers with either its payload or the reason it failed, so a read the page could not complete still names why instead of leaving its rows out of the panel.
 function costEntries(availability, balance) {
 	const entries = [];
 	if (!availability.ok) {
 		// A capacity read the page could not complete keeps its row and names the failure the way the balance read beside it does.
 		entries.push({ key: "capacity", label: "Capacity", value: availability.message, className: "bad" });
 	} else if (availability.data && availability.data.availability) {
-		appendCapacityEntries(entries, availability.data.availability);
+		appendAvailabilityEntries(entries, availability.data.availability);
 	}
 	if (!balance.ok) {
 		// Both amounts come from one answer, so a failed read names the same reason on both rows instead of showing an amount the page made up.
@@ -671,15 +693,14 @@ function costEntries(availability, balance) {
 }
 
 // A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
-// A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
-function appendCapacityEntries(entries, a) {
-	entries.push({ key: "capacity", label: "Capacity", value: a.launchable ? "available" : "unavailable", className: a.launchable ? "ok" : "bad" });
-	const readFailure = a.inventoryRead === "failed" ? "vendor inventory read failed" + (a.inventoryReadReason ? ": " + a.inventoryReadReason : "") : "";
-	const refusal = a.refusal || readFailure;
+function appendAvailabilityEntries(entries, availability) {
+	entries.push({ key: "capacity", label: "Capacity", value: availability.launchable ? "available" : "unavailable", className: availability.launchable ? "ok" : "bad" });
+	const readFailure = availability.inventoryRead === "failed" ? "vendor inventory read failed" + (availability.inventoryReadReason ? ": " + availability.inventoryReadReason : "") : "";
+	const refusal = availability.refusal || readFailure;
 	if (refusal) entries.push({ key: "refusal", label: "Refusal", value: refusal, className: "bad" });
-	if (a.productName) entries.push({ key: "product", label: "Product", value: a.productName });
-	if (a.regionsWithCapacityAvailable && a.regionsWithCapacityAvailable.length) {
-		entries.push({ key: "regions", label: "Regions", value: a.regionsWithCapacityAvailable.join(", ") });
+	if (availability.productName) entries.push({ key: "product", label: "Product", value: availability.productName });
+	if (availability.regionsWithCapacityAvailable && availability.regionsWithCapacityAvailable.length) {
+		entries.push({ key: "regions", label: "Regions", value: availability.regionsWithCapacityAvailable.join(", ") });
 	}
 }
 
@@ -755,7 +776,7 @@ function updateQueueRow(nodes, entry) {
 }
 
 function renderQueue() {
-	setText($("queueDepth"), state.queue.length + " job(s)");
+	setText($("queueDepth"), countText(state.queue.length, "job", "jobs"));
 	reconcileKeyed($("queueBody"), queueEntries(), createQueueRow, updateQueueRow);
 }
 
@@ -772,39 +793,45 @@ function onQueueAction(event) {
 	if (action === "cancel") cancelJob(button, row.dataset.key);
 }
 
+// A queue action sends its request and repaints the queue, so a refusal lands on the queue's error line and the reload that follows a success clears a line nothing has written since.
+function runQueueAction(button, request) {
+	const errors = errorSnapshot(["queueError"]);
+	const epoch = sessionEpoch();
+	return withBusyControl(button, function () {
+		return request()
+			.then(loadQueue)
+			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
+				setError("queueError", err.message);
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
+}
+
 // The row's buttons carry their job's id rather than the row's position, so a reorder or a refresh never leaves a button aiming at the position its row used to hold.
 function moveJob(button, id, offset) {
 	const index = state.queue.findIndex(function (job) { return job.id === id; });
 	if (index < 0 || index + offset < 0) return Promise.resolve();
-	const errors = errorSnapshot(["queueError"]);
-	return withBusyButton(button, function () {
-		return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } })
-			.then(loadQueue)
-			.catch(function (err) { setError("queueError", err.message); });
-	}).then(function () { clearUnchangedErrors(errors); });
+	return runQueueAction(button, function () {
+		return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } });
+	});
 }
 
 function bumpJob(button, id) {
-	const errors = errorSnapshot(["queueError"]);
-	return withBusyButton(button, function () {
-		return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
-			.then(loadQueue)
-			.catch(function (err) { setError("queueError", err.message); });
-	}).then(function () { clearUnchangedErrors(errors); });
+	return runQueueAction(button, function () {
+		return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" });
+	});
 }
 
 function cancelJob(button, id) {
-	const errors = errorSnapshot(["queueError"]);
-	return withBusyButton(button, function () {
-		return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" })
-			.then(loadQueue)
-			.catch(function (err) { setError("queueError", err.message); });
-	}).then(function () { clearUnchangedErrors(errors); });
+	return runQueueAction(button, function () {
+		return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" });
+	});
 }
 
 function loadOutputs() {
 	const params = new URLSearchParams();
-	if ($("filterUser").value.trim()) params.set("owner", $("filterUser").value.trim());
+	const userFilter = $("filterUser").value.trim();
+	if (userFilter) params.set("owner", userFilter);
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
@@ -823,7 +850,7 @@ function loadOutputs() {
 
 function applyOutputFilters() {
 	const errors = errorSnapshot(["outputsError"]);
-	return withBusyButton($("applyFilters"), function () {
+	return withBusyControl($("applyFilters"), function () {
 		return loadOutputs();
 	}).then(function () { clearUnchangedErrors(errors); });
 }
@@ -915,30 +942,33 @@ function openPreview(output) {
 		link.setAttribute("download", "");
 		content.appendChild(link);
 	}
-	$("previewModal").hidden = false;
+	setHidden($("previewModal"), false);
 }
 
 function closePreview() {
 	const content = $("previewContent");
 	clear(content);
-	$("previewModal").hidden = true;
+	setHidden($("previewModal"), true);
 	const previous = state.lastFocused;
 	state.lastFocused = null;
 	if (previous && typeof previous.focus === "function") previous.focus();
 }
 
 function loadJobs() {
+	const seq = beginRegionRead("jobs");
 	return api("api/jobs").then(function (data) {
-		state.jobs = itemsOf(data, "jobs");
+		if (!isNewestRegionRead("jobs", seq)) return;
+		const jobs = itemsOf(data, "jobs");
 		const select = $("logJobSelect");
 		const current = select.value;
 		const options = [{ key: "", label: JOB_SELECT_PLACEHOLDER }];
-		state.jobs.forEach(function (job) {
+		jobs.forEach(function (job) {
 			options.push({ key: job.id, label: job.model + " \u00b7 " + shortId(job.id) + " \u00b7 " + job.status });
 		});
 		reconcileOptions(select, options);
 		if (select.value !== current) select.value = current;
 	}).catch(function (err) {
+		if (!isNewestRegionRead("jobs", seq)) return;
 		setError("jobLogError", err.message);
 	});
 }
@@ -964,12 +994,10 @@ function loadStatus(errorSlot) {
 
 function refreshStatusSnapshot() {
 	const errors = errorSnapshot(["statusError"]);
-	return withBusyButton($("refreshStatus"), function () {
+	return withBusyControl($("refreshStatus"), function () {
 		return loadStatus("statusError");
 	}).then(function () {
 		clearUnchangedErrors(errors);
-	}).catch(function (err) {
-		setError("statusError", err.message);
 	});
 }
 
@@ -986,19 +1014,22 @@ function renderPrerequisites(report) {
 }
 
 function loadJobLog() {
+	const seq = beginRegionRead("jobLog");
 	const id = $("logJobSelect").value;
 	const view = $("jobLogView");
 	if (!id) {
 		setText(view, "");
 		return Promise.resolve();
 	}
-	return withBusyButton($("loadLog"), function () {
+	return withBusyControl($("loadLog"), function () {
 		return api("api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
+			if (!isNewestRegionRead("jobLog", seq)) return;
 			const lines = itemsOf(data, "lines");
 			setText(view, lines.map(function (line) {
 				return (line.ts || "") + " [" + line.stream + "] " + line.line;
 			}).join("\n"));
 		}).catch(function (err) {
+			if (!isNewestRegionRead("jobLog", seq)) return;
 			setText(view, err.message);
 		});
 	});
@@ -1006,15 +1037,18 @@ function loadJobLog() {
 
 function loadControlLog(button) {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
+	const seq = beginRegionRead("controlLog");
 	showLogLoading($("controlLogView"));
-	return withBusyButton(button, function () {
+	return withBusyControl(button, function () {
 		return api("api/logs").then(function (data) {
+			if (!isNewestRegionRead("controlLog", seq)) return;
 			withdrawRegionLoading($("controlLogView"));
 			const lines = itemsOf(data, "lines");
 			setText($("controlLogView"), lines.join("\n"));
-			// The error line holds until the user dismisses it, so opening the view again clears it only once this read has come back.
+			// The error line holds until the operator dismisses it, so opening the view again clears it only once this read has come back.
 			setError("controlLogError", "");
 		}).catch(function (err) {
+			if (!isNewestRegionRead("controlLog", seq)) return;
 			withdrawRegionLoading($("controlLogView"));
 			setError("controlLogError", err.message);
 		});
@@ -1051,6 +1085,13 @@ const readJobsForEvents = coalesce(loadJobs);
 const readOutputsForEvents = coalesce(loadOutputs);
 const readInstanceForEvents = coalesce(loadInstance);
 
+// An event payload arrives as text, so it goes through the same JSON boundary a response body does; a payload the page cannot read names the event that carried it instead of failing inside a second parse.
+function eventData(event) {
+	const parsed = parseJsonText(event.data);
+	if (!parsed.ok) throw new Error("the " + event.type + " event carried no readable JSON payload");
+	return parsed.value;
+}
+
 function connectEvents() {
 	if (state.eventSource) state.eventSource.close();
 	const source = new EventSource(apiUrl("api/events"));
@@ -1058,18 +1099,13 @@ function connectEvents() {
 	source.onopen = function () { setConnection(true); };
 	source.onerror = function () { setConnection(false); };
 	source.addEventListener("queue.updated", function (event) {
-		const data = JSON.parse(event.data);
+		const data = eventData(event);
 		state.queue = Array.isArray(data.jobs) ? data.jobs : state.queue;
 		if (state.tab === "queue") renderQueue();
 	});
 	source.addEventListener("job.updated", function () {
 		if (state.tab === "queue") readQueueForEvents();
 		if (state.tab === "logs") readJobsForEvents();
-	});
-	source.addEventListener("job.progress", function (event) {
-		const data = JSON.parse(event.data);
-		const job = state.queue.find(function (item) { return item.id === data.jobId; });
-		if (job && data.step) job.step = data.step;
 	});
 	source.addEventListener("output.updated", function () {
 		if (state.tab === "outputs") readOutputsForEvents();
@@ -1078,22 +1114,24 @@ function connectEvents() {
 		if (state.tab === "dashboard") readInstanceForEvents();
 	});
 	source.addEventListener("watchdog.reminder", function (event) {
-		const data = JSON.parse(event.data);
-		notice("Instance will be torn down in about " + data.minutesRemaining + " minute(s).");
+		const data = eventData(event);
+		notice("Instance will be torn down in about " + countText(data.minutesRemaining, "minute", "minutes") + ".");
 	});
 	source.addEventListener("admission", function (event) {
-		const data = JSON.parse(event.data);
+		const data = eventData(event);
 		if (data.ok === false && data.detail) notice("Admission waiting: " + data.reason + " (" + data.detail + ")");
 	});
 }
 
 function launchInstance() {
 	const errors = errorSnapshot(["instanceError"]);
-	return withBusyButton($("launchBtn"), function () {
+	const epoch = sessionEpoch();
+	return withBusyControl($("launchBtn"), function () {
 		return api("api/instance/launch", { method: "POST", json: {} }).then(loadInstance);
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("instanceError", err.message);
 	});
 }
@@ -1108,15 +1146,15 @@ function sharedWorkSummary(snapshot) {
 	const running = countField(snapshot, "runningJobs");
 	const interrupted = countField(snapshot, "interruptedJobs");
 	const parts = [];
-	if (running > 0) parts.push(running + (running === 1 ? " job is running" : " jobs are running"));
-	if (queued > 0) parts.push(queued + (queued === 1 ? " job is queued" : " jobs are queued"));
-	if (interrupted > 0) parts.push(interrupted + (interrupted === 1 ? " job is interrupted" : " jobs are interrupted"));
+	if (running > 0) parts.push(countText(running, "job is running", "jobs are running"));
+	if (queued > 0) parts.push(countText(queued, "job is queued", "jobs are queued"));
+	if (interrupted > 0) parts.push(countText(interrupted, "job is interrupted", "jobs are interrupted"));
 	if (parts.length === 0) return "No jobs are queued, running, or interrupted on the shared instance.";
 	const listed = parts.length === 1 ? parts[0] : parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
 	return "Currently " + listed + " on the shared instance.";
 }
 
-// The counts are read as the dialog opens, and a read that fails says so instead of reporting an idle instance, so the user never decides on work the page could not see; the host-status probe is left out so a slow or hung instance cannot hold the prompt for its SSH timeout.
+// The counts are read as the dialog opens, and a read that fails says so instead of reporting an idle instance, so the operator never decides on work the page could not see; the host-status probe is left out so a slow or hung instance cannot hold the prompt for its SSH timeout.
 function confirmInstanceAction(question) {
 	return api("api/status?host=skip").then(function (snapshot) {
 		return confirm(question + " " + sharedWorkSummary(snapshot));
@@ -1127,7 +1165,8 @@ function confirmInstanceAction(question) {
 
 function restartInstance() {
 	const errors = errorSnapshot(["instanceError"]);
-	return withBusyButton($("restartBtn"), function () {
+	const epoch = sessionEpoch();
+	return withBusyControl($("restartBtn"), function () {
 		return confirmInstanceAction("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.").then(function (confirmed) {
 			if (!confirmed) return;
 			return api("api/instance/restart", { method: "POST" }).then(loadInstance);
@@ -1135,16 +1174,19 @@ function restartInstance() {
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("instanceError", err.message);
 	});
 }
 
 function terminateInstance() {
 	const errors = errorSnapshot(["instanceError"]);
-	return withBusyButton($("terminateBtn"), function () {
+	const epoch = sessionEpoch();
+	return withBusyControl($("terminateBtn"), function () {
 		return confirmInstanceAction("Terminate the shared instance for every user? The instance stops being available to everyone.").then(function (confirmed) {
 			if (!confirmed) return;
 			return api("api/instance/terminate", { method: "POST", json: {} }).then(function () {
+				if (!isCurrentSession(epoch)) return;
 				notice("Termination requested.");
 				return loadInstance();
 			});
@@ -1152,6 +1194,7 @@ function terminateInstance() {
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("instanceError", err.message);
 	});
 }
@@ -1170,7 +1213,7 @@ function onLogin(event) {
 	button.disabled = true;
 	api("api/auth/login", {
 		method: "POST",
-		public: true,
+		suppressUnauthorizedHandling: true,
 		json: { username: $("username").value, password: $("password").value }
 	}).then(function (data) {
 		state.user = data.user;
@@ -1191,18 +1234,18 @@ function clearChangeForm() {
 
 function onChangePassword(event) {
 	event.preventDefault();
-	const next = $("newPassword").value;
-	if (next !== $("confirmPassword").value) {
+	const newPassword = $("newPassword").value;
+	if (newPassword !== $("confirmPassword").value) {
 		setError("changeError", "New passwords do not match.");
 		return;
 	}
-	if (next.length < MIN_PASSWORD_LENGTH) {
+	if (newPassword.length < MIN_PASSWORD_LENGTH) {
 		setError("changeError", "New password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
 		return;
 	}
 	api("api/auth/change-password", {
 		method: "POST",
-		json: { currentPassword: $("currentPassword").value, newPassword: next }
+		json: { currentPassword: $("currentPassword").value, newPassword: newPassword }
 	}).then(function (data) {
 		if (data && data.user) state.user = data.user;
 		else if (state.user) state.user.mustChangePassword = false;
@@ -1221,7 +1264,7 @@ function cancelPasswordChange() {
 // The select holds the previous visit's key options until the Massed listing answers again, and a pick in that window has no key list to save against, so the wait shows as a disabled select holding only the placeholder.
 function setSshKeySelectPending() {
 	const select = $("setExtraSshKeyName");
-	reconcileOptions(select, [{ key: "", label: "attach no extra key" }]);
+	reconcileOptions(select, [{ key: "", label: NO_EXTRA_SSH_KEY_LABEL }]);
 	select.value = "";
 	select.disabled = true;
 }
@@ -1240,13 +1283,13 @@ function setFieldValue(input, value) {
 function renderSettings(settings) {
 	state.runtime = settings;
 	setFieldValue($("setPublicOrigin"), settings.web.publicOrigin);
-	setFieldValue($("setLoraUrl"), settings.tela.loraUrl || "");
+	setFieldValue($("setLoraUrl"), settings.tela.loraUrl);
 	setFieldValue($("setLoraStrength"), settings.tela.loraStrength);
-	setFieldValue($("setSampler"), settings.tela.sampler || "");
-	setFieldValue($("setSigmaKnots"), settings.tela.sigmaKnots || "");
-	setFieldValue($("setSteps"), settings.tela.steps ?? "");
-	setFieldValue($("setShift"), settings.tela.shift || "");
-	setFieldValue($("setCfg"), settings.tela.cfg ?? "");
+	setFieldValue($("setSampler"), settings.tela.sampler);
+	setFieldValue($("setSigmaKnots"), settings.tela.sigmaKnots);
+	setFieldValue($("setSteps"), settings.tela.steps);
+	setFieldValue($("setShift"), settings.tela.shift);
+	setFieldValue($("setCfg"), settings.tela.cfg);
 	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
 	if (state.sshKeysLoaded) renderSshKeyOptions();
 }
@@ -1255,7 +1298,7 @@ function renderSettings(settings) {
 function renderSshKeyOptions() {
 	const select = $("setExtraSshKeyName");
 	const stored = state.runtime && state.runtime.massed ? state.runtime.massed.extraSshKeyName || "" : select.value;
-	const options = [{ key: "", label: "attach no extra key" }];
+	const options = [{ key: "", label: NO_EXTRA_SSH_KEY_LABEL }];
 	state.sshKeys.forEach(function (key) {
 		options.push({ key: key.name, label: key.name });
 	});
@@ -1268,24 +1311,30 @@ function renderSshKeyOptions() {
 }
 
 function loadSshKeys() {
+	const seq = beginRegionRead("sshKeys");
 	return api("api/settings/ssh-keys")
 		.then(function (data) {
+			if (!isNewestRegionRead("sshKeys", seq)) return;
 			state.sshKeys = itemsOf(data, "sshKeys");
 			if (data.sshKeysRead === "failed") {
 				setError("sshKeysError", "The Massed SSH key listing could not be read" + (data.sshKeysReadReason ? " (" + data.sshKeysReadReason + ")" : "") + "; only a key already saved is offered.");
 			}
 		})
 		.catch(function (err) {
+			if (!isNewestRegionRead("sshKeys", seq)) return;
 			setError("sshKeysError", err.message);
 		})
 		.then(function () {
+			if (!isNewestRegionRead("sshKeys", seq)) return;
 			state.sshKeysLoaded = true;
 			renderSshKeyOptions();
 		});
 }
 
 function loadSecrets() {
+	const seq = beginRegionRead("secrets");
 	return api("api/settings/secrets").then(function (data) {
+		if (!isNewestRegionRead("secrets", seq)) return;
 		const status = data.secrets || {};
 		// The stored SSH key is generated by the control plane and has no row in this table, so only the secrets the table renders are updated here.
 		["massedToken", "hfToken"].forEach(function (name) {
@@ -1300,22 +1349,29 @@ function loadSecrets() {
 // A listing answers with the state the server held when it handled the read, so the mint counter captured here tells the render which mints the answer can know about.
 function loadTelaLinks() {
 	const listingSeq = state.telaLinkMintSeq;
+	const seq = beginRegionRead("telaLinks");
 	showTableLoading($("telaLinksBody"), TELA_LINK_COLUMNS);
 	return api("api/users").then(function (data) {
+		if (!isNewestRegionRead("telaLinks", seq)) return;
 		state.telaUsers = itemsOf(data, "users");
 		renderTelaLinks(listingSeq);
 	}).catch(function (err) {
+		if (!isNewestRegionRead("telaLinks", seq)) return;
 		withdrawRegionLoading($("telaLinksBody"));
 		setError("telaLinksError", err.message);
 	});
 }
 
+function telaLinkEntries() {
+	if (state.telaUsers.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
+	return state.telaUsers.map(function (user) {
+		return { key: user.id, user: user };
+	});
+}
+
 function renderTelaLinks(listingSeq) {
 	pruneTelaLinks(listingSeq);
-	const entries = state.telaUsers.length === 0
-		? [{ key: EMPTY_STATE_KEY, empty: true }]
-		: state.telaUsers.map(function (user) { return { key: user.id, user: user }; });
-	reconcileKeyed($("telaLinksBody"), entries, createUserRow, updateUserRow);
+	reconcileKeyed($("telaLinksBody"), telaLinkEntries(), createUserRow, updateUserRow);
 }
 
 // A minted link is that account's Tela bearer secret, so it is dropped from the map and from the rows when the session ends: a row left in the DOM keeps its value for whoever signs in on this tab next.
@@ -1439,7 +1495,7 @@ function onCreateUser(event) {
 		return Promise.resolve();
 	}
 	const errors = errorSnapshot(["createUserError"]);
-	return withBusyButton($("createUserForm").querySelector("button[type=submit]"), function () {
+	return withBusyControl($("createUserForm").querySelector("button[type=submit]"), function () {
 		return api("api/users", {
 			method: "POST",
 			json: { username: username, password: password, isAdmin: $("newUserIsAdmin").checked }
@@ -1461,9 +1517,11 @@ function clearCreateUserForm() {
 
 function rotateTelaSecret(button, id) {
 	const errors = errorSnapshot(["telaLinksError"]);
-	return withBusyButton(button, function () {
+	const epoch = sessionEpoch();
+	return withBusyControl(button, function () {
 		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
 			.then(function (data) {
+				if (!isCurrentSession(epoch)) return;
 				state.telaLinkMintSeq += 1;
 				state.telaLinksByUser[id] = {
 					link: data.link,
@@ -1474,6 +1532,7 @@ function rotateTelaSecret(button, id) {
 				return loadTelaLinks();
 			})
 			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
 				setError("telaLinksError", err.message);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });
@@ -1481,14 +1540,17 @@ function rotateTelaSecret(button, id) {
 
 function revokeTelaSecret(button, id) {
 	const errors = errorSnapshot(["telaLinksError"]);
-	return withBusyButton(button, function () {
+	const epoch = sessionEpoch();
+	return withBusyControl(button, function () {
 		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
 			.then(function () {
+				if (!isCurrentSession(epoch)) return;
 				delete state.telaLinksByUser[id];
 				notice("Link revoked.");
 				return loadTelaLinks();
 			})
 			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
 				setError("telaLinksError", err.message);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });
@@ -1510,8 +1572,10 @@ function copyTelaLink(input, link) {
 
 function loadOwnTelaLink() {
 	const readSeq = state.ownTelaLinkMintSeq;
+	const seq = beginRegionRead("ownTelaLink");
 	showFieldsLoading($("telaLinkInfo"));
 	return api("api/users/me/tela-secret").then(function (data) {
+		if (!isNewestRegionRead("ownTelaLink", seq)) return;
 		const createdAt = data && typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
 		if (state.ownTelaLinkMintSeq === readSeq) {
 			pruneOwnTelaLink(createdAt);
@@ -1519,6 +1583,7 @@ function loadOwnTelaLink() {
 		}
 		renderOwnTelaLink();
 	}).catch(function (err) {
+		if (!isNewestRegionRead("ownTelaLink", seq)) return;
 		withdrawRegionLoading($("telaLinkInfo"));
 		setError("telaLinkError", err.message);
 	});
@@ -1547,7 +1612,7 @@ function pruneOwnTelaLink(readCreatedAt) {
 
 function rotateOwnTelaLink() {
 	const errors = errorSnapshot(["telaLinkError"]);
-	return withBusyButton($("rotateTelaLinkBtn"), function () {
+	return withBusyControl($("rotateTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "POST" }).then(function (data) {
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = data.link;
@@ -1565,7 +1630,7 @@ function rotateOwnTelaLink() {
 
 function revokeOwnTelaLink() {
 	const errors = errorSnapshot(["telaLinkError"]);
-	return withBusyButton($("revokeTelaLinkBtn"), function () {
+	return withBusyControl($("revokeTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "DELETE" }).then(function () {
 			// The sequence advances on a revoke as well as a mint, so a read issued before this revoke cannot repaint the link it just removed.
 			state.ownTelaLinkMintSeq += 1;
@@ -1591,21 +1656,24 @@ function clearOwnTelaLink() {
 
 function reloadOwnTelaLink() {
 	const errors = errorSnapshot(["telaLinkError"]);
-	return withBusyButton($("refreshTelaLink"), function () {
+	return withBusyControl($("refreshTelaLink"), function () {
 		return loadOwnTelaLink();
 	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-// Opening the Admin view reads it alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the Overview Refresh run it.
+// Opening the Admin view reads it alone and starts no prerequisite re-check.
 function loadSettings() {
+	const seq = beginRegionRead("settings");
 	state.sshKeysLoaded = false;
 	setSshKeySelectPending();
 	return api("api/settings")
 		.then(function (data) {
+			if (!isNewestRegionRead("settings", seq)) return;
 			renderSettings(data.runtime);
 			return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
 		})
 		.catch(function (err) {
+			if (!isNewestRegionRead("settings", seq)) return;
 			setError("settingsError", err.message);
 		});
 }
@@ -1613,12 +1681,10 @@ function loadSettings() {
 // Reload re-checks the prerequisites as well as re-reading the Admin view, because the reason a registration failed is what an operator comes back to the Admin view to retry; the re-check runs beside the view read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the view's error slot.
 function reloadSettings() {
 	const errors = errorSnapshot(["settingsError", "sshKeysError", "telaLinksError"]);
-	return withBusyButton($("refreshSettings"), function () {
+	return withBusyControl($("refreshSettings"), function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
 	}).then(function () {
 		clearUnchangedErrors(errors);
-	}).catch(function (err) {
-		setError("settingsError", err.message);
 	});
 }
 
@@ -1650,13 +1716,16 @@ function applySavedKey(runtime) {
 // Both saves report a failure on the one settings error line and hand the saved runtime to the caller, which repaints the parts of the form its own input owns.
 function saveSettings(control, payload, applySavedRuntime) {
 	const errors = errorSnapshot(["settingsError"]);
-	return withBusyButton(control, function () {
+	const epoch = sessionEpoch();
+	return withBusyControl(control, function () {
 		return api("api/settings", { method: "PUT", json: payload })
 			.then(function (data) {
+				if (!isCurrentSession(epoch)) return;
 				notice("Settings saved.");
 				if (data && data.runtime) applySavedRuntime(data.runtime);
 			})
 			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
 				setError("settingsError", err.message);
 				// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to; a key listing that has not answered yet leaves the select pending.
 				if (state.runtime && state.sshKeysLoaded) renderSshKeyOptions();
@@ -1718,14 +1787,17 @@ function saveSecret(button, name) {
 		return Promise.resolve();
 	}
 	const errors = errorSnapshot(["settingsError"]);
-	return withBusyButton(button, function () {
+	const epoch = sessionEpoch();
+	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "PUT", json: { value: value } })
 			.then(function () {
+				if (!isCurrentSession(epoch)) return;
 				input.value = "";
 				notice(name + " saved.");
 				return loadSecrets();
 			})
 			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
 				setError("settingsError", err.message);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });
@@ -1733,13 +1805,16 @@ function saveSecret(button, name) {
 
 function deleteSecret(button, name) {
 	const errors = errorSnapshot(["settingsError"]);
-	return withBusyButton(button, function () {
+	const epoch = sessionEpoch();
+	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "DELETE" })
 			.then(function () {
+				if (!isCurrentSession(epoch)) return;
 				notice(name + " deleted.");
 				return loadSecrets();
 			})
 			.catch(function (err) {
+				if (!isCurrentSession(epoch)) return;
 				setError("settingsError", err.message);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });

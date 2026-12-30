@@ -31,7 +31,7 @@
 			<label for="currentPassword">Current password</label>
 			<input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required>
 			<label for="newPassword">New password</label>
-			<!-- Both minlength attributes below mirror the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
+			<!-- Both password fields below carry a minlength that mirrors the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
 			<input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
 			<label for="confirmPassword">Confirm new password</label>
 			<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
@@ -50,19 +50,19 @@
 			<span id="connection" class="conn conn-off" role="status" aria-live="polite">connecting</span>
 			<div class="topbar-right">
 				<div class="user-menu">
-					<button id="userMenuBtn" type="button" class="user-menu-button" aria-haspopup="menu" aria-expanded="false">
+					<button id="userMenuBtn" type="button" class="ghost user-menu-button" aria-haspopup="menu" aria-expanded="false">
 						<span id="whoami" class="user-menu-name"></span>
 						<svg class="icon" viewBox="0 0 16 16"><path d="M4.6 6.6 8 10l3.4-3.4"/></svg>
 					</button>
 					<div id="userMenu" class="menu" role="menu" hidden>
-						<button id="changePasswordBtn" type="button" class="menu-item" role="menuitem">Change password</button>
-						<button id="logoutBtn" type="button" class="menu-item" role="menuitem">Log out</button>
+						<button id="changePasswordBtn" type="button" class="ghost menu-item" role="menuitem">Change password</button>
+						<button id="logoutBtn" type="button" class="ghost menu-item" role="menuitem">Log out</button>
 					</div>
 				</div>
 			</div>
 		</header>
 
-		<nav class="sidebar" id="nav">
+		<nav id="nav" class="sidebar">
 			<button type="button" class="nav-item" data-tab="dashboard">
 				<svg class="icon" viewBox="0 0 16 16"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.2"/></svg>
 				<span>Overview</span>
@@ -91,7 +91,7 @@
 		</nav>
 
 		<main class="workspace">
-			<section class="view-panel" id="view-dashboard">
+			<section id="view-dashboard" class="view-panel">
 				<header class="view-head">
 					<h2 class="view-title">Overview</h2>
 					<div class="view-actions">
@@ -101,7 +101,7 @@
 				<div id="dashboardError" class="inline-error" hidden></div>
 				<div id="instanceError" class="inline-error" hidden></div>
 				<div class="overview-grid">
-					<section class="card card-instance" id="instanceCard">
+					<section class="card card-instance">
 						<header class="card-head">
 							<h3 class="card-title">Instance</h3>
 						</header>
@@ -113,14 +113,14 @@
 								<button id="launchBtn" type="button" class="primary">Launch</button>
 								<button id="terminateBtn" type="button" class="danger">Terminate</button>
 							</div>
-							<details class="troubleshoot" id="troubleshoot">
+							<details id="troubleshoot" class="troubleshoot">
 								<summary>Troubleshooting</summary>
 								<p class="helper">A restart re-runs the startup command the last launch used and takes the instance offline for every user until it boots again.</p>
-								<button id="restartBtn" type="button" class="ghost quiet">Restart</button>
+								<button id="restartBtn" type="button" class="ghost">Restart</button>
 							</details>
 						</footer>
 					</section>
-					<section class="card" id="costCard">
+					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Availability &amp; cost</h3>
 						</header>
@@ -128,7 +128,7 @@
 							<dl id="costInfo" class="kv"></dl>
 						</div>
 					</section>
-					<section class="card" id="prereqCard">
+					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Prerequisites</h3>
 						</header>
@@ -139,7 +139,7 @@
 				</div>
 			</section>
 
-			<section class="view-panel" id="view-queue">
+			<section id="view-queue" class="view-panel">
 				<header class="view-head">
 					<h2 class="view-title">Queue</h2>
 					<span id="queueDepth" class="helper"></span>
@@ -155,7 +155,7 @@
 				</div>
 			</section>
 
-			<section class="view-panel" id="view-outputs">
+			<section id="view-outputs" class="view-panel">
 				<header class="view-head">
 					<h2 class="view-title">Outputs</h2>
 					<div class="filters">
@@ -188,7 +188,7 @@
 				</div>
 			</section>
 
-			<section class="view-panel" id="view-tela">
+			<section id="view-tela" class="view-panel">
 				<header class="view-head">
 					<h2 class="view-title">Tela link</h2>
 					<div class="view-actions">
@@ -196,7 +196,7 @@
 					</div>
 				</header>
 				<div id="telaLinkError" class="inline-error" hidden></div>
-				<section class="card" id="ownLinkCard">
+				<section class="card">
 					<header class="card-head">
 						<h3 class="card-title">Your link</h3>
 					</header>
@@ -207,7 +207,7 @@
 							<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
 						</div>
 						<div id="telaLinkReveal" class="control-row" hidden>
-							<input id="telaLinkValue" type="text" class="mono" autocomplete="off" readonly aria-label="Your Tela link">
+							<input id="telaLinkValue" type="text" class="mono link-value" autocomplete="off" readonly aria-label="Your Tela link">
 							<button id="copyTelaLinkBtn" type="button">Copy</button>
 						</div>
 						<p class="helper">The link appears in this page after it is minted and cannot be shown again once the session ends.</p>
@@ -215,21 +215,66 @@
 				</section>
 			</section>
 
-			<section class="view-panel" id="view-settings">
+			<section id="view-logs" class="view-panel">
+				<header class="view-head">
+					<h2 class="view-title">Logs</h2>
+					<div class="view-actions">
+						<button id="refreshStatus" type="button" class="ghost">Refresh</button>
+					</div>
+				</header>
+				<div id="statusError" class="inline-error" hidden></div>
+				<div class="logs-grid">
+					<section class="card">
+						<header class="card-head">
+							<h3 class="card-title">Status snapshot</h3>
+						</header>
+						<div class="card-body">
+							<pre id="statusView" class="log-view"></pre>
+						</div>
+					</section>
+					<section class="card">
+						<header class="card-head">
+							<h3 class="card-title">Job log</h3>
+						</header>
+						<div class="card-body">
+							<div id="jobLogError" class="inline-error" hidden></div>
+							<div class="control-row">
+								<label class="field-inline">Job <select id="logJobSelect"></select></label>
+								<button id="loadLog" type="button" class="ghost">Load</button>
+							</div>
+							<pre id="jobLogView" class="log-view"></pre>
+						</div>
+					</section>
+					<section class="card admin-only logs-wide">
+						<header class="card-head">
+							<h3 class="card-title">Control plane log</h3>
+						</header>
+						<div class="card-body">
+							<div id="controlLogError" class="inline-error" hidden></div>
+							<div class="control-row">
+								<button id="loadControlLog" type="button" class="ghost">Load</button>
+							</div>
+							<pre id="controlLogView" class="log-view"></pre>
+						</div>
+					</section>
+				</div>
+			</section>
+
+			<section id="view-settings" class="view-panel">
 				<header class="view-head">
 					<h2 class="view-title">Admin</h2>
 					<div class="view-actions">
 						<button id="refreshSettings" type="button" class="ghost">Reload</button>
 					</div>
 				</header>
-				<div class="section-tabs" id="adminSections">
+				<div id="adminSections" class="section-tabs">
 					<button type="button" class="section-tab" data-section="runtime">Runtime</button>
 					<button type="button" class="section-tab" data-section="secrets">Secrets &amp; keys</button>
 					<button type="button" class="section-tab" data-section="users">Users</button>
 				</div>
 				<div id="settingsError" class="inline-error" hidden></div>
 
-				<div class="section-pane admin-only" id="admin-runtime">
+				<div id="admin-runtime" class="section-pane admin-only">
 					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Runtime</h3>
@@ -259,7 +304,7 @@
 								<label>Shift
 									<input id="setShift" type="text" placeholder="12/3">
 								</label>
-								<label>CFG
+								<label>Cfg
 									<input id="setCfg" type="text">
 								</label>
 								<p class="helper wide">Sampler, sigma schedule, steps, shift, and cfg apply only while a LoRA link is set, and steps and sigma schedule cannot both be set. Saved LoRA, sampler, sigma schedule, steps, shift, and cfg values are used on the next launch; a restart re-runs the startup command captured at launch, so the engine comes back on the values the last launch used.</p>
@@ -296,8 +341,8 @@
 					</section>
 				</div>
 
-				<div class="section-pane admin-only" id="admin-secrets">
-					<section class="card" id="secretsCard">
+				<div id="admin-secrets" class="section-pane admin-only">
+					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Secrets</h3>
 						</header>
@@ -331,8 +376,8 @@
 					</section>
 				</div>
 
-				<div class="section-pane admin-only" id="admin-users">
-					<section class="card" id="usersCard">
+				<div id="admin-users" class="section-pane admin-only">
+					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Users</h3>
 						</header>
@@ -346,7 +391,7 @@
 							</div>
 						</div>
 					</section>
-					<section class="card" id="createUserCard">
+					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Create user</h3>
 						</header>
@@ -363,54 +408,9 @@
 					</section>
 				</div>
 			</section>
-
-			<section class="view-panel" id="view-logs">
-				<header class="view-head">
-					<h2 class="view-title">Logs</h2>
-					<div class="view-actions">
-						<button id="refreshStatus" type="button" class="ghost">Refresh</button>
-					</div>
-				</header>
-				<div id="statusError" class="inline-error" hidden></div>
-				<div class="logs-grid">
-					<section class="card" id="statusCard">
-						<header class="card-head">
-							<h3 class="card-title">Status snapshot</h3>
-						</header>
-						<div class="card-body">
-							<pre id="statusView" class="log-view"></pre>
-						</div>
-					</section>
-					<section class="card" id="jobLogCard">
-						<header class="card-head">
-							<h3 class="card-title">Job log</h3>
-						</header>
-						<div class="card-body">
-							<div id="jobLogError" class="inline-error" hidden></div>
-							<div class="control-row">
-								<label class="field-inline">Job <select id="logJobSelect"></select></label>
-								<button id="loadLog" type="button" class="ghost">Load</button>
-							</div>
-							<pre id="jobLogView" class="log-view"></pre>
-						</div>
-					</section>
-					<section class="card admin-only logs-wide" id="controlLogCard">
-						<header class="card-head">
-							<h3 class="card-title">Control plane log</h3>
-						</header>
-						<div class="card-body">
-							<div id="controlLogError" class="inline-error" hidden></div>
-							<div class="control-row">
-								<button id="loadControlLog" type="button" class="ghost">Load</button>
-							</div>
-							<pre id="controlLogView" class="log-view"></pre>
-						</div>
-					</section>
-				</div>
-			</section>
 		</main>
 
-		<div class="notice-rail" id="noticeRail">
+		<div class="notice-rail">
 			<div id="logoutError" class="notice error-notice" hidden></div>
 			<div id="errorNotice" class="notice error-notice" aria-live="polite" hidden></div>
 			<div id="notice" class="notice" hidden></div>
