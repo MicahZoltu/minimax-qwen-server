@@ -44,6 +44,7 @@
 				<button type="button" class="tab" data-tab="dashboard">Dashboard</button>
 				<button type="button" class="tab" data-tab="queue">Queue</button>
 				<button type="button" class="tab" data-tab="outputs">Outputs</button>
+				<button type="button" class="tab" data-tab="tela">Tela link</button>
 				<button type="button" class="tab admin-only" data-tab="settings">Settings</button>
 				<button type="button" class="tab" data-tab="logs">Logs</button>
 			</nav>
@@ -128,6 +129,25 @@
 						<tbody id="outputsBody"></tbody>
 					</table>
 				</div>
+			</section>
+
+			<section class="panel" id="view-tela">
+				<div class="panel-head">
+					<h2>Tela link</h2>
+					<button id="refreshTelaLink" type="button" class="ghost small">Reload</button>
+				</div>
+				<div id="telaLinkError" class="inline-error" hidden></div>
+				<div class="subhead">Your link</div>
+				<dl id="telaLinkInfo" class="kv"></dl>
+				<div class="button-row">
+					<button id="rotateTelaLinkBtn" type="button">Create link</button>
+					<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
+				</div>
+				<div id="telaLinkReveal" hidden>
+					<input id="telaLinkValue" class="mono" type="text" readonly aria-label="Your Tela link">
+					<button id="copyTelaLinkBtn" type="button" class="small">Copy</button>
+				</div>
+				<p class="muted">The link is shown once at creation and cannot be retrieved later.</p>
 			</section>
 
 			<section class="panel" id="view-settings">

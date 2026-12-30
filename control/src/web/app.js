@@ -28,6 +28,9 @@ const state = {
 	telaUsers: [],
 	telaLinksByUser: {},
 	telaLinkMintSeq: 0,
+	ownTelaLink: null,
+	ownTelaLinkCreatedAt: null,
+	ownTelaLinkMintSeq: 0,
 	sshKeys: [],
 	sshKeysLoaded: false,
 	runtime: null,
@@ -124,7 +127,7 @@ function hideNotice(id) {
 // Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
 // The retained control plane log is the server's own output rather than this account's, and its panel hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
 function clearErrors() {
-	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "createUserError"].forEach(function (id) {
+	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"].forEach(function (id) {
 		setError(id, "");
 	});
 	$("controlLogView").textContent = "";
@@ -216,6 +219,7 @@ function setConnection(connected) {
 function showLogin() {
 	state.user = null;
 	clearTelaLinks();
+	clearOwnTelaLink();
 	clearErrors();
 	// The panels belong to the account that just left, so the next sign-in starts on the dashboard; refreshAll() reads everything the dashboard needs, while the panels behind the other tabs reload when their tab is selected.
 	selectTab("dashboard");
@@ -281,6 +285,7 @@ function selectTab(name) {
 	if (name === "dashboard" && state.user) loadDashboard();
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
+	if (name === "tela") loadTelaLink();
 	if (name === "settings") loadSettings();
 	if (name === "logs") {
 		loadStatus("statusError");
@@ -1078,6 +1083,104 @@ function copyTelaLink(input, link) {
 		});
 }
 
+function loadTelaLink() {
+	const readSeq = state.ownTelaLinkMintSeq;
+	return api("api/users/me/tela-secret").then(function (data) {
+		const createdAt = data && typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
+		if (state.ownTelaLinkMintSeq === readSeq) {
+			pruneOwnTelaLink(createdAt);
+			state.ownTelaLinkCreatedAt = createdAt;
+		}
+		renderTelaLink();
+	}).catch(function (err) {
+		setError("telaLinkError", err.message);
+	});
+}
+
+// A minted link is a bearer secret, so a read drops the reveal the server no longer backs: no link at all, or a creation time other than the one recorded for this mint, which is a rotation another session performed.
+function pruneOwnTelaLink(readCreatedAt) {
+	if (state.ownTelaLink === null) return;
+	if (readCreatedAt === null) {
+		state.ownTelaLink = null;
+		return;
+	}
+	if (state.ownTelaLinkCreatedAt === null) {
+		state.ownTelaLinkCreatedAt = readCreatedAt;
+		return;
+	}
+	if (state.ownTelaLinkCreatedAt !== readCreatedAt) state.ownTelaLink = null;
+}
+
+function renderTelaLink() {
+	const dl = $("telaLinkInfo");
+	clear(dl);
+	const createdAt = state.ownTelaLinkCreatedAt;
+	const hasLink = Boolean(createdAt || state.ownTelaLink);
+	dl.appendChild(make("dt", null, "Status"));
+	dl.appendChild(make("dd", hasLink ? "ok" : "muted", hasLink ? "you have a link" : "no link"));
+	if (createdAt) {
+		dl.appendChild(make("dt", null, "Created"));
+		dl.appendChild(make("dd", null, createdAt));
+	}
+	$("rotateTelaLinkBtn").textContent = hasLink ? "Rotate link" : "Create link";
+	$("revokeTelaLinkBtn").hidden = !hasLink;
+	$("telaLinkReveal").hidden = state.ownTelaLink === null;
+	$("telaLinkValue").value = state.ownTelaLink === null ? "" : state.ownTelaLink;
+}
+
+function rotateOwnTelaLink() {
+	const button = $("rotateTelaLinkBtn");
+	setError("telaLinkError", "");
+	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
+	return withBusyButton(button, function () {
+		return api("api/users/me/tela-secret", { method: "POST" }).then(function (data) {
+			state.ownTelaLinkMintSeq += 1;
+			state.ownTelaLink = data.link;
+			state.ownTelaLinkCreatedAt = null;
+			notice("Link created; copy it now. It cannot be shown again after you leave this page.");
+			renderTelaLink();
+			return loadTelaLink();
+		});
+	}).then(clearUnwritten).catch(function (err) {
+		setError("telaLinkError", err.message);
+	});
+}
+
+function revokeOwnTelaLink() {
+	const button = $("revokeTelaLinkBtn");
+	setError("telaLinkError", "");
+	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
+	return withBusyButton(button, function () {
+		return api("api/users/me/tela-secret", { method: "DELETE" }).then(function () {
+			state.ownTelaLink = null;
+			state.ownTelaLinkCreatedAt = null;
+			notice("Link revoked.");
+			renderTelaLink();
+			return loadTelaLink();
+		});
+	}).then(clearUnwritten).catch(function (err) {
+		setError("telaLinkError", err.message);
+	});
+}
+
+// The revealed link is a bearer secret, so it leaves the page with the session that minted it instead of staying in the input for whoever signs in on this tab next.
+function clearOwnTelaLink() {
+	state.ownTelaLink = null;
+	state.ownTelaLinkCreatedAt = null;
+	$("telaLinkValue").value = "";
+	$("telaLinkReveal").hidden = true;
+}
+
+function reloadTelaLink() {
+	const button = $("refreshTelaLink");
+	setError("telaLinkError", "");
+	return withBusyButton(button, function () {
+		return loadTelaLink();
+	}).catch(function (err) {
+		setError("telaLinkError", err.message);
+	});
+}
+
 // Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it.
 function loadSettings() {
 	state.sshKeysLoaded = false;
@@ -1268,6 +1371,12 @@ function wire() {
 	$("applyFilters").addEventListener("click", applyOutputFilters);
 	$("loadLog").addEventListener("click", loadJobLog);
 	$("loadControlLog").addEventListener("click", loadControlLog);
+	$("refreshTelaLink").addEventListener("click", reloadTelaLink);
+	$("rotateTelaLinkBtn").addEventListener("click", rotateOwnTelaLink);
+	$("revokeTelaLinkBtn").addEventListener("click", revokeOwnTelaLink);
+	$("copyTelaLinkBtn").addEventListener("click", function () {
+		if (state.ownTelaLink !== null) copyTelaLink($("telaLinkValue"), state.ownTelaLink);
+	});
 	$("previewClose").addEventListener("click", closePreview);
 	$("previewModal").addEventListener("click", function (event) {
 		if (event.target === $("previewModal")) closePreview();
