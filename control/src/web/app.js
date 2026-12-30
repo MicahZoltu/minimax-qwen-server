@@ -579,15 +579,18 @@ function withBusyControl(control, action) {
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
 	const errors = errorSnapshot(["dashboardError", "instanceError"]);
+	const epoch = sessionEpoch();
 	return withBusyControl($("refreshDashboard"), function () {
 		return recheckPrerequisites().then(function (failure) {
 			return loadDashboard().then(function () {
+				if (!isCurrentSession(epoch)) return;
 				if (failure !== null) setError("dashboardError", failure);
 			});
 		});
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		console.error("dashboard refresh failed", err);
 		errorNotice("Failed to refresh dashboard: " + err.message);
 	});
@@ -1243,15 +1246,18 @@ function onChangePassword(event) {
 		setError("changeError", "New password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
 		return;
 	}
+	const epoch = sessionEpoch();
 	api("api/auth/change-password", {
 		method: "POST",
 		json: { currentPassword: $("currentPassword").value, newPassword: newPassword }
 	}).then(function (data) {
+		if (!isCurrentSession(epoch)) return;
 		if (data && data.user) state.user = data.user;
 		else if (state.user) state.user.mustChangePassword = false;
 		clearChangeForm();
 		return showApp();
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("changeError", err.message);
 	});
 }
@@ -1495,15 +1501,18 @@ function onCreateUser(event) {
 		return Promise.resolve();
 	}
 	const errors = errorSnapshot(["createUserError"]);
+	const epoch = sessionEpoch();
 	return withBusyControl($("createUserForm").querySelector("button[type=submit]"), function () {
 		return api("api/users", {
 			method: "POST",
 			json: { username: username, password: password, isAdmin: $("newUserIsAdmin").checked }
 		}).then(function () {
+			if (!isCurrentSession(epoch)) return;
 			clearCreateUserForm();
 			notice("User created.");
 			return loadTelaLinks();
 		}).catch(function (err) {
+			if (!isCurrentSession(epoch)) return;
 			setError("createUserError", err.message);
 		});
 	}).then(function () { clearUnchangedErrors(errors); });
@@ -1612,8 +1621,10 @@ function pruneOwnTelaLink(readCreatedAt) {
 
 function rotateOwnTelaLink() {
 	const errors = errorSnapshot(["telaLinkError"]);
+	const epoch = sessionEpoch();
 	return withBusyControl($("rotateTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "POST" }).then(function (data) {
+			if (!isCurrentSession(epoch)) return;
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = data.link;
 			state.ownTelaLinkCreatedAt = typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
@@ -1624,14 +1635,17 @@ function rotateOwnTelaLink() {
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("telaLinkError", err.message);
 	});
 }
 
 function revokeOwnTelaLink() {
 	const errors = errorSnapshot(["telaLinkError"]);
+	const epoch = sessionEpoch();
 	return withBusyControl($("revokeTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "DELETE" }).then(function () {
+			if (!isCurrentSession(epoch)) return;
 			// The sequence advances on a revoke as well as a mint, so a read issued before this revoke cannot repaint the link it just removed.
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = null;
@@ -1643,6 +1657,7 @@ function revokeOwnTelaLink() {
 	}).then(function () {
 		clearUnchangedErrors(errors);
 	}).catch(function (err) {
+		if (!isCurrentSession(epoch)) return;
 		setError("telaLinkError", err.message);
 	});
 }
