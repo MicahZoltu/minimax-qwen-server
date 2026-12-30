@@ -8,8 +8,6 @@ import { body, json, type Router } from "../router.ts";
 import type { InstanceRecord, InstanceView } from "../types.ts";
 import { badRequest, computeSpendCents, conflict, deriveInstance, errorResponse, touch } from "./shared.ts";
 
-// The cooldown keeps a member from restarting the shared instance as soon as it turns ready, which would keep that instance booting and out of the idle watchdog's reach, so the number must outlast the longest boot a restart can spend: `awaitReady` allows three fresh `provision.bootTimeoutSec` windows — two `pollBoot` waits and the `waitForHealth` wait — plus two `provision.sshTimeoutSec` windows, 7800 s at the shipped values, and the two auto-restart RPCs inside that chain can each run four attempts at a 15 s timeout with a `Retry-After` capped at 300 s, which puts the worst case near three hours.
-const RESTART_COOLDOWN_MS = 4 * 60 * 60_000;
 // A region name is a short vendor label, so an oversized request is refused before the inventory read rather than forwarded.
 const MAX_REGION_NAME_CHARS = 64;
 
@@ -117,7 +115,6 @@ function reportBootFailure(ctx: AppContext, operation: "launch" | "restart", boo
 }
 
 export function registerInstance(router: Router<AppContext>): void {
-	let lastRestartAt: number | null = null;
 	router.add("GET", "/api/instance", (_req, _params, ctx) => json(currentView(ctx)));
 
 	router.add("GET", "/api/instance/availability", async (_req, _params, ctx) => {
@@ -185,13 +182,8 @@ export function registerInstance(router: Router<AppContext>): void {
 	});
 
 	router.add("POST", "/api/instance/restart", async (_req, _params, ctx, info) => {
-		const now = ctx.now();
-		if (lastRestartAt !== null && now - lastRestartAt < RESTART_COOLDOWN_MS) {
-			return conflict("the instance was restarted recently; wait before restarting it again");
-		}
 		const start = await ctx.provisioner.startRestart();
 		if (start.kind === "refused") return conflict(start.error.message);
-		lastRestartAt = now;
 		touch(info, "instance-op", ctx.watchdog, "restart");
 		reportBootFailure(ctx, "restart", start.settled);
 		return json({ instance: currentView(ctx) }, 202);
@@ -201,10 +193,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		// `current()` answers null only for an absent record or one in status `terminated`, while a record left in `error` keeps the termination time a failed launch or an out-of-band teardown wrote, so both are read here: a repeat terminate is refused instead of writing `tearing-down` and a fresh termination time over a record whose vendor instance is already gone.
 		const current = ctx.provisioner.current();
 		if (current === null || current.terminatedAt !== null) return conflict("there is no live instance to terminate");
-		// A record with no vendor id yet is a launch still asking Massed for an instance, so a teardown here has nothing to terminate and the launch chain would go on to buy one afterwards; the refusal sends the caller back once the instance exists.
-		if (current.status === "launching") {
-			return conflict("the instance is still launching; terminate it once it has started");
-		}
+		// A terminate on a launching record is admitted: the provisioner settles the record terminated, and the launch chain abandons itself and tears down any vendor instance it created, so an accidental launch stops spending at the earliest opportunity.
 		try {
 			const outcome = await ctx.watchdog.drainAndTeardown("manual terminate", true);
 			if (outcome.kind === "drain-timeout") {

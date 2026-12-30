@@ -573,6 +573,13 @@ export class InstanceProvisioner implements Provisioner {
 		return record;
 	}
 
+	// A terminate settles the record a launch shares with it, so each launch step checks this after an await and abandons the launch instead of buying an instance for a record that is already terminated.
+	private launchTerminated(): boolean {
+		const record = this.record ?? this.store.latestInstance();
+		if (record === null) return false;
+		return record.status === "terminated" || record.status === "tearing-down" || record.terminatedAt !== null;
+	}
+
 	async startRestart(): Promise<RestartStart> {
 		// A restart holds the exclusive gate a teardown takes and reads the row only after acquiring it, so two restarts, or a restart and a teardown, cannot both pass their state checks against the same row and then act on it.
 		if (!this.gate.acquire()) {
@@ -587,16 +594,9 @@ export class InstanceProvisioner implements Provisioner {
 			if (record.terminatedAt !== null) {
 				return { kind: "refused", error: new ProvisionError("conflict", "the instance has been terminated; launch a new one") };
 			}
-			// A reboot of an instance that is already booting starts that boot over, so a member repeating the restart would keep the paid instance from ever reaching ready; only a settled instance accepts a restart, and a teardown is left to the watchdog that owns the row.
-			if (record.status === "booting") {
-				return { kind: "refused", error: new ProvisionError("conflict", "the instance is already booting; restart it once it is ready") };
-			}
+			// A record being terminated is left to the teardown that owns it; a booting instance or one with a job running accepts a restart because Restart is a troubleshooting control, and a job caught by the reboot is left for the dispatcher to settle.
 			if (record.status === "tearing-down") {
 				return { kind: "refused", error: new ProvisionError("conflict", "the instance is being terminated; launch a new one once it is gone") };
-			}
-			// Rebooting under a running job drops the connection its next poll would have answered on, and the dispatcher settles that run as failed instead of requeuing it, so a restart answers here what the terminate path's drain rule answers: the instance is not rebooted under a job other members are waiting on.
-			if (this.hasRunningJob()) {
-				return { kind: "refused", error: new ProvisionError("conflict", "a job is running; restart the instance once it finishes") };
 			}
 			this.record = record;
 			// A restart reboots the instance, whose startup command fetches the payload and secrets with the pass the launch gave it, so that pass is renewed before the reboot; a pass that idled past its lifetime would otherwise answer 401 and the restart would end in a teardown.
@@ -631,11 +631,6 @@ export class InstanceProvisioner implements Provisioner {
 		} finally {
 			this.gate.release();
 		}
-	}
-
-	// The queue's running row is the fact the watchdog's drain waits on, so a restart refuses exactly the runs a terminate waits out rather than reading a second source.
-	private hasRunningJob(): boolean {
-		return this.store.listJobs({ status: "running" }).length > 0;
 	}
 
 	// The pass the instance's startup command carries is the one this provisioner issued for the launch, so a restart renews that one; a pass issued by an earlier control-plane process is not in memory and has nothing to renew.
@@ -713,8 +708,10 @@ export class InstanceProvisioner implements Provisioner {
 				sku = await this.resolveTarget();
 			} catch (error) {
 				if (!(error instanceof ProvisionError)) throw error;
+				if (this.launchTerminated()) return this.currentRecord();
 				return this.failRecord(error.message);
 			}
+			if (this.launchTerminated()) return this.currentRecord();
 			const imageId = this.constants.massed.launchImageId;
 
 			this.persist({
@@ -729,8 +726,10 @@ export class InstanceProvisioner implements Provisioner {
 				sshKeyNames = await this.resolveSshKeyNames();
 			} catch (error) {
 				if (!(error instanceof ProvisionError)) throw error;
+				if (this.launchTerminated()) return this.currentRecord();
 				return this.failRecord(error.message);
 			}
+			if (this.launchTerminated()) return this.currentRecord();
 
 			const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
 			const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
@@ -755,18 +754,22 @@ export class InstanceProvisioner implements Provisioner {
 				product: sku.name,
 			});
 
-			let result: { uuid: string; warning?: string };
+			let result: { uuid: string; warning?: string } | null;
 			try {
 				result = await this.launchWithRetry(spec);
 			} catch (error) {
-				if (error instanceof ProvisionError) return this.failRecord(error.message);
+				if (error instanceof ProvisionError) {
+					if (this.launchTerminated()) return this.currentRecord();
+					return this.failRecord(error.message);
+				}
 				if (!isMassedError(error)) throw error;
+				if (this.launchTerminated()) return this.currentRecord();
 				return this.failRecord(classifyMassedError(error).message);
 			}
+			if (result === null) return this.currentRecord();
 
-			// A terminate that landed while the vendor create ran wrote a termination time over this launch's row, so the instance the vendor just created is torn down here instead of the booting write spreading over that row, which would leave a live instance carrying a termination time that no route can stop.
-			const settledWhileLaunching = this.record ?? this.store.latestInstance();
-			if (settledWhileLaunching !== null && settledWhileLaunching.terminatedAt !== null) {
+			// A terminate that landed while the vendor create ran wrote a termination state over this launch's row, so the instance the vendor just created is torn down here instead of the booting write spreading over that row, which would leave a live instance carrying a termination time that no route can stop.
+			if (this.launchTerminated()) {
 				this.log.warn("instance launch abandoned: the record was terminated while the vendor instance was being created", {
 					uuid: result.uuid,
 				});
@@ -796,7 +799,7 @@ export class InstanceProvisioner implements Provisioner {
 		} catch (error) {
 			// A defect escaping the launch chain leaves the record launching with no error, so the record is settled in error here before the rejection reaches the detached caller; a boot-chain defect has already settled it and the status guard leaves that write alone.
 			const record = this.record ?? this.store.latestInstance();
-			if (record !== null && record.status === "launching") {
+			if (record !== null && record.status === "launching" && !this.launchTerminated()) {
 				this.record = record;
 				this.failRecord(errorMessage(error));
 			}
@@ -862,20 +865,23 @@ export class InstanceProvisioner implements Provisioner {
 		return attachment.names;
 	}
 
-	private async launchWithRetry(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }> {
+	private async launchWithRetry(spec: LaunchSpec): Promise<{ uuid: string; warning?: string } | null> {
 		let attempt = 0;
 		for (;;) {
+			// A terminate that settled the record while an earlier attempt slept or retried stops the chain before another vendor create.
+			if (this.launchTerminated()) return null;
 			try {
 				return await this.massed.launch(spec);
 			} catch (error) {
 				if (error instanceof MassedTimeoutError || error instanceof MassedConflictError) {
 					const adopted = await this.adoptExisting();
 					if (adopted !== null) return { uuid: adopted };
-					if (error instanceof MassedConflictError) {
-						throw new ProvisionError("conflict", errorMessage(error), { cause: error });
-					}
 				}
 				if (!isMassedError(error)) throw error;
+				if (this.launchTerminated()) return null;
+				if (error instanceof MassedConflictError) {
+					throw new ProvisionError("conflict", errorMessage(error), { cause: error });
+				}
 				const cls = classifyMassedError(error);
 				if (!cls.retryable || attempt + 1 >= this.maxLaunchAttempts) {
 					throw new ProvisionError(cls.kind, cls.message, {
@@ -912,6 +918,8 @@ export class InstanceProvisioner implements Provisioner {
 			if (first.outcome === "gone") return this.failOutOfBand();
 			if (first.outcome === "unlisted") return this.terminateAndFail("instance never registered with Massed");
 			if (first.outcome === "timeout") {
+				const settledBeforeRestart = this.supersededRecord(stamp);
+				if (settledBeforeRestart !== null) return settledBeforeRestart;
 				await this.restartOnce();
 				const second = await this.pollBoot(stamp);
 				if (second.outcome === "superseded") return this.currentRecord();
@@ -924,6 +932,8 @@ export class InstanceProvisioner implements Provisioner {
 			const ssh = await this.pollSshOnce(stamp);
 			if (ssh.kind === "superseded") return this.currentRecord();
 			if (ssh.kind === "unreachable") {
+				const settledBeforeRestart = this.supersededRecord(stamp);
+				if (settledBeforeRestart !== null) return settledBeforeRestart;
 				await this.restartOnce();
 				const retried = await this.pollSshOnce(stamp);
 				if (retried.kind === "superseded") return this.currentRecord();
@@ -1187,6 +1197,7 @@ export class InstanceProvisioner implements Provisioner {
 	private async restartOnce(): Promise<void> {
 		const uuid = this.record?.uuid;
 		if (uuid === undefined || uuid.length === 0) return;
+		if (this.launchTerminated()) return;
 		// The auto-restart reboots the instance, whose startup command fetches the payload and secrets with the launch pass, so the pass is renewed here as the manual restart does.
 		this.renewLaunchPass();
 		try {

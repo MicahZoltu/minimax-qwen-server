@@ -415,8 +415,8 @@ function instanceActionVisibility(view) {
 	const live = hasInstance && !terminated;
 	const launchable = status === "absent" || status === "terminated" || terminated || (status === "error" && !hasInstance);
 	const manageable = live && status !== "tearing-down" && status !== "terminated";
-	// The server refuses a restart on a booting record with 409, so Restart is offered only once the instance settles while Terminate stays available to end a boot that never finishes.
-	return { launch: launchable, restart: manageable && status !== "booting", terminate: manageable };
+	// Restart is a troubleshooting control available whenever a live instance exists, including while it boots, while Terminate stays available to end a boot that never finishes.
+	return { launch: launchable, restart: manageable, terminate: manageable };
 }
 
 function applyInstanceActions() {
@@ -765,10 +765,26 @@ function launchInstance() {
 	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
+// The confirmation reads the queue state the page already holds from loadQueue and the queue events, so Restart and Terminate report queued work and a running job before the request is sent.
+function instanceWorkSummary() {
+	const jobs = Array.isArray(state.queue) ? state.queue : [];
+	const running = jobs.filter(function (job) { return job.status === "running"; }).length;
+	const queued = jobs.filter(function (job) { return job.status === "queued" || job.status === "interrupted"; }).length;
+	const parts = [];
+	if (running > 0) parts.push(running + (running === 1 ? " job is running" : " jobs are running"));
+	if (queued > 0) parts.push(queued + (queued === 1 ? " job is queued" : " jobs are queued"));
+	if (parts.length === 0) return "No jobs are queued or running.";
+	return "Currently " + parts.join(" and ") + ".";
+}
+
+function confirmInstanceAction(question) {
+	return confirm(question + " " + instanceWorkSummary());
+}
+
 function restartInstance() {
 	const button = $("restartBtn");
 	setError("instanceError", "");
-	if (!confirm("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.")) {
+	if (!confirmInstanceAction("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.")) {
 		return Promise.resolve();
 	}
 	return withBusyButton(button, function () {
@@ -778,7 +794,7 @@ function restartInstance() {
 
 function terminateInstance() {
 	setError("instanceError", "");
-	if (!confirm("Terminate the shared instance for every user? The instance stops being available to everyone.")) {
+	if (!confirmInstanceAction("Terminate the shared instance for every user? The instance stops being available to everyone.")) {
 		return Promise.resolve();
 	}
 	return api("api/instance/terminate", { method: "POST", json: {} })

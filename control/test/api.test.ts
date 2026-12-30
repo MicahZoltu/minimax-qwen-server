@@ -984,9 +984,8 @@ describe("instance routes", () => {
 		expect(harness.provisioner.ensureRegions).toEqual([undefined]);
 	});
 
-	test("refuses a restart inside the cooldown window and allows one after it", async () => {
-		let now = 1_000_000;
-		const local = makeContext(store, { now: () => now });
+	test("accepts a restart immediately after a previous restart", async () => {
+		const local = makeContext(store);
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		const first = await local.context.router.handle(
@@ -998,44 +997,23 @@ describe("instance routes", () => {
 		expect(first.status).toBe(202);
 		await immediateSleep(0);
 
-		now += 60_000;
-		const tooSoon = await local.context.router.handle(
-			authed(MEMBER_TOKEN, "/api/instance/restart", {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(tooSoon.status).toBe(409);
-		expect(await tooSoon.json()).toEqual({
-			error: "the instance was restarted recently; wait before restarting it again",
-		});
-
-		// A restart's boot spends at most 7800 s of boot and SSH poll windows, so the cooldown still refuses a restart when such a boot turns ready.
 		local.provisioner.record = makeInstanceRecord();
-		now += 7_800_000;
-		const afterLongBoot = await local.context.router.handle(
+		const second = await local.context.router.handle(
 			authed(MEMBER_TOKEN, "/api/instance/restart", {
 				method: "POST",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
-		expect(afterLongBoot.status).toBe(409);
-
-		local.provisioner.record = makeInstanceRecord();
-		now += 24 * 60 * 60_000;
-		const later = await local.context.router.handle(
-			authed(MEMBER_TOKEN, "/api/instance/restart", {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(later.status).toBe(202);
+		expect(second.status).toBe(202);
 		await immediateSleep(0);
 	});
 
 	test("does not touch the watchdog for a refused instance operation", async () => {
 		harness.provisioner.record = makeInstanceRecord();
-		harness.provisioner.restartRefusal = new ProvisionError("conflict", "a job is running");
+		harness.provisioner.restartRefusal = new ProvisionError(
+			"conflict",
+			"another instance operation is in progress; try again once it finishes",
+		);
 		const refusedLaunch = await context.router.handle(
 			authed(MEMBER_TOKEN, "/api/instance/launch", {
 				method: "POST",
@@ -1273,7 +1251,7 @@ describe("instance routes", () => {
 		expect(harness.watchdog.teardownCalls).toEqual([]);
 	});
 
-	test("refuses a terminate while a launch is still asking Massed for an instance", async () => {
+	test("terminates a launch that is still asking Massed for an instance", async () => {
 		harness.provisioner.record = makeInstanceRecord({
 			status: "launching",
 			uuid: "",
@@ -1290,13 +1268,16 @@ describe("instance routes", () => {
 			}),
 		);
 
-		expect(terminated.status).toBe(409);
-		expect(await terminated.json()).toEqual({
-			error: "the instance is still launching; terminate it once it has started",
-		});
-		expect(harness.watchdog.teardownCalls).toEqual([]);
-		expect(harness.provisioner.terminateCalls).toEqual([]);
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(terminated.status).toBe(200);
+		expect(await terminated.json()).toEqual({ ok: true });
+		expect(harness.watchdog.teardownCalls).toEqual([
+			{ reason: "manual terminate", force: true },
+		]);
+		expect(harness.provisioner.terminateCalls).toEqual(["manual terminate"]);
+		expect(harness.watchdog.touches).toEqual([
+			{ userId: memberId, kind: "instance-op", detail: "terminate" },
+		]);
+		expect(harness.tunnels.closed).toBe(1);
 	});
 
 	test("terminates through the exclusive-gated drainAndTeardown", async () => {

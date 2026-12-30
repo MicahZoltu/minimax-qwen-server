@@ -1707,29 +1707,37 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.restartCalls).toEqual([]);
 	});
 
-	test("refuses to restart while a job is running", async () => {
+	test("restarts while a job is running", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
 		const user = db.createUser({ username: "member", passwordHash: "h" });
 		const job = db.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
 		db.moveJob(job.id, "running");
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
 
-		const failure = refusedProvisionFailure(await provisioner.startRestart());
+		const start = await provisioner.startRestart();
 
-		expect(failure.kind).toBe("conflict");
-		expect(failure.message).toBe("a job is running; restart the instance once it finishes");
-		expect(massed.restartCalls).toEqual([]);
+		expect(start.kind).toBe("restarting");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		const ready = await start.settled;
+		expect(ready.status).toBe("ready");
 	});
 
-	test("refuses to restart an instance that is already booting", async () => {
+	test("restarts an instance that is already booting", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "booting", readyAt: null }));
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();
 
-		const failure = refusedProvisionFailure(await provisioner.startRestart());
+		const start = await provisioner.startRestart();
 
-		expect(failure.kind).toBe("conflict");
-		expect(failure.message).toBe("the instance is already booting; restart it once it is ready");
-		expect(massed.restartCalls).toEqual([]);
+		expect(start.kind).toBe("restarting");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		const ready = await start.settled;
+		expect(ready.status).toBe("ready");
 	});
 
 	test("refuses to restart an instance that is being terminated", async () => {
@@ -2357,6 +2365,38 @@ describe("InstanceProvisioner supersede guard", () => {
 		expect(record.status).toBe("terminated");
 		expect(record.terminatedAt).not.toBeNull();
 		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+	});
+
+	test("abandons a launch terminated before the vendor instance was created", async () => {
+		let inventoryEntered: () => void = () => {};
+		const entered = new Promise<void>((resolve) => {
+			inventoryEntered = resolve;
+		});
+		let releaseInventory: () => void = () => {};
+		const released = new Promise<void>((resolve) => {
+			releaseInventory = resolve;
+		});
+		const vendorInventory = massed.inventory.bind(massed);
+		massed.inventory = async () => {
+			inventoryEntered();
+			await released;
+			return vendorInventory();
+		};
+		const provisioner = makeProvisioner();
+
+		const launching = provisioner.ensureInstance();
+		await entered;
+		await provisioner.terminate("manual terminate");
+		releaseInventory();
+		const record = await launching;
+
+		expect(record.status).toBe("terminated");
+		expect(record.terminatedAt).not.toBeNull();
+		expect(record.lastError).toBe("manual terminate");
+		expect(massed.launchCalls).toEqual([]);
+		expect(massed.terminateCalls).toEqual([]);
+		expect(provisioner.current()).toBeNull();
+		expect(provisioner.settledError()).toBe("manual terminate");
 	});
 });
 

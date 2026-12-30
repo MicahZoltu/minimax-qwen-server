@@ -55,6 +55,9 @@ button { cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.danger { border-color: #5b2624; color: #ffb4b0; }
 button.ghost { background: transparent; }
+/* Restart is a troubleshooting control, so it stays reachable while reading quieter than Launch and Terminate. */
+button.quiet { color: var(--muted); border-color: transparent; }
+button.quiet:hover { color: var(--text); border-color: var(--border); }
 button.small { padding: 4px 8px; font-size: 12px; }
 /* The reset's own color rule outranks the browser's disabled styling, so a disabled select or button keeps the enabled look unless it is dimmed here. */
 select:disabled { opacity: .55; cursor: not-allowed; }
