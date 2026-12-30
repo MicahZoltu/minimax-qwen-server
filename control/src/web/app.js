@@ -551,8 +551,9 @@ function loadDashboard() {
 }
 
 // A prerequisite re-check retries the control-key registration before it probes.
-function probePrerequisites() {
+function probePrerequisites(epoch) {
 	return api("api/prerequisites", { method: "POST" }).then(function (data) {
+		if (!isCurrentSession(epoch)) return null;
 		renderPrerequisites(data.prerequisites);
 		return data.prerequisites;
 	});
@@ -1571,9 +1572,14 @@ function copyTelaLink(input, link) {
 		notice("Select the link and copy it manually.");
 		return Promise.resolve();
 	}
+	const epoch = sessionEpoch();
 	return navigator.clipboard.writeText(link)
-		.then(function () { notice("Link copied."); })
+		.then(function () {
+			if (!isCurrentSession(epoch)) return;
+			notice("Link copied.");
+		})
 		.catch(function () {
+			if (!isCurrentSession(epoch)) return;
 			input.select();
 			notice("Select the link and copy it manually.");
 		});
@@ -1773,14 +1779,17 @@ function renderRecheckResult(prerequisites) {
 // A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Admin Reload and the Overview Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the detail beside it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the view that started the check.
 function recheckPrerequisites() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
+	const epoch = sessionEpoch();
 	$("recheckResult").textContent = "checking\u2026";
 	$("recheckDetail").textContent = "";
-	return probePrerequisites()
+	return probePrerequisites(epoch)
 		.then(function (prerequisites) {
+			if (!isCurrentSession(epoch)) return null;
 			renderRecheckResult(prerequisites);
 			return null;
 		})
 		.catch(function (err) {
+			if (!isCurrentSession(epoch)) return null;
 			$("recheckResult").textContent = "";
 			$("recheckDetail").textContent = "";
 			return err.message;
