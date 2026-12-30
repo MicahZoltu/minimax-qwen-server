@@ -101,6 +101,34 @@ describe("launchRefusal", () => {
 		expect(launchRefusal(settings, makeConstants())).toBeNull();
 	});
 
+	test("refuses stored steps beside a sigma schedule with the shared settings message", () => {
+		const settings = makeSettings({
+			tela: {
+				...defaultRuntimeSettings().tela,
+				steps: 28,
+				sigmaKnots: "1.0,0.0",
+			},
+		});
+		expect(launchRefusal(settings, makeConstants())).toBe(
+			"settings.tela.steps and settings.tela.sigmaKnots must not both be set",
+		);
+	});
+
+	test("returns null for a recipe with steps and no sigma schedule", () => {
+		const settings = makeSettings({
+			tela: {
+				...defaultRuntimeSettings().tela,
+				loraUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+				sampler: "euler",
+				sigmaKnots: null,
+				steps: 28,
+				shift: "12/3",
+				cfg: 3.5,
+			},
+		});
+		expect(launchRefusal(settings, makeConstants())).toBeNull();
+	});
+
 	test("returns null when the origin and the pinned image are configured", () => {
 		expect(launchRefusal(makeSettings(), makeConstants())).toBeNull();
 	});

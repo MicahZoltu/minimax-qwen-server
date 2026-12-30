@@ -312,6 +312,9 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			loraStrength: 1.0,
 			sampler: "lcm",
 			sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			steps: null,
+			shift: null,
+			cfg: null,
 		},
 	};
 	return { ...base, ...overrides };
@@ -907,6 +910,23 @@ describe("InstanceProvisioner launch preconditions", () => {
 		expect(massed.launchCalls).toHaveLength(0);
 		expect(massed.inventoryCalls).toBe(0);
 	});
+
+	test("refuses a launch whose stored settings set steps beside a sigma schedule before any vendor call", async () => {
+		const provisioner = makeProvisioner({
+			tela: {
+				...makeSettings().tela,
+				steps: 28,
+				sigmaKnots: "1.0,0.0",
+			},
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toBe("settings.tela.steps and settings.tela.sigmaKnots must not both be set");
+		expect(massed.launchCalls).toHaveLength(0);
+		expect(massed.inventoryCalls).toBe(0);
+	});
 });
 
 describe("InstanceProvisioner engine launch environment", () => {
@@ -919,6 +939,9 @@ describe("InstanceProvisioner engine launch environment", () => {
 				loraStrength: 1.0,
 				sampler: "lcm",
 				sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+				steps: null,
+				shift: null,
+				cfg: null,
 			},
 		});
 
@@ -932,6 +955,9 @@ describe("InstanceProvisioner engine launch environment", () => {
 		expect(command).toContain("TELA_LORA_STRENGTH='1'");
 		expect(command).toContain("TELA_SAMPLER='lcm'");
 		expect(command).toContain("TELA_SIGMA_KNOTS='1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'");
+		expect(command).toContain("TELA_STEPS=''");
+		expect(command).toContain("TELA_SHIFT=''");
+		expect(command).toContain("TELA_CFG=''");
 		const envPrefix = command.slice(0, command.indexOf(" bash -lc "));
 		const envNames = envPrefix.split(" ").map((pair) => pair.split("=")[0]);
 		expect([...envNames].sort()).toEqual([
@@ -939,10 +965,13 @@ describe("InstanceProvisioner engine launch environment", () => {
 			"HOST_LAUNCH_TOKEN",
 			"HOST_LOGIN_USER",
 			"HOST_SESSION_ID",
+			"TELA_CFG",
 			"TELA_LORA_DOWNLOAD",
 			"TELA_LORA_STRENGTH",
 			"TELA_SAMPLER",
+			"TELA_SHIFT",
 			"TELA_SIGMA_KNOTS",
+			"TELA_STEPS",
 		]);
 	});
 
@@ -959,6 +988,35 @@ describe("InstanceProvisioner engine launch environment", () => {
 		expect(command).toContain("TELA_LORA_STRENGTH='1'");
 		expect(command).toContain("TELA_SAMPLER='lcm'");
 		expect(command).toContain("TELA_SIGMA_KNOTS='1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0'");
+		expect(command).toContain("TELA_STEPS=''");
+		expect(command).toContain("TELA_SHIFT=''");
+		expect(command).toContain("TELA_CFG=''");
+	});
+
+	test("passes steps, shift, and cfg and blank sampler and knots when the stored recipe leaves them off", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({
+			tela: {
+				loraUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
+				loraStrength: 1.0,
+				sampler: null,
+				sigmaKnots: null,
+				steps: 28,
+				shift: "12/3",
+				cfg: 3.5,
+			},
+		});
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		const command = massed.launchCalls[0]?.command ?? "";
+		expect(command).toContain("TELA_SAMPLER=''");
+		expect(command).toContain("TELA_SIGMA_KNOTS=''");
+		expect(command).toContain("TELA_STEPS='28'");
+		expect(command).toContain("TELA_SHIFT='12/3'");
+		expect(command).toContain("TELA_CFG='3.5'");
 	});
 });
 

@@ -514,8 +514,13 @@ export interface TelaRuntimeSettings {
 	// null runs the engine on its base checkpoint with no LoRA.
 	loraUrl: string | null;
 	loraStrength: number;
-	sampler: string;
-	sigmaKnots: string;
+	// A null sampler, sigmaKnots, steps, shift, or cfg leaves that engine flag off the command.
+	// Upstream reads --knots and --steps as mutually exclusive with the last flag winning, so the two cannot both be set.
+	sampler: string | null;
+	sigmaKnots: string | null;
+	steps: number | null;
+	shift: string | null;
+	cfg: number | null;
 }
 
 export type SshTunnels = Record<TunnelName, number>;

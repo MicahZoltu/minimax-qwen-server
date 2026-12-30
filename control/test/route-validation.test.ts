@@ -229,4 +229,19 @@ describe("settings route tela validation", () => {
 			"settings.tela.loraUrl must be an absolute https URL on huggingface.co",
 		);
 	});
+
+	test("rejects steps beside a sigma schedule with both field paths in the error", async () => {
+		const res = await context.router.handle(
+			jsonMutate("/api/settings", "PUT", {
+				web: { publicOrigin: "https://control.example" },
+				tela: { steps: 28, sigmaKnots: "1.0,0.0" },
+			}),
+		);
+
+		expect(res.status).toBe(400);
+		const body = requireRecord(await res.json(), "response body");
+		expect(requireString(body.error, "error")).toBe(
+			"settings.tela.steps and settings.tela.sigmaKnots must not both be set",
+		);
+	});
 });

@@ -34,6 +34,9 @@ export function defaultRuntimeSettings(): RuntimeSettings {
 			loraStrength: 1.0,
 			sampler: "lcm",
 			sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			steps: null,
+			shift: null,
+			cfg: null,
 		},
 	};
 }
@@ -174,7 +177,7 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 const SAMPLER_TOKEN = /^[A-Za-z0-9_.-]+$/;
 const SIGMA_KNOTS_CHARSET = /^[0-9eE+., -]+$/;
 
-// A control character is refused before the value is stored: sampler and sigma knots reach the engine through host/env.sh's one-argument-per-line encoding, where a control character would split one value into several argv entries, and the URL parser strips ASCII tab and newline from a LoRA link, so a link carrying one would validate but be stored with the character still in it.
+// A control character is refused before the value is stored: sampler, sigma knots, and shift reach the engine through host/env.sh's one-argument-per-line encoding, where a control character would split one value into several argv entries, and the URL parser strips ASCII tab and newline from a LoRA link, so a link carrying one would validate but be stored with the character still in it.
 function requireNoControlCharacters(value: string, where: string): string {
 	if (CONTROL_CHARACTER.test(value)) throw new Error(`${where} must not contain control characters`);
 	return value;
@@ -193,24 +196,44 @@ function optionalLoraUrl(value: unknown, where: string): string | null {
 	return link;
 }
 
-// The admin panel sends the strength as the operator's raw text, so a numeric string is parsed here and stored as the number the engine receives; a blank, non-numeric, or non-positive value is refused with the same message an out-of-range number gets.
-function requireLoraStrength(value: unknown, where: string): number {
+// The admin panel sends a numeric setting as the operator's raw text, so a numeric string is parsed here and stored as the number the engine receives; a blank, non-numeric, or non-positive value is refused with the same message an out-of-range number gets.
+function requirePositiveNumber(value: unknown, where: string): number {
 	const message = `${where} must be a finite number above zero`;
 	if (typeof value === "number") {
 		if (!Number.isFinite(value) || value <= 0) throw new Error(message);
 		return value;
 	}
 	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new Error(message);
-	const strength = Number(value.trim());
-	if (strength <= 0) throw new Error(message);
-	return strength;
+	const number = Number(value.trim());
+	if (number <= 0) throw new Error(message);
+	return number;
 }
 
-// The sampler is trimmed after the control characters are refused, so the returned string is exactly the one this validator checked.
+function optionalPositiveNumber(value: unknown, where: string): number | null {
+	if (value === null || value === undefined) return null;
+	return requirePositiveNumber(value, where);
+}
+
+function optionalSteps(value: unknown, where: string): number | null {
+	const message = `${where} must be a positive whole number`;
+	if (value === null || value === undefined) return null;
+	if (typeof value === "number") {
+		if (!Number.isInteger(value) || value <= 0) throw new Error(message);
+		return value;
+	}
+	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new Error(message);
+	const steps = Number(value.trim());
+	if (!Number.isInteger(steps) || steps <= 0) throw new Error(message);
+	return steps;
+}
+
+// The sampler is trimmed after the control characters are refused, so the returned string is exactly the one this validator checked, and a blank value returns null so --sampler is left off the engine command.
 // A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
-function requireSampler(value: unknown, where: string): string {
-	const sampler = requireNoControlCharacters(requireString(value, where), where).trim();
-	if (sampler.length === 0) throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
+function optionalSampler(value: unknown, where: string): string | null {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "string") throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
+	const sampler = requireNoControlCharacters(value, where).trim();
+	if (sampler.length === 0) return null;
 	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
 		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
@@ -221,13 +244,15 @@ function requireSampler(value: unknown, where: string): string {
 	return sampler;
 }
 
-// The returned string is the one that was validated: each part is trimmed here rather than left for the engine to read, and the control characters are refused before that trimming so a tab cannot reach the engine through the part that carries it.
+// The returned string is the one that was validated: each part is trimmed here rather than left for the engine to read, and the control characters are refused before that trimming so a tab cannot reach the engine through the part that carries it; a blank value returns null so --knots is left off the engine command.
 // A leading - reaches the engine as "--knots -1.0,0.0", where an argv parser reads the next token as an option rather than as the knots' value.
 // Only digits, signs, decimal points, exponent letters, commas, and the spaces trimming accepts around each part may appear, so quotes and shell metacharacters are refused at save.
-function requireSigmaKnots(value: unknown, where: string): string {
+function optionalSigmaKnots(value: unknown, where: string): string | null {
 	const message = `${where} must be at least two comma-separated finite numbers`;
+	if (value === null || value === undefined) return null;
 	if (typeof value !== "string") throw new Error(message);
 	requireNoControlCharacters(value, where);
+	if (value.trim().length === 0) return null;
 	if (!SIGMA_KNOTS_CHARSET.test(value)) throw new Error(message);
 	const parts = value.split(",").map((part) => part.trim());
 	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new Error(message);
@@ -237,6 +262,36 @@ function requireSigmaKnots(value: unknown, where: string): string {
 	}
 	if (knots.startsWith("-")) throw new Error(`${where} must not start with -`);
 	return knots;
+}
+
+// The upstream --shift value is a video/audio ratio such as 12/3; each part is trimmed and checked as a finite number above zero, and the returned string is the normalized form that was checked.
+// A leading - would reach the engine as "--shift -12/3", where an argv parser reads the next token as an option rather than as the shift's value, and a control character would split the one-argument-per-line serve argv the way it would for the sampler.
+function optionalShift(value: unknown, where: string): string | null {
+	const message = `${where} must be two finite numbers above zero separated by /`;
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "string") throw new Error(message);
+	requireNoControlCharacters(value, where);
+	const shift = value.trim();
+	if (shift.length === 0) throw new Error(message);
+	if (shift.length > MAX_LAUNCH_VALUE_CHARS) {
+		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+	}
+	if (shift.startsWith("-")) throw new Error(`${where} must not start with -`);
+	const parts = shift.split("/");
+	if (parts.length !== 2) throw new Error(message);
+	const videoText = parts[0]?.trim();
+	const audioText = parts[1]?.trim();
+	if (videoText === undefined || audioText === undefined || !isFiniteNumberText(videoText) || !isFiniteNumberText(audioText)) {
+		throw new Error(message);
+	}
+	if (Number(videoText) <= 0 || Number(audioText) <= 0) throw new Error(message);
+	return `${videoText}/${audioText}`;
+}
+
+// Upstream reads --knots and --steps as mutually exclusive with the last flag winning, so a launch passing both would depend on argv order; the settings save and the pre-launch refusal share this one check so the stored document and the prerequisite row cannot disagree.
+export function telaStepsKnotsRefusal(tela: TelaRuntimeSettings): string | null {
+	if (tela.steps === null || tela.sigmaKnots === null) return null;
+	return "settings.tela.steps and settings.tela.sigmaKnots must not both be set";
 }
 
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -266,10 +321,15 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 	};
 	const telaSettings: TelaRuntimeSettings = {
 		loraUrl: optionalLoraUrl(tela.loraUrl, "settings.tela.loraUrl"),
-		loraStrength: requireLoraStrength(tela.loraStrength, "settings.tela.loraStrength"),
-		sampler: requireSampler(tela.sampler, "settings.tela.sampler"),
-		sigmaKnots: requireSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots"),
+		loraStrength: requirePositiveNumber(tela.loraStrength, "settings.tela.loraStrength"),
+		sampler: optionalSampler(tela.sampler, "settings.tela.sampler"),
+		sigmaKnots: optionalSigmaKnots(tela.sigmaKnots, "settings.tela.sigmaKnots"),
+		steps: optionalSteps(tela.steps, "settings.tela.steps"),
+		shift: optionalShift(tela.shift, "settings.tela.shift"),
+		cfg: optionalPositiveNumber(tela.cfg, "settings.tela.cfg"),
 	};
+	const telaRefusal = telaStepsKnotsRefusal(telaSettings);
+	if (telaRefusal !== null) throw new Error(telaRefusal);
 
 	return { web: webSettings, massed: massedSettings, tela: telaSettings };
 }
@@ -283,6 +343,9 @@ export function runtimeFromSettings(settings: Settings): RuntimeSettings {
 			loraStrength: settings.tela.loraStrength,
 			sampler: settings.tela.sampler,
 			sigmaKnots: settings.tela.sigmaKnots,
+			steps: settings.tela.steps,
+			shift: settings.tela.shift,
+			cfg: settings.tela.cfg,
 		},
 	};
 }

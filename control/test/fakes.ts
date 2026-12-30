@@ -97,6 +97,9 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
 			loraStrength: 1.0,
 			sampler: "lcm",
 			sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+			steps: null,
+			shift: null,
+			cfg: null,
 		},
 	};
 	return { ...base, ...overrides };

@@ -153,9 +153,18 @@
 					</label>
 					<label>Sigma schedule
 						<input id="setSigmaKnots" type="text">
-						<span class="muted">Comma-separated; sigma schedule, sampler, and LoRA strength apply only while a LoRA link is set.</span>
+						<span class="muted">Comma-separated; leave sampler or sigma schedule blank to omit that flag, and set steps or a sigma schedule, not both. Sampler, sigma schedule, LoRA strength, steps, shift, and cfg apply only while a LoRA link is set.</span>
 					</label>
-					<span class="muted wide">Saved LoRA, sampler, and sigma schedule values are used on the next launch; a restart re-runs the startup command captured at launch, so the engine comes back on the values the last launch used.</span>
+					<label>Steps
+						<input id="setSteps" type="text">
+					</label>
+					<label>Shift
+						<input id="setShift" type="text" placeholder="12/3">
+					</label>
+					<label>CFG
+						<input id="setCfg" type="text">
+					</label>
+					<span class="muted wide">Saved LoRA, sampler, sigma schedule, steps, shift, and cfg values are used on the next launch; a restart re-runs the startup command captured at launch, so the engine comes back on the values the last launch used.</span>
 					<div class="button-row"><button type="submit">Save settings</button></div>
 				</form>
 

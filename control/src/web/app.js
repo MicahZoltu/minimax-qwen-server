@@ -853,8 +853,11 @@ function renderSettings(settings) {
 	$("setPublicOrigin").value = settings.web.publicOrigin;
 	$("setLoraUrl").value = settings.tela.loraUrl || "";
 	$("setLoraStrength").value = String(settings.tela.loraStrength);
-	$("setSampler").value = settings.tela.sampler;
-	$("setSigmaKnots").value = settings.tela.sigmaKnots;
+	$("setSampler").value = settings.tela.sampler || "";
+	$("setSigmaKnots").value = settings.tela.sigmaKnots || "";
+	$("setSteps").value = settings.tela.steps === null ? "" : String(settings.tela.steps);
+	$("setShift").value = settings.tela.shift || "";
+	$("setCfg").value = settings.tela.cfg === null ? "" : String(settings.tela.cfg);
 	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
 	if (state.sshKeysLoaded) renderSshKeyOptions();
 }
@@ -1105,8 +1108,11 @@ function telaPayloadFromForm() {
 	return {
 		loraUrl: $("setLoraUrl").value.trim() || null,
 		loraStrength: $("setLoraStrength").value.trim(),
-		sampler: $("setSampler").value.trim(),
-		sigmaKnots: $("setSigmaKnots").value.trim()
+		sampler: $("setSampler").value.trim() || null,
+		sigmaKnots: $("setSigmaKnots").value.trim() || null,
+		steps: $("setSteps").value.trim() || null,
+		shift: $("setShift").value.trim() || null,
+		cfg: $("setCfg").value.trim() || null
 	};
 }
 

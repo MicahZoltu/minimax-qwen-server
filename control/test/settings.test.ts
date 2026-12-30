@@ -31,6 +31,9 @@ const TELA_DEFAULTS = {
 	loraStrength: 1.0,
 	sampler: "lcm",
 	sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+	steps: null,
+	shift: null,
+	cfg: null,
 };
 
 class FlakyKvStore implements SettingsKvStore {
@@ -287,6 +290,9 @@ describe("validateRuntimeSettings tela", () => {
 			loraStrength: 0.8,
 			sampler: "euler",
 			sigmaKnots: "1.0,0.0",
+			steps: null,
+			shift: null,
+			cfg: null,
 		});
 	});
 
@@ -320,10 +326,107 @@ describe("validateRuntimeSettings tela", () => {
 		expect(validated.tela.sigmaKnots).toBe("1e0,5.0e-1,0.0");
 	});
 
-	test("refuses a sampler that carries only whitespace", () => {
+	test("stores a blank sampler and sigma schedule as null so neither flag is passed", () => {
+		const blank = validateRuntimeSettings(
+			{ tela: { sampler: "   ", sigmaKnots: "" } },
+			defaultRuntimeSettings(),
+		);
+		expect(blank.tela.sampler).toBeNull();
+		expect(blank.tela.sigmaKnots).toBeNull();
+
+		const absent = validateRuntimeSettings(
+			{ tela: { sampler: null, sigmaKnots: null } },
+			defaultRuntimeSettings(),
+		);
+		expect(absent.tela.sampler).toBeNull();
+		expect(absent.tela.sigmaKnots).toBeNull();
+	});
+
+	test("accepts steps as a positive whole number and stores the number it denotes", () => {
+		for (const [input, steps] of [[28, 28], [" 28 ", 28], ["1e2", 100]] as const) {
+			const validated = validateRuntimeSettings(
+				{ tela: { sigmaKnots: null, steps: input } },
+				defaultRuntimeSettings(),
+			);
+			expect(validated.tela.steps).toBe(steps);
+		}
+	});
+
+	test("refuses steps that are not a positive whole number", () => {
+		for (const steps of [0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, "", "  ", "abc", "0", "-4", "2.5", "1e999"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { sigmaKnots: null, steps } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.steps must be a positive whole number/);
+		}
+	});
+
+	test("accepts shift in the upstream video/audio form and stores the normalized ratio", () => {
+		for (const [input, shift] of [["12/3", "12/3"], [" 12 / 3 ", "12/3"], ["1.5/0.5", "1.5/0.5"]] as const) {
+			const validated = validateRuntimeSettings({ tela: { shift: input } }, defaultRuntimeSettings());
+			expect(validated.tela.shift).toBe(shift);
+		}
+	});
+
+	test("refuses a shift that is not two finite numbers above zero separated by /", () => {
+		for (const shift of ["", "12", "12/", "/3", "12/3/4", "12/x", "0/3", "12/0", "12/-3", "1e999/3"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { shift } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.shift must be two finite numbers above zero separated by \//);
+		}
 		expect(() =>
-			validateRuntimeSettings({ tela: { sampler: "   " } }, defaultRuntimeSettings()),
-		).toThrow(/settings\.tela\.sampler must be a non-empty string/);
+			validateRuntimeSettings({ tela: { shift: "-12/3" } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.shift must not start with -/);
+		expect(() =>
+			validateRuntimeSettings({ tela: { shift: "12/3\n" } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.shift must not contain control characters/);
+		expect(() =>
+			validateRuntimeSettings(
+				{ tela: { shift: `${"1".repeat(600)}/${"2".repeat(600)}` } },
+				defaultRuntimeSettings(),
+			),
+		).toThrow(/settings\.tela\.shift must be at most 1024 characters/);
+	});
+
+	test("accepts cfg as a finite number above zero and stores the number it denotes", () => {
+		for (const [input, cfg] of [[3, 3], [" 3.5 ", 3.5], ["5e-1", 0.5]] as const) {
+			const validated = validateRuntimeSettings({ tela: { cfg: input } }, defaultRuntimeSettings());
+			expect(validated.tela.cfg).toBe(cfg);
+		}
+	});
+
+	test("refuses cfg that is not a finite number above zero", () => {
+		for (const cfg of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "", "  ", "abc", "0", "-1", "1e999", "0x10", "Infinity", "1,5"]) {
+			expect(() =>
+				validateRuntimeSettings({ tela: { cfg } }, defaultRuntimeSettings()),
+			).toThrow(/settings\.tela\.cfg must be a finite number above zero/);
+		}
+	});
+
+	test("refuses steps beside a sigma schedule because upstream reads --knots and --steps as mutually exclusive", () => {
+		expect(() =>
+			validateRuntimeSettings(
+				{ tela: { steps: 28, sigmaKnots: "1.0,0.0" } },
+				defaultRuntimeSettings(),
+			),
+		).toThrow(/settings\.tela\.steps and settings\.tela\.sigmaKnots must not both be set/);
+
+		expect(() =>
+			validateRuntimeSettings({ tela: { steps: 28 } }, defaultRuntimeSettings()),
+		).toThrow(/settings\.tela\.steps and settings\.tela\.sigmaKnots must not both be set/);
+
+		const validated = validateRuntimeSettings(
+			{ tela: { sampler: "euler", sigmaKnots: null, steps: 28, shift: "12/3", cfg: 3.5 } },
+			defaultRuntimeSettings(),
+		);
+		expect(validated.tela).toEqual({
+			loraUrl: null,
+			loraStrength: 1.0,
+			sampler: "euler",
+			sigmaKnots: null,
+			steps: 28,
+			shift: "12/3",
+			cfg: 3.5,
+		});
 	});
 
 	test("refuses a LoRA link outside huggingface.co", () => {
@@ -353,7 +456,7 @@ describe("validateRuntimeSettings tela", () => {
 	});
 
 	test("refuses knots that are not at least two comma-separated finite numbers", () => {
-		for (const sigmaKnots of ["1.0", "", "1.0,abc", "1.0,", "1.0, 0.0, "]) {
+		for (const sigmaKnots of ["1.0", "1.0,abc", "1.0,", "1.0, 0.0, "]) {
 			expect(() =>
 				validateRuntimeSettings({ tela: { sigmaKnots } }, defaultRuntimeSettings()),
 			).toThrow(/settings\.tela\.sigmaKnots must be at least two comma-separated finite numbers/);

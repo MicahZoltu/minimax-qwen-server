@@ -62,6 +62,9 @@ export TELA_LORA_DOWNLOAD="${TELA_LORA_DOWNLOAD:-}"
 export TELA_LORA_STRENGTH="${TELA_LORA_STRENGTH:-}"
 export TELA_SAMPLER="${TELA_SAMPLER:-}"
 export TELA_SIGMA_KNOTS="${TELA_SIGMA_KNOTS:-}"
+export TELA_STEPS="${TELA_STEPS:-}"
+export TELA_SHIFT="${TELA_SHIFT:-}"
+export TELA_CFG="${TELA_CFG:-}"
 
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved, and host/state.sh names the subset it persists separately, in HOST_STATE_ENGINE_NAMES.
 HOST_INJECTED_NAMES=(
@@ -74,6 +77,9 @@ HOST_INJECTED_NAMES=(
 	"TELA_LORA_STRENGTH"
 	"TELA_SAMPLER"
 	"TELA_SIGMA_KNOTS"
+	"TELA_STEPS"
+	"TELA_SHIFT"
+	"TELA_CFG"
 )
 
 # Prints the quadruple's four fields one per line in the order TELA_LORA_DOWNLOAD carries them, so the caller reads each field back by its line; a field that is absolute or carries .. and a destination outside loras/ or naming no file under it are refused, a revision beginning with - is refused because the hf CLI would read it as an option, any control character in the value is refused because each field is read back by its line and passed to the hf CLI as an argument, and because bootstrap.sh builds $stage/$repo_path from them and moves the download to the destination under the models root; each refusal names the variable and the reason without the operator's value, because the message reaches stderr and from there the instance record that every signed-in member reads.
@@ -171,7 +177,7 @@ require_serve_arg_value() {
 	return 0
 }
 
-# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for the three values it prints.
+# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for every other value it prints. --lora is always passed when a link is set, while --sampler, --knots, --steps, --shift, and --cfg are passed only when their injected value is non-empty, because a blank value is how the operator leaves that flag off the engine command.
 tela_serve_args() {
 	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
 	local fields_text fields dest_path
@@ -184,14 +190,36 @@ tela_serve_args() {
 	fi
 	mapfile -t fields <<<"$fields_text"
 	dest_path="${fields[2]}"
-	if [ -z "$TELA_LORA_STRENGTH" ] || [ -z "$TELA_SAMPLER" ] || [ -z "$TELA_SIGMA_KNOTS" ]; then
-		printf 'host: TELA_LORA_STRENGTH, TELA_SAMPLER, and TELA_SIGMA_KNOTS must be set when TELA_LORA_DOWNLOAD is set\n' >&2
+	if [ -z "$TELA_LORA_STRENGTH" ]; then
+		printf 'host: TELA_LORA_STRENGTH must be set when TELA_LORA_DOWNLOAD is set\n' >&2
 		return 1
 	fi
 	require_serve_arg_value TELA_LORA_STRENGTH "$TELA_LORA_STRENGTH" || return 1
-	require_serve_arg_value TELA_SAMPLER "$TELA_SAMPLER" || return 1
-	require_serve_arg_value TELA_SIGMA_KNOTS "$TELA_SIGMA_KNOTS" || return 1
-	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE" --sampler "$TELA_SAMPLER" --knots "$TELA_SIGMA_KNOTS")
+	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE")
+	if [ -n "$TELA_SIGMA_KNOTS" ] && [ -n "$TELA_STEPS" ]; then
+		printf 'host: TELA_STEPS and TELA_SIGMA_KNOTS must not both be set\n' >&2
+		return 1
+	fi
+	if [ -n "$TELA_SAMPLER" ]; then
+		require_serve_arg_value TELA_SAMPLER "$TELA_SAMPLER" || return 1
+		args+=(--sampler "$TELA_SAMPLER")
+	fi
+	if [ -n "$TELA_SIGMA_KNOTS" ]; then
+		require_serve_arg_value TELA_SIGMA_KNOTS "$TELA_SIGMA_KNOTS" || return 1
+		args+=(--knots "$TELA_SIGMA_KNOTS")
+	fi
+	if [ -n "$TELA_STEPS" ]; then
+		require_serve_arg_value TELA_STEPS "$TELA_STEPS" || return 1
+		args+=(--steps "$TELA_STEPS")
+	fi
+	if [ -n "$TELA_SHIFT" ]; then
+		require_serve_arg_value TELA_SHIFT "$TELA_SHIFT" || return 1
+		args+=(--shift "$TELA_SHIFT")
+	fi
+	if [ -n "$TELA_CFG" ]; then
+		require_serve_arg_value TELA_CFG "$TELA_CFG" || return 1
+		args+=(--cfg "$TELA_CFG")
+	fi
 	printf '%s\n' "${args[@]}"
 	return 0
 }

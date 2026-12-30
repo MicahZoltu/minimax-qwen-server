@@ -2336,6 +2336,9 @@ describe("settings and secrets routes", () => {
 				loraStrength: 1.0,
 				sampler: "lcm",
 				sigmaKnots: "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+				steps: null,
+				shift: null,
+				cfg: null,
 			},
 		});
 	});
@@ -2373,6 +2376,40 @@ describe("settings and secrets routes", () => {
 		expect(res.status).toBe(200);
 		expect(settingsStore.runtime().web.publicOrigin).toBe("https://control.example");
 		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
+	});
+
+	test("saves blank sampler and sigma schedule as null and refuses steps beside a sigma schedule", async () => {
+		const ok = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+				tela: {
+					sampler: "",
+					sigmaKnots: null,
+					steps: "28",
+					shift: "12/3",
+					cfg: "3.5",
+				},
+			}),
+		);
+
+		expect(ok.status).toBe(200);
+		expect(settingsStore.runtime().tela).toEqual({
+			loraUrl: null,
+			loraStrength: 1.0,
+			sampler: null,
+			sigmaKnots: null,
+			steps: 28,
+			shift: "12/3",
+			cfg: 3.5,
+		});
+
+		const conflict = await local.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
+				web: { publicOrigin: "https://control.example" },
+				tela: { steps: 28, sigmaKnots: "1.0,0.0" },
+			}),
+		);
+		expect(conflict.status).toBe(400);
 	});
 
 	test("saves the normalized LoRA link and rejects a link outside huggingface.co", async () => {

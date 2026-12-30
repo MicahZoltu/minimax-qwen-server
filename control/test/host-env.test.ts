@@ -47,6 +47,9 @@ type ServeArgsEnv = {
 	loraStrength: string;
 	sampler: string;
 	sigmaKnots: string;
+	steps: string;
+	shift: string;
+	cfg: string;
 };
 
 function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
@@ -57,6 +60,9 @@ function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
 		TELA_SAMPLER: overrides.sampler ?? "",
 		TELA_SIGMA_KNOTS: overrides.sigmaKnots ?? "",
+		TELA_STEPS: overrides.steps ?? "",
+		TELA_SHIFT: overrides.shift ?? "",
+		TELA_CFG: overrides.cfg ?? "",
 	};
 	const result = spawnSync(
 		"bash",
@@ -77,6 +83,9 @@ function serveArgsFailure(overrides: Partial<ServeArgsEnv> = {}): { status: numb
 		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
 		TELA_SAMPLER: overrides.sampler ?? "",
 		TELA_SIGMA_KNOTS: overrides.sigmaKnots ?? "",
+		TELA_STEPS: overrides.steps ?? "",
+		TELA_SHIFT: overrides.shift ?? "",
+		TELA_CFG: overrides.cfg ?? "",
 	};
 	const result = spawnSync(
 		"bash",
@@ -101,7 +110,7 @@ describe("host engine serve arguments", () => {
 		]);
 	});
 
-	test("refuses a malformed quadruple or an empty strength, sampler, or knots before printing serve args", () => {
+	test("refuses a malformed quadruple or an empty strength before printing serve args", () => {
 		const valid: Partial<ServeArgsEnv> = {
 			loraStrength: "1",
 			sampler: "lcm",
@@ -130,19 +139,13 @@ describe("host engine serve arguments", () => {
 			expect(refused.status).not.toBe(0);
 			expect(refused.stderr).toContain("TELA_LORA_DOWNLOAD");
 		}
-		for (const [overrides, missing] of [
-			[{ sampler: "" }, "TELA_SAMPLER"],
-			[{ sigmaKnots: "" }, "TELA_SIGMA_KNOTS"],
-			[{ loraStrength: "" }, "TELA_LORA_STRENGTH"],
-		] as const) {
-			const refused = serveArgsFailure({
-				...valid,
-				loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
-				...overrides,
-			});
-			expect(refused.status).not.toBe(0);
-			expect(refused.stderr).toContain(missing);
-		}
+		const refused = serveArgsFailure({
+			...valid,
+			loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
+			loraStrength: "",
+		});
+		expect(refused.status).not.toBe(0);
+		expect(refused.stderr).toContain("TELA_LORA_STRENGTH");
 	});
 
 	test("refuses a malformed LoRA quadruple without echoing the operator's field values", () => {
@@ -169,7 +172,7 @@ describe("host engine serve arguments", () => {
 		}
 	});
 
-	test("refuses a strength, sampler, or knots value that carries a newline or reads as an option", () => {
+	test("refuses a serve value that carries a newline or reads as an option", () => {
 		const valid: Partial<ServeArgsEnv> = {
 			loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
 			loraStrength: "1",
@@ -181,6 +184,12 @@ describe("host engine serve arguments", () => {
 			[{ sampler: "--api-key" }, "TELA_SAMPLER"],
 			[{ sigmaKnots: "1.0,\n0.0" }, "TELA_SIGMA_KNOTS"],
 			[{ sigmaKnots: "-1.0,0.0" }, "TELA_SIGMA_KNOTS"],
+			[{ steps: "28\n--api-key" }, "TELA_STEPS"],
+			[{ steps: "--api-key" }, "TELA_STEPS"],
+			[{ shift: "12/3\n--api-key" }, "TELA_SHIFT"],
+			[{ shift: "--api-key" }, "TELA_SHIFT"],
+			[{ cfg: "3\n--api-key" }, "TELA_CFG"],
+			[{ cfg: "-3" }, "TELA_CFG"],
 			[{ loraStrength: "1\n--spark" }, "TELA_LORA_STRENGTH"],
 			[{ loraStrength: "-1" }, "TELA_LORA_STRENGTH"],
 		] as const) {
@@ -190,7 +199,7 @@ describe("host engine serve arguments", () => {
 		}
 	});
 
-	test("refuses a strength, sampler, knots, or LoRA field carrying a control character other than a newline", () => {
+	test("refuses a serve value carrying a control character other than a newline", () => {
 		const valid: Partial<ServeArgsEnv> = {
 			loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|main",
 			loraStrength: "1",
@@ -201,6 +210,9 @@ describe("host engine serve arguments", () => {
 			[{ sampler: "lcm\r" }, "TELA_SAMPLER"],
 			[{ sampler: "lcm\tx" }, "TELA_SAMPLER"],
 			[{ sigmaKnots: "1.0,\t0.0" }, "TELA_SIGMA_KNOTS"],
+			[{ steps: "28\u0007" }, "TELA_STEPS"],
+			[{ shift: "12/3\r" }, "TELA_SHIFT"],
+			[{ cfg: "3\t0" }, "TELA_CFG"],
 			[{ loraStrength: "1\u0007" }, "TELA_LORA_STRENGTH"],
 			[{ loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x\r.safetensors|main" }, "TELA_LORA_DOWNLOAD"],
 			[{ loraDownload: "Comfy-Org/MiniMax-H3|loras/x.safetensors|loras/x.safetensors|ma\tin" }, "TELA_LORA_DOWNLOAD"],
@@ -238,6 +250,99 @@ describe("host engine serve arguments", () => {
 			"--knots",
 			"1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
 		]);
+	});
+
+	test("omits --sampler and --knots when both are blank beside a LoRA link", () => {
+		expect(
+			serveArgs({
+				loraDownload: "Comfy-Org/MiniMax-H3|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|loras/pika_h3_flex_ref2va_v1_bf16.safetensors|main",
+				loraStrength: "1",
+			}),
+		).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+			"--lora",
+			"/models/loras/pika_h3_flex_ref2va_v1_bf16.safetensors:1:fold",
+		]);
+	});
+
+	test("appends --sampler and --steps without --knots for a non-distilled recipe", () => {
+		expect(
+			serveArgs({
+				loraDownload: "Comfy-Org/MiniMax-H3|loras/style.safetensors|loras/style.safetensors|main",
+				loraStrength: "1",
+				sampler: "euler",
+				steps: "28",
+			}),
+		).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+			"--lora",
+			"/models/loras/style.safetensors:1:fold",
+			"--sampler",
+			"euler",
+			"--steps",
+			"28",
+		]);
+	});
+
+	test("appends --shift and --cfg when both are set", () => {
+		expect(
+			serveArgs({
+				loraDownload: "Comfy-Org/MiniMax-H3|loras/style.safetensors|loras/style.safetensors|main",
+				loraStrength: "1",
+				sampler: "euler",
+				steps: "28",
+				shift: "12/3",
+				cfg: "3.5",
+			}),
+		).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+			"--lora",
+			"/models/loras/style.safetensors:1:fold",
+			"--sampler",
+			"euler",
+			"--steps",
+			"28",
+			"--shift",
+			"12/3",
+			"--cfg",
+			"3.5",
+		]);
+	});
+
+	test("refuses to pass --steps and --knots together", () => {
+		const refused = serveArgsFailure({
+			loraDownload: "Comfy-Org/MiniMax-H3|loras/style.safetensors|loras/style.safetensors|main",
+			loraStrength: "1",
+			sigmaKnots: "1.0,0.0",
+			steps: "28",
+		});
+		expect(refused.status).not.toBe(0);
+		expect(refused.stderr).toContain("TELA_STEPS");
+		expect(refused.stderr).toContain("TELA_SIGMA_KNOTS");
 	});
 });
 
@@ -548,6 +653,9 @@ describe("host injected variables", () => {
 			"TELA_LORA_STRENGTH",
 			"TELA_SAMPLER",
 			"TELA_SIGMA_KNOTS",
+			"TELA_STEPS",
+			"TELA_SHIFT",
+			"TELA_CFG",
 		]);
 		expect(hostInjectedNames()).not.toContain("HOST_LOGIN_USER");
 	});
@@ -575,6 +683,9 @@ TELA_LORA_DOWNLOAD=""
 TELA_LORA_STRENGTH=""
 TELA_SAMPLER=""
 TELA_SIGMA_KNOTS=""
+TELA_STEPS=""
+TELA_SHIFT=""
+TELA_CFG=""
 write_host_state "$2"
 stat -c %a "$2"
 `;
@@ -612,6 +723,9 @@ function reloadEngineValues(caller: Record<string, string>, stateLines: string):
 			"TELA_LORA_STRENGTH",
 			"TELA_SAMPLER",
 			"TELA_SIGMA_KNOTS",
+			"TELA_STEPS",
+			"TELA_SHIFT",
+			"TELA_CFG",
 		]) {
 			env[name] = caller[name] ?? "";
 		}
@@ -619,7 +733,7 @@ function reloadEngineValues(caller: Record<string, string>, stateLines: string):
 set -euo pipefail
 source "$1/host/state.sh"
 reload_host_state_engine_values "$2"
-printf '%s\n' "$TELA_API_KEY" "$TELA_LORA_DOWNLOAD" "$TELA_LORA_STRENGTH" "$TELA_SAMPLER" "$TELA_SIGMA_KNOTS"
+printf '%s\n' "$TELA_API_KEY" "$TELA_LORA_DOWNLOAD" "$TELA_LORA_STRENGTH" "$TELA_SAMPLER" "$TELA_SIGMA_KNOTS" "$TELA_STEPS" "$TELA_SHIFT" "$TELA_CFG"
 `;
 		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, stateFile], { encoding: "utf8", env });
 		expect(result.stderr).toBe("");
@@ -637,10 +751,13 @@ describe("host state reload", () => {
 		"TELA_LORA_STRENGTH=0.5",
 		"TELA_SAMPLER=old-sampler",
 		"TELA_SIGMA_KNOTS='1.0,0.0'",
+		"TELA_STEPS=28",
+		"TELA_SHIFT='12/3'",
+		"TELA_CFG=0.75",
 		"",
 	].join("\n");
 
-	test("takes all four launch values from the state file when the caller passed no link, and fills an empty engine key", () => {
+	test("takes all launch values from the state file when the caller passed no link, and fills an empty engine key", () => {
 		const out = reloadEngineValues({}, STATE);
 		expect(out).toEqual([
 			"file-key",
@@ -648,16 +765,22 @@ describe("host state reload", () => {
 			"0.5",
 			"old-sampler",
 			"1.0,0.0",
+			"28",
+			"12/3",
+			"0.75",
 		]);
 	});
 
-	test("keeps all four of the caller's launch values when the caller passed a link, and still fills the engine key", () => {
+	test("keeps all of the caller's launch values when the caller passed a link, and still fills the engine key", () => {
 		const out = reloadEngineValues(
 			{
 				TELA_LORA_DOWNLOAD: "Comfy-Org/MiniMax-H3|loras/new.safetensors|loras/new.safetensors|main",
 				TELA_LORA_STRENGTH: "1",
 				TELA_SAMPLER: "euler",
 				TELA_SIGMA_KNOTS: "1.0,0.5,0.0",
+				TELA_STEPS: "24",
+				TELA_SHIFT: "12/4",
+				TELA_CFG: "2",
 			},
 			STATE,
 		);
@@ -667,6 +790,9 @@ describe("host state reload", () => {
 			"1",
 			"euler",
 			"1.0,0.5,0.0",
+			"24",
+			"12/4",
+			"2",
 		]);
 	});
 
@@ -677,10 +803,13 @@ describe("host state reload", () => {
 			"TELA_LORA_STRENGTH=''",
 			"TELA_SAMPLER=''",
 			"TELA_SIGMA_KNOTS=''",
+			"TELA_STEPS=''",
+			"TELA_SHIFT=''",
+			"TELA_CFG=''",
 			"",
 		].join("\n");
 		const out = reloadEngineValues({ TELA_API_KEY: "passed-key", TELA_SAMPLER: "euler" }, blankState);
-		expect(out).toEqual(["passed-key", "", "", "", ""]);
+		expect(out).toEqual(["passed-key", "", "", "", "", "", "", ""]);
 	});
 });
 

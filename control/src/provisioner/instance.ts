@@ -156,11 +156,11 @@ export function buildLaunchCommand(
 		HOST_SESSION_ID: sessionId,
 		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
 	};
-	// The payload fetch runs before any host script exists, so host/state.sh's write_host_state is not available here and this writer stays inline: its fields are the seven header fields that writer emits plus the five names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
+	// The payload fetch runs before any host script exists, so host/state.sh's write_host_state is not available here and this writer stays inline: its fields are the seven header fields that writer emits plus the eight names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
 	// The path resolves as host/env.sh does, the write is guarded so set -e cannot skip the record, and the excerpt matches host/env.sh failure_excerpt.
 	// As in host/state.sh, the temp file is written under umask 077 because it carries TELA_API_KEY, so it is private from creation rather than only from the chmod.
 	const payloadFailure =
-		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; ( umask 077; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\nTELA_LORA_DOWNLOAD=%q\\nTELA_LORA_STRENGTH=%q\\nTELA_SAMPLER=%q\\nTELA_SIGMA_KNOTS=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}" "${TELA_LORA_DOWNLOAD:-}" "${TELA_LORA_STRENGTH:-}" "${TELA_SAMPLER:-}" "${TELA_SIGMA_KNOTS:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true ); chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
+		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; ( umask 077; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\nTELA_LORA_DOWNLOAD=%q\\nTELA_LORA_STRENGTH=%q\\nTELA_SAMPLER=%q\\nTELA_SIGMA_KNOTS=%q\\nTELA_STEPS=%q\\nTELA_SHIFT=%q\\nTELA_CFG=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}" "${TELA_LORA_DOWNLOAD:-}" "${TELA_LORA_STRENGTH:-}" "${TELA_SAMPLER:-}" "${TELA_SIGMA_KNOTS:-}" "${TELA_STEPS:-}" "${TELA_SHIFT:-}" "${TELA_CFG:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true ); chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
 	const payloadFetch =
 		'state_dir="${HOST_STATE_DIR:-/scratch/state}"; state_file="$state_dir/host.env"; errfile="/tmp/host-payload.err.$$"; curl_status=0; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz 2>"$errfile" || curl_status=$?; if [ "$curl_status" -ne 0 ]; then detail="$(tr -s \'[:space:]\' \' \' <"$errfile" 2>/dev/null || true)"; rm -f "$errfile"; detail="${detail# }"; detail="${detail% }"; if [ "${#detail}" -gt 300 ]; then detail="${detail:0:300}..."; fi; if [ -z "$detail" ]; then detail="curl exit $curl_status"; else detail="curl exit $curl_status: $detail"; fi; launch_fail "launch payload fetch failed: $detail"; fi; rm -f "$errfile";';
 	const inner =
@@ -1085,8 +1085,11 @@ export class InstanceProvisioner implements Provisioner {
 			HOST_LOGIN_USER: resolveSshUser(this.knownSshUser(), this.constants.ssh.user),
 			TELA_LORA_DOWNLOAD: loraDownloadValue(tela.loraUrl),
 			TELA_LORA_STRENGTH: String(tela.loraStrength),
-			TELA_SAMPLER: tela.sampler,
-			TELA_SIGMA_KNOTS: tela.sigmaKnots,
+			TELA_SAMPLER: tela.sampler ?? "",
+			TELA_SIGMA_KNOTS: tela.sigmaKnots ?? "",
+			TELA_STEPS: tela.steps === null ? "" : String(tela.steps),
+			TELA_SHIFT: tela.shift ?? "",
+			TELA_CFG: tela.cfg === null ? "" : String(tela.cfg),
 		};
 	}
 
