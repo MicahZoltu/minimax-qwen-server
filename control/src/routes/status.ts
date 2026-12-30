@@ -3,7 +3,7 @@ import { errorMessage } from "../logger.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { isSshError } from "../remote/ssh.ts";
 import { redactText } from "../redaction.ts";
-import { json, type Router } from "../router.ts";
+import { json, requestUrl, type Router } from "../router.ts";
 import type { HostModelState, StatusSnapshot } from "../types.ts";
 import { computeSpendCents, deriveInstance } from "./shared.ts";
 
@@ -26,6 +26,11 @@ async function readModels(ctx: AppContext): Promise<ModelsRead> {
 	}
 }
 
+// The Dashboard's Restart and Terminate confirmations read only the shared work counts, and the host status read is an SSH probe that can take up to its timeout against a slow or hung instance, so `host=skip` answers the same snapshot without the model rows instead of delaying the prompt.
+function skipsHostRead(req: Request): boolean {
+	return requestUrl(req.url).searchParams.get("host") === "skip";
+}
+
 export function registerStatus(router: Router<AppContext>): void {
 	router.add(
 		"POST",
@@ -46,27 +51,29 @@ export function registerStatus(router: Router<AppContext>): void {
 		{ admin: true },
 	);
 
-	router.add("GET", "/api/status", async (_req, _params, ctx) => {
+	router.add("GET", "/api/status", async (req, _params, ctx) => {
 		// A settings write starts a probe in the background, so this read waits for the newest one: reading the stored report at once would answer with the snapshot that write invalidated.
 		await ctx.probeSettled();
 		const record = ctx.provisioner.current();
 		const queued = ctx.queue.depth();
 		const runningJobs = ctx.queue.list({ status: "running" }).length;
+		const interruptedJobs = ctx.queue.list({ status: "interrupted" }).length;
 		const derived = deriveInstance(
 			record,
 			runningJobs > 0,
 			ctx.now(),
 			ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
 		);
-		const models = await readModels(ctx);
+		const models: ModelsRead = skipsHostRead(req) ? { kind: "ok", models: [] } : await readModels(ctx);
 		const snapshot: StatusSnapshot = {
 			instance: toInstanceView(record, derived, ctx.provisioner.settledError()),
 			models: models.kind === "ok" ? models.models : [],
 			modelsReadReason: models.kind === "failed" ? models.reason : null,
 			queueDepth: queued,
-			// The shared instance serves every user, so both counts span every owner's jobs: an interrupted job is work the dispatcher still owes, and a member's Restart and Terminate confirmations read these counts instead of the caller's own queue.
-			pendingJobs: queued + runningJobs + ctx.queue.list({ status: "interrupted" }).length,
+			// The shared instance serves every user, so these counts span every owner's jobs: an interrupted job is work the dispatcher still owes, so pendingJobs totals all three states while the individual counts let a member's Restart and Terminate confirmation report each one instead of reading the caller's own queue.
+			pendingJobs: queued + runningJobs + interruptedJobs,
 			runningJobs,
+			interruptedJobs,
 			spendCents: computeSpendCents(record, ctx.now()),
 			prerequisites: ctx.prerequisites.current(),
 		};

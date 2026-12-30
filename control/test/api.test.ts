@@ -2335,6 +2335,7 @@ describe("status", () => {
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(0);
 		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(0);
 		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
+		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(0);
 		const prerequisites = requireRecord(snapshot.prerequisites, "prerequisites");
 		expect(requireBoolean(prerequisites.ok, "ok")).toBe(false);
 		expect(requireArray(prerequisites.items, "items")).toHaveLength(1);
@@ -2352,7 +2353,33 @@ describe("status", () => {
 		const snapshot = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/status")));
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
 		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(1);
+		// The interrupted job is a state of its own, so the individual count separates it from the queued job that pendingJobs also totals.
+		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(1);
 		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(3);
+	});
+
+	// The host status read is an SSH probe that can take its whole timeout against an instance that stopped answering, which is when the Restart and Terminate confirmations are reached, so their read leaves it out and answers with the counts alone.
+	test("answers the shared work counts without waiting on the host status probe", async () => {
+		harness.provisioner.record = makeReady();
+		store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		const interrupted = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		store.moveJob(interrupted.id, "interrupted");
+		harness.hostStatus.status = () => new Promise<never>(() => {});
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const res = await Promise.race([
+			context.router.handle(authed(MEMBER_TOKEN, "/api/status?host=skip")),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("the status read waited on the host status probe")), 250);
+			}),
+		]);
+		if (timer !== undefined) clearTimeout(timer);
+		const snapshot = await jsonRecord(res);
+		expect(res.status).toBe(200);
+		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
+		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
+		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(1);
+		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(2);
+		expect(requireArray(snapshot.models, "models")).toHaveLength(0);
 	});
 });
 

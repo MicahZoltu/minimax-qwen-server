@@ -767,24 +767,30 @@ function launchInstance() {
 	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
-// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some tab happened to load.
+function countField(snapshot, name) {
+	return snapshot && typeof snapshot[name] === "number" ? snapshot[name] : 0;
+}
+
+// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some tab happened to load; an interrupted job is work the dispatcher still owes, so it is named as its own state instead of being reported as queued.
 function sharedWorkSummary(snapshot) {
-	const running = snapshot && typeof snapshot.runningJobs === "number" ? snapshot.runningJobs : 0;
-	const pending = snapshot && typeof snapshot.pendingJobs === "number" ? snapshot.pendingJobs : running;
-	const queued = Math.max(pending - running, 0);
+	const queued = countField(snapshot, "queueDepth");
+	const running = countField(snapshot, "runningJobs");
+	const interrupted = countField(snapshot, "interruptedJobs");
 	const parts = [];
 	if (running > 0) parts.push(running + (running === 1 ? " job is running" : " jobs are running"));
 	if (queued > 0) parts.push(queued + (queued === 1 ? " job is queued" : " jobs are queued"));
-	if (parts.length === 0) return "No jobs are queued or running on the shared instance.";
-	return "Currently " + parts.join(" and ") + " on the shared instance.";
+	if (interrupted > 0) parts.push(interrupted + (interrupted === 1 ? " job is interrupted" : " jobs are interrupted"));
+	if (parts.length === 0) return "No jobs are queued, running, or interrupted on the shared instance.";
+	const listed = parts.length === 1 ? parts[0] : parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
+	return "Currently " + listed + " on the shared instance.";
 }
 
-// The counts are read as the dialog opens, and a read that fails says so instead of reporting an idle instance, so the user never decides on work the page could not see.
+// The counts are read as the dialog opens, and a read that fails says so instead of reporting an idle instance, so the user never decides on work the page could not see; the host-status probe is left out so a slow or hung instance cannot hold the prompt for its SSH timeout.
 function confirmInstanceAction(question) {
-	return api("api/status").then(function (snapshot) {
+	return api("api/status?host=skip").then(function (snapshot) {
 		return confirm(question + " " + sharedWorkSummary(snapshot));
 	}, function (err) {
-		return confirm(question + " The shared instance's queued and running jobs could not be read: " + err.message);
+		return confirm(question + " The shared instance's queued, running, and interrupted jobs could not be read: " + err.message);
 	});
 }
 

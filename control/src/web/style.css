@@ -146,6 +146,9 @@ main > .panel.active { display: block; }
 	margin-bottom: 8px;
 }
 
+/* A revealed Tela link is the page's main content, so it stretches across the row instead of sitting at an input's default width. */
+#telaLinkValue { flex: 1; min-width: 0; }
+
 .form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; }
 .form-grid .wide { grid-column: 1 / -1; }
