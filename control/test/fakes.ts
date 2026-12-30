@@ -35,6 +35,7 @@ import type {
 	GpuSku,
 	InstanceRecord,
 	Job,
+	LaunchOptions,
 	MassedClient,
 	MassedInstance,
 	ModelAdapter,
@@ -362,13 +363,16 @@ export class FakeProvisioner implements Provisioner {
 	settled: string | null = null;
 	terminateCalls: string[] = [];
 	ensureCalls = 0;
+	// The region each launch asked for, so a route test reads what the launch body was checked into.
+	ensureRegions: Array<string | undefined> = [];
 	refreshCalls = 0;
 	// A test assigns this promise to hold a launch or restart boot open so it can observe a route answer before the boot finishes.
 	bootGate: Promise<void> | null = null;
 	// A test assigns this refusal to have the restart route answer 409, standing in for the provisioner's own precondition and vendor refusals.
 	restartRefusal: ProvisionError | null = null;
-	async ensureInstance(): Promise<InstanceRecord> {
+	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
+		this.ensureRegions.push(opts?.regionName);
 		// The real provisioner queues a launch behind its serialized chain, so a caller reading `current()` right after starting one sees the record only after a microtask.
 		await Promise.resolve();
 		const booting: InstanceRecord = this.record ?? makeInstanceRecord({ status: "booting", readyAt: null });
@@ -382,8 +386,10 @@ export class FakeProvisioner implements Provisioner {
 		this.record = ready;
 		return ready;
 	}
+	// The real provisioner answers null for a terminated record, so the fake answers the same, which is what a route guarding on `current()` sees.
 	current(): InstanceRecord | null {
-		return this.record;
+		if (this.record === null) return null;
+		return this.record.status === "terminated" ? null : this.record;
 	}
 	settledError(): string | null {
 		return this.settled;
@@ -421,14 +427,14 @@ export class FakeProvisioner implements Provisioner {
 }
 
 export class FakeWatchdog implements Watchdog {
-	touches: Array<{ userId: number; kind: string }> = [];
+	touches: Array<{ userId: number; kind: string; detail?: string }> = [];
 	started = false;
 	stopped = false;
 	teardownCalls: Array<{ reason: string; force: boolean }> = [];
 	outcome: TeardownOutcome = { kind: "terminated" };
 	constructor(private readonly provisioner?: Provisioner) {}
-	touch(userId: number, kind: string): void {
-		this.touches.push({ userId, kind });
+	touch(userId: number, kind: string, detail?: string): void {
+		this.touches.push({ userId, kind, detail });
 	}
 	evaluate(): WatchdogDecision {
 		return { action: "none", idleMs: 0, queueDepth: 0, reason: "" };

@@ -236,8 +236,8 @@ export function userView(user: User): Omit<User, "passwordHash" | "telaSecretHas
 	};
 }
 
-export function touch(info: RequestInfo, kind: ActivityKind, watchdog: { touch(id: number, kind: ActivityKind): void }): void {
-	if (info.user !== null) watchdog.touch(info.user.id, kind);
+export function touch(info: RequestInfo, kind: ActivityKind, watchdog: { touch(id: number, kind: ActivityKind, detail?: string): void }, detail?: string): void {
+	if (info.user !== null) watchdog.touch(info.user.id, kind, detail);
 }
 
 export function deriveInstance(

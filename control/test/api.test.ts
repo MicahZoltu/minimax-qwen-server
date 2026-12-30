@@ -423,7 +423,7 @@ describe("user management", () => {
 });
 
 describe("tela links", () => {
-	test("admin creates, rotates, and revokes a user link", async () => {
+	test("admin mints, rotates, and revokes a user link", async () => {
 		const created = await context.router.handle(
 			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
 				method: "POST",
@@ -431,6 +431,7 @@ describe("tela links", () => {
 			}),
 		);
 		expect(created.status).toBe(201);
+		expect(created.headers.get("cache-control")).toBe("no-store");
 		const link = requireString((await jsonRecord(created)).link, "link");
 		const first = linkSecret(link);
 		expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -497,7 +498,7 @@ describe("tela links", () => {
 		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
 	});
 
-	test("reports only whether the caller holds a link and when it was created", async () => {
+	test("reports only whether a user holds a link and when it was created", async () => {
 		const unauthenticated = await context.router.handle(request("/api/users/me/tela-secret"));
 		expect(unauthenticated.status).toBe(401);
 
@@ -521,7 +522,7 @@ describe("tela links", () => {
 		expect(text).not.toContain(hashToken(secret));
 		expect(typeof requireRecord(JSON.parse(text), "body").telaSecretCreatedAt).toBe("string");
 
-		// The read answers for the caller's account alone, so another account's live link leaves this one reporting none.
+		// The read answers for the user alone, so another user's live link leaves this one reporting none.
 		const adminMint = await context.router.handle(
 			authed(ADMIN_TOKEN, `/api/users/${adminId}/tela-secret`, {
 				method: "POST",
@@ -664,6 +665,7 @@ describe("instance routes", () => {
 	});
 
 	test("answers a terminate refusal with its reason instead of a 500", async () => {
+		harness.provisioner.record = makeInstanceRecord();
 		context.provisioner.terminate = async () => {
 			throw new ProvisionError("teardown", "terminate failed after 5 attempts");
 		};
@@ -789,9 +791,9 @@ describe("instance routes", () => {
 		expect(terminated.status).toBe(200);
 		expect(await terminated.json()).toEqual({ ok: true });
 		expect(harness.watchdog.touches).toEqual([
-			{ userId: memberId, kind: "instance-op" },
-			{ userId: memberId, kind: "instance-op" },
-			{ userId: memberId, kind: "instance-op" },
+			{ userId: memberId, kind: "instance-op", detail: "launch" },
+			{ userId: memberId, kind: "instance-op", detail: "restart" },
+			{ userId: memberId, kind: "instance-op", detail: "terminate" },
 		]);
 
 		const withoutCsrf = await context.router.handle(
@@ -813,6 +815,245 @@ describe("instance routes", () => {
 		expect(withoutSession.status).toBe(401);
 	});
 
+	test("refuses a launch while the instance is live", async () => {
+		const refusals: Array<{ status: InstanceRecord["status"]; error: string }> = [
+			{ status: "launching", error: "the instance is already launching; wait for it to become ready" },
+			{ status: "booting", error: "the instance is already booting; wait for it to become ready" },
+			{ status: "ready", error: "the instance is already running; terminate it before launching another" },
+			{ status: "tearing-down", error: "the instance is being terminated; launch once it is gone" },
+		];
+		for (const refusal of refusals) {
+			harness.provisioner.record = makeInstanceRecord({ status: refusal.status });
+			const launched = await context.router.handle(
+				authed(MEMBER_TOKEN, "/api/instance/launch", {
+					method: "POST",
+					headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+					body: JSON.stringify({}),
+				}),
+			);
+			expect(launched.status).toBe(409);
+			expect(await launched.json()).toEqual({ error: refusal.error });
+		}
+		expect(harness.provisioner.ensureCalls).toBe(0);
+	});
+
+	test("refuses a launch whose state changed while the region was checked", async () => {
+		harness.massed.inventory = async () => {
+			harness.provisioner.record = makeInstanceRecord({ status: "ready" });
+			return harness.massed.inventoryResult;
+		};
+
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: "any" }),
+			}),
+		);
+
+		expect(launched.status).toBe(409);
+		expect(await launched.json()).toEqual({
+			error: "the instance is already running; terminate it before launching another",
+		});
+		expect(harness.provisioner.ensureCalls).toBe(0);
+		// A launch refused on the state the inventory read left behind starts nothing, so it must not reset the idle clock the way an admitted launch does.
+		expect(harness.watchdog.touches).toEqual([]);
+	});
+
+	test("launches over a record that settled in error", async () => {
+		harness.provisioner.record = makeInstanceRecord({ status: "error", lastError: "bootstrap failed" });
+
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+
+		expect(launched.status).toBe(202);
+		expect(harness.provisioner.ensureCalls).toBe(1);
+	});
+
+	test("forwards a launch regionName the product reports capacity in", async () => {
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: " any " }),
+			}),
+		);
+
+		expect(launched.status).toBe(202);
+		expect(harness.provisioner.ensureRegions).toEqual(["any"]);
+	});
+
+	test("refuses a launch regionName the product has no capacity in", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell",
+				priceCentsPerHour: 362,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
+				regionsWithCapacityAvailable: ["us-west", "eu-central"],
+				capacityAvailable: true,
+			},
+		];
+
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: "mars" }),
+			}),
+		);
+
+		expect(launched.status).toBe(400);
+		expect(await launched.json()).toEqual({
+			error: "regionName mars has no capacity available for gpu_1x_pro_6000_blackwell; regions with capacity: us-west, eu-central",
+		});
+		expect(harness.provisioner.ensureCalls).toBe(0);
+	});
+
+	test("refuses a launch regionName when the inventory read fails", async () => {
+		harness.massed.inventory = async () => {
+			throw new MassedTransportError("inventory down");
+		};
+
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: "us-west" }),
+			}),
+		);
+
+		expect(launched.status).toBe(503);
+		expect(await launched.json()).toEqual({
+			error: "regionName not checked: the product inventory read failed: inventory down",
+		});
+		expect(harness.provisioner.ensureCalls).toBe(0);
+	});
+
+	test("refuses a launch regionName that is not a string", async () => {
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: 7 }),
+			}),
+		);
+
+		expect(launched.status).toBe(400);
+		expect(await launched.json()).toEqual({ error: "regionName must be a string" });
+	});
+
+	test("refuses a launch regionName over the length cap", async () => {
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: "x".repeat(65) }),
+			}),
+		);
+
+		expect(launched.status).toBe(400);
+		expect(await launched.json()).toEqual({ error: "regionName must be at most 64 characters" });
+		expect(harness.provisioner.ensureCalls).toBe(0);
+	});
+
+	test("drops a launch regionName when no preferred product has capacity", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell",
+				priceCentsPerHour: 362,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
+				regionsWithCapacityAvailable: [],
+				capacityAvailable: false,
+			},
+		];
+
+		const launched = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ regionName: "unvalidated-region" }),
+			}),
+		);
+
+		expect(launched.status).toBe(202);
+		expect(harness.provisioner.ensureRegions).toEqual([undefined]);
+	});
+
+	test("refuses a restart inside the cooldown window and allows one after it", async () => {
+		let now = 1_000_000;
+		const local = makeContext(store, { now: () => now });
+		registerRoutes(local.context.router);
+		local.provisioner.record = makeInstanceRecord();
+		const first = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(first.status).toBe(202);
+		await immediateSleep(0);
+
+		now += 60_000;
+		const tooSoon = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(tooSoon.status).toBe(409);
+		expect(await tooSoon.json()).toEqual({
+			error: "the instance was restarted recently; wait before restarting it again",
+		});
+
+		// A restart's boot spends at most 7800 s of boot and SSH poll windows, so the cooldown still refuses a restart when such a boot turns ready.
+		local.provisioner.record = makeInstanceRecord();
+		now += 7_800_000;
+		const afterLongBoot = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(afterLongBoot.status).toBe(409);
+
+		local.provisioner.record = makeInstanceRecord();
+		now += 24 * 60 * 60_000;
+		const later = await local.context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(later.status).toBe(202);
+		await immediateSleep(0);
+	});
+
+	test("does not touch the watchdog for a refused instance operation", async () => {
+		harness.provisioner.record = makeInstanceRecord();
+		harness.provisioner.restartRefusal = new ProvisionError("conflict", "a job is running");
+		const refusedLaunch = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/launch", {
+				method: "POST",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({}),
+			}),
+		);
+		expect(refusedLaunch.status).toBe(409);
+		const refusedRestart = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/restart", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(refusedRestart.status).toBe(409);
+		expect(harness.watchdog.touches).toEqual([]);
+	});
+
 	test("refuses an instance operation while a password change is pending", async () => {
 		store.updateUser(memberId, { mustChangePassword: true });
 
@@ -825,8 +1066,6 @@ describe("instance routes", () => {
 		);
 		expect(refused.status).toBe(403);
 		expect(await refused.json()).toEqual({ error: "password change required" });
-
-		store.updateUser(memberId, { mustChangePassword: false });
 	});
 
 	test("reports availability and balance", async () => {
@@ -978,7 +1217,90 @@ describe("instance routes", () => {
 		});
 	});
 
+	test("refuses a terminate with no live instance to tear down", async () => {
+		harness.provisioner.record = makeInstanceRecord({
+			status: "terminated",
+			terminatedAt: "2026-01-01T00:30:00.000Z",
+			lastError: "terminate failed: boot timeout",
+		});
+
+		const terminated = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(terminated.status).toBe(409);
+		expect(await terminated.json()).toEqual({ error: "there is no live instance to terminate" });
+		expect(harness.watchdog.teardownCalls).toEqual([]);
+		expect(harness.provisioner.terminateCalls).toEqual([]);
+		expect(harness.tunnels.closed).toBe(0);
+		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.provisioner.record?.terminatedAt).toBe("2026-01-01T00:30:00.000Z");
+		expect(harness.provisioner.record?.lastError).toBe("terminate failed: boot timeout");
+
+		// A failed launch and an out-of-band teardown both settle the record in `error` with the termination time kept, which `current()` still answers as a live record.
+		harness.provisioner.record = makeInstanceRecord({
+			status: "error",
+			terminatedAt: "2026-01-01T00:35:00.000Z",
+			lastError: "instance terminated out-of-band",
+		});
+		const settledError = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(settledError.status).toBe(409);
+		expect(await settledError.json()).toEqual({ error: "there is no live instance to terminate" });
+		expect(harness.watchdog.teardownCalls).toEqual([]);
+		expect(harness.provisioner.terminateCalls).toEqual([]);
+		expect(harness.tunnels.closed).toBe(0);
+		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.provisioner.record?.terminatedAt).toBe("2026-01-01T00:35:00.000Z");
+		expect(harness.provisioner.record?.lastError).toBe("instance terminated out-of-band");
+
+		harness.provisioner.record = null;
+		const absent = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(absent.status).toBe(409);
+		expect(harness.watchdog.teardownCalls).toEqual([]);
+	});
+
+	test("refuses a terminate while a launch is still asking Massed for an instance", async () => {
+		harness.provisioner.record = makeInstanceRecord({
+			status: "launching",
+			uuid: "",
+			ip: null,
+			osBooted: false,
+			active: false,
+			readyAt: null,
+		});
+
+		const terminated = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/terminate", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(terminated.status).toBe(409);
+		expect(await terminated.json()).toEqual({
+			error: "the instance is still launching; terminate it once it has started",
+		});
+		expect(harness.watchdog.teardownCalls).toEqual([]);
+		expect(harness.provisioner.terminateCalls).toEqual([]);
+		expect(harness.watchdog.touches).toEqual([]);
+	});
+
 	test("terminates through the exclusive-gated drainAndTeardown", async () => {
+		harness.provisioner.record = makeInstanceRecord();
 		const res = await context.router.handle(
 			authed(ADMIN_TOKEN, "/api/instance/terminate", {
 				method: "POST",
@@ -995,6 +1317,7 @@ describe("instance routes", () => {
 	});
 
 	test("reports a typed drain timeout without terminating or closing tunnels", async () => {
+		harness.provisioner.record = makeInstanceRecord();
 		harness.watchdog.outcome = {
 			kind: "drain-timeout",
 			detail: "the running job did not finish within 5s",
@@ -1014,6 +1337,7 @@ describe("instance routes", () => {
 		});
 		expect(harness.tunnels.closed).toBe(0);
 		expect(harness.provisioner.terminateCalls).toHaveLength(0);
+		expect(harness.watchdog.touches).toEqual([]);
 	});
 
 	test("reports the termination time of a record whose instance was already torn down", async () => {

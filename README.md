@@ -22,7 +22,7 @@ Nothing on the instance survives it and there is no persistent volume, so every 
 
 ## Submitting a job
 
-A signed-in user creates, rotates, and revokes their own Tela link in the "Tela link" tab, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin creates or rotates any account's link in Settings -> Users or with `POST /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
+A signed-in user mints, rotates, and revokes their own Tela link in the Tela link tab, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link in Settings -> Users or with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
 
 ```bash
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
@@ -34,7 +34,7 @@ Prompt length and the numeric field ranges of `width`, `height`, `frames`, `step
 The engine's refusal reaches the job error.
 The response is `202` with the video object; poll `GET /tela/v1/videos/{id}` until `status` is `completed`, then download `GET /tela/v1/videos/{id}/content`.
 Every path under `/tela/` answers `OPTIONS` with `200` and otherwise needs the bearer secret, so an unknown path answers `404` to a valid secret and `401` without one, and a route the façade does not serve never reaches the engine.
-A logged-in user can also queue a Tela request with `POST /api/queue` as `params.request`, which validates it with the same parser and stages its data-URI inputs the same way, but the session router caps that body at 1 MiB, so a request carrying reference frames belongs on the façade; the Queue tab lists, reorders, and cancels jobs.
+A signed-in user can also queue a Tela request with `POST /api/queue` as `params.request`, which validates it with the same parser and stages its data-URI inputs the same way, but the session router caps that body at 1 MiB, so a request carrying reference frames belongs on the façade; the Queue tab lists, reorders, and cancels jobs.
 
 ## Running it
 

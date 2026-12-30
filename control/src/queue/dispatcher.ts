@@ -361,9 +361,10 @@ export class QueueDispatcher implements Dispatcher {
 		}
 		this.failures = 0;
 		this.retryAt = null;
-		// Admission awaits, so a teardown can acquire the exclusive gate while this tick is in flight; re-check before claiming so a manual terminate cannot have a job start underneath it.
-		if (this.instance.exclusive()) {
-			this.setPhase({ phase: "idle", instance: this.instance.status() });
+		// Admission awaits, so a teardown can acquire the exclusive gate or a restart can move the instance off ready while this tick is in flight; re-check before claiming so a manual terminate cannot have a job start underneath it and another member's job is not submitted to a rebooting instance.
+		const currentStatus = this.instance.status();
+		if (this.instance.exclusive() || currentStatus !== "ready") {
+			this.setPhase({ phase: "idle", instance: currentStatus });
 			return;
 		}
 		const claimed = this.store.claimNext();

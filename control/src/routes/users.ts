@@ -22,7 +22,7 @@ function telaLinkResponse(ctx: AppContext, user: User | null): Response {
 	if (user.disabled) return conflict("user is disabled");
 	const link = mintTelaLink(ctx, user.id);
 	if (link === null) return notFound("user not found");
-	return json({ link }, 201);
+	return json({ link }, 201, { "cache-control": "no-store" });
 }
 
 export function registerUsers(router: Router<AppContext>): void {
@@ -65,7 +65,8 @@ export function registerUsers(router: Router<AppContext>): void {
 			const user = requireUser(info);
 			const current = ctx.store.getUser(user.id);
 			if (current === null) return notFound("user not found");
-			return json({ telaSecretCreatedAt: current.telaSecretCreatedAt });
+			// A cached answer here would report a link state a rotation or revocation has already changed, so the read answers no-store like the mint does.
+			return json({ telaSecretCreatedAt: current.telaSecretCreatedAt }, 200, { "cache-control": "no-store" });
 		},
 	);
 

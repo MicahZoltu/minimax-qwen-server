@@ -56,7 +56,7 @@ class FakeHub implements WatchdogEventSink {
 class FakeActivity implements ActivitySource {
 	global: number | null = null;
 	perUser = new Map<number, number>();
-	recorded: Array<[number, ActivityKind]> = [];
+	recorded: Array<{ userId: number; kind: ActivityKind; detail: string | null }> = [];
 	now: () => number = () => 0;
 
 	lastActivityAt(): number | null {
@@ -65,8 +65,8 @@ class FakeActivity implements ActivitySource {
 	lastActivityPerUser(): Map<number, number> {
 		return this.perUser;
 	}
-	record(userId: number, kind: ActivityKind): void {
-		this.recorded.push([userId, kind]);
+	record(userId: number, kind: ActivityKind, detail?: string): void {
+		this.recorded.push({ userId, kind, detail: detail ?? null });
 		this.global = this.now();
 		this.perUser.set(userId, this.global);
 	}
@@ -344,7 +344,17 @@ describe("IdleWatchdog reminders", () => {
 		const decision = watchdog.evaluate(base + 19 * MINUTE);
 		expect(decision.action).toBe("none");
 		expect(decision.idleMs).toBe(0);
-		expect(activity.recorded).toEqual([[7, "ui"]]);
+		expect(activity.recorded).toEqual([{ userId: 7, kind: "ui", detail: null }]);
+	});
+
+	test("records the operation a touch names", () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		const watchdog = makeWatchdog();
+
+		watchdog.touch(7, "instance-op", "terminate");
+
+		expect(activity.recorded).toEqual([{ userId: 7, kind: "instance-op", detail: "terminate" }]);
 	});
 });
 
@@ -458,6 +468,35 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 		expect(watchdog.isTearingDown()).toBe(false);
 		expect(gate.exclusive()).toBe(false);
+	});
+
+	test("reports a gate held by another operation as a teardown or restart in progress", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const gate = new TeardownGate();
+		expect(gate.acquire()).toBe(true);
+		const watchdog = new IdleWatchdog({
+			queue,
+			activity,
+			hub,
+			provisioner,
+			constants,
+			ssh: new FakeTeardownSsh(),
+			gate,
+			logger: new Logger("error", () => {}, null),
+			clock: clock.clock,
+			sleep: clock.sleep,
+		});
+
+		const outcome = await watchdog.drainAndTeardown("manual terminate", true);
+
+		expect(outcome).toEqual({
+			kind: "busy",
+			reason: "already-tearing-down",
+			detail: "a teardown or restart is already in progress",
+		});
+		expect(provisioner.terminateCalls).toHaveLength(0);
 	});
 
 	test("finishes terminate when work arrives during host teardown and preserves the queued job", async () => {
@@ -703,6 +742,8 @@ describe("storeActivity", () => {
 		expect(source.lastActivityPerUser().get(user.id)).toBe(global);
 		source.record?.(user.id, "ui");
 		expect(source.lastActivityAt()).not.toBeNull();
+		source.record?.(user.id, "instance-op", "terminate");
+		expect(db.recentActivity(1)[0]?.detail).toBe("terminate");
 		db.close();
 	});
 });

@@ -140,14 +140,16 @@
 				<div class="subhead">Your link</div>
 				<dl id="telaLinkInfo" class="kv"></dl>
 				<div class="button-row">
-					<button id="rotateTelaLinkBtn" type="button">Create link</button>
+					<button id="rotateTelaLinkBtn" type="button">Mint link</button>
 					<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
 				</div>
-				<div id="telaLinkReveal" hidden>
-					<input id="telaLinkValue" class="mono" type="text" readonly aria-label="Your Tela link">
+				<div id="telaLinkReveal" class="control-row" hidden>
+					<input id="telaLinkValue" type="text" class="mono" autocomplete="off" readonly aria-label="Your Tela link">
 					<button id="copyTelaLinkBtn" type="button" class="small">Copy</button>
 				</div>
-				<p class="muted">The link is shown once at creation and cannot be retrieved later.</p>
+				<div class="form-grid">
+					<span class="muted wide">The link appears in this page after it is minted and cannot be shown again once the session ends.</span>
+				</div>
 			</section>
 
 			<section class="panel" id="view-settings">
@@ -260,7 +262,7 @@
 				<div class="subhead">Status snapshot</div>
 				<pre id="statusView" class="log-view"></pre>
 				<div class="subhead">Job log</div>
-				<div class="log-controls">
+				<div class="control-row">
 					<label>Job <select id="logJobSelect"></select></label>
 					<button id="loadLog" type="button" class="ghost small">Load</button>
 				</div>
@@ -268,7 +270,7 @@
 				<div class="admin-only">
 					<div class="subhead">Control plane log</div>
 					<div id="controlLogError" class="inline-error" hidden></div>
-					<div class="log-controls">
+					<div class="control-row">
 						<button id="loadControlLog" type="button" class="ghost small">Load</button>
 					</div>
 					<pre id="controlLogView" class="log-view"></pre>

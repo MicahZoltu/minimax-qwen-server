@@ -24,7 +24,7 @@ export interface WatchdogEventSink {
 export interface ActivitySource {
 	lastActivityAt(): number | null;
 	lastActivityPerUser(): Map<number, number>;
-	record?(userId: number, kind: ActivityKind): void;
+	record?(userId: number, kind: ActivityKind, detail?: string): void;
 }
 
 export interface WatchdogProvisioner {
@@ -82,8 +82,8 @@ export function storeActivity(store: Store): ActivitySource {
 			}
 			return out;
 		},
-		record(userId: number, kind: ActivityKind): void {
-			store.appendActivity(userId, kind);
+		record(userId: number, kind: ActivityKind, detail?: string): void {
+			store.appendActivity(userId, kind, detail ?? null);
 		},
 	};
 }
@@ -122,13 +122,13 @@ export class IdleWatchdog implements Watchdog {
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
 	}
 
-	touch(userId: number, kind: ActivityKind): void {
+	touch(userId: number, kind: ActivityKind, detail?: string): void {
 		const now = this.clock();
 		this.lastTouchAt = Math.max(this.lastTouchAt, now);
 		this.lastTouchByUser.set(userId, now);
 		this.emitted.clear();
 		this.lastSeenActivityAt = -1;
-		this.activity.record?.(userId, kind);
+		this.activity.record?.(userId, kind, detail);
 		const record = this.provisioner.current();
 		if (record !== null && record.idleSince !== null) this.provisioner.markIdle(null);
 	}
@@ -268,7 +268,7 @@ export class IdleWatchdog implements Watchdog {
 			return {
 				kind: "busy",
 				reason: "already-tearing-down",
-				detail: "a teardown is already in progress",
+				detail: "a teardown or restart is already in progress",
 			};
 		}
 		try {

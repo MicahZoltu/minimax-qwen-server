@@ -285,7 +285,7 @@ function selectTab(name) {
 	if (name === "dashboard" && state.user) loadDashboard();
 	if (name === "queue") loadQueue();
 	if (name === "outputs") loadOutputs();
-	if (name === "tela") loadTelaLink();
+	if (name === "tela") loadOwnTelaLink();
 	if (name === "settings") loadSettings();
 	if (name === "logs") {
 		loadStatus("statusError");
@@ -415,7 +415,8 @@ function instanceActionVisibility(view) {
 	const live = hasInstance && !terminated;
 	const launchable = status === "absent" || status === "terminated" || terminated || (status === "error" && !hasInstance);
 	const manageable = live && status !== "tearing-down" && status !== "terminated";
-	return { launch: launchable, restart: manageable, terminate: manageable };
+	// The server refuses a restart on a booting record with 409, so Restart is offered only once the instance settles while Terminate stays available to end a boot that never finishes.
+	return { launch: launchable, restart: manageable && status !== "booting", terminate: manageable };
 }
 
 function applyInstanceActions() {
@@ -767,6 +768,9 @@ function launchInstance() {
 function restartInstance() {
 	const button = $("restartBtn");
 	setError("instanceError", "");
+	if (!confirm("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.")) {
+		return Promise.resolve();
+	}
 	return withBusyButton(button, function () {
 		return api("api/instance/restart", { method: "POST" }).then(loadInstance);
 	}).catch(function (err) { setError("instanceError", err.message); });
@@ -774,6 +778,9 @@ function restartInstance() {
 
 function terminateInstance() {
 	setError("instanceError", "");
+	if (!confirm("Terminate the shared instance for every user? The instance stops being available to everyone.")) {
+		return Promise.resolve();
+	}
 	return api("api/instance/terminate", { method: "POST", json: {} })
 		.then(function () { notice("Termination requested."); return loadInstance(); })
 		.catch(function (err) { setError("instanceError", err.message); });
@@ -942,10 +949,10 @@ function renderTelaLinks(listingSeq) {
 		tr.appendChild(telaLinkCell(user));
 		const actions = make("td");
 		const hasLink = Boolean(user.telaSecretCreatedAt);
-		const rotate = make("button", "small", hasLink ? "Rotate" : "Create");
-		rotate.type = "button";
-		rotate.addEventListener("click", function () { rotateTelaSecret(user.id); });
-		actions.appendChild(rotate);
+		const mintOrRotate = make("button", "small", hasLink ? "Rotate" : "Mint");
+		mintOrRotate.type = "button";
+		mintOrRotate.addEventListener("click", function () { rotateTelaSecret(user.id); });
+		actions.appendChild(mintOrRotate);
 		if (hasLink) {
 			actions.appendChild(document.createTextNode(" "));
 			const revoke = make("button", "ghost small danger", "Revoke");
@@ -1048,7 +1055,7 @@ function rotateTelaSecret(id) {
 		.then(function (data) {
 			state.telaLinkMintSeq += 1;
 			state.telaLinksByUser[id] = { link: data.link, createdAt: null, mintSeq: state.telaLinkMintSeq };
-			notice("Link created; copy it now. It cannot be shown again in a later session.");
+			notice("Link minted; copy it now. It cannot be shown again once the session ends.");
 			return loadTelaLinks();
 		})
 		.catch(function (err) {
@@ -1083,7 +1090,7 @@ function copyTelaLink(input, link) {
 		});
 }
 
-function loadTelaLink() {
+function loadOwnTelaLink() {
 	const readSeq = state.ownTelaLinkMintSeq;
 	return api("api/users/me/tela-secret").then(function (data) {
 		const createdAt = data && typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
@@ -1091,41 +1098,38 @@ function loadTelaLink() {
 			pruneOwnTelaLink(createdAt);
 			state.ownTelaLinkCreatedAt = createdAt;
 		}
-		renderTelaLink();
+		renderOwnTelaLink();
 	}).catch(function (err) {
 		setError("telaLinkError", err.message);
 	});
 }
 
-// A minted link is a bearer secret, so a read drops the reveal the server no longer backs: no link at all, or a creation time other than the one recorded for this mint, which is a rotation another session performed.
+function renderOwnTelaLink() {
+	const dl = $("telaLinkInfo");
+	clear(dl);
+	const createdAt = state.ownTelaLinkCreatedAt;
+	const hasLink = Boolean(createdAt || state.ownTelaLink);
+	dl.appendChild(make("dt", null, "Status"));
+	dl.appendChild(make("dd", hasLink ? "ok" : "muted", hasLink ? "set" : "none"));
+	if (createdAt) {
+		dl.appendChild(make("dt", null, "Minted"));
+		dl.appendChild(make("dd", null, createdAt));
+	}
+	$("rotateTelaLinkBtn").textContent = hasLink ? "Rotate link" : "Mint link";
+	$("revokeTelaLinkBtn").hidden = !hasLink;
+	$("telaLinkReveal").hidden = state.ownTelaLink === null;
+	$("telaLinkValue").value = state.ownTelaLink === null ? "" : state.ownTelaLink;
+}
+
+// The caller runs this before storing the read's own time.
+// The read that follows a mint records the creation time this page did not have yet, so an unrecorded time is not a mismatch; only a later different time drops the reveal.
 function pruneOwnTelaLink(readCreatedAt) {
 	if (state.ownTelaLink === null) return;
 	if (readCreatedAt === null) {
 		state.ownTelaLink = null;
 		return;
 	}
-	if (state.ownTelaLinkCreatedAt === null) {
-		state.ownTelaLinkCreatedAt = readCreatedAt;
-		return;
-	}
-	if (state.ownTelaLinkCreatedAt !== readCreatedAt) state.ownTelaLink = null;
-}
-
-function renderTelaLink() {
-	const dl = $("telaLinkInfo");
-	clear(dl);
-	const createdAt = state.ownTelaLinkCreatedAt;
-	const hasLink = Boolean(createdAt || state.ownTelaLink);
-	dl.appendChild(make("dt", null, "Status"));
-	dl.appendChild(make("dd", hasLink ? "ok" : "muted", hasLink ? "you have a link" : "no link"));
-	if (createdAt) {
-		dl.appendChild(make("dt", null, "Created"));
-		dl.appendChild(make("dd", null, createdAt));
-	}
-	$("rotateTelaLinkBtn").textContent = hasLink ? "Rotate link" : "Create link";
-	$("revokeTelaLinkBtn").hidden = !hasLink;
-	$("telaLinkReveal").hidden = state.ownTelaLink === null;
-	$("telaLinkValue").value = state.ownTelaLink === null ? "" : state.ownTelaLink;
+	if (state.ownTelaLinkCreatedAt !== null && state.ownTelaLinkCreatedAt !== readCreatedAt) state.ownTelaLink = null;
 }
 
 function rotateOwnTelaLink() {
@@ -1137,9 +1141,9 @@ function rotateOwnTelaLink() {
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = data.link;
 			state.ownTelaLinkCreatedAt = null;
-			notice("Link created; copy it now. It cannot be shown again after you leave this page.");
-			renderTelaLink();
-			return loadTelaLink();
+			notice("Link minted; copy it now. It cannot be shown again once the session ends.");
+			renderOwnTelaLink();
+			return loadOwnTelaLink();
 		});
 	}).then(clearUnwritten).catch(function (err) {
 		setError("telaLinkError", err.message);
@@ -1152,33 +1156,32 @@ function revokeOwnTelaLink() {
 	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
 	return withBusyButton(button, function () {
 		return api("api/users/me/tela-secret", { method: "DELETE" }).then(function () {
+			// The sequence advances on a revoke as well as a mint, so a read issued before this revoke cannot repaint the link it just removed.
+			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = null;
 			state.ownTelaLinkCreatedAt = null;
 			notice("Link revoked.");
-			renderTelaLink();
-			return loadTelaLink();
+			renderOwnTelaLink();
+			return loadOwnTelaLink();
 		});
 	}).then(clearUnwritten).catch(function (err) {
 		setError("telaLinkError", err.message);
 	});
 }
 
-// The revealed link is a bearer secret, so it leaves the page with the session that minted it instead of staying in the input for whoever signs in on this tab next.
 function clearOwnTelaLink() {
+	state.ownTelaLinkMintSeq += 1;
 	state.ownTelaLink = null;
 	state.ownTelaLinkCreatedAt = null;
-	$("telaLinkValue").value = "";
-	$("telaLinkReveal").hidden = true;
+	renderOwnTelaLink();
 }
 
-function reloadTelaLink() {
+function reloadOwnTelaLink() {
 	const button = $("refreshTelaLink");
-	setError("telaLinkError", "");
+	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
 	return withBusyButton(button, function () {
-		return loadTelaLink();
-	}).catch(function (err) {
-		setError("telaLinkError", err.message);
-	});
+		return loadOwnTelaLink();
+	}).then(clearUnwritten);
 }
 
 // Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it.
@@ -1371,7 +1374,7 @@ function wire() {
 	$("applyFilters").addEventListener("click", applyOutputFilters);
 	$("loadLog").addEventListener("click", loadJobLog);
 	$("loadControlLog").addEventListener("click", loadControlLog);
-	$("refreshTelaLink").addEventListener("click", reloadTelaLink);
+	$("refreshTelaLink").addEventListener("click", reloadOwnTelaLink);
 	$("rotateTelaLinkBtn").addEventListener("click", rotateOwnTelaLink);
 	$("revokeTelaLinkBtn").addEventListener("click", revokeOwnTelaLink);
 	$("copyTelaLinkBtn").addEventListener("click", function () {

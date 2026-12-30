@@ -360,6 +360,21 @@ describe("dispatcher state machine", () => {
 		expect(dispatcher.isBusy()).toBe(false);
 	});
 
+	test("does not claim a job when the instance leaves ready during admission", async () => {
+		const adapter = new ScriptedAdapter("tela", tracker, new Map());
+		const dispatcher = makeDispatcher({ get: () => adapter });
+		const a = enqueue("tela");
+		admission.onAdmit = () => {
+			instance.value = "booting";
+		};
+
+		await dispatcher.pump();
+
+		expect(store.get(a)?.status).toBe("queued");
+		expect(tracker.events).toEqual([]);
+		expect(dispatcher.isBusy()).toBe(false);
+	});
+
 	test("grows the admission backoff exponentially and re-admits after it elapses", async () => {
 		let now = 1_000_000;
 		const adapter = new ScriptedAdapter("tela", tracker, new Map());

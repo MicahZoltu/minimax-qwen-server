@@ -136,6 +136,13 @@ main > .panel.active { display: block; }
 
 .button-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 
+.control-row {
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	margin-bottom: 8px;
+}
+
 .form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; }
 .form-grid .wide { grid-column: 1 / -1; }
@@ -174,8 +181,6 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 	white-space: pre-wrap;
 	word-break: break-word;
 }
-
-.log-controls { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 
 .modal {
 	position: fixed;

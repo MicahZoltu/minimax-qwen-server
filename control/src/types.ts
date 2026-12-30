@@ -138,7 +138,7 @@ export type TeardownOutcome =
 	| { kind: "drain-timeout"; detail: string };
 
 export interface Watchdog {
-	touch(userId: number, kind: ActivityKind): void;
+	touch(userId: number, kind: ActivityKind, detail?: string): void;
 	evaluate(now: number): WatchdogDecision;
 	drainAndTeardown(reason: string, force?: boolean): Promise<TeardownOutcome>;
 	start(): void;

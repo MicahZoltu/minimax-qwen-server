@@ -411,6 +411,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			tunnels,
 			settings,
 			constants,
+			gate,
 			settingsProvider: settingsStore,
 			hub: sse,
 			logger,

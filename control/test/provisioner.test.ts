@@ -365,6 +365,7 @@ let hub: FakeHub;
 let settings: Settings;
 let constants: ControlConstants;
 let controlKeyRegistration: MutableControlKeyRegistrationState;
+let gate: TeardownGate;
 
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
@@ -380,6 +381,7 @@ function makeProvisioner(
 		tunnels,
 		settings,
 		constants,
+		gate,
 		settingsProvider: null,
 		hub,
 		logger,
@@ -401,6 +403,7 @@ beforeEach(() => {
 	tunnels = new FakeTunnel();
 	hub = new FakeHub();
 	controlKeyRegistration = new MutableControlKeyRegistrationState();
+	gate = new TeardownGate();
 });
 
 afterEach(() => {
@@ -637,6 +640,23 @@ describe("InstanceProvisioner launch sequence", () => {
 
 		expect(record.region).toBe("us-west");
 		expect(massed.launchCalls[0]?.regionName).toBe("us-west");
+	});
+
+	test("applies a region override to that launch alone", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance({ regionName: "us-west" });
+
+		await provisioner.terminate("manual terminate");
+		massed.instance = massedInstance();
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const second = await provisioner.ensureInstance();
+
+		expect(second.region).toBe("any");
+		expect(massed.launchCalls).toHaveLength(2);
+		expect(massed.launchCalls[1]?.regionName).toBe("any");
 	});
 
 	test("is idempotent while an instance is ready", async () => {
@@ -1687,6 +1707,42 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.restartCalls).toEqual([]);
 	});
 
+	test("refuses to restart while a job is running", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		const user = db.createUser({ username: "member", passwordHash: "h" });
+		const job = db.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
+		db.moveJob(job.id, "running");
+		const provisioner = makeProvisioner();
+
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
+
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("a job is running; restart the instance once it finishes");
+		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("refuses to restart an instance that is already booting", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "booting", readyAt: null }));
+		const provisioner = makeProvisioner();
+
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
+
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("the instance is already booting; restart it once it is ready");
+		expect(massed.restartCalls).toEqual([]);
+	});
+
+	test("refuses to restart an instance that is being terminated", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "tearing-down" }));
+		const provisioner = makeProvisioner();
+
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
+
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("the instance is being terminated; launch a new one once it is gone");
+		expect(massed.restartCalls).toEqual([]);
+	});
+
 	test("scrubs a secret-shaped transport failure out of the reason a restart reports", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
 		const provisioner = makeProvisioner();
@@ -1744,6 +1800,71 @@ describe("InstanceProvisioner failure modes", () => {
 		releasePoll();
 		const ready = await start.settled;
 		expect(ready.status).toBe("ready");
+	});
+
+	test("holds the teardown gate across the restart vendor call and refuses an overlapping restart", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		const provisioner = makeProvisioner();
+		let releaseRestart: () => void = () => {};
+		const restartGate = new Promise<void>((resolve) => {
+			releaseRestart = resolve;
+		});
+		let restartEntered: () => void = () => {};
+		const restartEnteredPromise = new Promise<void>((resolve) => {
+			restartEntered = resolve;
+		});
+		massed.restart = async (uuids) => {
+			massed.restartCalls.push(uuids);
+			restartEntered();
+			await restartGate;
+		};
+
+		const first = provisioner.startRestart();
+		await restartEnteredPromise;
+
+		expect(gate.exclusive()).toBe(true);
+		const failure = refusedProvisionFailure(await provisioner.startRestart());
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("another instance operation is in progress; try again once it finishes");
+		expect(massed.restartCalls).toHaveLength(1);
+
+		releaseRestart();
+		const start = await first;
+		expect(start.kind).toBe("restarting");
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		expect(gate.exclusive()).toBe(false);
+		await start.settled;
+	});
+
+	test("does not overwrite a teardown that completed while the restart was in flight", async () => {
+		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
+		massed.instance = massedInstance();
+		const provisioner = makeProvisioner();
+		let releaseRestart: () => void = () => {};
+		const restartGate = new Promise<void>((resolve) => {
+			releaseRestart = resolve;
+		});
+		let restartEntered: () => void = () => {};
+		const restartEnteredPromise = new Promise<void>((resolve) => {
+			restartEntered = resolve;
+		});
+		massed.restart = async (uuids) => {
+			massed.restartCalls.push(uuids);
+			restartEntered();
+			await restartGate;
+		};
+
+		const restarting = provisioner.startRestart();
+		await restartEnteredPromise;
+		await provisioner.terminate("manual terminate");
+		releaseRestart();
+
+		const failure = refusedProvisionFailure(await restarting);
+		expect(failure.kind).toBe("conflict");
+		expect(failure.message).toBe("the instance has been terminated; launch a new one");
+		const row = db.getInstance("uuid-1");
+		expect(row?.status).toBe("terminated");
+		expect(row?.terminatedAt).not.toBeNull();
 	});
 
 	test("terminate treats MassedNotFoundError as confirmed gone", async () => {
@@ -2142,15 +2263,14 @@ describe("InstanceProvisioner supersede guard", () => {
 		expect(reads).toBeLessThan(5);
 	});
 
-	test("restarting a booting record supersedes an in-flight serialized body", async () => {
+	test("restarting a ready record supersedes an in-flight serialized body", async () => {
 		db.upsertInstance(
 			seededRecord({
 				uuid: "uuid-1",
-				status: "booting",
-				osBooted: false,
-				active: false,
+				status: "ready",
+				osBooted: true,
+				active: true,
 				ip: "203.0.113.10",
-				readyAt: null,
 				lastError: null,
 			}),
 		);
@@ -2218,6 +2338,25 @@ describe("InstanceProvisioner supersede guard", () => {
 		expect(record.status).toBe("ready");
 		expect(record.idleSince).toBe("2026-01-01T00:10:00.000Z");
 		expect(record.ip).toBe("203.0.113.10");
+	});
+
+	test("terminates the vendor instance a launch just created when the record was terminated mid-launch", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner();
+		const vendorLaunch = massed.launch.bind(massed);
+		massed.launch = async (spec: LaunchSpec) => {
+			const created = await vendorLaunch(spec);
+			await provisioner.terminate("manual terminate");
+			return created;
+		};
+
+		const record = await provisioner.ensureInstance();
+
+		expect(massed.terminateCalls).toContainEqual(["uuid-1"]);
+		expect(record.status).toBe("terminated");
+		expect(record.terminatedAt).not.toBeNull();
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 	});
 });
 
@@ -2436,7 +2575,7 @@ describe("InstanceProvisioner failure kept after an error-driven teardown", () =
 			hub,
 			provisioner,
 			constants,
-			gate: new TeardownGate(),
+			gate,
 			ssh: null,
 			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
@@ -2515,5 +2654,37 @@ describe("InstanceProvisioner failure kept after an error-driven teardown", () =
 		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
 		expect(view.status).toBe("absent");
 		expect(view.lastError).toBeNull();
+	});
+
+	test("keeps the reason a termination settled with when it lands during the vendor create", async () => {
+		let reachedVendorCreate: () => void = () => {};
+		const vendorCreate = new Promise<void>((resolve) => {
+			reachedVendorCreate = resolve;
+		});
+		let releaseVendorCreate: () => void = () => {};
+		const released = new Promise<void>((resolve) => {
+			releaseVendorCreate = resolve;
+		});
+		massed.launch = async () => {
+			reachedVendorCreate();
+			await released;
+			return { uuid: "uuid-1" };
+		};
+		const provisioner = makeProvisioner();
+
+		const launching = provisioner.ensureInstance();
+		await vendorCreate;
+		await provisioner.terminate("manual terminate");
+		releaseVendorCreate();
+
+		const record = await launching;
+
+		expect(record.status).toBe("terminated");
+		expect(record.terminatedAt).not.toBeNull();
+		expect(record.lastError).toBe("manual terminate");
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(db.getInstance("uuid-1")?.lastError).toBe("manual terminate");
+		expect(provisioner.settledError()).toBe("manual terminate");
 	});
 });
