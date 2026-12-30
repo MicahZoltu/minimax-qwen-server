@@ -59,6 +59,17 @@ export function registerUsers(router: Router<AppContext>): void {
 	);
 
 	router.add(
+		"GET",
+		"/api/users/me/tela-secret",
+		(_req, _params, ctx, info) => {
+			const user = requireUser(info);
+			const current = ctx.store.getUser(user.id);
+			if (current === null) return notFound("user not found");
+			return json({ telaSecretCreatedAt: current.telaSecretCreatedAt });
+		},
+	);
+
+	router.add(
 		"POST",
 		"/api/users/me/tela-secret",
 		(_req, _params, ctx, info) => {

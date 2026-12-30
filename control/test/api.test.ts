@@ -497,6 +497,51 @@ describe("tela links", () => {
 		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
 	});
 
+	test("reports only whether the caller holds a link and when it was created", async () => {
+		const unauthenticated = await context.router.handle(request("/api/users/me/tela-secret"));
+		expect(unauthenticated.status).toBe(401);
+
+		const absent = await context.router.handle(authed(MEMBER_TOKEN, "/api/users/me/tela-secret"));
+		expect(absent.status).toBe(200);
+		expect(await absent.json()).toEqual({ telaSecretCreatedAt: null });
+
+		const created = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(created.status).toBe(201);
+		const secret = linkSecret(requireString((await jsonRecord(created)).link, "link"));
+
+		const present = await context.router.handle(authed(MEMBER_TOKEN, "/api/users/me/tela-secret"));
+		expect(present.status).toBe(200);
+		const text = await present.text();
+		expect(text).not.toContain(secret);
+		expect(text).not.toContain(hashToken(secret));
+		expect(typeof requireRecord(JSON.parse(text), "body").telaSecretCreatedAt).toBe("string");
+
+		// The read answers for the caller's account alone, so another account's live link leaves this one reporting none.
+		const adminMint = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${adminId}/tela-secret`, {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(adminMint.status).toBe(201);
+		const revoked = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "DELETE",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+		expect(revoked.status).toBe(200);
+		const memberAfterRevoke = await context.router.handle(authed(MEMBER_TOKEN, "/api/users/me/tela-secret"));
+		expect(await memberAfterRevoke.json()).toEqual({ telaSecretCreatedAt: null });
+		const adminRead = await jsonRecord(await context.router.handle(authed(ADMIN_TOKEN, "/api/users/me/tela-secret")));
+		expect(typeof adminRead.telaSecretCreatedAt).toBe("string");
+	});
+
 	test("lists only link existence and forbids non-admins from managing other users", async () => {
 		const forbidden = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/users/${adminId}/tela-secret`, {
