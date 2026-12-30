@@ -360,6 +360,9 @@ export interface StatusSnapshot {
 	// A failed host status read leaves the model rows empty, so the redacted reason it failed rides in the snapshot the Logs tab prints; null means the read either answered or did not run.
 	modelsReadReason: string | null;
 	queueDepth: number;
+	// The shared instance serves every user, so both counts span every owner's jobs rather than the caller's own: pending covers queued, running, and interrupted jobs.
+	pendingJobs: number;
+	runningJobs: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
 }

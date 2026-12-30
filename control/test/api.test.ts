@@ -513,14 +513,17 @@ describe("tela links", () => {
 			}),
 		);
 		expect(created.status).toBe(201);
-		const secret = linkSecret(requireString((await jsonRecord(created)).link, "link"));
+		const createdBody = await jsonRecord(created);
+		const secret = linkSecret(requireString(createdBody.link, "link"));
+		// The mint names the creation time of the secret it minted, so the page that revealed the link can drop it once a read reports another time.
+		const mintedAt = requireString(createdBody.telaSecretCreatedAt, "telaSecretCreatedAt");
 
 		const present = await context.router.handle(authed(MEMBER_TOKEN, "/api/users/me/tela-secret"));
 		expect(present.status).toBe(200);
 		const text = await present.text();
 		expect(text).not.toContain(secret);
 		expect(text).not.toContain(hashToken(secret));
-		expect(typeof requireRecord(JSON.parse(text), "body").telaSecretCreatedAt).toBe("string");
+		expect(requireRecord(JSON.parse(text), "body").telaSecretCreatedAt).toBe(mintedAt);
 
 		// The read answers for the user alone, so another user's live link leaves this one reporting none.
 		const adminMint = await context.router.handle(
@@ -2330,9 +2333,26 @@ describe("status", () => {
 		expect(requireString(instance.status, "status")).toBe("ready");
 		expect(requireArray(snapshot.models, "models")).toHaveLength(1);
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(0);
+		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(0);
+		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
 		const prerequisites = requireRecord(snapshot.prerequisites, "prerequisites");
 		expect(requireBoolean(prerequisites.ok, "ok")).toBe(false);
 		expect(requireArray(prerequisites.items, "items")).toHaveLength(1);
+	});
+
+	test("counts every user's work for a member who owns none of it", async () => {
+		store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		const running = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		store.moveJob(running.id, "running");
+		const interrupted = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		store.moveJob(interrupted.id, "interrupted");
+		// The member's own queue is empty, so a confirmation that read the queue the page holds would report an idle shared instance while the admin's job runs.
+		const ownQueue = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/queue")));
+		expect(requireArray(ownQueue.jobs, "jobs")).toHaveLength(0);
+		const snapshot = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/status")));
+		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
+		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(1);
+		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(3);
 	});
 });
 

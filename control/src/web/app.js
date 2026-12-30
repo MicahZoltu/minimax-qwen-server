@@ -413,10 +413,12 @@ function instanceActionVisibility(view) {
 	const hasInstance = Boolean(view && view.uuid);
 	const terminated = Boolean(view && view.terminatedAt);
 	const live = hasInstance && !terminated;
+	// A launching record carries no vendor id until the vendor answers, so a restart has nothing to reboot and is refused, while a terminate is admitted and stops the launch at its next step: keeping it on offer is what lets the page end an accidental launch.
+	const launching = status === "launching" && !terminated;
+	const ending = status === "tearing-down" || status === "terminated";
 	const launchable = status === "absent" || status === "terminated" || terminated || (status === "error" && !hasInstance);
-	const manageable = live && status !== "tearing-down" && status !== "terminated";
-	// Restart is a troubleshooting control available whenever a live instance exists, including while it boots, while Terminate stays available to end a boot that never finishes.
-	return { launch: launchable, restart: manageable, terminate: manageable };
+	// Restart is a troubleshooting control available whenever a live instance exists, including while it boots, while Terminate stays available to end a boot that never finishes or a launch the vendor has not answered yet.
+	return { launch: launchable, restart: live && !ending, terminate: (live || launching) && !ending };
 }
 
 function applyInstanceActions() {
@@ -765,41 +767,50 @@ function launchInstance() {
 	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
-// The confirmation reads the queue state the page already holds from loadQueue and the queue events, so Restart and Terminate report queued work and a running job before the request is sent.
-function instanceWorkSummary() {
-	const jobs = Array.isArray(state.queue) ? state.queue : [];
-	const running = jobs.filter(function (job) { return job.status === "running"; }).length;
-	const queued = jobs.filter(function (job) { return job.status === "queued" || job.status === "interrupted"; }).length;
+// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some tab happened to load.
+function sharedWorkSummary(snapshot) {
+	const running = snapshot && typeof snapshot.runningJobs === "number" ? snapshot.runningJobs : 0;
+	const pending = snapshot && typeof snapshot.pendingJobs === "number" ? snapshot.pendingJobs : running;
+	const queued = Math.max(pending - running, 0);
 	const parts = [];
 	if (running > 0) parts.push(running + (running === 1 ? " job is running" : " jobs are running"));
 	if (queued > 0) parts.push(queued + (queued === 1 ? " job is queued" : " jobs are queued"));
-	if (parts.length === 0) return "No jobs are queued or running.";
-	return "Currently " + parts.join(" and ") + ".";
+	if (parts.length === 0) return "No jobs are queued or running on the shared instance.";
+	return "Currently " + parts.join(" and ") + " on the shared instance.";
 }
 
+// The counts are read as the dialog opens, and a read that fails says so instead of reporting an idle instance, so the user never decides on work the page could not see.
 function confirmInstanceAction(question) {
-	return confirm(question + " " + instanceWorkSummary());
+	return api("api/status").then(function (snapshot) {
+		return confirm(question + " " + sharedWorkSummary(snapshot));
+	}, function (err) {
+		return confirm(question + " The shared instance's queued and running jobs could not be read: " + err.message);
+	});
 }
 
 function restartInstance() {
 	const button = $("restartBtn");
 	setError("instanceError", "");
-	if (!confirmInstanceAction("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.")) {
-		return Promise.resolve();
-	}
 	return withBusyButton(button, function () {
-		return api("api/instance/restart", { method: "POST" }).then(loadInstance);
+		return confirmInstanceAction("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.").then(function (confirmed) {
+			if (!confirmed) return;
+			return api("api/instance/restart", { method: "POST" }).then(loadInstance);
+		});
 	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
 function terminateInstance() {
+	const button = $("terminateBtn");
 	setError("instanceError", "");
-	if (!confirmInstanceAction("Terminate the shared instance for every user? The instance stops being available to everyone.")) {
-		return Promise.resolve();
-	}
-	return api("api/instance/terminate", { method: "POST", json: {} })
-		.then(function () { notice("Termination requested."); return loadInstance(); })
-		.catch(function (err) { setError("instanceError", err.message); });
+	return withBusyButton(button, function () {
+		return confirmInstanceAction("Terminate the shared instance for every user? The instance stops being available to everyone.").then(function (confirmed) {
+			if (!confirmed) return;
+			return api("api/instance/terminate", { method: "POST", json: {} }).then(function () {
+				notice("Termination requested.");
+				return loadInstance();
+			});
+		});
+	}).catch(function (err) { setError("instanceError", err.message); });
 }
 
 function logout() {
@@ -997,16 +1008,8 @@ function pruneTelaLinks(listingSeq) {
 		const entry = state.telaLinksByUser[id];
 		if (entry.mintSeq > listingSeq) return;
 		const user = usersById[id];
-		if (user === undefined || !user.telaSecretCreatedAt) {
-			delete state.telaLinksByUser[id];
-			return;
-		}
-		// The mint response carries only the link, so the first listing requested after the mint records the createdAt of the secret that mint created; any later value belongs to a rotation this page did not mint.
-		if (entry.createdAt === null) {
-			entry.createdAt = user.telaSecretCreatedAt;
-			return;
-		}
-		if (entry.createdAt !== user.telaSecretCreatedAt) delete state.telaLinksByUser[id];
+		// The mint response records the creation time of the secret it minted, so a listing reporting another time, or no link at all, is a rotation or revocation this page did not perform.
+		if (user === undefined || entry.createdAt !== user.telaSecretCreatedAt) delete state.telaLinksByUser[id];
 	});
 }
 
@@ -1070,7 +1073,11 @@ function rotateTelaSecret(id) {
 	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
 		.then(function (data) {
 			state.telaLinkMintSeq += 1;
-			state.telaLinksByUser[id] = { link: data.link, createdAt: null, mintSeq: state.telaLinkMintSeq };
+			state.telaLinksByUser[id] = {
+				link: data.link,
+				createdAt: typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null,
+				mintSeq: state.telaLinkMintSeq
+			};
 			notice("Link minted; copy it now. It cannot be shown again once the session ends.");
 			return loadTelaLinks();
 		})
@@ -1138,14 +1145,10 @@ function renderOwnTelaLink() {
 }
 
 // The caller runs this before storing the read's own time.
-// The read that follows a mint records the creation time this page did not have yet, so an unrecorded time is not a mismatch; only a later different time drops the reveal.
+// The mint records the creation time of the secret it minted, so a read reporting another time belongs to a rotation this page did not perform and a read reporting no link belongs to a revocation; either one drops the reveal.
 function pruneOwnTelaLink(readCreatedAt) {
 	if (state.ownTelaLink === null) return;
-	if (readCreatedAt === null) {
-		state.ownTelaLink = null;
-		return;
-	}
-	if (state.ownTelaLinkCreatedAt !== null && state.ownTelaLinkCreatedAt !== readCreatedAt) state.ownTelaLink = null;
+	if (state.ownTelaLinkCreatedAt !== readCreatedAt) state.ownTelaLink = null;
 }
 
 function rotateOwnTelaLink() {
@@ -1156,7 +1159,7 @@ function rotateOwnTelaLink() {
 		return api("api/users/me/tela-secret", { method: "POST" }).then(function (data) {
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = data.link;
-			state.ownTelaLinkCreatedAt = null;
+			state.ownTelaLinkCreatedAt = typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null;
 			notice("Link minted; copy it now. It cannot be shown again once the session ends.");
 			renderOwnTelaLink();
 			return loadOwnTelaLink();

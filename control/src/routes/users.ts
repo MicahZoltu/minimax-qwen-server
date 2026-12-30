@@ -7,22 +7,26 @@ import { tryParseUrl } from "../settings.ts";
 import type { User } from "../types.ts";
 import { badRequest, conflict, notFound, requireUser, userView } from "./shared.ts";
 
-function mintTelaLink(ctx: AppContext, userId: number): string | null {
+// The mint answers the creation time it just wrote, so the page that mints the link holds the time the plaintext secret belongs to instead of adopting whatever a later read reports.
+type MintedTelaLink = { link: string; createdAt: string | null };
+
+function mintTelaLink(ctx: AppContext, userId: number): MintedTelaLink | null {
 	const secret = randomBytes(32).toString("base64url");
-	if (ctx.store.setTelaSecret(userId, hashToken(secret)) === null) return null;
+	const updated = ctx.store.setTelaSecret(userId, hashToken(secret));
+	if (updated === null) return null;
 	const origin = tryParseUrl(ctx.settings.web.publicOrigin);
 	// The settings store validates the origin before it serves it, so an unparsable one here is a defect rather than a missing user.
 	if (origin === null) throw new Error("settings.web.publicOrigin is not a valid URL");
-	return `${origin.protocol}//${secret}@${origin.host}/tela`;
+	return { link: `${origin.protocol}//${secret}@${origin.host}/tela`, createdAt: updated.telaSecretCreatedAt };
 }
 
 // A disabled account holds no Tela link, so both the admin route and the self route answer a disabled account the same way.
 function telaLinkResponse(ctx: AppContext, user: User | null): Response {
 	if (user === null) return notFound("user not found");
 	if (user.disabled) return conflict("user is disabled");
-	const link = mintTelaLink(ctx, user.id);
-	if (link === null) return notFound("user not found");
-	return json({ link }, 201, { "cache-control": "no-store" });
+	const minted = mintTelaLink(ctx, user.id);
+	if (minted === null) return notFound("user not found");
+	return json({ link: minted.link, telaSecretCreatedAt: minted.createdAt }, 201, { "cache-control": "no-store" });
 }
 
 export function registerUsers(router: Router<AppContext>): void {

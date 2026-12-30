@@ -50,10 +50,11 @@ export function registerStatus(router: Router<AppContext>): void {
 		// A settings write starts a probe in the background, so this read waits for the newest one: reading the stored report at once would answer with the snapshot that write invalidated.
 		await ctx.probeSettled();
 		const record = ctx.provisioner.current();
-		const running = ctx.queue.list({ status: "running" }).length > 0;
+		const queued = ctx.queue.depth();
+		const runningJobs = ctx.queue.list({ status: "running" }).length;
 		const derived = deriveInstance(
 			record,
-			running,
+			runningJobs > 0,
 			ctx.now(),
 			ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
 		);
@@ -62,7 +63,10 @@ export function registerStatus(router: Router<AppContext>): void {
 			instance: toInstanceView(record, derived, ctx.provisioner.settledError()),
 			models: models.kind === "ok" ? models.models : [],
 			modelsReadReason: models.kind === "failed" ? models.reason : null,
-			queueDepth: ctx.queue.depth(),
+			queueDepth: queued,
+			// The shared instance serves every user, so both counts span every owner's jobs: an interrupted job is work the dispatcher still owes, and a member's Restart and Terminate confirmations read these counts instead of the caller's own queue.
+			pendingJobs: queued + runningJobs + ctx.queue.list({ status: "interrupted" }).length,
+			runningJobs,
 			spendCents: computeSpendCents(record, ctx.now()),
 			prerequisites: ctx.prerequisites.current(),
 		};
