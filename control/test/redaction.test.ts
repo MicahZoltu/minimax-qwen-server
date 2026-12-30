@@ -67,10 +67,13 @@ describe("redaction", () => {
 			"TELA_LORA_STRENGTH=0.8",
 			"TELA_SAMPLER=euler",
 			"TELA_SIGMA_KNOTS='1.0,0.0'",
+			"TELA_STEPS='28'",
+			"TELA_SHIFT='12/3'",
+			"TELA_CFG='3.5'",
 		].join(" ");
 		const scrubbed = redactText(command);
 		expect(scrubbed).toBe(
-			"TELA_LORA_DOWNLOAD=[redacted] TELA_LORA_STRENGTH=[redacted] TELA_SAMPLER=[redacted] TELA_SIGMA_KNOTS=[redacted]",
+			"TELA_LORA_DOWNLOAD=[redacted] TELA_LORA_STRENGTH=[redacted] TELA_SAMPLER=[redacted] TELA_SIGMA_KNOTS=[redacted] TELA_STEPS=[redacted] TELA_SHIFT=[redacted] TELA_CFG=[redacted]",
 		);
 		expect(redactFields({ TELA_SAMPLER: "euler" })).toEqual({ TELA_SAMPLER: "[redacted]" });
 	});

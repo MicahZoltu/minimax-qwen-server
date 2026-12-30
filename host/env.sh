@@ -177,7 +177,7 @@ require_serve_arg_value() {
 	return 0
 }
 
-# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for every other value it prints. --lora is always passed when a link is set, while --sampler, --knots, --steps, --shift, and --cfg are passed only when their injected value is non-empty, because a blank value is how the operator leaves that flag off the engine command.
+# Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for TELA_LORA_STRENGTH, TELA_SAMPLER, TELA_SIGMA_KNOTS, TELA_STEPS, TELA_SHIFT, and TELA_CFG. --lora is always passed when a link is set, while --sampler, --knots, --steps, --shift, and --cfg are passed only when their injected value is non-empty, because a blank value is how the operator leaves that flag off the engine command.
 tela_serve_args() {
 	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
 	local fields_text fields dest_path
