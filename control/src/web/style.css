@@ -1,14 +1,44 @@
+/* One dark neutral surface ramp with a single accent, one spacing scale, one radius scale, and one state palette for every pill in the app. */
 :root {
-	--bg: #0e1116;
-	--panel: #161b22;
-	--panel-2: #1c2230;
-	--border: #2a3140;
-	--text: #d7dee8;
-	--muted: #8b97a8;
-	--accent: #4c8dff;
-	--ok: #3fb950;
-	--warn: #d29922;
-	--bad: #f85149;
+	--surface-0: #0b0e14;
+	--surface-1: #10141b;
+	--surface-2: #141a23;
+	--surface-3: #1a2130;
+	--surface-4: #242d3d;
+	--line: #232b38;
+	--line-strong: #33404f;
+	--text: #e3e9f2;
+	--text-muted: #8694a8;
+	--accent: #5b93ff;
+	--accent-bright: #74a5ff;
+	--accent-ink: #08101f;
+	--accent-tint: rgba(91, 147, 255, .15);
+	--line-hover: #3f4d62;
+	--ok: #48c26a;
+	--warn: #dda23c;
+	--bad: #f26d64;
+	--bad-ink: #ffb2ab;
+	--bad-line: rgba(242, 109, 100, .45);
+	--bad-tint-strong: rgba(242, 109, 100, .24);
+	--ok-tint: rgba(72, 194, 106, .14);
+	--warn-tint: rgba(221, 162, 60, .14);
+	--bad-tint: rgba(242, 109, 100, .14);
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 28px;
+	--radius-sm: 6px;
+	--radius: 9px;
+	--radius-lg: 14px;
+	--topbar-height: 52px;
+	--sidebar-width: 220px;
+	--card-height: 300px;
+	--log-height: 280px;
+	--error-line-height: 26px;
+	--sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -16,203 +46,548 @@
 /* Author display declarations outrank the browser's [hidden] rule, so the hidden attribute needs importance rather than specificity to stay authoritative. */
 [hidden] { display: none !important; }
 
+html, body { height: 100%; }
+
+/* The window around the app frame is the frame itself: only the regions inside it scroll, so the page never moves under the pointer. */
 body {
 	margin: 0;
-	background: var(--bg);
+	overflow: hidden;
+	background: var(--surface-0);
 	color: var(--text);
-	font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	font: 13px/1.5 var(--sans);
 }
 
-.view { min-height: 100vh; }
-.muted { color: var(--muted); }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--text-muted); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { color: var(--accent-bright); text-decoration: underline; }
+.mono { font-family: var(--mono); }
+.helper { margin: 0; color: var(--text-muted); font-size: 12px; }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
 
-.login-view { display: flex; align-items: center; justify-content: center; }
-
-.login-card {
-	background: var(--panel);
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	padding: 28px;
-	width: min(360px, 92vw);
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
+.icon {
+	width: 16px;
+	height: 16px;
+	flex: none;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.4;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
-.login-card h1 { margin: 0; font-size: 20px; }
+/* App frame */
 
-input, select, button {
-	font: inherit;
-	color: var(--text);
-	background: var(--panel-2);
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	padding: 8px 10px;
+.app-shell {
+	display: grid;
+	grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+	grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+	height: 100vh;
 }
-
-button { cursor: pointer; }
-button:hover { border-color: var(--accent); }
-button.danger { border-color: #5b2624; color: #ffb4b0; }
-button.ghost { background: transparent; }
-/* Restart is a troubleshooting control, so it stays reachable while reading quieter than Launch and Terminate. */
-button.quiet { color: var(--muted); border-color: transparent; }
-button.quiet:hover { color: var(--text); border-color: var(--border); }
-button.small { padding: 4px 8px; font-size: 12px; }
-/* The reset's own color rule outranks the browser's disabled styling, so a disabled select or button keeps the enabled look unless it is dimmed here. */
-select:disabled { opacity: .55; cursor: not-allowed; }
-button:disabled { opacity: .55; cursor: not-allowed; }
 
 .topbar {
+	grid-column: 1 / -1;
+	grid-row: 1;
 	display: flex;
 	align-items: center;
-	gap: 16px;
-	padding: 10px 18px;
-	background: var(--panel);
-	border-bottom: 1px solid var(--border);
-	position: sticky;
-	top: 0;
-	z-index: 5;
+	gap: var(--space-3);
+	padding: 0 var(--space-4);
+	background: var(--surface-1);
+	border-bottom: 1px solid var(--line);
 }
 
-.brand { font-weight: 700; }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.brand {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	font-weight: 600;
+	letter-spacing: -.01em;
+}
 
-.tabs { display: flex; gap: 4px; }
-.tab { background: transparent; border-color: transparent; }
-.tab.active { border-color: var(--accent); background: var(--panel-2); }
+.brand-mark { color: var(--accent); }
 
-.conn { padding: 2px 8px; border-radius: 999px; font-size: 12px; }
-.conn-on { background: #10331a; color: var(--ok); }
-.conn-off { background: #33100f; color: var(--bad); }
+.topbar-right {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin-left: auto;
+}
 
-/* Both raised boxes share one fixed corner stack, so they float out of flow, never overlap each other, and an error cannot be hidden by the top bar at any width. */
-.notices {
-	position: fixed;
-	bottom: 18px;
-	right: 18px;
+.user-menu { position: relative; }
+
+.user-menu-button {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 5px 8px;
+	background: transparent;
+	border-color: transparent;
+	color: var(--text);
+}
+
+.user-menu-button:hover {
+	background: var(--surface-3);
+	border-color: var(--line);
+}
+
+.user-menu-name { font-size: 12px; }
+
+/* The account menu drops over the workspace instead of pushing anything aside, so opening it never reflows the view. */
+.menu {
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
 	z-index: 20;
 	display: flex;
 	flex-direction: column;
-	align-items: flex-end;
-	gap: 10px;
-	max-width: min(420px, calc(100vw - 36px));
+	gap: 2px;
+	min-width: 200px;
+	padding: var(--space-2);
+	background: var(--surface-2);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius);
+	box-shadow: 0 14px 34px rgba(0, 0, 0, .5);
 }
 
-.notice {
+.menu-item {
+	padding: 6px 10px;
+	background: transparent;
+	border-color: transparent;
+	color: var(--text);
+	text-align: left;
+}
+
+.menu-item:hover {
+	background: var(--surface-4);
+	border-color: transparent;
+}
+
+.sidebar {
+	grid-column: 1;
+	grid-row: 2;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: var(--space-3) var(--space-2);
+	background: var(--surface-1);
+	border-right: 1px solid var(--line);
+	overflow-y: auto;
+}
+
+.nav-item {
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	max-width: 100%;
-	padding: 10px 12px;
-	border: 1px solid var(--warn);
-	background: #2b2410;
-	border-radius: 8px;
+	gap: var(--space-3);
+	padding: 8px 10px;
+	background: transparent;
+	border: 0;
+	border-radius: var(--radius-sm);
+	color: var(--text-muted);
+	text-align: left;
 }
 
-.notice > span { flex: 1; }
-.error-notice { border-color: var(--bad); background: #33100f; color: #ffb4b0; }
-
-main { padding: 18px; display: grid; gap: 18px; }
-main > .panel { display: none; }
-main > .panel.active { display: block; }
-
-.panel {
-	background: var(--panel);
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	padding: 16px;
+.nav-item:hover {
+	background: var(--surface-3);
+	color: var(--text);
 }
 
-.panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.panel-head h2 { margin: 0; font-size: 16px; }
-.panel-head .filters { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+/* The one active nav item is marked by a filled row and a bar on its leading edge. */
+.nav-item.active {
+	background: var(--accent-tint);
+	color: var(--text);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
 
-.subhead { margin: 16px 0 8px; font-weight: 600; color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: .06em; }
+.nav-divider {
+	height: 1px;
+	margin: var(--space-2) var(--space-2);
+	background: var(--line);
+}
 
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
-.kv dt { color: var(--muted); }
-.kv dd { margin: 0; }
-.ok { color: var(--ok); }
-.bad { color: var(--bad); }
-.warn { color: var(--warn); }
+.workspace {
+	grid-column: 2;
+	grid-row: 2;
+	padding: var(--space-5) var(--space-6);
+	overflow: auto;
+}
 
-.button-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+/* Views */
+
+.view-panel { display: none; }
+
+/* A view fills the workspace height, so the region's shape comes from the window rather than from the data that lands in it. */
+.view-panel.active {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	height: 100%;
+}
+
+.view-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	flex: none;
+}
+
+.view-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	letter-spacing: -.01em;
+}
+
+.view-actions, .filters {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-left: auto;
+}
+
+.filters { gap: var(--space-3); }
+
+.section-tabs {
+	display: flex;
+	gap: var(--space-1);
+	flex: none;
+	border-bottom: 1px solid var(--line);
+}
+
+.section-tab {
+	padding: 8px 12px;
+	background: transparent;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	border-radius: 0;
+	color: var(--text-muted);
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.section-tab:hover {
+	background: transparent;
+	border-bottom-color: var(--line-strong);
+	color: var(--text);
+}
+
+.section-tab.active {
+	border-bottom-color: var(--accent);
+	color: var(--text);
+}
+
+.section-pane { display: none; }
+
+.section-pane.active {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: var(--space-4);
+	min-height: 0;
+	overflow-y: auto;
+}
+
+/* Cards */
+
+.card {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	min-height: 0;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-lg);
+}
+
+.card-head {
+	flex: none;
+	padding: var(--space-3) var(--space-4);
+	border-bottom: 1px solid var(--line);
+}
+
+.card-title {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: .08em;
+	text-transform: uppercase;
+}
+
+.card-body {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: var(--space-4);
+	min-height: 0;
+	padding: var(--space-4);
+	overflow: auto;
+}
+
+.card-foot {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border-top: 1px solid var(--line);
+}
+
+/* Every Overview card holds the height its track reserves, so a status read that fills or empties one leaves the card frames where they were. */
+.overview-grid {
+	display: grid;
+	flex: none;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-template-rows: repeat(2, var(--card-height));
+	gap: var(--space-4);
+}
+
+.card-instance { grid-row: span 2; }
+
+/* Restart is a troubleshooting control, so it sits behind a disclosure and reads quieter than Launch and Terminate. */
+.troubleshoot { border-top: 1px dashed var(--line); padding-top: var(--space-3); }
+.troubleshoot > summary { color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.troubleshoot > * + * { margin-top: var(--space-2); }
+
+.kv {
+	display: grid;
+	grid-template-columns: minmax(84px, max-content) minmax(0, 1fr);
+	gap: 6px var(--space-4);
+	margin: 0;
+	align-content: start;
+}
+
+.kv dt { color: var(--text-muted); font-size: 12px; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* Tables */
+
+.table-wrap {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-lg);
+}
+
+/* A table inside a card already sits in the card's frame, so the wrapper stays content-sized instead of filling the card body. */
+.table-wrap-inline {
+	flex: none;
+	border-radius: var(--radius);
+}
+
+table {
+	width: 100%;
+	border-collapse: separate;
+	border-spacing: 0;
+}
+
+/* The header row sticks to the top of the scroll region the table lives in, so a long job list scrolls under its own column names. */
+th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 10px var(--space-3);
+	background: var(--surface-3);
+	border-bottom: 1px solid var(--line);
+	color: var(--text-muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: .06em;
+	text-align: left;
+	text-transform: uppercase;
+	white-space: nowrap;
+}
+
+td {
+	padding: 9px var(--space-3);
+	border-bottom: 1px solid var(--line);
+	white-space: nowrap;
+	vertical-align: middle;
+}
+
+th.num, td.num { text-align: right; }
+
+tbody tr:hover td { background: var(--surface-3); }
+tbody tr:last-child td { border-bottom: 0; }
+
+/* One pill shape for every state, coloured from the one state palette. */
+.status, .conn, .tag {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 1px 9px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: .02em;
+	line-height: 1.7;
+}
+
+.status { text-transform: capitalize; }
+.status-queued { background: var(--surface-4); color: var(--text-muted); }
+.status-running, .status-copying { background: var(--accent-tint); color: var(--accent); }
+.status-completed, .status-available { background: var(--ok-tint); color: var(--ok); }
+.status-cancelled { background: var(--warn-tint); color: var(--warn); }
+.status-failed, .status-interrupted, .status-lost { background: var(--bad-tint); color: var(--bad); }
+
+.tag {
+	background: var(--surface-4);
+	border-color: var(--line);
+	color: var(--text-muted);
+	font-family: var(--mono);
+	font-weight: 400;
+}
+
+/* The live status chip carries its own dot, so the connection state reads without parsing the word. */
+.conn::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+}
+
+.conn-on { background: var(--ok-tint); color: var(--ok); }
+.conn-off { background: var(--bad-tint); color: var(--bad); }
+
+/* Forms */
+
+input, select {
+	min-width: 0;
+	padding: 6px 10px;
+	background: var(--surface-3);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	color: var(--text);
+	font: inherit;
+}
+
+input[type="checkbox"] {
+	width: 15px;
+	height: 15px;
+	padding: 0;
+	accent-color: var(--accent);
+}
+
+input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+/* A control's own colour rules outrank the browser's disabled styling, so a disabled control is dimmed here. */
+input:disabled, select:disabled, button:disabled {
+	opacity: .5;
+	cursor: not-allowed;
+}
+
+.form-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-3) var(--space-4);
+	align-items: start;
+}
+
+.form-grid label {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+.form-grid .wide { grid-column: 1 / -1; }
+/* A label lays its control out full width to stretch a text input, which would blow a tick-box up to the width of the column. */
+.form-grid input[type="checkbox"] { align-self: flex-start; }
+
+.field-inline {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	color: var(--text-muted);
+	font-size: 12px;
+}
 
 .control-row {
 	display: flex;
-	gap: 10px;
 	align-items: center;
-	margin-bottom: 8px;
+	gap: var(--space-2);
+	flex: none;
+}
+
+.button-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
 }
 
 /* A revealed Tela link is the page's main content, so it stretches across the row instead of sitting at an input's default width. */
 #telaLinkValue { flex: 1; min-width: 0; }
 
-.form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.form-grid label { display: flex; flex-direction: column; gap: 4px; }
-.form-grid .wide { grid-column: 1 / -1; }
-/* A label lays its control out full width to stretch a text input, which would blow a tick-box up to the width of the column. */
-.form-grid input[type="checkbox"] { align-self: flex-start; }
+/* Buttons: primary, secondary (the default), ghost, danger, quiet. */
 
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-th { color: var(--muted); font-weight: 600; font-size: 12px; }
-
-.status { text-transform: capitalize; }
-.status-queued { color: var(--muted); }
-.status-running { color: var(--accent); }
-.status-completed { color: var(--ok); }
-.status-failed, .status-interrupted { color: var(--bad); }
-.status-cancelled { color: var(--warn); }
-
-.tag { background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
-
-.inline-error { display: flex; align-items: center; gap: 8px; color: var(--bad); margin: 8px 0; }
-.inline-error > span { flex: 1; }
-
-/* The top bar is one flex row, so an error line inside it pushes the tabs and the actions past the viewport at narrow widths; the logout refusal sits on its own line under the bar instead. */
-.logout-error { margin: 12px 18px 0; }
-
-.log-view {
-	background: #0b0e13;
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	padding: 10px;
-	max-height: 320px;
-	overflow: auto;
-	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-	font-size: 12px;
-	white-space: pre-wrap;
-	word-break: break-word;
+button {
+	padding: 6px 12px;
+	background: var(--surface-3);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	color: var(--text);
+	font: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background-color .12s ease, border-color .12s ease, color .12s ease;
 }
 
-.modal {
-	position: fixed;
-	inset: 0;
-	background: rgba(0, 0, 0, .6);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	z-index: 10;
+button:hover { background: var(--surface-4); border-color: var(--line-hover); }
+
+button.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-ink);
+	font-weight: 600;
 }
 
-.modal-body {
-	background: var(--panel);
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	padding: 16px;
-	max-width: 90vw;
-	max-height: 90vh;
-	overflow: auto;
+button.primary:hover { background: var(--accent-bright); border-color: var(--accent-bright); }
+
+button.ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--text-muted);
 }
 
-.modal-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.modal-body img, .modal-body video { max-width: 80vw; max-height: 74vh; display: block; }
+button.ghost:hover {
+	background: var(--surface-3);
+	border-color: var(--line);
+	color: var(--text);
+}
+
+button.danger {
+	background: var(--bad-tint);
+	border-color: var(--bad-line);
+	color: var(--bad-ink);
+}
+
+button.danger:hover { background: var(--bad-tint-strong); border-color: var(--bad); }
+
+button.ghost.danger {
+	background: transparent;
+	border-color: transparent;
+	color: var(--bad);
+}
+
+button.ghost.danger:hover { background: var(--bad-tint); border-color: var(--bad-line); }
+
+button.quiet { color: var(--text-muted); }
+
+button.small { padding: 3px 9px; font-size: 12px; }
 
 /* The label keeps its box while its colour goes transparent so the spinner drawn over it never changes the button's width. */
 button.busy { position: relative; color: transparent; }
+
 button.busy::after {
 	content: "";
 	position: absolute;
@@ -220,7 +595,7 @@ button.busy::after {
 	margin: auto;
 	width: 12px;
 	height: 12px;
-	border: 2px solid var(--muted);
+	border: 2px solid var(--text-muted);
 	border-top-color: transparent;
 	border-radius: 50%;
 	animation: control-spin .8s linear infinite;
@@ -230,12 +605,163 @@ button.busy::after {
 	to { transform: rotate(360deg); }
 }
 
+/* Error lines and notices */
+
+/* A region's error line keeps its slot when empty, so a message appearing or clearing never moves the region's geometry; the hidden attribute still carries the state, and this rule outranks the global display rule. */
+.inline-error {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: var(--error-line-height);
+	color: var(--bad);
+	font-size: 12px;
+}
+
+.inline-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inline-error[hidden] { display: flex !important; visibility: hidden; }
+
+/* The rail floats out of flow, so a notice never pushes content down, and its column stack keeps each one clear of the others. */
+.notice-rail {
+	position: fixed;
+	right: var(--space-4);
+	bottom: var(--space-4);
+	z-index: 30;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--space-2);
+	width: min(380px, 34vw);
+	pointer-events: none;
+}
+
+.notice-rail > * { pointer-events: auto; }
+
+.notice {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	padding: 10px var(--space-3);
+	background: var(--surface-3);
+	border: 1px solid var(--line-strong);
+	border-left: 3px solid var(--warn);
+	border-radius: var(--radius);
+	color: var(--text);
+	font-size: 12px;
+	box-shadow: 0 14px 34px rgba(0, 0, 0, .5);
+}
+
+.notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.error-notice { border-left-color: var(--bad); }
+
+/* Logs */
+
+.logs-grid {
+	display: grid;
+	flex: 1 1 auto;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-4);
+	min-height: 0;
+	align-content: start;
+}
+
+.logs-wide { grid-column: 1 / -1; }
+
+.log-view {
+	margin: 0;
+	padding: var(--space-3);
+	height: var(--log-height);
+	overflow: auto;
+	background: var(--surface-1);
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	color: var(--text);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* Preview modal */
+
+.modal {
+	position: fixed;
+	inset: 0;
+	z-index: 40;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-6);
+	background: rgba(4, 7, 12, .72);
+}
+
+.modal-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	width: min(1080px, 90vw);
+	max-height: 90vh;
+	padding: var(--space-4);
+	background: var(--surface-2);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-lg);
+	box-shadow: 0 30px 80px rgba(0, 0, 0, .6);
+}
+
+.modal-head { display: flex; align-items: center; gap: var(--space-3); }
+
+.modal-title {
+	flex: 1;
+	min-width: 0;
+	color: var(--text-muted);
+	font-family: var(--mono);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.modal-content {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: auto;
+}
+
+.modal-content img, .modal-content video {
+	display: block;
+	max-width: 100%;
+	max-height: 70vh;
+	border-radius: var(--radius);
+}
+
+/* Sign-in and password-change cards: the only centred surfaces in the app. */
+
+.auth-view {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 100vh;
+	padding: var(--space-6);
+}
+
+.auth-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	width: 360px;
+	padding: var(--space-6);
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-lg);
+	box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+}
+
+.auth-card h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+/* The login and change-password labels are the input's siblings rather than its parent, so the space above a label is what pairs each field with its own name. */
+.auth-card > label { margin-top: var(--space-1); color: var(--text-muted); font-size: 12px; }
+
 /* The spinner is the only sign a refresh is running, so reduced motion keeps it on screen and stops it turning rather than hiding it. */
 @media (prefers-reduced-motion: reduce) {
 	button.busy::after { animation: none; }
-}
-
-@media (max-width: 720px) {
-	.form-grid { grid-template-columns: 1fr; }
-	.topbar { flex-wrap: wrap; }
 }

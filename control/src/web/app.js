@@ -125,7 +125,7 @@ function hideNotice(id) {
 }
 
 // Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
-// The retained control plane log is the server's own output rather than this account's, and its panel hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
+// The retained control plane log is the server's own output rather than this account's, and its card hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
 function clearErrors() {
 	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"].forEach(function (id) {
 		setError(id, "");
@@ -221,7 +221,8 @@ function showLogin() {
 	clearTelaLinks();
 	clearOwnTelaLink();
 	clearErrors();
-	// The panels belong to the account that just left, so the next sign-in starts on the dashboard; refreshAll() reads everything the dashboard needs, while the panels behind the other tabs reload when their tab is selected.
+	setUserMenuOpen(false);
+	// The views belong to the account that just left, so the next sign-in starts on the Overview; refreshAll() reads everything the Overview needs, while the views behind the other nav items reload when they are selected.
 	selectTab("dashboard");
 	$("loginView").hidden = false;
 	$("changeView").hidden = true;
@@ -276,10 +277,10 @@ function handleUnauthorized() {
 
 function selectTab(name) {
 	state.tab = name;
-	document.querySelectorAll(".tab").forEach(function (node) {
+	document.querySelectorAll(".nav-item").forEach(function (node) {
 		node.classList.toggle("active", node.dataset.tab === name);
 	});
-	document.querySelectorAll("main > .panel").forEach(function (node) {
+	document.querySelectorAll(".view-panel").forEach(function (node) {
 		node.classList.toggle("active", node.id === "view-" + name);
 	});
 	if (name === "dashboard" && state.user) loadDashboard();
@@ -293,17 +294,32 @@ function selectTab(name) {
 	}
 }
 
-// The app opens on the dashboard, so the status read it starts on the way in reports its failure on the dashboard's own error line rather than on the Logs panel's line, which the dashboard never shows.
+// One Admin subsection is on screen at a time, and the pick survives a switch to another view so returning to Admin lands where the operator left off.
+function selectAdminSection(name) {
+	document.querySelectorAll(".section-tab").forEach(function (node) {
+		node.classList.toggle("active", node.dataset.section === name);
+	});
+	document.querySelectorAll(".section-pane").forEach(function (node) {
+		node.classList.toggle("active", node.id === "admin-" + name);
+	});
+}
+
+function setUserMenuOpen(open) {
+	$("userMenu").hidden = !open;
+	$("userMenuBtn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+// The app opens on the Overview, so the status read it starts on the way in reports its failure on the Overview's own error line rather than on the Logs view's line, which the Overview never shows.
 function refreshAll() {
 	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus("dashboardError")]);
 }
 
-// The instance view and the status snapshot that carries the prerequisites feed the one dashboard panel, so a refresh of it has to re-read both, and the status read reports its failure on the dashboard's own error line rather than on the Logs panel's line, which the dashboard never shows.
+// The instance read and the status snapshot that carries the prerequisites feed the one Overview view, so a refresh of it has to re-read both, and the status read reports its failure on the Overview's own error line rather than on the Logs view's line, which the Overview never shows.
 function loadDashboard() {
 	return Promise.all([loadInstance(), loadStatus("dashboardError")]);
 }
 
-// A prerequisite re-check retries the control-key registration before it probes, so the Re-check button, the Settings Reload and the Dashboard Refresh all run this one call.
+// A prerequisite re-check retries the control-key registration before it probes, so the Re-check button, the Admin Reload and the Overview Refresh all run this one call.
 function probePrerequisites() {
 	return api("api/prerequisites", { method: "POST" }).then(function (data) {
 		renderPrerequisites(data.prerequisites);
@@ -501,7 +517,7 @@ function renderQueue() {
 	}
 	state.queue.forEach(function (job, index) {
 		const tr = make("tr");
-		tr.appendChild(cell(index));
+		tr.appendChild(cell(index, "num"));
 		tr.appendChild(make("td", "mono", job.model + "/" + job.kind + " " + shortId(job.id)));
 		tr.appendChild(cell(job.owner));
 		const tagTd = make("td");
@@ -593,7 +609,7 @@ function renderOutputs() {
 		tr.appendChild(cell(output.owner));
 		tr.appendChild(cell(output.model));
 		tr.appendChild(make("td", "mono", output.filename));
-		tr.appendChild(cell(humanBytes(output.sizeBytes)));
+		tr.appendChild(cell(humanBytes(output.sizeBytes), "num"));
 		tr.appendChild(make("td", "status status-" + output.state, output.state));
 		const preview = make("td");
 		if (output.state === "available") {
@@ -661,7 +677,7 @@ function loadJobs() {
 	});
 }
 
-// The status read feeds both the Logs panel's snapshot and the dashboard's prerequisites, so the caller names the error line that shows a failure of the read: the Logs tab names its own line and the dashboard names the dashboard's.
+// The status read feeds both the Logs view's snapshot and the Overview's prerequisites, so the caller names the error line that shows a failure of the read: the Logs view names its own line and the Overview names its own.
 function loadStatus(errorSlot) {
 	return api("api/status").then(function (data) {
 		$("statusView").textContent = JSON.stringify(data, null, 2);
@@ -716,7 +732,7 @@ function loadControlLog() {
 	return api("api/logs").then(function (data) {
 		const lines = itemsOf(data, "lines");
 		$("controlLogView").textContent = lines.join("\n");
-		// The error line holds until the user dismisses it, so opening the tab again clears it only once this read has come back.
+		// The error line holds until the user dismisses it, so opening the view again clears it only once this read has come back.
 		setError("controlLogError", "");
 	}).catch(function (err) {
 		setError("controlLogError", err.message);
@@ -771,7 +787,7 @@ function countField(snapshot, name) {
 	return snapshot && typeof snapshot[name] === "number" ? snapshot[name] : 0;
 }
 
-// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some tab happened to load; an interrupted job is work the dispatcher still owes, so it is named as its own state instead of being reported as queued.
+// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some view happened to load; an interrupted job is work the dispatcher still owes, so it is named as its own state instead of being reported as queued.
 function sharedWorkSummary(snapshot) {
 	const queued = countField(snapshot, "queueDepth");
 	const running = countField(snapshot, "runningJobs");
@@ -822,7 +838,7 @@ function terminateInstance() {
 function logout() {
 	setError("logoutError", "");
 	return api("api/auth/logout", { method: "POST" }).then(showLogin).catch(function (err) {
-		// A refused logout leaves the session live on the server, so the page stays signed in and names the refusal in the error line under the top bar; a 401 has already put the sign-in form up, which carries that reason on its own error line.
+		// A refused logout leaves the session live on the server, so the page stays signed in and names the refusal in the notice rail; a 401 has already put the sign-in form up, which carries that reason on its own error line.
 		if (!$("loginView").hidden) return;
 		setError("logoutError", err.message);
 	});
@@ -1209,7 +1225,7 @@ function reloadOwnTelaLink() {
 	}).then(clearUnwritten);
 }
 
-// Opening the Settings tab reads the panel alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the dashboard Refresh run it.
+// Opening the Admin view reads it alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the Overview Refresh run it.
 function loadSettings() {
 	state.sshKeysLoaded = false;
 	setSshKeySelectPending();
@@ -1223,7 +1239,7 @@ function loadSettings() {
 		});
 }
 
-// Reload re-checks the prerequisites as well as re-reading the panel, because the reason a registration failed is what an operator comes back to the settings panel to retry; the re-check runs beside the panel read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the panel's error slot.
+// Reload re-checks the prerequisites as well as re-reading the Admin view, because the reason a registration failed is what an operator comes back to the Admin view to retry; the re-check runs beside the view read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the view's error slot.
 function reloadSettings() {
 	const button = $("refreshSettings");
 	const clearUnwritten = watchErrorWrites(["settingsError", "sshKeysError", "telaLinksError"]);
@@ -1286,7 +1302,7 @@ function onExtraSshKeyChange() {
 	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
 }
 
-// The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Settings reads why the check failed without leaving the panel.
+// The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Admin reads why the check failed without leaving the view.
 function renderRecheckResult(prerequisites) {
 	const report = prerequisites || {};
 	const details = (report.items || [])
@@ -1296,7 +1312,7 @@ function renderRecheckResult(prerequisites) {
 	$("recheckDetail").textContent = details.join(" \u00b7 ");
 }
 
-// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Settings Reload and the dashboard Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the detail beside it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the panel that started the check.
+// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Admin Reload and the Overview Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the detail beside it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the view that started the check.
 function recheckPrerequisites() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
 	$("recheckResult").textContent = "checking\u2026";
@@ -1313,7 +1329,7 @@ function recheckPrerequisites() {
 		});
 }
 
-// The Re-check and Reload buttons sit on the settings panel, so the refusal of the check they start lands on the settings error line beside them.
+// The Re-check and Reload buttons sit on the Admin view, so the refusal of the check they start lands on the Admin view's own error line beside them.
 function recheckPrerequisitesInSettings() {
 	return recheckPrerequisites().then(function (failure) {
 		if (failure !== null) setError("settingsError", failure);
@@ -1372,7 +1388,13 @@ function wire() {
 	$("settingsForm").addEventListener("submit", onSubmitSettings);
 	$("setExtraSshKeyName").addEventListener("change", onExtraSshKeyChange);
 	$("createUserForm").addEventListener("submit", onCreateUser);
-	$("changePasswordBtn").addEventListener("click", function () { showChange(false); });
+	$("userMenuBtn").addEventListener("click", function () {
+		setUserMenuOpen($("userMenu").hidden);
+	});
+	$("changePasswordBtn").addEventListener("click", function () {
+		setUserMenuOpen(false);
+		showChange(false);
+	});
 	$("changeCancel").addEventListener("click", cancelPasswordChange);
 	$("refreshSettings").addEventListener("click", reloadSettings);
 	$("recheckPrereqs").addEventListener("click", recheckPrerequisitesInSettings);
@@ -1386,10 +1408,17 @@ function wire() {
 			deleteSecret(button.dataset.secretDelete);
 		});
 	});
-	$("logoutBtn").addEventListener("click", logout);
-	$("tabs").addEventListener("click", function (event) {
-		const tab = event.target.closest(".tab");
-		if (tab) selectTab(tab.dataset.tab);
+	$("logoutBtn").addEventListener("click", function () {
+		setUserMenuOpen(false);
+		logout();
+	});
+	$("nav").addEventListener("click", function (event) {
+		const item = event.target.closest(".nav-item");
+		if (item) selectTab(item.dataset.tab);
+	});
+	$("adminSections").addEventListener("click", function (event) {
+		const section = event.target.closest(".section-tab");
+		if (section) selectAdminSection(section.dataset.section);
 	});
 	$("refreshDashboard").addEventListener("click", refreshDashboard);
 	$("refreshStatus").addEventListener("click", refreshStatusSnapshot);
@@ -1409,14 +1438,23 @@ function wire() {
 	$("previewModal").addEventListener("click", function (event) {
 		if (event.target === $("previewModal")) closePreview();
 	});
+	document.addEventListener("click", function (event) {
+		if ($("userMenu").hidden) return;
+		if ($("userMenu").contains(event.target)) return;
+		if ($("userMenuBtn").contains(event.target)) return;
+		setUserMenuOpen(false);
+	});
 	document.addEventListener("keydown", function (event) {
-		if (event.key === "Escape" && !$("previewModal").hidden) closePreview();
+		if (event.key !== "Escape") return;
+		if (!$("previewModal").hidden) closePreview();
+		else if (!$("userMenu").hidden) setUserMenuOpen(false);
 	});
 }
 
 function boot() {
 	wire();
 	selectTab("dashboard");
+	selectAdminSection("runtime");
 	checkSession();
 }
 

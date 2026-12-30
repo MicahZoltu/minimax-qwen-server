@@ -7,21 +7,21 @@
 	<link rel="stylesheet" href="style.css">
 </head>
 <body>
-	<div id="loginView" class="view login-view">
-		<form id="loginForm" class="login-card" autocomplete="off">
+	<div id="loginView" class="auth-view">
+		<form id="loginForm" class="auth-card" autocomplete="off">
 			<h1>Control plane</h1>
 			<p class="muted">RTX PRO 6000 &middot; Tela</p>
 			<label for="username">Username</label>
 			<input id="username" name="username" type="text" autocomplete="username" required>
 			<label for="password">Password</label>
 			<input id="password" name="password" type="password" autocomplete="current-password" required>
-			<button type="submit">Sign in</button>
+			<button type="submit" class="primary">Sign in</button>
 			<p id="loginError" class="inline-error" aria-live="polite" hidden></p>
 		</form>
 	</div>
 
-	<div id="changeView" class="view login-view" hidden>
-		<form id="changeForm" class="login-card" autocomplete="off">
+	<div id="changeView" class="auth-view" hidden>
+		<form id="changeForm" class="auth-card" autocomplete="off">
 			<h1>Change password</h1>
 			<p id="changeSubtitle" class="muted">You must set a new password before continuing.</p>
 			<label for="currentPassword">Current password</label>
@@ -31,85 +31,138 @@
 			<input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
 			<label for="confirmPassword">Confirm new password</label>
 			<input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
-			<button type="submit">Update password</button>
+			<button type="submit" class="primary">Update password</button>
 			<button id="changeCancel" type="button" class="ghost" hidden>Cancel</button>
 			<p id="changeError" class="inline-error" aria-live="polite" hidden></p>
 		</form>
 	</div>
 
-	<div id="appView" class="view" hidden>
+	<div id="appView" class="app-shell" hidden>
 		<header class="topbar">
-			<div class="brand">Control plane</div>
-			<nav class="tabs" id="tabs">
-				<button type="button" class="tab" data-tab="dashboard">Dashboard</button>
-				<button type="button" class="tab" data-tab="queue">Queue</button>
-				<button type="button" class="tab" data-tab="outputs">Outputs</button>
-				<button type="button" class="tab" data-tab="tela">Tela link</button>
-				<button type="button" class="tab admin-only" data-tab="settings">Settings</button>
-				<button type="button" class="tab" data-tab="logs">Logs</button>
-			</nav>
-			<div class="topbar-actions">
-				<span id="connection" class="conn conn-off" role="status" aria-live="polite">connecting</span>
-				<span id="whoami" class="muted"></span>
-				<button id="changePasswordBtn" type="button" class="ghost">Change password</button>
-				<button id="logoutBtn" type="button" class="ghost">Log out</button>
+			<div class="brand">
+				<svg class="icon brand-mark" viewBox="0 0 16 16"><rect x="1.9" y="2.8" width="12.2" height="7.4" rx="1.4"/><path d="M5.6 13h4.8"/></svg>
+				<span>Control plane</span>
+			</div>
+			<span id="connection" class="conn conn-off" role="status" aria-live="polite">connecting</span>
+			<div class="topbar-right">
+				<div class="user-menu">
+					<button id="userMenuBtn" type="button" class="user-menu-button" aria-haspopup="menu" aria-expanded="false">
+						<span id="whoami" class="user-menu-name"></span>
+						<svg class="icon" viewBox="0 0 16 16"><path d="M4.6 6.6 8 10l3.4-3.4"/></svg>
+					</button>
+					<div id="userMenu" class="menu" role="menu" hidden>
+						<button id="changePasswordBtn" type="button" class="menu-item" role="menuitem">Change password</button>
+						<button id="logoutBtn" type="button" class="menu-item" role="menuitem">Log out</button>
+					</div>
+				</div>
 			</div>
 		</header>
 
-		<p id="logoutError" class="inline-error logout-error" aria-live="polite" hidden></p>
-		<div class="notices">
-			<div id="errorNotice" class="notice error-notice" aria-live="polite" hidden></div>
-			<div id="notice" class="notice" hidden></div>
-		</div>
+		<nav class="sidebar" id="nav">
+			<button type="button" class="nav-item" data-tab="dashboard">
+				<svg class="icon" viewBox="0 0 16 16"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.2"/></svg>
+				<span>Overview</span>
+			</button>
+			<button type="button" class="nav-item" data-tab="queue">
+				<svg class="icon" viewBox="0 0 16 16"><path d="M5.8 4h7.4M5.8 8h7.4M5.8 12h7.4"/><path d="M2.6 3.9h.01M2.6 7.9h.01M2.6 11.9h.01"/></svg>
+				<span>Queue</span>
+			</button>
+			<button type="button" class="nav-item" data-tab="outputs">
+				<svg class="icon" viewBox="0 0 16 16"><path d="M2.4 4.6h3.7l1.4 1.7h6.1v6.2h-11.2z"/></svg>
+				<span>Outputs</span>
+			</button>
+			<button type="button" class="nav-item" data-tab="tela">
+				<svg class="icon" viewBox="0 0 16 16"><path d="M9.6 2.6h3.8v3.8"/><path d="M13.4 2.6 7.8 8.2"/><path d="M11.6 9.6v3.8h-8.4v-8.4h3.8"/></svg>
+				<span>Tela link</span>
+			</button>
+			<div class="nav-divider" role="presentation"></div>
+			<button type="button" class="nav-item" data-tab="logs">
+				<svg class="icon" viewBox="0 0 16 16"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.6"/><path d="M5.2 6.4 7 8l-1.8 1.6"/><path d="M8.6 9.6h2.4"/></svg>
+				<span>Logs</span>
+			</button>
+			<button type="button" class="nav-item admin-only" data-tab="settings">
+				<svg class="icon" viewBox="0 0 16 16"><path d="M2.4 5.4h11.2M2.4 10.6h11.2"/><circle cx="6.2" cy="5.4" r="1.7"/><circle cx="10.2" cy="10.6" r="1.7"/></svg>
+				<span>Admin</span>
+			</button>
+		</nav>
 
-		<main>
-			<section class="panel" id="view-dashboard">
-				<div class="panel-head">
-					<h2>Instance</h2>
-					<button id="refreshDashboard" type="button" class="ghost small">Refresh</button>
-				</div>
+		<main class="workspace">
+			<section class="view-panel" id="view-dashboard">
+				<header class="view-head">
+					<h2 class="view-title">Overview</h2>
+					<div class="view-actions">
+						<button id="refreshDashboard" type="button" class="ghost">Refresh</button>
+					</div>
+				</header>
 				<div id="dashboardError" class="inline-error" hidden></div>
 				<div id="instanceError" class="inline-error" hidden></div>
-				<dl id="instanceInfo" class="kv"></dl>
-				<div class="button-row">
-					<button id="launchBtn" type="button">Launch</button>
-					<button id="restartBtn" type="button" class="ghost quiet">Restart</button>
-					<button id="terminateBtn" type="button" class="danger">Terminate</button>
+				<div class="overview-grid">
+					<section class="card card-instance" id="instanceCard">
+						<header class="card-head">
+							<h3 class="card-title">Instance</h3>
+						</header>
+						<div class="card-body">
+							<dl id="instanceInfo" class="kv"></dl>
+						</div>
+						<footer class="card-foot">
+							<div class="button-row">
+								<button id="launchBtn" type="button" class="primary">Launch</button>
+								<button id="terminateBtn" type="button" class="danger">Terminate</button>
+							</div>
+							<details class="troubleshoot">
+								<summary>Troubleshooting</summary>
+								<p class="helper">A restart re-runs the startup command the last launch used and takes the instance offline for every user until it boots again.</p>
+								<button id="restartBtn" type="button" class="ghost quiet">Restart</button>
+							</details>
+						</footer>
+					</section>
+					<section class="card" id="costCard">
+						<header class="card-head">
+							<h3 class="card-title">Availability &amp; cost</h3>
+						</header>
+						<div class="card-body">
+							<dl id="costInfo" class="kv"></dl>
+						</div>
+					</section>
+					<section class="card" id="prereqCard">
+						<header class="card-head">
+							<h3 class="card-title">Prerequisites</h3>
+						</header>
+						<div class="card-body">
+							<dl id="prereqInfo" class="kv"></dl>
+						</div>
+					</section>
 				</div>
-				<div class="subhead">Availability &amp; cost</div>
-				<dl id="costInfo" class="kv"></dl>
-				<div class="subhead">Prerequisites</div>
-				<dl id="prereqInfo" class="kv"></dl>
 			</section>
 
-			<section class="panel" id="view-queue">
-				<div class="panel-head">
-					<h2>Queue</h2>
-					<span id="queueDepth" class="muted"></span>
-				</div>
+			<section class="view-panel" id="view-queue">
+				<header class="view-head">
+					<h2 class="view-title">Queue</h2>
+					<span id="queueDepth" class="helper"></span>
+				</header>
 				<div id="queueError" class="inline-error" hidden></div>
 				<div class="table-wrap">
 					<table>
 						<thead>
-							<tr><th>#</th><th>Job</th><th>Owner</th><th>Tag</th><th>Status</th><th>Actions</th></tr>
+							<tr><th class="num">#</th><th>Job</th><th>Owner</th><th>Tag</th><th>Status</th><th>Actions</th></tr>
 						</thead>
 						<tbody id="queueBody"></tbody>
 					</table>
 				</div>
 			</section>
 
-			<section class="panel" id="view-outputs">
-				<div class="panel-head">
-					<h2>Outputs</h2>
+			<section class="view-panel" id="view-outputs">
+				<header class="view-head">
+					<h2 class="view-title">Outputs</h2>
 					<div class="filters">
-						<label>User <input id="filterUser" type="text" placeholder="any"></label>
-						<label>Model
+						<label class="field-inline">User <input id="filterUser" type="text" placeholder="any"></label>
+						<label class="field-inline">Model
 							<select id="filterModel">
 								<option value="">any</option>
 								<option value="tela">tela</option>
 							</select>
 						</label>
-						<label>Status
+						<label class="field-inline">Status
 							<select id="filterStatus">
 								<option value="">any</option>
 								<option value="available">available</option>
@@ -117,175 +170,255 @@
 								<option value="lost">lost</option>
 							</select>
 						</label>
-						<button id="applyFilters" type="button" class="ghost small">Apply</button>
+						<button id="applyFilters" type="button" class="ghost">Apply</button>
 					</div>
-				</div>
+				</header>
 				<div id="outputsError" class="inline-error" hidden></div>
 				<div class="table-wrap">
 					<table>
 						<thead>
-							<tr><th>ID</th><th>Owner</th><th>Model</th><th>File</th><th>Size</th><th>State</th><th>Preview</th></tr>
+							<tr><th>ID</th><th>Owner</th><th>Model</th><th>File</th><th class="num">Size</th><th>State</th><th>Preview</th></tr>
 						</thead>
 						<tbody id="outputsBody"></tbody>
 					</table>
 				</div>
 			</section>
 
-			<section class="panel" id="view-tela">
-				<div class="panel-head">
-					<h2>Tela link</h2>
-					<button id="refreshTelaLink" type="button" class="ghost small">Reload</button>
-				</div>
+			<section class="view-panel" id="view-tela">
+				<header class="view-head">
+					<h2 class="view-title">Tela link</h2>
+					<div class="view-actions">
+						<button id="refreshTelaLink" type="button" class="ghost">Reload</button>
+					</div>
+				</header>
 				<div id="telaLinkError" class="inline-error" hidden></div>
-				<div class="subhead">Your link</div>
-				<dl id="telaLinkInfo" class="kv"></dl>
-				<div class="button-row">
-					<button id="rotateTelaLinkBtn" type="button">Mint link</button>
-					<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
-				</div>
-				<div id="telaLinkReveal" class="control-row" hidden>
-					<input id="telaLinkValue" type="text" class="mono" autocomplete="off" readonly aria-label="Your Tela link">
-					<button id="copyTelaLinkBtn" type="button" class="small">Copy</button>
-				</div>
-				<div class="form-grid">
-					<span class="muted wide">The link appears in this page after it is minted and cannot be shown again once the session ends.</span>
-				</div>
+				<section class="card" id="ownLinkCard">
+					<header class="card-head">
+						<h3 class="card-title">Your link</h3>
+					</header>
+					<div class="card-body">
+						<dl id="telaLinkInfo" class="kv"></dl>
+						<div class="button-row">
+							<button id="rotateTelaLinkBtn" type="button" class="primary">Mint link</button>
+							<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
+						</div>
+						<div id="telaLinkReveal" class="control-row" hidden>
+							<input id="telaLinkValue" type="text" class="mono" autocomplete="off" readonly aria-label="Your Tela link">
+							<button id="copyTelaLinkBtn" type="button">Copy</button>
+						</div>
+						<p class="helper">The link appears in this page after it is minted and cannot be shown again once the session ends.</p>
+					</div>
+				</section>
 			</section>
 
-			<section class="panel" id="view-settings">
-				<div class="panel-head">
-					<h2>Settings</h2>
-					<button id="refreshSettings" type="button" class="ghost small">Reload</button>
+			<section class="view-panel" id="view-settings">
+				<header class="view-head">
+					<h2 class="view-title">Admin</h2>
+					<div class="view-actions">
+						<button id="refreshSettings" type="button" class="ghost">Reload</button>
+					</div>
+				</header>
+				<div class="section-tabs" id="adminSections">
+					<button type="button" class="section-tab" data-section="runtime">Runtime</button>
+					<button type="button" class="section-tab" data-section="secrets">Secrets &amp; keys</button>
+					<button type="button" class="section-tab" data-section="users">Users</button>
 				</div>
 				<div id="settingsError" class="inline-error" hidden></div>
 
-				<div class="subhead">Runtime</div>
-				<form id="settingsForm" class="form-grid">
-					<label class="wide">Public origin
-						<input id="setPublicOrigin" type="text" placeholder="https://control.example">
-					</label>
-					<label class="wide">Hugging Face LoRA link
-						<input id="setLoraUrl" type="text" placeholder="https://huggingface.co/<owner>/<repo>/blob/<revision>/<path>">
-					</label>
-					<label>LoRA strength
-						<input id="setLoraStrength" type="text" placeholder="1.0">
-					</label>
-					<label>Sampler
-						<input id="setSampler" type="text" placeholder="lcm">
-						<span class="muted">Blank omits the sampler.</span>
-					</label>
-					<label>Sigma schedule
-						<input id="setSigmaKnots" type="text">
-						<span class="muted">Comma-separated; blank omits the schedule.</span>
-					</label>
-					<label>Steps
-						<input id="setSteps" type="text">
-					</label>
-					<label>Shift
-						<input id="setShift" type="text" placeholder="12/3">
-					</label>
-					<label>CFG
-						<input id="setCfg" type="text">
-					</label>
-					<span class="muted wide">Sampler, sigma schedule, steps, shift, and cfg apply only while a LoRA link is set, and steps and sigma schedule cannot both be set. Saved LoRA, sampler, sigma schedule, steps, shift, and cfg values are used on the next launch; a restart re-runs the startup command captured at launch, so the engine comes back on the values the last launch used.</span>
-					<div class="button-row"><button type="submit">Save settings</button></div>
-				</form>
-
-				<div class="subhead">Prerequisites</div>
-				<div class="button-row">
-					<button id="recheckPrereqs" type="button" class="ghost small">Re-check prerequisites</button>
-					<span id="recheckResult" class="muted"></span>
-					<span id="recheckDetail" class="bad"></span>
+				<div class="section-pane" id="admin-runtime">
+					<section class="card">
+						<header class="card-head">
+							<h3 class="card-title">Runtime</h3>
+						</header>
+						<div class="card-body">
+							<form id="settingsForm" class="form-grid">
+								<label class="wide">Public origin
+									<input id="setPublicOrigin" type="text" placeholder="https://control.example">
+								</label>
+								<label class="wide">Hugging Face LoRA link
+									<input id="setLoraUrl" type="text" placeholder="https://huggingface.co/<owner>/<repo>/blob/<revision>/<path>">
+								</label>
+								<label>LoRA strength
+									<input id="setLoraStrength" type="text" placeholder="1.0">
+								</label>
+								<label>Sampler
+									<input id="setSampler" type="text" placeholder="lcm">
+									<span class="helper">Blank omits the sampler.</span>
+								</label>
+								<label>Sigma schedule
+									<input id="setSigmaKnots" type="text">
+									<span class="helper">Comma-separated; blank omits the schedule.</span>
+								</label>
+								<label>Steps
+									<input id="setSteps" type="text">
+								</label>
+								<label>Shift
+									<input id="setShift" type="text" placeholder="12/3">
+								</label>
+								<label>CFG
+									<input id="setCfg" type="text">
+								</label>
+								<p class="helper wide">Sampler, sigma schedule, steps, shift, and cfg apply only while a LoRA link is set, and steps and sigma schedule cannot both be set. Saved LoRA, sampler, sigma schedule, steps, shift, and cfg values are used on the next launch; a restart re-runs the startup command captured at launch, so the engine comes back on the values the last launch used.</p>
+								<div class="button-row"><button type="submit" class="primary">Save settings</button></div>
+							</form>
+						</div>
+					</section>
+					<section class="card">
+						<header class="card-head">
+							<h3 class="card-title">Instance SSH key</h3>
+						</header>
+						<div class="card-body">
+							<div class="form-grid">
+								<label class="wide">SSH key to attach to every instance
+									<select id="setExtraSshKeyName">
+										<option value="">attach no extra key</option>
+									</select>
+								</label>
+							</div>
+							<div id="sshKeysError" class="inline-error" hidden></div>
+						</div>
+					</section>
+					<section class="card">
+						<header class="card-head">
+							<h3 class="card-title">Prerequisites</h3>
+						</header>
+						<div class="card-body">
+							<div class="button-row">
+								<button id="recheckPrereqs" type="button" class="ghost">Re-check prerequisites</button>
+								<span id="recheckResult" class="helper"></span>
+								<span id="recheckDetail" class="bad"></span>
+							</div>
+						</div>
+					</section>
 				</div>
 
-				<div class="subhead">Secrets</div>
-				<div class="table-wrap">
-					<table>
-						<thead><tr><th>Secret</th><th>Status</th><th>New value</th><th>Actions</th></tr></thead>
-						<tbody>
-							<tr>
-								<td class="mono">massedToken</td>
-								<td id="secretStatus-massedToken" class="muted">not set</td>
-								<td><input id="secretValue-massedToken" type="password" autocomplete="off"></td>
-								<td>
-									<button type="button" class="small" data-secret-save="massedToken">Save</button>
-									<button type="button" class="ghost small danger" data-secret-delete="massedToken">Delete</button>
-								</td>
-							</tr>
-							<tr>
-								<td class="mono">hfToken</td>
-								<td id="secretStatus-hfToken" class="muted">not set</td>
-								<td><input id="secretValue-hfToken" type="password" autocomplete="off"></td>
-								<td>
-									<button type="button" class="small" data-secret-save="hfToken">Save</button>
-									<button type="button" class="ghost small danger" data-secret-delete="hfToken">Delete</button>
-								</td>
-							</tr>
-						</tbody>
-					</table>
+				<div class="section-pane" id="admin-secrets">
+					<section class="card" id="secretsCard">
+						<header class="card-head">
+							<h3 class="card-title">Secrets</h3>
+						</header>
+						<div class="card-body">
+							<div class="table-wrap table-wrap-inline">
+								<table>
+									<thead><tr><th>Secret</th><th>Status</th><th>New value</th><th>Actions</th></tr></thead>
+									<tbody>
+										<tr>
+											<td class="mono">massedToken</td>
+											<td id="secretStatus-massedToken" class="muted">not set</td>
+											<td><input id="secretValue-massedToken" type="password" autocomplete="off"></td>
+											<td>
+												<button type="button" class="small" data-secret-save="massedToken">Save</button>
+												<button type="button" class="ghost small danger" data-secret-delete="massedToken">Delete</button>
+											</td>
+										</tr>
+										<tr>
+											<td class="mono">hfToken</td>
+											<td id="secretStatus-hfToken" class="muted">not set</td>
+											<td><input id="secretValue-hfToken" type="password" autocomplete="off"></td>
+											<td>
+												<button type="button" class="small" data-secret-save="hfToken">Save</button>
+												<button type="button" class="ghost small danger" data-secret-delete="hfToken">Delete</button>
+											</td>
+										</tr>
+									</tbody>
+								</table>
+							</div>
+						</div>
+					</section>
 				</div>
-				<div class="form-grid">
-					<label class="wide">SSH key to attach to every instance
-						<select id="setExtraSshKeyName">
-							<option value="">attach no extra key</option>
-						</select>
-					</label>
-				</div>
-				<div id="sshKeysError" class="inline-error" hidden></div>
 
-				<div class="admin-only">
-					<div class="subhead">Users</div>
-					<div id="telaLinksError" class="inline-error" hidden></div>
-					<div class="table-wrap">
-						<table>
-							<thead><tr><th>User</th><th>Role</th><th>State</th><th>Link</th><th>Actions</th></tr></thead>
-							<tbody id="telaLinksBody"></tbody>
-						</table>
-					</div>
-					<div id="createUserError" class="inline-error" hidden></div>
-					<form id="createUserForm" class="form-grid">
-						<label>Username <input id="newUsername" type="text" autocomplete="off" required></label>
-						<!-- The minlength attribute mirrors the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
-						<label>Password <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></label>
-						<label>Administrator <input id="newUserIsAdmin" type="checkbox"></label>
-						<div class="button-row"><button type="submit" class="small">Create user</button></div>
-					</form>
+				<div class="section-pane admin-only" id="admin-users">
+					<section class="card" id="usersCard">
+						<header class="card-head">
+							<h3 class="card-title">Users</h3>
+						</header>
+						<div class="card-body">
+							<div id="telaLinksError" class="inline-error" hidden></div>
+							<div class="table-wrap table-wrap-inline">
+								<table>
+									<thead><tr><th>User</th><th>Role</th><th>State</th><th>Link</th><th>Actions</th></tr></thead>
+									<tbody id="telaLinksBody"></tbody>
+								</table>
+							</div>
+						</div>
+					</section>
+					<section class="card" id="createUserCard">
+						<header class="card-head">
+							<h3 class="card-title">Create user</h3>
+						</header>
+						<div class="card-body">
+							<div id="createUserError" class="inline-error" hidden></div>
+							<form id="createUserForm" class="form-grid">
+								<label>Username <input id="newUsername" type="text" autocomplete="off" required></label>
+								<!-- The minlength attribute mirrors the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
+								<label>Password <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></label>
+								<label>Administrator <input id="newUserIsAdmin" type="checkbox"></label>
+								<div class="button-row"><button type="submit">Create user</button></div>
+							</form>
+						</div>
+					</section>
 				</div>
 			</section>
 
-			<section class="panel" id="view-logs">
-				<div class="panel-head">
-					<h2>Logs &amp; status</h2>
-					<button id="refreshStatus" type="button" class="ghost small">Refresh</button>
-				</div>
-				<div id="statusError" class="inline-error" hidden></div>
-				<div class="subhead">Status snapshot</div>
-				<pre id="statusView" class="log-view"></pre>
-				<div class="subhead">Job log</div>
-				<div class="control-row">
-					<label>Job <select id="logJobSelect"></select></label>
-					<button id="loadLog" type="button" class="ghost small">Load</button>
-				</div>
-				<pre id="jobLogView" class="log-view"></pre>
-				<div class="admin-only">
-					<div class="subhead">Control plane log</div>
-					<div id="controlLogError" class="inline-error" hidden></div>
-					<div class="control-row">
-						<button id="loadControlLog" type="button" class="ghost small">Load</button>
+			<section class="view-panel" id="view-logs">
+				<header class="view-head">
+					<h2 class="view-title">Logs</h2>
+					<div class="view-actions">
+						<button id="refreshStatus" type="button" class="ghost">Refresh</button>
 					</div>
-					<pre id="controlLogView" class="log-view"></pre>
+				</header>
+				<div id="statusError" class="inline-error" hidden></div>
+				<div class="logs-grid">
+					<section class="card" id="statusCard">
+						<header class="card-head">
+							<h3 class="card-title">Status snapshot</h3>
+						</header>
+						<div class="card-body">
+							<pre id="statusView" class="log-view"></pre>
+						</div>
+					</section>
+					<section class="card" id="jobLogCard">
+						<header class="card-head">
+							<h3 class="card-title">Job log</h3>
+						</header>
+						<div class="card-body">
+							<div class="control-row">
+								<label class="field-inline">Job <select id="logJobSelect"></select></label>
+								<button id="loadLog" type="button" class="ghost">Load</button>
+							</div>
+							<pre id="jobLogView" class="log-view"></pre>
+						</div>
+					</section>
+					<section class="card admin-only logs-wide" id="controlLogCard">
+						<header class="card-head">
+							<h3 class="card-title">Control plane log</h3>
+						</header>
+						<div class="card-body">
+							<div id="controlLogError" class="inline-error" hidden></div>
+							<div class="control-row">
+								<button id="loadControlLog" type="button" class="ghost">Load</button>
+							</div>
+							<pre id="controlLogView" class="log-view"></pre>
+						</div>
+					</section>
 				</div>
 			</section>
 		</main>
+
+		<div class="notice-rail" id="noticeRail">
+			<div id="logoutError" class="notice error-notice" hidden></div>
+			<div id="errorNotice" class="notice error-notice" aria-live="polite" hidden></div>
+			<div id="notice" class="notice" hidden></div>
+		</div>
 	</div>
 
 	<div id="previewModal" class="modal" role="dialog" aria-modal="true" hidden>
 		<div class="modal-body" tabindex="-1">
 			<div class="modal-head">
-				<span id="previewTitle"></span>
+				<span id="previewTitle" class="modal-title"></span>
 				<button id="previewClose" type="button" class="ghost small">Close</button>
 			</div>
-			<div id="previewContent"></div>
+			<div id="previewContent" class="modal-content"></div>
 		</div>
 	</div>
 
