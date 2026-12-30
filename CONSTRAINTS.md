@@ -15,6 +15,7 @@ Project constraints derived from requirements and house defaults. Not a specific
 - C9: Every request the UI makes resolves against the document directory (`apiUrl`), so the dashboard keeps working unchanged when served under a reverse-proxy prefix mount. (named risk: hardcoded absolute paths breaking a prefixed deployment)
 - C10: Values that arrive from the API or from users — job and output names, log text, user names, minted links — are rendered as text, never interpolated into markup or attribute values. (external data validation default; named risk: injection through rendered data)
 - C11: The work is presentation only: authentication, authorization, credential handling, secret handling, and server-side behaviour are unchanged. (protects the security posture; R7)
+- C12: The interface regions hold their geometry while content arrives: a data refresh changes the values shown inside a region and never the page's shape, and an app-wide notice or error is surfaced to the user without pushing down or displacing the view it appears over. (protects R5, R4)
 
 ## Anti-requirements
 
