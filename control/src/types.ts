@@ -515,10 +515,8 @@ export interface TelaRuntimeSettings {
 	loraUrl: string | null;
 	loraStrength: number;
 	// A null sampler, sigmaKnots, steps, shift, or cfg leaves that engine flag off the command.
-	// Upstream reads --knots and --steps as mutually exclusive with the last flag winning, so the two cannot both be set.
-	// The default settings document already carries a sampler and the Pika sigma schedule, so a partial patch that sets steps must clear sigmaKnots, and a partial patch that sets sigmaKnots must clear steps.
-	// A blank sampler or sigmaKnots is accepted and stored as null, while steps, shift, and cfg refuse blank text, so a caller clearing those three sends null or omits the key.
 	sampler: string | null;
+	// Upstream reads --knots and --steps as mutually exclusive with the last flag winning, so the two cannot both be set.
 	sigmaKnots: string | null;
 	steps: number | null;
 	shift: string | null;

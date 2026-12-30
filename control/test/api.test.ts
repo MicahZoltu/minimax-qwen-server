@@ -2378,7 +2378,7 @@ describe("settings and secrets routes", () => {
 		expect(settingsStore.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
 
-	test("saves blank sampler and sigma schedule as null and refuses steps beside a sigma schedule", async () => {
+	test("saves a blank sampler and sigma schedule as null alongside steps, shift, and cfg", async () => {
 		const ok = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
 				web: { publicOrigin: "https://control.example" },
@@ -2402,13 +2402,16 @@ describe("settings and secrets routes", () => {
 			shift: "12/3",
 			cfg: 3.5,
 		});
+	});
 
+	test("refuses steps beside a sigma schedule", async () => {
 		const conflict = await local.context.router.handle(
 			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings", {
 				web: { publicOrigin: "https://control.example" },
 				tela: { steps: 28, sigmaKnots: "1.0,0.0" },
 			}),
 		);
+
 		expect(conflict.status).toBe(400);
 	});
 

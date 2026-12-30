@@ -228,11 +228,11 @@ The admin Settings tab edits the nine runtime settings, which live in SQLite:
 | `tela.sampler` | Optional. The sampler in Settings -> Runtime; default `lcm`, and blank omits `--sampler`. |
 | `tela.sigmaKnots` | Optional. The comma-separated sigma schedule in Settings -> Runtime; default `1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0`, and blank omits `--knots`. |
 | `tela.steps` | Optional. The step count in Settings -> Runtime, a positive whole number; default `null`, which omits `--steps`, and it cannot be set beside `tela.sigmaKnots`. |
-| `tela.shift` | Optional. The sigma shift in Settings -> Runtime in the upstream `video/audio` form such as `12/3`; default `null`, which omits `--shift`. |
+| `tela.shift` | Optional. The shift in Settings -> Runtime in the upstream `video/audio` form such as `12/3`; default `null`, which omits `--shift`. |
 | `tela.cfg` | Optional. The CFG scale in Settings -> Runtime, a finite number above zero; default `null`, which omits `--cfg`. |
 
 `tela.loraStrength`, `tela.sampler`, `tela.sigmaKnots`, `tela.steps`, `tela.shift`, and `tela.cfg` apply only while `tela.loraUrl` is set: a blank link starts the engine with none of `--lora`, `--sampler`, `--knots`, `--steps`, `--shift`, or `--cfg`, so in the default deployment, where no link is set, changing them does nothing until a link is saved.
-A blank `tela.sampler` or `tela.sigmaKnots` is stored as `null` and omits that flag instead of passing an empty value, while `tela.steps`, `tela.shift`, and `tela.cfg` refuse blank text, so clearing one of those three over the API sends `null` or omits the key; `tela.steps` and `tela.sigmaKnots` cannot both be set because upstream reads `--knots` and `--steps` as mutually exclusive with the last flag winning.
+A blank `tela.sampler` or `tela.sigmaKnots` is stored as `null` and omits that flag instead of passing an empty value, while `tela.steps`, `tela.shift`, and `tela.cfg` refuse blank text, so clearing one of those three over the API sends `null`, and an omitted key keeps the stored value; `tela.steps` and `tela.sigmaKnots` cannot both be set because upstream reads `--knots` and `--steps` as mutually exclusive with the last flag winning.
 Choose a LoRA's engine settings from the LoRA's own recipe: upstream's distiller table lists the values for Pika Flex, AnyFlow 2.0, LightX2V, and Viggle, and the LoRA author's model card or workflow JSON carries the values for any other LoRA.
 Never reuse Pika Flex's sigma schedule with a different LoRA, and never stack two distilled LoRAs.
 For a non-distilled style or realism LoRA on the base checkpoint, use sampler `euler` with 25–32 steps, cfg 1.0–5.0, and no sigma schedule.

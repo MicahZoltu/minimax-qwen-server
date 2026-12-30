@@ -231,7 +231,7 @@ function optionalSteps(value: unknown, where: string): number | null {
 // A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
 function optionalSampler(value: unknown, where: string): string | null {
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
+	if (typeof value !== "string") throw new Error(`${where} must be a string`);
 	const sampler = requireNoControlCharacters(value, where).trim();
 	if (sampler.length === 0) return null;
 	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
@@ -264,7 +264,7 @@ function optionalSigmaKnots(value: unknown, where: string): string | null {
 	return knots;
 }
 
-// The upstream --shift value is a video/audio ratio such as 12/3; each part is trimmed and checked as a finite number above zero, and the returned string is the normalized form that was checked.
+// The upstream --shift value is a video/audio ratio such as 12/3; each part is trimmed and checked as a finite number above zero, and the returned string is the normalized form that was checked, while a blank value is refused rather than dropped.
 // A leading - would reach the engine as "--shift -12/3", where an argv parser reads the next token as an option rather than as the shift's value, and a control character would split the one-argument-per-line serve argv the way it would for the sampler.
 function optionalShift(value: unknown, where: string): string | null {
 	const message = `${where} must be two finite numbers above zero separated by /`;

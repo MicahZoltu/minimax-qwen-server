@@ -331,6 +331,7 @@ describe("validateRuntimeSettings tela", () => {
 			{ tela: { sampler: "   ", sigmaKnots: "" } },
 			defaultRuntimeSettings(),
 		);
+
 		expect(blank.tela.sampler).toBeNull();
 		expect(blank.tela.sigmaKnots).toBeNull();
 
@@ -338,6 +339,7 @@ describe("validateRuntimeSettings tela", () => {
 			{ tela: { sampler: null, sigmaKnots: null } },
 			defaultRuntimeSettings(),
 		);
+
 		expect(absent.tela.sampler).toBeNull();
 		expect(absent.tela.sigmaKnots).toBeNull();
 	});
@@ -348,6 +350,7 @@ describe("validateRuntimeSettings tela", () => {
 				{ tela: { sigmaKnots: null, steps: input } },
 				defaultRuntimeSettings(),
 			);
+
 			expect(validated.tela.steps).toBe(steps);
 		}
 	});
@@ -413,11 +416,14 @@ describe("validateRuntimeSettings tela", () => {
 		expect(() =>
 			validateRuntimeSettings({ tela: { steps: 28 } }, defaultRuntimeSettings()),
 		).toThrow(/settings\.tela\.steps and settings\.tela\.sigmaKnots must not both be set/);
+	});
 
+	test("accepts a mixed recipe once the sigma schedule is cleared", () => {
 		const validated = validateRuntimeSettings(
 			{ tela: { sampler: "euler", sigmaKnots: null, steps: 28, shift: "12/3", cfg: 3.5 } },
 			defaultRuntimeSettings(),
 		);
+
 		expect(validated.tela).toEqual({
 			loraUrl: null,
 			loraStrength: 1.0,

@@ -109,6 +109,7 @@ describe("launchRefusal", () => {
 				sigmaKnots: "1.0,0.0",
 			},
 		});
+
 		expect(launchRefusal(settings, makeConstants())).toBe(
 			"settings.tela.steps and settings.tela.sigmaKnots must not both be set",
 		);
@@ -126,6 +127,7 @@ describe("launchRefusal", () => {
 				cfg: 3.5,
 			},
 		});
+
 		expect(launchRefusal(settings, makeConstants())).toBeNull();
 	});
 

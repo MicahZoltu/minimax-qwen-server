@@ -343,6 +343,8 @@ describe("host engine serve arguments", () => {
 		expect(refused.status).not.toBe(0);
 		expect(refused.stderr).toContain("TELA_STEPS");
 		expect(refused.stderr).toContain("TELA_SIGMA_KNOTS");
+		expect(refused.stderr).not.toContain("1.0,0.0");
+		expect(refused.stderr).not.toContain("28");
 	});
 });
 

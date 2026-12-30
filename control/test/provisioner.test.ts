@@ -993,7 +993,7 @@ describe("InstanceProvisioner engine launch environment", () => {
 		expect(command).toContain("TELA_CFG=''");
 	});
 
-	test("passes steps, shift, and cfg and blank sampler and knots when the stored recipe leaves them off", async () => {
+	test("passes steps, shift, and cfg with blank sampler and knots when the stored recipe leaves them off", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner({
