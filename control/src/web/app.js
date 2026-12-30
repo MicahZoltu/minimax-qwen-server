@@ -12,6 +12,12 @@ const EMPTY_STATE_KEY = "empty-state";
 // The change-password route answers 401 for a wrong current password, which is an answer about the credential typed into the form rather than an expired session, so the page tells the two apart by the message the route gives.
 const WRONG_CURRENT_PASSWORD_ERROR = "current password is incorrect";
 
+const SECRET_NAMES = ["massedToken", "hfToken"];
+
+const JOB_SELECT_PLACEHOLDER = "Select a job\u2026";
+
+const SETTINGS_FIELD_IDS = ["setPublicOrigin", "setLoraUrl", "setLoraStrength", "setSampler", "setSigmaKnots", "setSteps", "setShift", "setCfg"];
+
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
 
@@ -39,7 +45,8 @@ const state = {
 	runtime: null,
 	instance: null,
 	lastFocused: null,
-	errorWrites: {},
+	errorRevisions: {},
+	regionReads: { instance: 0, cost: 0, queue: 0, outputs: 0, status: 0 },
 	renderedFields: {}
 };
 
@@ -77,6 +84,19 @@ function setClassName(node, className) {
 function setHidden(node, hidden) {
 	if (node.hidden !== hidden) node.hidden = hidden;
 }
+
+// A table's column count comes from the header row in the markup, so a column added there needs no second edit wherever the count is used.
+function tableColumnCount(bodyId) {
+	const body = $(bodyId);
+	const table = body === null ? null : body.closest("table");
+	const header = table === null ? null : table.querySelector("thead tr");
+	if (header === null) throw new Error(bodyId + " has no header row to count its columns");
+	return header.children.length;
+}
+
+const QUEUE_COLUMNS = tableColumnCount("queueBody");
+const OUTPUTS_COLUMNS = tableColumnCount("outputsBody");
+const TELA_LINK_COLUMNS = tableColumnCount("telaLinksBody");
 
 function emptyStateRow(columnCount, message) {
 	const row = make("tr");
@@ -187,11 +207,11 @@ function dismissButton(onDismiss) {
 	return button;
 }
 
-// Every error line keeps the message it was given until the user dismisses it, so setError counts the writes to it and an action that re-reads a panel compares that count against the one it saw when it started.
+// Every error line keeps the message it was given until the user dismisses it, the session ends, or a retry of the action that wrote it comes back without an error of its own, which is the rule docs/deployment.md "Dashboard readings that are not faults" states.
 function setError(id, message) {
 	const node = $(id);
 	if (!node) return;
-	state.errorWrites[id] = (state.errorWrites[id] || 0) + 1;
+	state.errorRevisions[id] = (state.errorRevisions[id] || 0) + 1;
 	clear(node);
 	if (!message) {
 		node.hidden = true;
@@ -204,14 +224,15 @@ function setError(id, message) {
 	node.hidden = false;
 }
 
-// Taking the write count of the lines an action owns before it starts is what lets the action clear them: a line whose count is unchanged once the action resolves holds the error the user was still reading, which a retry that came back without an error of its own replaces, while a fresh refusal has already written its own.
-function watchErrorWrites(ids) {
-	const before = ids.map(function (id) { return state.errorWrites[id] || 0; });
-	return function clearUnwritten() {
-		ids.forEach(function (id, index) {
-			if ((state.errorWrites[id] || 0) === before[index]) setError(id, "");
-		});
-	};
+// An action remembers the lines it owns before it starts and never clears one of them on the way in, so the same rule holds at every call site: a line nothing has written since still holds the error the operator was reading and clears when the action comes back clean, while a refusal the action reports meanwhile stays on screen.
+function errorSnapshot(ids) {
+	return ids.map(function (id) { return { id: id, revision: state.errorRevisions[id] || 0 }; });
+}
+
+function clearUnchangedErrors(snapshot) {
+	snapshot.forEach(function (entry) {
+		if ((state.errorRevisions[entry.id] || 0) === entry.revision) setError(entry.id, "");
+	});
 }
 
 function showNotice(node, message, className) {
@@ -242,7 +263,7 @@ function hideNotice(id) {
 // Errors stay in their slots until dismissed, so ending a session clears them instead of showing the previous account's failures to whoever signs in next.
 // The retained control plane log is the server's own output rather than this account's, and its card hides nothing more than the admin toggle, so the text leaves the page with the session that fetched it.
 function clearErrors() {
-	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"].forEach(function (id) {
+	["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"].forEach(function (id) {
 		setError(id, "");
 	});
 	$("controlLogView").textContent = "";
@@ -300,11 +321,22 @@ function api(path, options) {
 	});
 }
 
+// A listing answer the page cannot find a list in is a contract change rather than an empty region, so it fails with the field it looked for instead of drawing an empty-state line over data the page could not read.
 function itemsOf(data, key) {
 	if (Array.isArray(data)) return data;
 	if (data && Array.isArray(data.items)) return data.items;
 	if (key && data && Array.isArray(data[key])) return data[key];
-	return [];
+	throw new Error("the response carried no " + (key || "items") + " list");
+}
+
+// A region applies an answer only while it is the newest read of that region, so an event-driven read and a manual refresh that answer out of order cannot leave the older answer on screen, and a read still in flight when the session ends cannot repaint the next account's screen.
+function beginRegionRead(region) {
+	state.regionReads[region] += 1;
+	return state.regionReads[region];
+}
+
+function isNewestRegionRead(region, seq) {
+	return state.regionReads[region] === seq;
 }
 
 function shortId(id) {
@@ -331,18 +363,77 @@ function setConnection(connected) {
 	node.className = "conn " + (connected ? "conn-on" : "conn-off");
 }
 
+// Ending a session drops everything the account that just left put on the page: the next account to sign in on this tab would otherwise see it, and would keep seeing it wherever its own first read fails.
+function clearSession() {
+	closePreview();
+	setText($("previewTitle"), "");
+	clear($("queueBody"));
+	clear($("outputsBody"));
+	clear($("instanceInfo"));
+	clear($("costInfo"));
+	clear($("prereqInfo"));
+	setText($("statusView"), "");
+	setText($("jobLogView"), "");
+	setText($("queueDepth"), "");
+	setText($("recheckResult"), "");
+	setText($("recheckDetail"), "");
+	setText($("whoami"), "");
+	resetJobSelect();
+	clearSettingsForm();
+	setSshKeySelectPending();
+	state.renderedFields = {};
+	state.runtime = null;
+	state.instance = null;
+	state.queue = [];
+	state.outputs = [];
+	state.jobs = [];
+	state.telaUsers = [];
+	state.sshKeys = [];
+	state.sshKeysLoaded = false;
+	// A read the previous account started is no longer the newest read of its region, so its answer lands nowhere.
+	Object.keys(state.regionReads).forEach(function (region) {
+		state.regionReads[region] += 1;
+	});
+}
+
+// Nothing the previous account typed into a credential field stays in the page for the next one, and this stays out of clearErrors(): that runs on ordinary failures while the session is still live, where the token an admin just typed has to survive.
+function clearCredentials() {
+	$("username").value = "";
+	$("password").value = "";
+	SECRET_NAMES.forEach(function (name) {
+		$("secretValue-" + name).value = "";
+	});
+	clearChangeForm();
+	clearCreateUserForm();
+}
+
+function resetJobSelect() {
+	const select = $("logJobSelect");
+	reconcileOptions(select, [{ key: "", label: JOB_SELECT_PLACEHOLDER }]);
+	select.value = "";
+}
+
+// A failed settings read leaves the form empty and refuses to save, so the previous admin's values do not wait here for the next one.
+function clearSettingsForm() {
+	SETTINGS_FIELD_IDS.forEach(function (id) {
+		$(id).value = "";
+	});
+}
+
 function showLogin() {
 	state.user = null;
+	clearSession();
 	clearTelaLinks();
 	clearOwnTelaLink();
 	clearErrors();
-	state.renderedFields = {};
+	clearCredentials();
 	setUserMenuOpen(false);
 	// The views belong to the account that just left, so the next sign-in starts on the Overview; refreshAll() reads everything the Overview needs, while the views behind the other nav items reload when they are selected.
 	selectTab("dashboard");
 	$("loginView").hidden = false;
 	$("changeView").hidden = true;
 	$("appView").hidden = true;
+	$("sessionView").hidden = true;
 	if (state.eventSource) {
 		state.eventSource.close();
 		state.eventSource = null;
@@ -354,6 +445,7 @@ function showChange(forced) {
 	$("loginView").hidden = true;
 	$("changeView").hidden = false;
 	$("appView").hidden = true;
+	$("sessionView").hidden = true;
 	// A forced change is the only way forward, so it offers no way back to the app; a voluntary one is entered from the app and returns there.
 	$("changeSubtitle").textContent = forced
 		? "You must set a new password before continuing."
@@ -375,6 +467,7 @@ function showApp() {
 	$("loginView").hidden = true;
 	$("changeView").hidden = true;
 	$("appView").hidden = false;
+	$("sessionView").hidden = true;
 	$("whoami").textContent = state.user ? state.user.username + (state.user.isAdmin ? " (admin)" : "") : "";
 	document.querySelectorAll(".admin-only").forEach(function (node) {
 		node.hidden = !(state.user && state.user.isAdmin);
@@ -406,7 +499,7 @@ function selectTab(name) {
 	if (name === "settings") loadSettings();
 	if (name === "logs") {
 		loadStatus("statusError");
-		loadControlLog();
+		loadControlLog($("loadControlLog"));
 	}
 }
 
@@ -462,29 +555,37 @@ function withBusyButton(button, action) {
 
 // Either way the dashboard reloads, and the reload's status read shows the report the re-check stored; a refused re-check is written after the reload because the reload's status read settles that same error line.
 function refreshDashboard() {
-	const button = $("refreshDashboard");
-	const clearUnwritten = watchErrorWrites(["dashboardError", "instanceError"]);
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["dashboardError", "instanceError"]);
+	return withBusyButton($("refreshDashboard"), function () {
 		return recheckPrerequisites().then(function (failure) {
 			return loadDashboard().then(function () {
 				if (failure !== null) setError("dashboardError", failure);
 			});
 		});
-	}).then(clearUnwritten).catch(function (err) {
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
 		console.error("dashboard refresh failed", err);
 		errorNotice("Failed to refresh dashboard: " + err.message);
 	});
 }
 
 function loadInstance() {
+	const seq = beginRegionRead("instance");
 	showFieldsLoading($("instanceInfo"));
 	return api("api/instance").then(function (data) {
+		if (!isNewestRegionRead("instance", seq)) return;
 		state.instance = data;
 		renderInstance(data);
 	}).catch(function (err) {
+		if (!isNewestRegionRead("instance", seq)) return;
 		withdrawRegionLoading($("instanceInfo"));
 		setError("instanceError", err.message);
-	}).then(loadCost);
+	}).then(function () {
+		// The cost block answers whether or not the instance read did, and the newest instance read owns the cost read that follows it.
+		if (!isNewestRegionRead("instance", seq)) return;
+		return loadCost();
+	});
 }
 
 // Each read the cost block shows answers with either its payload or the reason it failed, so a read the page could not complete still names why instead of leaving its rows out of the panel.
@@ -496,8 +597,10 @@ function readCost(path) {
 }
 
 function loadCost() {
+	const seq = beginRegionRead("cost");
 	showFieldsLoading($("costInfo"));
 	return Promise.all([readCost("api/instance/availability"), readCost("api/instance/balance")]).then(function (results) {
+		if (!isNewestRegionRead("cost", seq)) return;
 		renderFields($("costInfo"), costEntries(results[0], results[1]));
 	});
 }
@@ -509,7 +612,8 @@ function renderInstance(view) {
 	if (view.uuid) entries.push({ key: "uuid", label: "UUID", value: view.uuid, mono: true });
 	if (view.ip) entries.push({ key: "ip", label: "IP", value: view.ip, mono: true });
 	if (view.productName) entries.push({ key: "product", label: "Product", value: view.productName });
-	entries.push({ key: "price", label: "Price", value: centsText(view.priceCentsPerHour) + " / hr" });
+	// The instance view carries a price only once a record exists, so the row waits for one instead of reading "unknown" for the whole of a deployment that has not launched yet.
+	if (typeof view.priceCentsPerHour === "number") entries.push({ key: "price", label: "Price", value: centsText(view.priceCentsPerHour) + " / hr" });
 	if (view.launchedAt) entries.push({ key: "launched", label: "Launched", value: view.launchedAt });
 	if (view.launchWarning) entries.push({ key: "warning", label: "Warning", value: view.launchWarning, className: "warn" });
 	if (view.lastError) entries.push({ key: "lastError", label: "Last error", value: view.lastError, className: "bad" });
@@ -534,6 +638,7 @@ function instanceActionVisibility(view) {
 function applyInstanceActions() {
 	const allowed = instanceActionVisibility(state.instance);
 	$("launchBtn").hidden = !allowed.launch;
+	$("troubleshoot").hidden = !allowed.restart;
 	$("restartBtn").hidden = !allowed.restart;
 	$("terminateBtn").hidden = !allowed.terminate;
 }
@@ -579,11 +684,14 @@ function appendCapacityEntries(entries, a) {
 }
 
 function loadQueue() {
-	showTableLoading($("queueBody"), 6);
+	const seq = beginRegionRead("queue");
+	showTableLoading($("queueBody"), QUEUE_COLUMNS);
 	return api("api/queue").then(function (data) {
+		if (!isNewestRegionRead("queue", seq)) return;
 		state.queue = itemsOf(data, "jobs");
 		renderQueue();
 	}).catch(function (err) {
+		if (!isNewestRegionRead("queue", seq)) return;
 		withdrawRegionLoading($("queueBody"));
 		setError("queueError", err.message);
 	});
@@ -604,7 +712,7 @@ function queueEntries() {
 }
 
 function createQueueRow(entry) {
-	if (entry.empty) return [emptyStateRow(6, "Queue is empty.")];
+	if (entry.empty) return [emptyStateRow(QUEUE_COLUMNS, "Queue is empty.")];
 	const row = make("tr");
 	row.appendChild(make("td", "num"));
 	row.appendChild(make("td", "mono"));
@@ -612,7 +720,9 @@ function createQueueRow(entry) {
 	const tagCell = make("td");
 	tagCell.appendChild(make("span", "tag"));
 	row.appendChild(tagCell);
-	row.appendChild(make("td"));
+	const statusCell = make("td");
+	statusCell.appendChild(make("span", "status"));
+	row.appendChild(statusCell);
 	const actions = make("td");
 	QUEUE_ACTIONS.forEach(function (spec) {
 		const button = make("button", spec.className, spec.label);
@@ -635,8 +745,9 @@ function updateQueueRow(nodes, entry) {
 	const tag = cells[3].firstElementChild;
 	setText(tag, job.tag || "");
 	setHidden(tag, !job.tag);
-	setText(cells[4], job.status);
-	setClassName(cells[4], "status status-" + job.status);
+	const status = cells[4].firstElementChild;
+	setText(status, job.status);
+	setClassName(status, "status status-" + job.status);
 	const queued = job.status === "queued";
 	Array.from(cells[5].children).forEach(function (button) {
 		setHidden(button, !queued);
@@ -655,34 +766,40 @@ function onQueueAction(event) {
 	const row = button.closest("tr");
 	if (row === null) return;
 	const action = button.dataset.queueAction;
-	if (action === "up") moveJob(row.dataset.key, -1);
-	if (action === "down") moveJob(row.dataset.key, 1);
-	if (action === "bump") bumpJob(row.dataset.key);
-	if (action === "cancel") cancelJob(row.dataset.key);
+	if (action === "up") moveJob(button, row.dataset.key, -1);
+	if (action === "down") moveJob(button, row.dataset.key, 1);
+	if (action === "bump") bumpJob(button, row.dataset.key);
+	if (action === "cancel") cancelJob(button, row.dataset.key);
 }
 
 // The row's buttons carry their job's id rather than the row's position, so a reorder or a refresh never leaves a button aiming at the position its row used to hold.
-function moveJob(id, offset) {
+function moveJob(button, id, offset) {
 	const index = state.queue.findIndex(function (job) { return job.id === id; });
 	if (index < 0 || index + offset < 0) return Promise.resolve();
-	setError("queueError", "");
-	return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } })
-		.then(loadQueue)
-		.catch(function (err) { setError("queueError", err.message); });
+	const errors = errorSnapshot(["queueError"]);
+	return withBusyButton(button, function () {
+		return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } })
+			.then(loadQueue)
+			.catch(function (err) { setError("queueError", err.message); });
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-function bumpJob(id) {
-	setError("queueError", "");
-	return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
-		.then(loadQueue)
-		.catch(function (err) { setError("queueError", err.message); });
+function bumpJob(button, id) {
+	const errors = errorSnapshot(["queueError"]);
+	return withBusyButton(button, function () {
+		return api("api/queue/" + encodeURIComponent(id) + "/bump", { method: "POST" })
+			.then(loadQueue)
+			.catch(function (err) { setError("queueError", err.message); });
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-function cancelJob(id) {
-	setError("queueError", "");
-	return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" })
-		.then(loadQueue)
-		.catch(function (err) { setError("queueError", err.message); });
+function cancelJob(button, id) {
+	const errors = errorSnapshot(["queueError"]);
+	return withBusyButton(button, function () {
+		return api("api/queue/" + encodeURIComponent(id), { method: "DELETE" })
+			.then(loadQueue)
+			.catch(function (err) { setError("queueError", err.message); });
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function loadOutputs() {
@@ -691,19 +808,24 @@ function loadOutputs() {
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
 	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
-	showTableLoading($("outputsBody"), 7);
+	const seq = beginRegionRead("outputs");
+	showTableLoading($("outputsBody"), OUTPUTS_COLUMNS);
 	return api("api/outputs" + (query ? "?" + query : "")).then(function (data) {
+		if (!isNewestRegionRead("outputs", seq)) return;
 		state.outputs = itemsOf(data, "outputs");
 		renderOutputs();
 	}).catch(function (err) {
+		if (!isNewestRegionRead("outputs", seq)) return;
 		withdrawRegionLoading($("outputsBody"));
 		setError("outputsError", err.message);
 	});
 }
 
 function applyOutputFilters() {
-	setError("outputsError", "");
-	return loadOutputs();
+	const errors = errorSnapshot(["outputsError"]);
+	return withBusyButton($("applyFilters"), function () {
+		return loadOutputs();
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function outputEntries() {
@@ -714,14 +836,16 @@ function outputEntries() {
 }
 
 function createOutputRow(entry) {
-	if (entry.empty) return [emptyStateRow(7, "No outputs.")];
+	if (entry.empty) return [emptyStateRow(OUTPUTS_COLUMNS, "No outputs.")];
 	const row = make("tr");
 	row.appendChild(make("td"));
 	row.appendChild(make("td"));
 	row.appendChild(make("td"));
 	row.appendChild(make("td", "mono"));
 	row.appendChild(make("td", "num"));
-	row.appendChild(make("td"));
+	const stateCell = make("td");
+	stateCell.appendChild(make("span", "status"));
+	row.appendChild(stateCell);
 	const previewCell = make("td");
 	const view = make("button", "ghost small", "View");
 	view.type = "button";
@@ -744,14 +868,15 @@ function updateOutputRow(nodes, entry) {
 	setText(cells[2], output.model);
 	setText(cells[3], output.filename);
 	setText(cells[4], humanBytes(output.sizeBytes));
-	setText(cells[5], output.state);
-	setClassName(cells[5], "status status-" + output.state);
+	const statePill = cells[5].firstElementChild;
+	setText(statePill, output.state);
+	setClassName(statePill, "status status-" + output.state);
 	const available = output.state === "available";
 	const view = cells[6].children[0];
 	const download = cells[6].children[1];
 	setHidden(view, !available);
 	setHidden(download, !available);
-	const href = apiUrl("api/outputs/" + output.id + "/content");
+	const href = apiUrl("api/outputs/" + encodeURIComponent(output.id) + "/content");
 	if (download.getAttribute("href") !== href) download.setAttribute("href", href);
 }
 
@@ -774,7 +899,7 @@ function openPreview(output) {
 	$("previewTitle").textContent = output.filename + " \u00b7 " + output.owner;
 	const content = $("previewContent");
 	clear(content);
-	const url = apiUrl("api/outputs/" + output.id + "/content");
+	const url = apiUrl("api/outputs/" + encodeURIComponent(output.id) + "/content");
 	if ((output.mime || "").startsWith("video/")) {
 		const video = make("video");
 		video.controls = true;
@@ -807,27 +932,30 @@ function loadJobs() {
 		state.jobs = itemsOf(data, "jobs");
 		const select = $("logJobSelect");
 		const current = select.value;
-		const options = [{ key: "", label: "Select a job\u2026" }];
+		const options = [{ key: "", label: JOB_SELECT_PLACEHOLDER }];
 		state.jobs.forEach(function (job) {
 			options.push({ key: job.id, label: job.model + " \u00b7 " + shortId(job.id) + " \u00b7 " + job.status });
 		});
 		reconcileOptions(select, options);
 		if (select.value !== current) select.value = current;
 	}).catch(function (err) {
-		errorNotice("Failed to load jobs: " + err.message);
+		setError("jobLogError", err.message);
 	});
 }
 
 // The status read feeds both the Logs view's snapshot and the Overview's prerequisites, so the caller names the error line that shows a failure of the read: the Logs view names its own line and the Overview names its own.
 function loadStatus(errorSlot) {
+	const seq = beginRegionRead("status");
 	showFieldsLoading($("prereqInfo"));
 	showLogLoading($("statusView"));
 	return api("api/status").then(function (data) {
+		if (!isNewestRegionRead("status", seq)) return;
 		withdrawRegionLoading($("prereqInfo"));
 		withdrawRegionLoading($("statusView"));
 		setText($("statusView"), JSON.stringify(data, null, 2));
 		renderPrerequisites(data.prerequisites);
 	}).catch(function (err) {
+		if (!isNewestRegionRead("status", seq)) return;
 		withdrawRegionLoading($("prereqInfo"));
 		withdrawRegionLoading($("statusView"));
 		setError(errorSlot, err.message);
@@ -835,10 +963,11 @@ function loadStatus(errorSlot) {
 }
 
 function refreshStatusSnapshot() {
-	const button = $("refreshStatus");
-	setError("statusError", "");
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["statusError"]);
+	return withBusyButton($("refreshStatus"), function () {
 		return loadStatus("statusError");
+	}).then(function () {
+		clearUnchangedErrors(errors);
 	}).catch(function (err) {
 		setError("statusError", err.message);
 	});
@@ -863,30 +992,64 @@ function loadJobLog() {
 		setText(view, "");
 		return Promise.resolve();
 	}
-	return api("api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
-		const lines = itemsOf(data, "lines");
-		setText(view, lines.map(function (line) {
-			return (line.ts || "") + " [" + line.stream + "] " + line.line;
-		}).join("\n"));
-	}).catch(function (err) {
-		setText(view, err.message);
+	return withBusyButton($("loadLog"), function () {
+		return api("api/jobs/" + encodeURIComponent(id) + "/log").then(function (data) {
+			const lines = itemsOf(data, "lines");
+			setText(view, lines.map(function (line) {
+				return (line.ts || "") + " [" + line.stream + "] " + line.line;
+			}).join("\n"));
+		}).catch(function (err) {
+			setText(view, err.message);
+		});
 	});
 }
 
-function loadControlLog() {
+function loadControlLog(button) {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve();
 	showLogLoading($("controlLogView"));
-	return api("api/logs").then(function (data) {
-		withdrawRegionLoading($("controlLogView"));
-		const lines = itemsOf(data, "lines");
-		setText($("controlLogView"), lines.join("\n"));
-		// The error line holds until the user dismisses it, so opening the view again clears it only once this read has come back.
-		setError("controlLogError", "");
-	}).catch(function (err) {
-		withdrawRegionLoading($("controlLogView"));
-		setError("controlLogError", err.message);
+	return withBusyButton(button, function () {
+		return api("api/logs").then(function (data) {
+			withdrawRegionLoading($("controlLogView"));
+			const lines = itemsOf(data, "lines");
+			setText($("controlLogView"), lines.join("\n"));
+			// The error line holds until the user dismisses it, so opening the view again clears it only once this read has come back.
+			setError("controlLogError", "");
+		}).catch(function (err) {
+			withdrawRegionLoading($("controlLogView"));
+			setError("controlLogError", err.message);
+		});
 	});
 }
+
+// A burst of events names one region over and over, so an event-driven read runs one at a time: a request that arrives while a read is in flight asks for one more read when that one settles instead of issuing a read per event. Each loader these wrap reports its own failure in its region's error line and resolves either way.
+function coalesce(load) {
+	let running = false;
+	let repeat = false;
+	function run() {
+		running = true;
+		repeat = false;
+		return load().then(function () {
+			running = false;
+			return repeat ? run() : undefined;
+		}, function (err) {
+			running = false;
+			throw err;
+		});
+	}
+	return function () {
+		if (running) {
+			repeat = true;
+			return Promise.resolve();
+		}
+		return run();
+	};
+}
+
+// An event repaints only the view the operator is looking at: a read behind a hidden view would draw nothing, and the view reads everything it shows again when it is selected.
+const readQueueForEvents = coalesce(loadQueue);
+const readJobsForEvents = coalesce(loadJobs);
+const readOutputsForEvents = coalesce(loadOutputs);
+const readInstanceForEvents = coalesce(loadInstance);
 
 function connectEvents() {
 	if (state.eventSource) state.eventSource.close();
@@ -900,8 +1063,8 @@ function connectEvents() {
 		if (state.tab === "queue") renderQueue();
 	});
 	source.addEventListener("job.updated", function () {
-		loadQueue();
-		loadJobs();
+		if (state.tab === "queue") readQueueForEvents();
+		if (state.tab === "logs") readJobsForEvents();
 	});
 	source.addEventListener("job.progress", function (event) {
 		const data = JSON.parse(event.data);
@@ -909,10 +1072,10 @@ function connectEvents() {
 		if (job && data.step) job.step = data.step;
 	});
 	source.addEventListener("output.updated", function () {
-		loadOutputs();
+		if (state.tab === "outputs") readOutputsForEvents();
 	});
 	source.addEventListener("instance.status", function () {
-		loadInstance();
+		if (state.tab === "dashboard") readInstanceForEvents();
 	});
 	source.addEventListener("watchdog.reminder", function (event) {
 		const data = JSON.parse(event.data);
@@ -925,11 +1088,14 @@ function connectEvents() {
 }
 
 function launchInstance() {
-	const button = $("launchBtn");
-	setError("instanceError", "");
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["instanceError"]);
+	return withBusyButton($("launchBtn"), function () {
 		return api("api/instance/launch", { method: "POST", json: {} }).then(loadInstance);
-	}).catch(function (err) { setError("instanceError", err.message); });
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
+		setError("instanceError", err.message);
+	});
 }
 
 function countField(snapshot, name) {
@@ -960,20 +1126,22 @@ function confirmInstanceAction(question) {
 }
 
 function restartInstance() {
-	const button = $("restartBtn");
-	setError("instanceError", "");
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["instanceError"]);
+	return withBusyButton($("restartBtn"), function () {
 		return confirmInstanceAction("Restart the shared instance for every user? It is unavailable to everyone until it boots again, which can take minutes.").then(function (confirmed) {
 			if (!confirmed) return;
 			return api("api/instance/restart", { method: "POST" }).then(loadInstance);
 		});
-	}).catch(function (err) { setError("instanceError", err.message); });
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
+		setError("instanceError", err.message);
+	});
 }
 
 function terminateInstance() {
-	const button = $("terminateBtn");
-	setError("instanceError", "");
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["instanceError"]);
+	return withBusyButton($("terminateBtn"), function () {
 		return confirmInstanceAction("Terminate the shared instance for every user? The instance stops being available to everyone.").then(function (confirmed) {
 			if (!confirmed) return;
 			return api("api/instance/terminate", { method: "POST", json: {} }).then(function () {
@@ -981,11 +1149,14 @@ function terminateInstance() {
 				return loadInstance();
 			});
 		});
-	}).catch(function (err) { setError("instanceError", err.message); });
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
+		setError("instanceError", err.message);
+	});
 }
 
 function logout() {
-	setError("logoutError", "");
 	return api("api/auth/logout", { method: "POST" }).then(showLogin).catch(function (err) {
 		// A refused logout leaves the session live on the server, so the page stays signed in and names the refusal in the notice rail; a 401 has already put the sign-in form up, which carries that reason on its own error line.
 		if (!$("loginView").hidden) return;
@@ -996,7 +1167,6 @@ function logout() {
 function onLogin(event) {
 	event.preventDefault();
 	const button = $("loginForm").querySelector("button[type=submit]");
-	setError("loginError", "");
 	button.disabled = true;
 	api("api/auth/login", {
 		method: "POST",
@@ -1021,7 +1191,6 @@ function clearChangeForm() {
 
 function onChangePassword(event) {
 	event.preventDefault();
-	setError("changeError", "");
 	const next = $("newPassword").value;
 	if (next !== $("confirmPassword").value) {
 		setError("changeError", "New passwords do not match.");
@@ -1131,7 +1300,7 @@ function loadSecrets() {
 // A listing answers with the state the server held when it handled the read, so the mint counter captured here tells the render which mints the answer can know about.
 function loadTelaLinks() {
 	const listingSeq = state.telaLinkMintSeq;
-	showTableLoading($("telaLinksBody"), 5);
+	showTableLoading($("telaLinksBody"), TELA_LINK_COLUMNS);
 	return api("api/users").then(function (data) {
 		state.telaUsers = itemsOf(data, "users");
 		renderTelaLinks(listingSeq);
@@ -1172,7 +1341,7 @@ function pruneTelaLinks(listingSeq) {
 
 // A user row is built once with the reveal's field and copy button already in it, so a refresh shows or hides them instead of replacing the cell the operator is copying from.
 function createUserRow(entry) {
-	if (entry.empty) return [emptyStateRow(5, "No users.")];
+	if (entry.empty) return [emptyStateRow(TELA_LINK_COLUMNS, "No users.")];
 	const row = make("tr");
 	row.appendChild(make("td"));
 	row.appendChild(make("td"));
@@ -1247,8 +1416,8 @@ function onUserAction(event) {
 	if (row === null) return;
 	const id = row.dataset.key;
 	const action = button.dataset.userAction;
-	if (action === "rotate") rotateTelaSecret(id);
-	if (action === "revoke") revokeTelaSecret(id);
+	if (action === "rotate") rotateTelaSecret(button, id);
+	if (action === "revoke") revokeTelaSecret(button, id);
 	if (action === "copy") {
 		const minted = state.telaLinksByUser[id];
 		const linkInput = row.querySelector("input");
@@ -1259,7 +1428,6 @@ function onUserAction(event) {
 
 function onCreateUser(event) {
 	event.preventDefault();
-	setError("createUserError", "");
 	const username = $("newUsername").value.trim();
 	const password = $("newUserPassword").value;
 	if (!username) {
@@ -1270,16 +1438,19 @@ function onCreateUser(event) {
 		setError("createUserError", "Password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
 		return Promise.resolve();
 	}
-	return api("api/users", {
-		method: "POST",
-		json: { username: username, password: password, isAdmin: $("newUserIsAdmin").checked }
-	}).then(function () {
-		clearCreateUserForm();
-		notice("User created.");
-		return loadTelaLinks();
-	}).catch(function (err) {
-		setError("createUserError", err.message);
-	});
+	const errors = errorSnapshot(["createUserError"]);
+	return withBusyButton($("createUserForm").querySelector("button[type=submit]"), function () {
+		return api("api/users", {
+			method: "POST",
+			json: { username: username, password: password, isAdmin: $("newUserIsAdmin").checked }
+		}).then(function () {
+			clearCreateUserForm();
+			notice("User created.");
+			return loadTelaLinks();
+		}).catch(function (err) {
+			setError("createUserError", err.message);
+		});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function clearCreateUserForm() {
@@ -1288,35 +1459,39 @@ function clearCreateUserForm() {
 	$("newUserIsAdmin").checked = false;
 }
 
-function rotateTelaSecret(id) {
-	setError("telaLinksError", "");
-	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
-		.then(function (data) {
-			state.telaLinkMintSeq += 1;
-			state.telaLinksByUser[id] = {
-				link: data.link,
-				createdAt: typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null,
-				mintSeq: state.telaLinkMintSeq
-			};
-			notice("Link minted; copy it now. It cannot be shown again once the session ends.");
-			return loadTelaLinks();
-		})
-		.catch(function (err) {
-			setError("telaLinksError", err.message);
-		});
+function rotateTelaSecret(button, id) {
+	const errors = errorSnapshot(["telaLinksError"]);
+	return withBusyButton(button, function () {
+		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
+			.then(function (data) {
+				state.telaLinkMintSeq += 1;
+				state.telaLinksByUser[id] = {
+					link: data.link,
+					createdAt: typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null,
+					mintSeq: state.telaLinkMintSeq
+				};
+				notice("Link minted; copy it now. It cannot be shown again once the session ends.");
+				return loadTelaLinks();
+			})
+			.catch(function (err) {
+				setError("telaLinksError", err.message);
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-function revokeTelaSecret(id) {
-	setError("telaLinksError", "");
-	return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
-		.then(function () {
-			delete state.telaLinksByUser[id];
-			notice("Link revoked.");
-			return loadTelaLinks();
-		})
-		.catch(function (err) {
-			setError("telaLinksError", err.message);
-		});
+function revokeTelaSecret(button, id) {
+	const errors = errorSnapshot(["telaLinksError"]);
+	return withBusyButton(button, function () {
+		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
+			.then(function () {
+				delete state.telaLinksByUser[id];
+				notice("Link revoked.");
+				return loadTelaLinks();
+			})
+			.catch(function (err) {
+				setError("telaLinksError", err.message);
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function copyTelaLink(input, link) {
@@ -1371,10 +1546,8 @@ function pruneOwnTelaLink(readCreatedAt) {
 }
 
 function rotateOwnTelaLink() {
-	const button = $("rotateTelaLinkBtn");
-	setError("telaLinkError", "");
-	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["telaLinkError"]);
+	return withBusyButton($("rotateTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "POST" }).then(function (data) {
 			state.ownTelaLinkMintSeq += 1;
 			state.ownTelaLink = data.link;
@@ -1383,16 +1556,16 @@ function rotateOwnTelaLink() {
 			renderOwnTelaLink();
 			return loadOwnTelaLink();
 		});
-	}).then(clearUnwritten).catch(function (err) {
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
 		setError("telaLinkError", err.message);
 	});
 }
 
 function revokeOwnTelaLink() {
-	const button = $("revokeTelaLinkBtn");
-	setError("telaLinkError", "");
-	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["telaLinkError"]);
+	return withBusyButton($("revokeTelaLinkBtn"), function () {
 		return api("api/users/me/tela-secret", { method: "DELETE" }).then(function () {
 			// The sequence advances on a revoke as well as a mint, so a read issued before this revoke cannot repaint the link it just removed.
 			state.ownTelaLinkMintSeq += 1;
@@ -1402,7 +1575,9 @@ function revokeOwnTelaLink() {
 			renderOwnTelaLink();
 			return loadOwnTelaLink();
 		});
-	}).then(clearUnwritten).catch(function (err) {
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
 		setError("telaLinkError", err.message);
 	});
 }
@@ -1415,11 +1590,10 @@ function clearOwnTelaLink() {
 }
 
 function reloadOwnTelaLink() {
-	const button = $("refreshTelaLink");
-	const clearUnwritten = watchErrorWrites(["telaLinkError"]);
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["telaLinkError"]);
+	return withBusyButton($("refreshTelaLink"), function () {
 		return loadOwnTelaLink();
-	}).then(clearUnwritten);
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 // Opening the Admin view reads it alone: the prerequisite re-check is an admin-only vendor round trip, so only the Re-check button, Reload and the Overview Refresh run it.
@@ -1438,11 +1612,12 @@ function loadSettings() {
 
 // Reload re-checks the prerequisites as well as re-reading the Admin view, because the reason a registration failed is what an operator comes back to the Admin view to retry; the re-check runs beside the view read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the view's error slot.
 function reloadSettings() {
-	const button = $("refreshSettings");
-	const clearUnwritten = watchErrorWrites(["settingsError", "sshKeysError", "telaLinksError"]);
-	return withBusyButton(button, function () {
+	const errors = errorSnapshot(["settingsError", "sshKeysError", "telaLinksError"]);
+	return withBusyButton($("refreshSettings"), function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
-	}).then(clearUnwritten).catch(function (err) {
+	}).then(function () {
+		clearUnchangedErrors(errors);
+	}).catch(function (err) {
 		setError("settingsError", err.message);
 	});
 }
@@ -1473,30 +1648,32 @@ function applySavedKey(runtime) {
 }
 
 // Both saves report a failure on the one settings error line and hand the saved runtime to the caller, which repaints the parts of the form its own input owns.
-function saveSettings(payload, applySavedRuntime) {
-	setError("settingsError", "");
-	return api("api/settings", { method: "PUT", json: payload })
-		.then(function (data) {
-			notice("Settings saved.");
-			if (data && data.runtime) applySavedRuntime(data.runtime);
-		})
-		.catch(function (err) {
-			setError("settingsError", err.message);
-			// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to; a key listing that has not answered yet leaves the select pending.
-			if (state.runtime && state.sshKeysLoaded) renderSshKeyOptions();
-		});
+function saveSettings(control, payload, applySavedRuntime) {
+	const errors = errorSnapshot(["settingsError"]);
+	return withBusyButton(control, function () {
+		return api("api/settings", { method: "PUT", json: payload })
+			.then(function (data) {
+				notice("Settings saved.");
+				if (data && data.runtime) applySavedRuntime(data.runtime);
+			})
+			.catch(function (err) {
+				setError("settingsError", err.message);
+				// The save was refused, so the select goes back to the stored name instead of showing a key it is not set to; a key listing that has not answered yet leaves the select pending.
+				if (state.runtime && state.sshKeysLoaded) renderSshKeyOptions();
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function onSubmitSettings(event) {
 	event.preventDefault();
 	// A failed settings load leaves the form empty, so it refuses to save; a key listing that has not answered yet is covered by settingsPayload, which leaves the key name out of the document.
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(settingsPayload($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null, telaPayloadFromForm()), renderSettings);
+	return saveSettings($("settingsForm").querySelector("button[type=submit]"), settingsPayload($("setPublicOrigin").value.trim(), $("setExtraSshKeyName").value || null, telaPayloadFromForm()), renderSettings);
 }
 
 function onExtraSshKeyChange() {
 	if (state.runtime === null) return Promise.resolve();
-	return saveSettings(settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
+	return saveSettings($("setExtraSshKeyName"), settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
 }
 
 // The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Admin reads why the check failed without leaving the view.
@@ -1533,35 +1710,39 @@ function recheckPrerequisitesInSettings() {
 	});
 }
 
-function saveSecret(name) {
-	setError("settingsError", "");
+function saveSecret(button, name) {
 	const input = $("secretValue-" + name);
 	const value = input.value;
 	if (!value) {
 		setError("settingsError", "Enter a value for " + name + ".");
 		return Promise.resolve();
 	}
-	return api("api/settings/secrets/" + name, { method: "PUT", json: { value: value } })
-		.then(function () {
-			input.value = "";
-			notice(name + " saved.");
-			return loadSecrets();
-		})
-		.catch(function (err) {
-			setError("settingsError", err.message);
-		});
+	const errors = errorSnapshot(["settingsError"]);
+	return withBusyButton(button, function () {
+		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "PUT", json: { value: value } })
+			.then(function () {
+				input.value = "";
+				notice(name + " saved.");
+				return loadSecrets();
+			})
+			.catch(function (err) {
+				setError("settingsError", err.message);
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-function deleteSecret(name) {
-	setError("settingsError", "");
-	return api("api/settings/secrets/" + name, { method: "DELETE" })
-		.then(function () {
-			notice(name + " deleted.");
-			return loadSecrets();
-		})
-		.catch(function (err) {
-			setError("settingsError", err.message);
-		});
+function deleteSecret(button, name) {
+	const errors = errorSnapshot(["settingsError"]);
+	return withBusyButton(button, function () {
+		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "DELETE" })
+			.then(function () {
+				notice(name + " deleted.");
+				return loadSecrets();
+			})
+			.catch(function (err) {
+				setError("settingsError", err.message);
+			});
+	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function checkSession() {
@@ -1597,12 +1778,12 @@ function wire() {
 	$("recheckPrereqs").addEventListener("click", recheckPrerequisitesInSettings);
 	document.querySelectorAll("[data-secret-save]").forEach(function (button) {
 		button.addEventListener("click", function () {
-			saveSecret(button.dataset.secretSave);
+			saveSecret(button, button.dataset.secretSave);
 		});
 	});
 	document.querySelectorAll("[data-secret-delete]").forEach(function (button) {
 		button.addEventListener("click", function () {
-			deleteSecret(button.dataset.secretDelete);
+			deleteSecret(button, button.dataset.secretDelete);
 		});
 	});
 	$("logoutBtn").addEventListener("click", function () {
@@ -1624,7 +1805,9 @@ function wire() {
 	$("terminateBtn").addEventListener("click", terminateInstance);
 	$("applyFilters").addEventListener("click", applyOutputFilters);
 	$("loadLog").addEventListener("click", loadJobLog);
-	$("loadControlLog").addEventListener("click", loadControlLog);
+	$("loadControlLog").addEventListener("click", function () {
+		loadControlLog($("loadControlLog"));
+	});
 	$("queueBody").addEventListener("click", onQueueAction);
 	$("outputsBody").addEventListener("click", onOutputAction);
 	$("telaLinksBody").addEventListener("click", onUserAction);

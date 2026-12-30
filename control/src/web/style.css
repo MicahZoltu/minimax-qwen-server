@@ -206,11 +206,12 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	background: var(--line);
 }
 
+/* The workspace frames the views and never scrolls itself: each view owns one scrolling region below its head, so the title and the actions beside it keep their place while that region scrolls. */
 .workspace {
 	grid-column: 2;
 	grid-row: 2;
 	padding: var(--space-5) var(--space-6);
-	overflow: auto;
+	overflow: hidden;
 }
 
 /* Views */
@@ -334,16 +335,22 @@ a:hover { color: var(--accent-bright); text-decoration: underline; }
 	border-top: 1px solid var(--line);
 }
 
-/* Every Overview card holds the height its track reserves, so a status read that fills or empties one leaves the card frames where they were. */
+/* Every Overview card holds the height its track reserves, so a status read that fills or empties one leaves the card frames where they were; the grid is the view's scrolling region, so a window shorter than the reserved rows scrolls the cards instead of the view head. */
 .overview-grid {
 	display: grid;
-	flex: none;
+	flex: 1 1 auto;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	grid-template-rows: repeat(2, var(--card-height));
 	gap: var(--space-4);
+	min-height: 0;
+	align-content: start;
+	overflow: auto;
 }
 
 .card-instance { grid-row: span 2; }
+
+/* A card that is a view's whole content shrinks to the panel, so its body is that view's scrolling region. */
+.view-panel.active > .card { flex: 0 1 auto; }
 
 /* Restart is a troubleshooting control, so it sits behind a disclosure and reads quieter than Launch and Terminate. */
 .troubleshoot { border-top: 1px dashed var(--line); padding-top: var(--space-3); }
@@ -684,6 +691,7 @@ button.busy::after {
 	gap: var(--space-4);
 	min-height: 0;
 	align-content: start;
+	overflow: auto;
 }
 
 .logs-wide { grid-column: 1 / -1; }
@@ -755,14 +763,15 @@ button.busy::after {
 	border-radius: var(--radius);
 }
 
-/* Sign-in and password-change cards: the only centred surfaces in the app. */
+/* Sign-in and password-change cards: the only centred surfaces in the app, and each one scrolls its own card rather than letting a window shorter than the form clip its submit button. */
 
 .auth-view {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	min-height: 100vh;
+	height: 100vh;
 	padding: var(--space-6);
+	overflow: auto;
 }
 
 .auth-card {

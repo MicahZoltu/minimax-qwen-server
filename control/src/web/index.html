@@ -7,8 +7,12 @@
 	<link rel="stylesheet" href="style.css">
 </head>
 <body>
-	<div id="loginView" class="auth-view">
-		<form id="loginForm" class="auth-card" autocomplete="off">
+	<div id="sessionView" class="auth-view">
+		<p class="helper"><span class="spinner"></span> Checking your session&hellip;</p>
+	</div>
+
+	<div id="loginView" class="auth-view" hidden>
+		<form id="loginForm" class="auth-card" autocomplete="off" method="post">
 			<h1>Control plane</h1>
 			<p class="muted">RTX PRO 6000 &middot; Tela</p>
 			<label for="username">Username</label>
@@ -21,7 +25,7 @@
 	</div>
 
 	<div id="changeView" class="auth-view" hidden>
-		<form id="changeForm" class="auth-card" autocomplete="off">
+		<form id="changeForm" class="auth-card" autocomplete="off" method="post">
 			<h1>Change password</h1>
 			<p id="changeSubtitle" class="muted">You must set a new password before continuing.</p>
 			<label for="currentPassword">Current password</label>
@@ -109,7 +113,7 @@
 								<button id="launchBtn" type="button" class="primary">Launch</button>
 								<button id="terminateBtn" type="button" class="danger">Terminate</button>
 							</div>
-							<details class="troubleshoot">
+							<details class="troubleshoot" id="troubleshoot">
 								<summary>Troubleshooting</summary>
 								<p class="helper">A restart re-runs the startup command the last launch used and takes the instance offline for every user until it boots again.</p>
 								<button id="restartBtn" type="button" class="ghost quiet">Restart</button>
@@ -225,7 +229,7 @@
 				</div>
 				<div id="settingsError" class="inline-error" hidden></div>
 
-				<div class="section-pane" id="admin-runtime">
+				<div class="section-pane admin-only" id="admin-runtime">
 					<section class="card">
 						<header class="card-head">
 							<h3 class="card-title">Runtime</h3>
@@ -292,7 +296,7 @@
 					</section>
 				</div>
 
-				<div class="section-pane" id="admin-secrets">
+				<div class="section-pane admin-only" id="admin-secrets">
 					<section class="card" id="secretsCard">
 						<header class="card-head">
 							<h3 class="card-title">Secrets</h3>
@@ -348,7 +352,7 @@
 						</header>
 						<div class="card-body">
 							<div id="createUserError" class="inline-error" hidden></div>
-							<form id="createUserForm" class="form-grid">
+							<form id="createUserForm" class="form-grid" method="post">
 								<label>Username <input id="newUsername" type="text" autocomplete="off" required></label>
 								<!-- The minlength attribute mirrors the server's MIN_PASSWORD_LENGTH, which stays the authority. -->
 								<label>Password <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -382,6 +386,7 @@
 							<h3 class="card-title">Job log</h3>
 						</header>
 						<div class="card-body">
+							<div id="jobLogError" class="inline-error" hidden></div>
 							<div class="control-row">
 								<label class="field-inline">Job <select id="logJobSelect"></select></label>
 								<button id="loadLog" type="button" class="ghost">Load</button>
