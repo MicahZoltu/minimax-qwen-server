@@ -38,6 +38,7 @@ const state = {
 	eventSource: null,
 	tab: "dashboard",
 	queue: [],
+	queueDepth: null,
 	outputs: [],
 	telaUsers: [],
 	telaLinksByUser: {},
@@ -52,7 +53,7 @@ const state = {
 	lastFocused: null,
 	errorRevisions: {},
 	sessionEpoch: 0,
-	regionReads: { instance: 0, cost: 0, queue: 0, outputs: 0, status: 0, settings: 0, secrets: 0, sshKeys: 0, telaLinks: 0, jobs: 0, ownTelaLink: 0, jobLog: 0, controlLog: 0 },
+	regionReads: { instance: 0, cost: 0, queue: 0, queueDepth: 0, outputs: 0, status: 0, settings: 0, secrets: 0, sshKeys: 0, telaLinks: 0, jobs: 0, ownTelaLink: 0, jobLog: 0, controlLog: 0 },
 	renderedFields: {}
 };
 
@@ -223,7 +224,10 @@ function setError(id, message) {
 		setHidden(node, true);
 		return;
 	}
-	node.appendChild(make("span", null, message));
+	// The slot holds one line and cuts the rest with an ellipsis, so the full message rides the element's own text and its title.
+	const messageSpan = make("span", null, message);
+	messageSpan.title = message;
+	node.appendChild(messageSpan);
 	node.appendChild(dismissButton(function () {
 		setError(id, "");
 	}));
@@ -405,10 +409,12 @@ function clearSession() {
 	resetJobSelect();
 	clearSettingsForm();
 	setSshKeySelectPending();
+	resetSecretStatuses();
 	state.renderedFields = {};
 	state.runtime = null;
 	state.instance = null;
 	state.queue = [];
+	state.queueDepth = null;
 	state.outputs = [];
 	state.telaUsers = [];
 	state.sshKeys = [];
@@ -421,7 +427,7 @@ function clearSession() {
 	});
 }
 
-// Nothing the previous account typed into a credential field stays in the page for the next one, and this stays out of clearErrors(): that runs on ordinary failures while the session is still live, where the token an admin just typed has to survive.
+// Nothing the previous account typed into a credential field or a filter stays in the page for the next one, and this stays out of clearErrors(): that runs on ordinary failures while the session is still live, where the token an admin just typed has to survive.
 function clearCredentials() {
 	$("username").value = "";
 	$("password").value = "";
@@ -430,6 +436,7 @@ function clearCredentials() {
 	});
 	clearChangeForm();
 	clearCreateUserForm();
+	resetOutputFilters();
 }
 
 function resetJobSelect() {
@@ -443,6 +450,22 @@ function clearSettingsForm() {
 	SETTINGS_FIELD_IDS.forEach(function (id) {
 		$(id).value = "";
 	});
+}
+
+// The secret statuses are the Admin view's loaded answers, so ending a session puts them back to the unread state the markup starts with instead of leaving the previous account's set or not-set verdict on the page.
+function resetSecretStatuses() {
+	SECRET_NAMES.forEach(function (name) {
+		const node = $("secretStatus-" + name);
+		setText(node, "not set");
+		setClassName(node, "muted");
+	});
+}
+
+// loadOutputs submits these controls, so a filter the previous account typed would ride the next account's first Outputs read.
+function resetOutputFilters() {
+	$("filterUser").value = "";
+	$("filterModel").value = "";
+	$("filterStatus").value = "";
 }
 
 function showLogin() {
@@ -517,7 +540,10 @@ function selectTab(name) {
 		node.classList.toggle("active", node.id === "view-" + name);
 	});
 	if (name === "dashboard" && state.user) loadDashboard();
-	if (name === "queue") loadQueue();
+	if (name === "queue") {
+		loadQueue();
+		loadQueueDepth();
+	}
 	if (name === "outputs") loadOutputs();
 	if (name === "tela") loadOwnTelaLink();
 	if (name === "settings") loadSettings();
@@ -779,8 +805,25 @@ function updateQueueRow(nodes, entry) {
 	});
 }
 
+// The listing below the head holds jobs of every status and, for a member, only their own, so the head reports the instance-wide queued count a status snapshot carries instead of the number of rows it happens to show.
+function renderQueueDepth() {
+	setText($("queueDepth"), state.queueDepth === null ? "" : countText(state.queueDepth, "job", "jobs"));
+}
+
+// The host probe is left out because the count needs no SSH round trip, for the same reason the instance confirmations skip it, and a failed read keeps the last count the head was given rather than reporting a depth of zero.
+function loadQueueDepth() {
+	const seq = beginRegionRead("queueDepth");
+	return api("api/status?host=skip").then(function (data) {
+		if (!isNewestRegionRead("queueDepth", seq)) return;
+		state.queueDepth = countField(data, "queueDepth");
+		renderQueueDepth();
+	}).catch(function (err) {
+		if (!isNewestRegionRead("queueDepth", seq)) return;
+		setError("queueError", err.message);
+	});
+}
+
 function renderQueue() {
-	setText($("queueDepth"), countText(state.queue.length, "job", "jobs"));
 	reconcileKeyed($("queueBody"), queueEntries(), createQueueRow, updateQueueRow);
 }
 
@@ -1105,6 +1148,11 @@ function connectEvents() {
 	source.addEventListener("queue.updated", function (event) {
 		const data = eventData(event);
 		state.queue = Array.isArray(data.jobs) ? data.jobs : state.queue;
+		// The event carries the shared queue depth beside the rows, so the head follows every queue change on the stream.
+		if (typeof data.depth === "number") {
+			state.queueDepth = data.depth;
+			renderQueueDepth();
+		}
 		if (state.tab === "queue") renderQueue();
 	});
 	source.addEventListener("job.updated", function () {

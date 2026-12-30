@@ -26,7 +26,7 @@ async function readModels(ctx: AppContext): Promise<ModelsRead> {
 	}
 }
 
-// The Dashboard's Restart and Terminate confirmations read only the shared work counts, and the host status read is an SSH probe that can take up to its timeout against a slow or hung instance, so `host=skip` answers the same snapshot without the model rows instead of delaying the prompt.
+// The Overview's Restart and Terminate confirmations read only the shared work counts, and the host status read is an SSH probe that can take up to its timeout against a slow or hung instance, so `host=skip` answers the same snapshot without the model rows instead of delaying the prompt.
 function skipsHostRead(req: Request): boolean {
 	return requestUrl(req.url).searchParams.get("host") === "skip";
 }

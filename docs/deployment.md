@@ -167,7 +167,7 @@ docker service logs control_control | grep "initial admin password"
 ```
 
 Log in as `admin`; the user is flagged `mustChangePassword`, so every authenticated route except `POST /api/auth/logout`, `GET /api/auth/session`, and `POST /api/auth/change-password` is rejected until you change the password, and a Tela link minted for such a user is refused the same way.
-The top bar's "Change password" button opens that same form for a voluntary change at any time after sign-in, where the form carries Cancel and returns to the app; a forced change offers no way past it.
+The account menu in the top bar — the button showing the signed-in username, holding "Change password" and "Log out" — opens that same form for a voluntary change at any time after sign-in, where the form carries Cancel and returns to the app; a forced change offers no way past it.
 A wrong current password keeps that form open with the route's own message, while a session that has expired meanwhile answers `401 unauthorized` and returns the page to the sign-in form, so the two failures are told apart.
 Create further users in Admin -> Users with a username, a password of at least 8 characters, and an administrator box that stays unticked for a normal user, or over the API with `POST /api/users` as `{username, password, isAdmin}`, which holds the password to the same minimum as `POST /api/users/{id}/password` and the change-password route; disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call other than `POST /api/auth/login` needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
 
@@ -204,7 +204,7 @@ The report's `launch` item reads `launch preconditions satisfied` when a launch 
 
 A launch is refused, with its reason shown on the dashboard, while `web.publicOrigin` is unset or not https, a stored `tela.loraUrl` link does not parse, stored `tela.steps` sits beside `tela.sigmaKnots`, or the pinned engine image reference is not digest-pinned.
 The web UI keeps an error visible until the Dismiss button beside it is pressed, the session ends, or a retry of the action that wrote it comes back without an error of its own: switching views leaves the line standing, while the Overview's Refresh clears `dashboardError` and `instanceError`, the Admin Reload clears `settingsError`, `sshKeysError`, and `telaLinksError`, the Tela link Reload clears `telaLinkError`, and reopening the Logs view clears `controlLogError` once its log read has come back.
-Ending a session — signing out, or a session that expired — closes the event stream and clears every region, credential field, error line, revealed link, and loaded answer the page was holding, so the account that signs in next starts on an empty Overview instead of inheriting the previous account's rows, credentials, and half-typed settings.
+Ending a session — signing out, or a session that expired — closes the event stream and clears every region, credential field, unsent input, error line, revealed link, and loaded answer the page was holding, so the account that signs in next starts on an empty Overview instead of inheriting the previous account's rows, credentials, and half-typed settings.
 
 ## Massed key, runtime settings, and secrets
 

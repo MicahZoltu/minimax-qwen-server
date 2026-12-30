@@ -621,18 +621,19 @@ button.busy::after {
 
 /* Error lines and notices */
 
-/* A region's error line keeps its slot when empty, so a message appearing or clearing never moves the region's geometry; the hidden attribute still carries the state, and this rule outranks the global display rule. */
+/* A region's error line holds one fixed slot whether it is empty or carries a message, so a message appearing, clearing, or running long never moves the region's geometry; the hidden attribute still carries the state, and this rule outranks the global display rule. */
 .inline-error {
 	display: flex;
 	flex: none;
 	align-items: center;
 	gap: var(--space-3);
-	min-height: var(--reserved-slot-height);
+	height: var(--reserved-slot-height);
 	color: var(--bad);
 	font-size: 12px;
 }
 
-.inline-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A message longer than the slot is cut with an ellipsis, while the element keeps its full text and setError puts that text in the title. */
+.inline-error > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-error[hidden] { display: flex !important; visibility: hidden; }
 
 /* The rail floats out of flow, so a notice never pushes content down, and its column stack keeps each one clear of the others. */

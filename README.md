@@ -22,7 +22,7 @@ Nothing on the instance survives it and there is no persistent volume, so every 
 
 ## Submitting a job
 
-A signed-in user mints, rotates, and revokes their own Tela link in the Tela link tab, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link in Settings -> Users or with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
+A signed-in user mints, rotates, and revokes their own Tela link in the Tela link tab, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link in Admin -> Users or with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
 
 ```bash
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
