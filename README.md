@@ -16,13 +16,13 @@ Users submit through a queue-backed `/tela` HTTP façade: every submission becom
 3. The control plane collects the mp4 into its own `/data/outputs` directory and marks the job `completed`.
 4. You read `GET /tela/v1/videos/{id}` for status and `GET /tela/v1/videos/{id}/content` for the file.
 
-Global concurrency is 1, so one job runs at a time and the rest wait in queue order; any user can reorder a queued job in the Queue tab or with `PATCH /api/queue/{id}`.
+Global concurrency is 1, so one job runs at a time and the rest wait in queue order; any user can reorder a queued job in the Queue view or with `PATCH /api/queue/{id}`.
 The instance's only public inbound port is SSH on 22, which the control plane uses for its commands and for one local forward of the Tela port; the engine binds the instance's loopback only, and only the control plane terminates it.
 Nothing on the instance survives it and there is no persistent volume, so every launch re-downloads the model stack and a cold boot takes a long time.
 
 ## Submitting a job
 
-A signed-in user mints, rotates, and revokes their own Tela link in the Tela link tab, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link in Admin -> Users or with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
+A signed-in user mints, rotates, and revokes their own Tela link in the Tela link view, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link in Admin -> Users or with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
 
 ```bash
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
@@ -34,7 +34,7 @@ Prompt length and the numeric field ranges of `width`, `height`, `frames`, `step
 The engine's refusal reaches the job error.
 The response is `202` with the video object; poll `GET /tela/v1/videos/{id}` until `status` is `completed`, then download `GET /tela/v1/videos/{id}/content`.
 Every path under `/tela/` answers `OPTIONS` with `200` and otherwise needs the bearer secret, so an unknown path answers `404` to a valid secret and `401` without one, and a route the façade does not serve never reaches the engine.
-A signed-in user can also queue a Tela request with `POST /api/queue` as `params.request`, which validates it with the same parser and stages its data-URI inputs the same way, but the session router caps that body at 1 MiB, so a request carrying reference frames belongs on the façade; the Queue tab lists, reorders, and cancels jobs.
+A signed-in user can also queue a Tela request with `POST /api/queue` as `params.request`, which validates it with the same parser and stages its data-URI inputs the same way, but the session router caps that body at 1 MiB, so a request carrying reference frames belongs on the façade; the Queue view lists, reorders, and cancels jobs.
 
 ## Running it
 

@@ -13,7 +13,7 @@ function stripLineTerminator(line: string): string {
 	return line;
 }
 
-// The control plane keeps its own recent log lines in memory so a refusal that already scrolled past in stdout is still readable from the Logs tab; nothing is persisted, so a restart starts with an empty buffer.
+// The control plane keeps its own recent log lines in memory so a refusal that already scrolled past in stdout is still readable from the Logs view; nothing is persisted, so a restart starts with an empty buffer.
 export function createLogBuffer(): LogBuffer {
 	const entries: string[] = [];
 	return {

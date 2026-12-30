@@ -48,6 +48,7 @@ const state = {
 	ownTelaLinkMintSeq: 0,
 	sshKeys: [],
 	sshKeysLoaded: false,
+	sshKeysListingRead: false,
 	runtime: null,
 	instance: null,
 	lastFocused: null,
@@ -408,6 +409,7 @@ function clearSession() {
 	setText($("whoami"), "");
 	resetJobSelect();
 	clearSettingsForm();
+	selectAdminSection("runtime");
 	setSshKeySelectPending();
 	resetSecretStatuses();
 	state.renderedFields = {};
@@ -419,6 +421,7 @@ function clearSession() {
 	state.telaUsers = [];
 	state.sshKeys = [];
 	state.sshKeysLoaded = false;
+	state.sshKeysListingRead = false;
 	// An action the previous account started belongs to the session that just ended, so a failure it reports for a request still in flight lands nowhere.
 	state.sessionEpoch += 1;
 	// A read the previous account started is no longer the newest read of its region, so its answer lands nowhere.
@@ -755,10 +758,18 @@ const QUEUE_ACTIONS = [
 	{ action: "cancel", label: "Cancel", className: "ghost small danger" }
 ];
 
+// The reorder route indexes the queued jobs alone while this listing holds every status, so a move counts queued rows only and a finished job above them shifts nothing.
+function queuedJobs() {
+	return state.queue.filter(function (job) { return job.status === "queued"; });
+}
+
+// A row's number counts queued rows alone, like the index a move sends, so a finished job above the queue does not shift it; a job that has left the queue has no place to show.
 function queueEntries() {
 	if (state.queue.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
-	return state.queue.map(function (job, index) {
-		return { key: job.id, job: job, index: index };
+	const queued = queuedJobs();
+	return state.queue.map(function (job) {
+		const index = queued.findIndex(function (candidate) { return candidate.id === job.id; });
+		return { key: job.id, job: job, queuedPlace: index < 0 ? null : index + 1 };
 	});
 }
 
@@ -790,7 +801,7 @@ function updateQueueRow(nodes, entry) {
 	if (entry.empty) return;
 	const cells = nodes[0].cells;
 	const job = entry.job;
-	setText(cells[0], entry.index);
+	setText(cells[0], entry.queuedPlace);
 	setText(cells[1], job.model + "/" + job.kind + " " + shortId(job.id));
 	setText(cells[2], job.owner);
 	const tag = cells[3].firstElementChild;
@@ -807,7 +818,7 @@ function updateQueueRow(nodes, entry) {
 
 // The listing below the head holds jobs of every status and, for a member, only their own, so the head reports the instance-wide queued count a status snapshot carries instead of the number of rows it happens to show.
 function renderQueueDepth() {
-	setText($("queueDepth"), state.queueDepth === null ? "" : countText(state.queueDepth, "job", "jobs"));
+	setText($("queueDepth"), state.queueDepth === null ? "" : state.queueDepth + " queued");
 }
 
 // The host probe is left out because the count needs no SSH round trip, for the same reason the instance confirmations skip it, and a failed read keeps the last count the head was given rather than reporting a depth of zero.
@@ -855,8 +866,9 @@ function runQueueAction(button, request) {
 }
 
 // The row's buttons carry their job's id rather than the row's position, so a reorder or a refresh never leaves a button aiming at the position its row used to hold.
+// The position a move sends is that job's index among the queued jobs, the index space the reorder route reads.
 function moveJob(button, id, offset) {
-	const index = state.queue.findIndex(function (job) { return job.id === id; });
+	const index = queuedJobs().findIndex(function (job) { return job.id === id; });
 	if (index < 0 || index + offset < 0) return Promise.resolve();
 	return runQueueAction(button, function () {
 		return api("api/queue/" + encodeURIComponent(id), { method: "PATCH", json: { position: index + offset } });
@@ -1316,7 +1328,7 @@ function cancelPasswordChange() {
 	return showApp();
 }
 
-// The select holds the previous visit's key options until the Massed listing answers again, and a pick in that window has no key list to save against, so the wait shows as a disabled select holding only the placeholder.
+// The select waits disabled with only the placeholder until the session's first key listing answers, because a pick before then has no list to save against; every later read leaves the options already on screen.
 function setSshKeySelectPending() {
 	const select = $("setExtraSshKeyName");
 	reconcileOptions(select, [{ key: "", label: NO_EXTRA_SSH_KEY_LABEL }]);
@@ -1357,9 +1369,9 @@ function renderSshKeyOptions() {
 	state.sshKeys.forEach(function (key) {
 		options.push({ key: key.name, label: key.name });
 	});
-	// A saved name the account no longer registers stays offered, so the select shows what is stored and saving does not silently drop it.
+	// A saved name the listing does not hold stays offered, so the select shows what is stored and saving does not silently drop it; the unregistered verdict rides only a listing the page read, since a failed read reported no names to judge it against.
 	const registered = state.sshKeys.some(function (key) { return key.name === stored; });
-	if (stored && !registered) options.push({ key: stored, label: stored + " (not registered)" });
+	if (stored && !registered) options.push({ key: stored, label: state.sshKeysListingRead ? stored + " (not registered)" : stored });
 	reconcileOptions(select, options);
 	if (select.value !== stored) select.value = stored;
 	select.disabled = false;
@@ -1371,12 +1383,16 @@ function loadSshKeys() {
 		.then(function (data) {
 			if (!isNewestRegionRead("sshKeys", seq)) return;
 			state.sshKeys = itemsOf(data, "sshKeys");
+			state.sshKeysListingRead = data.sshKeysRead !== "failed";
 			if (data.sshKeysRead === "failed") {
 				setError("sshKeysError", "The Massed SSH key listing could not be read" + (data.sshKeysReadReason ? " (" + data.sshKeysReadReason + ")" : "") + "; only a key already saved is offered.");
 			}
 		})
 		.catch(function (err) {
 			if (!isNewestRegionRead("sshKeys", seq)) return;
+			// A listing the page could not read names no key the account registers, so the select offers the saved name alone instead of judging it against names it never saw.
+			state.sshKeys = [];
+			state.sshKeysListingRead = false;
 			setError("sshKeysError", err.message);
 		})
 		.then(function () {
@@ -1730,11 +1746,9 @@ function reloadOwnTelaLink() {
 	}).then(function () { clearUnchangedErrors(errors); });
 }
 
-// Opening the Admin view reads it alone and starts no prerequisite re-check.
+// Opening the Admin view reads it alone and starts no prerequisite re-check, and the key select keeps the options it already has: these reads are a data refresh, which never blanks the control the operator is using.
 function loadSettings() {
 	const seq = beginRegionRead("settings");
-	state.sshKeysLoaded = false;
-	setSshKeySelectPending();
 	return api("api/settings")
 		.then(function (data) {
 			if (!isNewestRegionRead("settings", seq)) return;

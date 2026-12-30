@@ -357,7 +357,7 @@ export interface PrerequisiteReport {
 export interface StatusSnapshot {
 	instance: InstanceView;
 	models: HostModelState[];
-	// A failed host status read leaves the model rows empty, so the redacted reason it failed rides in the snapshot the Logs tab prints; null means the read either answered or did not run.
+	// A failed host status read leaves the model rows empty, so the redacted reason it failed rides in the snapshot the Logs view prints; null means the read either answered or did not run.
 	modelsReadReason: string | null;
 	queueDepth: number;
 	// The shared instance serves every user, so these counts span every owner's jobs rather than the caller's own: pendingJobs totals queued, running, and interrupted jobs, which the three individual counts name.

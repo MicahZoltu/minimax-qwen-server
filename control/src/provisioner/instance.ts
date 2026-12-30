@@ -1293,7 +1293,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	private failRecord(message: string): InstanceRecord {
-		// The reason a launch failed reaches lastError, which the instance view reports only while the record is live; this retained line keeps it readable in the Logs tab at the default level after the teardown, for a refusal that never reached a host such as an unregistered SSH key or a host that never became ready.
+		// The reason a launch failed reaches lastError, which the instance view reports only while the record is live; this retained line keeps it readable in the Logs view at the default level after the teardown, for a refusal that never reached a host such as an unregistered SSH key or a host that never became ready.
 		this.log.error("instance settled in error", { error: message });
 		return this.persist({ status: "error", lastError: message });
 	}
