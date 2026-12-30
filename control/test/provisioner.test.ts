@@ -511,6 +511,26 @@ describe("buildLaunchCommand", () => {
 			rmSync(temp, { recursive: true, force: true });
 		}
 	});
+
+	// host/state.sh's write_host_state persists exactly HOST_STATE_ENGINE_NAMES, so the writer that has to run before the payload exists has to record the same names in the same order, or up.sh reloads a value the failed fetch never wrote.
+	test("records the engine names host/state.sh persists", () => {
+		const hostState = readFileSync(join(import.meta.dir, "..", "..", "host", "state.sh"), "utf8");
+		const declared = /HOST_STATE_ENGINE_NAMES=\(([^)]*)\)/.exec(hostState)?.[1];
+		if (declared === undefined) throw new Error("host/state.sh does not set HOST_STATE_ENGINE_NAMES");
+		const engineNames = declared.split(/\s+/).filter((name) => name.length > 0);
+		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+			payloadDir: "/opt/tela-control",
+			bootstrapScript: "host/bootstrap.sh",
+		});
+		const records = [...command.matchAll(/([A-Z0-9_]+)=%q/g)].flatMap((match) =>
+			match[1] === undefined || !match[1].startsWith("TELA_") ? [] : [match[1]],
+		);
+		const values = [...command.matchAll(/\$\{(TELA_[A-Z0-9_]+):-\}/g)].flatMap((match) =>
+			match[1] === undefined ? [] : [match[1]],
+		);
+		expect(records).toEqual(engineNames);
+		expect(values).toEqual(engineNames);
+	});
 });
 
 describe("InstanceProvisioner launch sequence", () => {

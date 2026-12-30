@@ -179,9 +179,14 @@ require_serve_arg_value() {
 
 # Prints the engine serve argv, one argument per line so an argument's spaces survive when the caller captures it as an array; the line-delimited encoding means each printed value must be a single line carrying no control character and no value may read as an option, which parse_tela_lora_download refuses for TELA_LORA_DOWNLOAD and require_serve_arg_value refuses for TELA_LORA_STRENGTH, TELA_SAMPLER, TELA_SIGMA_KNOTS, TELA_STEPS, TELA_SHIFT, and TELA_CFG.
 # --lora is always passed when a link is set, while --sampler, --knots, --steps, --shift, and --cfg are passed only when their injected value is non-empty, because a blank value is how the operator leaves that flag off the engine command.
+# The TELA_STEPS and TELA_SIGMA_KNOTS refusal runs before the blank-link return, so a run that sets both is refused whether or not a link is set instead of dropping both flags, while a blank link still passes none of the tuning flags.
 tela_serve_args() {
 	local args=(serve --checkpoint "$TELA_CHECKPOINT" --api-key "$TELA_API_KEY" --max-body-mb "$TELA_MAX_BODY_MB" --spark "$TELA_SPARK")
 	local fields_text fields dest_path
+	if [ -n "$TELA_SIGMA_KNOTS" ] && [ -n "$TELA_STEPS" ]; then
+		printf 'host: TELA_STEPS and TELA_SIGMA_KNOTS must not both be set\n' >&2
+		return 1
+	fi
 	if [ -z "$TELA_LORA_DOWNLOAD" ]; then
 		printf '%s\n' "${args[@]}"
 		return 0
@@ -197,10 +202,6 @@ tela_serve_args() {
 	fi
 	require_serve_arg_value TELA_LORA_STRENGTH "$TELA_LORA_STRENGTH" || return 1
 	args+=(--lora "$TELA_MODELS/$dest_path:$TELA_LORA_STRENGTH:$TELA_LORA_MODE")
-	if [ -n "$TELA_SIGMA_KNOTS" ] && [ -n "$TELA_STEPS" ]; then
-		printf 'host: TELA_STEPS and TELA_SIGMA_KNOTS must not both be set\n' >&2
-		return 1
-	fi
 	if [ -n "$TELA_SAMPLER" ]; then
 		require_serve_arg_value TELA_SAMPLER "$TELA_SAMPLER" || return 1
 		args+=(--sampler "$TELA_SAMPLER")

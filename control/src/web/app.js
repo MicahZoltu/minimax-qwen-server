@@ -855,9 +855,9 @@ function renderSettings(settings) {
 	$("setLoraStrength").value = String(settings.tela.loraStrength);
 	$("setSampler").value = settings.tela.sampler || "";
 	$("setSigmaKnots").value = settings.tela.sigmaKnots || "";
-	$("setSteps").value = settings.tela.steps === null ? "" : String(settings.tela.steps);
+	$("setSteps").value = settings.tela.steps ?? "";
 	$("setShift").value = settings.tela.shift || "";
-	$("setCfg").value = settings.tela.cfg === null ? "" : String(settings.tela.cfg);
+	$("setCfg").value = settings.tela.cfg ?? "";
 	// The saved key's label depends on the Massed key listing, so the options wait for loadSshKeys() to answer instead of painting the saved key as unregistered before it does.
 	if (state.sshKeysLoaded) renderSshKeyOptions();
 }

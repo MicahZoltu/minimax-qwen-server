@@ -346,6 +346,27 @@ describe("host engine serve arguments", () => {
 		expect(refused.stderr).not.toContain("1.0,0.0");
 		expect(refused.stderr).not.toContain("28");
 	});
+
+	test("refuses to pass --steps and --knots together even with no LoRA link set", () => {
+		const refused = serveArgsFailure({ sigmaKnots: "1.0,0.0", steps: "28" });
+		expect(refused.status).not.toBe(0);
+		expect(refused.stderr).toContain("TELA_STEPS");
+		expect(refused.stderr).toContain("TELA_SIGMA_KNOTS");
+	});
+
+	test("passes none of the tuning flags when no LoRA link is set", () => {
+		expect(serveArgs({ sampler: "euler", steps: "28", shift: "12/3", cfg: "3.5" })).toEqual([
+			"serve",
+			"--checkpoint",
+			hostEnvValue("TELA_CHECKPOINT"),
+			"--api-key",
+			"test-key",
+			"--max-body-mb",
+			hostEnvValue("TELA_MAX_BODY_MB"),
+			"--spark",
+			"on",
+		]);
+	});
 });
 
 // up.sh runs start_tela at the bottom of the file, so the function body is extracted and run with stubs that record docker calls without touching a container.
