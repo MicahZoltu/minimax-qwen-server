@@ -30,6 +30,9 @@ const KEY_NAME = "tela control";
 // A key name outside Massed's charset, which the vendor answers with a 4xx rather than registering.
 const INVALID_KEY_NAME = "tela-control";
 
+// The name a deployment with `CONTROL_SSH_KEY_SUFFIX` set to `local` registers, which is `KEY_NAME` and the suffix joined with a space.
+const SUFFIXED_KEY_NAME = "tela control local";
+
 // A throwaway key `ssh-keygen -t ed25519 -N ""` wrote, kept as the OpenSSH container an operator pastes and this build cannot derive a public line from, which is why a pasted key is never claimed.
 const OPENSSH_PRIVATE_KEY = [
 	"-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -683,36 +686,41 @@ describe("control-plane key name", () => {
 });
 
 describe("control-plane key name suffix", () => {
-	const BASE_NAME = controlConstants.massed.controlKeyName;
-	const SUFFIXED_NAME = "tela control local";
-
 	function constantsFor(controlKeyName: string): ReturnType<typeof makeConstants> {
 		const base = makeConstants();
 		return { ...base, massed: { ...base.massed, controlKeyName } };
 	}
 
 	test("keeps the default name while no suffix is set", () => {
-		expect(controlKeyNameForSuffix(BASE_NAME, undefined)).toEqual({ kind: "ok", name: "tela control" });
-		expect(controlKeyNameForSuffix(BASE_NAME, "")).toEqual({ kind: "ok", name: "tela control" });
+		expect(controlKeyNameForSuffix(KEY_NAME, undefined)).toEqual({ kind: "ok", name: "tela control" });
+		expect(controlKeyNameForSuffix(KEY_NAME, "")).toEqual({ kind: "ok", name: "tela control" });
 	});
 
 	test("joins the suffix to the default name with a space Massed accepts", () => {
-		const composed = controlKeyNameForSuffix(BASE_NAME, "local");
+		const composed = controlKeyNameForSuffix(KEY_NAME, "local");
 		if (composed.kind !== "ok") throw new Error("expected a composed name");
-		expect(composed.name).toBe(SUFFIXED_NAME);
+		expect(composed.name).toBe(SUFFIXED_KEY_NAME);
 		expect(isMassedSshKeyName(composed.name)).toBe(true);
 	});
 
 	test("passes the suffix through as written rather than trimming it", () => {
-		expect(controlKeyNameForSuffix(BASE_NAME, " local ")).toEqual({
+		expect(controlKeyNameForSuffix(KEY_NAME, " local ")).toEqual({
 			kind: "ok",
 			name: "tela control  local ",
 		});
 	});
 
+	test("refuses a suffix of only spaces, which Massed would hold under the default name", () => {
+		for (const suffix of [" ", "  ", "   "]) {
+			const refused = controlKeyNameForSuffix(KEY_NAME, suffix);
+			if (refused.kind !== "refusal") throw new Error("expected a refusal");
+			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
+		}
+	});
+
 	test("refuses a suffix that cannot name a key Massed accepts", () => {
 		for (const suffix of ["local-1", "local_1", "local/1", "local!"]) {
-			const refused = controlKeyNameForSuffix(BASE_NAME, suffix);
+			const refused = controlKeyNameForSuffix(KEY_NAME, suffix);
 			if (refused.kind !== "refusal") throw new Error("expected a refusal");
 			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
 			expect(refused.reason).toContain("letters, digits and spaces");
@@ -722,36 +730,36 @@ describe("control-plane key name suffix", () => {
 	test("attaches the suffixed name and leaves the operator's own extra key as written", () => {
 		const attachment = sshKeyNamesToAttach(
 			settingsWith({ keyOwner: "control-plane", extraSshKeyName: "laptop" }),
-			constantsFor(SUFFIXED_NAME),
+			constantsFor(SUFFIXED_KEY_NAME),
 		);
-		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_NAME, "laptop"] });
+		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_KEY_NAME, "laptop"] });
 	});
 
 	test("attaches the suffixed name once when the operator names it as their extra key too", () => {
 		const attachment = sshKeyNamesToAttach(
-			settingsWith({ keyOwner: "control-plane", extraSshKeyName: SUFFIXED_NAME }),
-			constantsFor(SUFFIXED_NAME),
+			settingsWith({ keyOwner: "control-plane", extraSshKeyName: SUFFIXED_KEY_NAME }),
+			constantsFor(SUFFIXED_KEY_NAME),
 		);
-		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_NAME] });
+		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_KEY_NAME] });
 	});
 
-	test("leaves another deployment's key under the unsuffixed name alone", () => {
+	test("reports the suffixed name as unregistered while Massed holds another key under the default name", () => {
 		// Massed holds production's key under the name this deployment registered before it was given a suffix.
-		const registered = [{ id: "key-1", name: BASE_NAME, publicKey: "ssh-ed25519 AAAAproduction" }];
+		const registered = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAAproduction" }];
 		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
-		const unattachable = unattachableSshKeyNames([SUFFIXED_NAME], registered, settings, constantsFor(SUFFIXED_NAME));
-		expect(unattachable).toEqual({ notRegistered: [SUFFIXED_NAME], mismatched: [] });
-		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_NAME, null)).toBe(
+		const unattachable = unattachableSshKeyNames([SUFFIXED_KEY_NAME], registered, settings, constantsFor(SUFFIXED_KEY_NAME));
+		expect(unattachable).toEqual({ notRegistered: [SUFFIXED_KEY_NAME], mismatched: [] });
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toBe(
 			"SSH key not registered in Massed: tela control local",
 		);
 	});
 
 	test("holds the suffixed name to the control plane's own public line", () => {
-		const registered = [{ id: "key-1", name: SUFFIXED_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
+		const registered = [{ id: "key-1", name: SUFFIXED_KEY_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
 		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
-		const unattachable = unattachableSshKeyNames([SUFFIXED_NAME], registered, settings, constantsFor(SUFFIXED_NAME));
-		expect(unattachable).toEqual({ notRegistered: [], mismatched: [SUFFIXED_NAME] });
-		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_NAME, null)).toBe(
+		const unattachable = unattachableSshKeyNames([SUFFIXED_KEY_NAME], registered, settings, constantsFor(SUFFIXED_KEY_NAME));
+		expect(unattachable).toEqual({ notRegistered: [], mismatched: [SUFFIXED_KEY_NAME] });
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toBe(
 			"Massed holds a different key under that name: tela control local",
 		);
 	});
@@ -765,13 +773,13 @@ describe("control-plane key name suffix", () => {
 		const marker = kv.getKv(CONTROL_KEY_MARKER_KV_KEY);
 		if (marker === null) throw new Error("expected a recorded control-key public line");
 
-		await ensureControlKey({ ...makeDeps(massed, secrets, kv), keyName: SUFFIXED_NAME });
+		await ensureControlKey({ ...makeDeps(massed, secrets, kv), keyName: SUFFIXED_KEY_NAME });
 
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
 		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(marker);
 		expect(massed.sshKeyCreations).toEqual([
-			{ name: BASE_NAME, publicKey: marker },
-			{ name: SUFFIXED_NAME, publicKey: marker },
+			{ name: KEY_NAME, publicKey: marker },
+			{ name: SUFFIXED_KEY_NAME, publicKey: marker },
 		]);
 	});
 });

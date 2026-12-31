@@ -616,10 +616,10 @@ export async function main(): Promise<void> {
 	process.on("unhandledRejection", (reason) => {
 		handleUnhandledRejection(reason, { logger, exit: (code) => process.exit(code) });
 	});
-	// The control-plane key name is composed here, beside the log-level read, because this is the one place the control plane reads its environment: a suffix whose composed name breaks Massed's key-name rule stops the boot with the rule it broke, rather than leaving every launch to refuse at the vendor for a missing key.
-	const controlKeyName = controlKeyNameForSuffix(controlConstants.massed.controlKeyName, process.env[CONTROL_SSH_KEY_SUFFIX_ENV]);
-	if (controlKeyName.kind === "refusal") {
-		logger.error("control-plane SSH key name is unusable", { error: controlKeyName.reason });
+	// The control-plane key name is composed here, beside the log-level read, because this is the one place the control plane reads its environment: a suffix that cannot name a Massed key of its own stops the boot with the reason it was refused, rather than leaving every launch to refuse at the vendor for a missing key.
+	const controlKeyNameChoice = controlKeyNameForSuffix(controlConstants.massed.controlKeyName, process.env[CONTROL_SSH_KEY_SUFFIX_ENV]);
+	if (controlKeyNameChoice.kind === "refusal") {
+		logger.error("control-plane SSH key name is unusable", { error: controlKeyNameChoice.reason });
 		process.exitCode = 1;
 		return;
 	}
@@ -650,7 +650,7 @@ export async function main(): Promise<void> {
 	const app = await buildApp({
 		settings,
 		// The effective key name rides the constants every consumer of it already receives, so registering, comparing against the vendor listing, and reporting the name cannot diverge.
-		constants: { ...controlConstants, massed: { ...controlConstants.massed, controlKeyName: controlKeyName.name } },
+		constants: { ...controlConstants, massed: { ...controlConstants.massed, controlKeyName: controlKeyNameChoice.name } },
 		settingsStore,
 		secrets,
 		paths: config.paths,

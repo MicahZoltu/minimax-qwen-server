@@ -144,10 +144,17 @@ export type ControlKeyNameChoice =
 
 // The name the control plane registers its own generated key under is the fixed default name plus the optional suffix an operator sets as CONTROL_SSH_KEY_SUFFIX, joined with a space because Massed's key-name field accepts only letters, digits and spaces.
 // An absent or empty suffix yields the default name alone, so a deployment that sets nothing keeps the key it already registered, and the composed name is held to that same charset rule here so a suffix that cannot name a Massed key stops the deployment where the environment is read instead of arriving at the vendor as an unexplained 4xx.
+// A suffix of only spaces is refused the same way: Massed accepts the extra spaces, but the composed name collapses back to the default one when a key name is compared, so the deployment would still share the account's default entry with every other one.
 // The operator's own extra key name is never suffixed: the suffix names the key the control plane generated, and a key the operator registered at Massed already carries the name they gave it there.
 export function controlKeyNameForSuffix(baseName: string, suffix: string | undefined): ControlKeyNameChoice {
 	if (suffix === undefined || suffix === "") return { kind: "ok", name: baseName };
 	const name = `${baseName} ${suffix}`;
+	if (suffix.trim() === "") {
+		return {
+			kind: "refusal",
+			reason: `${CONTROL_SSH_KEY_SUFFIX_ENV} "${suffix}" makes the control-plane SSH key name "${name}", which Massed holds under the same name as "${baseName}": a suffix needs at least one letter or digit`,
+		};
+	}
 	if (!isMassedSshKeyName(name)) {
 		return {
 			kind: "refusal",
@@ -195,7 +202,9 @@ export function clearControlKeyMarker(kv: { setKv(key: string, value: string): v
 }
 
 // The control plane registers one key of its own under the control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a control-plane restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
-// A suffix introduced or changed after that key was registered registers the same stored key under the new name on the next boot or re-check, leaving the entry under the previous name in the Massed account rather than trying to take it back: the ownership marker records the public line of the key the control plane generated and names no key, so a suffix change neither loses ownership of the stored key nor claims another, nothing is regenerated, and a vendor that refuses the second entry shows its refusal on the prerequisite row and in the launch refusal instead of a launch that silently attaches no key.
+// A suffix introduced or changed after that key was registered re-registers the same stored key under the new name on the next boot or re-check, and the entry under the previous name stays in the Massed account: this build registers and lists SSH keys and never deletes one.
+// Nothing is regenerated: which key the control plane owns is the marker's question rather than the name's (`controlledPublicKeyLine`).
+// A vendor that refuses the entry under the new name records that refusal where any other registration failure goes, so the prerequisite row and the launch refusal show it instead of a launch that silently attaches no key.
 export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	const storedPem = deps.secrets.read("sshPrivateKey");
 	if (storedPem !== null) {

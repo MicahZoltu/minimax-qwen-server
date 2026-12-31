@@ -647,7 +647,6 @@ button.busy::after {
 	list-style: none;
 }
 
-/* A result with no failing check takes no room at all, so the card carries no empty gap below the button row. */
 .check-failures:empty { display: none; }
 
 /* The rule down each row's edge is what keeps two neighbouring failures from reading as one entry. */

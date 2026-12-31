@@ -95,7 +95,7 @@ export const controlConstants: ControlConstants = {
 		// Massed's own preconfigured image, "Ubuntu Server 24.04 w/ Drivers": the host preflight fails without the NVIDIA drivers it carries, and a bare Ubuntu 24.04 base image has none, so the launch image is pinned here rather than left to a setting an operator has to get right.
 		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
-		// One fixed, deterministic name: an operator reading the Massed console sees the key came from this tool, and every later boot looks the same name up to find the one key it registered instead of registering another. `CONTROL_SSH_KEY_SUFFIX` appends a space and the operator's suffix to it, so a deployment that sets nothing keeps this name and a second deployment in the same Massed account registers one of its own.
+		// The name the control plane registers its own generated key under when no suffix is set: an operator reading the Massed console sees the key came from this tool.
 		// Massed's SSH key name field accepts only letters, digits, and spaces, rejecting hyphens, underscores, and other punctuation with a 4xx, so the name carries a space rather than the hyphen this tool's other names use.
 		controlKeyName: "tela control",
 		launchTimeoutSec: 300,
