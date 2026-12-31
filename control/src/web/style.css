@@ -636,6 +636,34 @@ button.busy::after {
 .inline-error > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-error[hidden] { display: flex !important; visibility: hidden; }
 
+/* The failing checks of a re-check are their own rows rather than one line of joined reasons, because a joined line reads as one failure: each row names the check it belongs to and carries that check's own reason, and the list grows downward inside the Admin pane's own scrolling region, which has nothing below this last card to displace, instead of reserving a slot that stays empty while every check passes. */
+.check-failures {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+/* A result with no failing check takes no room at all, so the card carries no empty gap below the button row. */
+.check-failures:empty { display: none; }
+
+/* The rule down each row's edge is what keeps two neighbouring failures from reading as one entry. */
+.check-failure {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	padding-left: var(--space-2);
+	border-left: 2px solid var(--bad-line);
+	color: var(--bad);
+	font-size: 12px;
+}
+
+.check-failure-name { flex: none; font-weight: 600; }
+.check-failure-detail { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
 /* The rail floats out of flow, so a notice never pushes content down, and its column stack keeps each one clear of the others. */
 .notice-rail {
 	position: fixed;

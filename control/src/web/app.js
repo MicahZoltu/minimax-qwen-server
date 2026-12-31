@@ -405,7 +405,7 @@ function clearSession() {
 	setText($("jobLogView"), "");
 	setText($("queueDepth"), "");
 	setText($("recheckResult"), "");
-	setText($("recheckDetail"), "");
+	clear($("recheckFailures"));
 	setText($("whoami"), "");
 	resetJobSelect();
 	clearSettingsForm();
@@ -1855,22 +1855,32 @@ function onExtraSshKeyChange() {
 	return saveSettings($("setExtraSshKeyName"), settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
 }
 
-// The verdict beside the Re-check button says only that some checks failed, so the failing rows' own detail goes beside it: an operator who pressed Re-check in Admin reads why the check failed without leaving the view.
+// The verdict beside the Re-check button says only that some checks failed, so every failing check gets a row of its own below it, labelled with the name the check carries: an operator who pressed Re-check in Admin reads which checks failed and why without leaving the view, and two unrelated failures are two rows rather than one run-on line.
+// A check's name and its detail both reach the page as text (CONSTRAINTS.md C10).
+// The rows are keyed by check name like every other region, so a re-check rewrites only the rows whose text changed, and the list grows downward at the bottom of the pane's last card, whose own scrolling region has nothing beneath it to displace (C12).
 function renderRecheckResult(prerequisites) {
 	const report = prerequisites || {};
-	const details = (report.items || [])
-		.filter(function (item) { return Boolean(item) && item.ok === false; })
-		.map(function (item) { return item.detail || item.name; });
 	$("recheckResult").textContent = report.ok ? "all ok" : "some checks failed";
-	$("recheckDetail").textContent = details.join(" \u00b7 ");
+	const failures = (report.items || [])
+		.filter(function (item) { return Boolean(item) && item.ok === false; })
+		.map(function (item) { return { key: item.name, name: item.name, detail: item.detail || "" }; });
+	reconcileKeyed($("recheckFailures"), failures, function () {
+		const row = make("li", "check-failure");
+		row.appendChild(make("span", "check-failure-name"));
+		row.appendChild(make("span", "check-failure-detail"));
+		return [row];
+	}, function (nodes, entry) {
+		setText(nodes[0].children[0], entry.name);
+		setText(nodes[0].children[1], entry.detail);
+	});
 }
 
-// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Admin Reload and the Overview Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the detail beside it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the view that started the check.
+// A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Admin Reload and the Overview Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the failing checks listed below it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the view that started the check.
 function recheckPrerequisites() {
 	if (!(state.user && state.user.isAdmin)) return Promise.resolve(null);
 	const epoch = sessionEpoch();
 	$("recheckResult").textContent = "checking\u2026";
-	$("recheckDetail").textContent = "";
+	clear($("recheckFailures"));
 	return probePrerequisites(epoch)
 		.then(function (prerequisites) {
 			if (!isCurrentSession(epoch)) return null;
@@ -1880,7 +1890,7 @@ function recheckPrerequisites() {
 		.catch(function (err) {
 			if (!isCurrentSession(epoch)) return null;
 			$("recheckResult").textContent = "";
-			$("recheckDetail").textContent = "";
+			clear($("recheckFailures"));
 			return err.message;
 		});
 }
