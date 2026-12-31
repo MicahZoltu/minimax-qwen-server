@@ -39,7 +39,7 @@ missing_login_user_reason() {
 	printf 'cannot resolve the owner of login user %s' "$user"
 }
 
-# The startup command that starts this payload may run as root while the control plane SSHes in as the instance's login user, so the payload re-runs itself once as that user, which leaves the payload and every later SSH-invoked script working as one owner. A switch that cannot start leaves this process as root, which can still finish the boot; login_user_owner refuses a second switch.
+# This payload runs either as root or as the instance's login user, and the control plane SSHes in as that login user, so a payload started as root re-runs itself once as that user, which leaves the payload and every later SSH-invoked script working as one owner. A switch that cannot start leaves this process as root, which can still finish the boot; login_user_owner refuses a second switch.
 reexec_as_login_user() {
 	local owner login_user assignments=() name status=0
 	owner="$(login_user_owner)"

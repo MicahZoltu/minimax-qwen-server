@@ -599,6 +599,20 @@ describe("IdleWatchdog teardown", () => {
 		expect(provisioner.failureCalls).toEqual(["the instance was booting with nothing driving it"]);
 	});
 
+	// Queued work holds the teardown the orphaned record asked for, so nothing is torn down and the decision says so instead of reporting a teardown that never happened.
+	test("reports no teardown when queued work holds the one an orphaned record asked for", async () => {
+		const base = clock.now;
+		provisioner.record = { ...readyRecord(new Date(base).toISOString()), status: "booting" };
+		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
+
+		const decision = await makeWatchdog(new FakeTeardownSsh()).runOnce(base + MINUTE);
+
+		expect(decision.action).toBe("none");
+		expect(decision.reason).toBe("the queue is non-empty");
+		expect(provisioner.failureCalls).toEqual([]);
+		expect(provisioner.terminateCalls).toEqual([]);
+	});
+
 	test("leaves a booting record alone while the control plane is driving its boot", async () => {
 		const base = clock.now;
 		provisioner.record = { ...readyRecord(new Date(base).toISOString()), status: "booting" };

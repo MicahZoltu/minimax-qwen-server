@@ -2,6 +2,7 @@ import { join, relative, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { isHostStatusError, parseHostStateRecord, type HostStateRecord } from "../host-status.ts";
 import type { Logger } from "../logger.ts";
+import { describeFileSystemError, isFileSystemError } from "../models/support.ts";
 import type { OperatorLocalValues } from "../redaction.ts";
 import { SshError, SshHostKeyPinError, knownHostsHasPin, shellQuote, stderrExcerpt } from "../remote/ssh.ts";
 import type { FileAccess } from "../router.ts";
@@ -60,7 +61,7 @@ export function hostStateRecordPath(): string {
 	return "/scratch/state/host.env";
 }
 
-// The instance's login user owns nothing under the payload directory, which the startup command creates as root, so the probe and both pushes reach it through the same privileged runner the host payload uses; a connection already running as root skips it.
+// The instance's login user owns nothing under the payload directory the startup command installs, so the probe and both pushes reach it through the same privileged runner the host payload uses; a connection already running as root skips it.
 const PRIVILEGED_RUNNER = 'priv() { if [ "$(id -u)" -eq 0 ]; then "$@"; elif command -v sudo >/dev/null 2>&1; then sudo -n "$@"; else printf \'host delivery: %s requires root and sudo is not installed\\n\' "${1:-command}" >&2; return 127; fi; }';
 
 // The state record carries the engine API key, so the probe sources it on the instance and prints only the fields the reconcile reads: the phase, the ready flag, the step, the error, and whether the two delivered files are still there. A record that is not there at all answers so, and one that is there but cannot be sourced is reported as unreadable instead of absent, because an unreadable record the control plane can still repair must not be pushed to as though the instance held nothing.
@@ -165,12 +166,19 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 	const secretsCommand = secretsPushCommand(options.payloadDir, secretsFile);
 	const archiveCommand = payloadPushCommand(options.payloadDir, archivePath);
 	const probeCommand = hostStateProbeCommand(options.stateRecordPath, secretsFile, archivePath);
+	// The filesystem reports a known-hosts file this process may not read only by throwing, and the reconcile's fold over the typed errors rethrows anything that is not an `SshError`, so this boundary translates that failure into the transport's typed error rather than letting an errno exception end the watchdog tick it was reported in.
+	const readKnownHosts = async (): Promise<string> => {
+		if (!options.files.exists(options.knownHostsPath)) return "";
+		try {
+			return new TextDecoder().decode(await options.files.readFile(options.knownHostsPath));
+		} catch (error) {
+			if (!isFileSystemError(error)) throw error;
+			throw new SshError(`the pinned host keys could not be read: ${describeFileSystemError(error)}`, { cause: error });
+		}
+	};
 	// ssh records a host key it could not save only as a warning and exits zero, so the pin is read from the known-hosts file itself: a connection this module makes without one fails here, naming the fault the push would otherwise report as an opaque host-key refusal.
 	const requirePin = async (alias: string): Promise<void> => {
-		const knownHosts = options.files.exists(options.knownHostsPath)
-			? new TextDecoder().decode(await options.files.readFile(options.knownHostsPath))
-			: "";
-		if (knownHostsHasPin(knownHosts, alias)) return;
+		if (knownHostsHasPin(await readKnownHosts(), alias)) return;
 		throw new SshHostKeyPinError(`no host key pin is recorded for instance ${alias}`);
 	};
 	let cached: Promise<Uint8Array> | null = null;

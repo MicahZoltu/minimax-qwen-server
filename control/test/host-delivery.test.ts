@@ -228,6 +228,27 @@ describe("host delivery", () => {
 		expect(ssh.calls).toEqual([]);
 	});
 
+	// The filesystem reports a known-hosts file this process may not read only by throwing, and the reconcile rethrows an exception that is neither an SshError nor a ProvisionError, so an unclassified read failure would end every watchdog tick while the instance bills.
+	test("reports an unreadable known-hosts file as an ssh failure and pushes nothing", async () => {
+		const files = hostFiles();
+		files.readFile = async (path: string) => {
+			throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: "EACCES" });
+		};
+		const ssh = new RecordingSsh();
+
+		const failure = await makeDelivery(ssh, files)
+			.deliver(INSTANCE, { hfToken: "hf_secret", telaApiKey: "engine-key" })
+			.then(
+				() => new Error("expected the delivery to fail"),
+				(error: unknown) => error,
+			);
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("the pinned host keys could not be read");
+		expect(failure.message).toContain("EACCES");
+		expect(ssh.calls).toEqual([]);
+	});
+
 	test("refuses a pin the known-hosts file holds for another instance only", async () => {
 		const files = hostFiles();
 		files.files.delete(KNOWN_HOSTS_PATH);

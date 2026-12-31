@@ -163,6 +163,22 @@ describe("host admission", () => {
 		}
 	});
 
+	// The guard detail reaches the admission event every signed-in member reads, so secret-shaped text a host writes into its stderr is redacted there rather than only in the log.
+	test("redacts a secret-shaped value the guard writes to stderr", async () => {
+		const admission = admissionOfGuardResult({
+			code: 3,
+			stdout: "",
+			stderr: "WARN: engine refused TELA_API_KEY='leaked-engine-key'\n",
+		});
+		const result = await admission.admit(makeJob());
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toBe("gpu-probe-failed");
+			expect(result.detail).toContain("[redacted]");
+			expect(result.detail).not.toContain("leaked-engine-key");
+		}
+	});
+
 	test("caps the guard stderr excerpt after scrubbing it", async () => {
 		const longStderr = `${"WARN: guard output line. ".repeat(40)}END-MARKER`;
 		const admission = admissionOfGuardResult({ code: 3, stdout: "", stderr: longStderr });
@@ -178,8 +194,8 @@ describe("host admission", () => {
 
 	test("scrubs a login user that ends exactly at the stderr excerpt cap", async () => {
 		const loginUser = "tela-operator-01";
-		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match.
-		const prefix = `WARN: ${" ".repeat(300 - 6 - loginUser.length)}`;
+		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match; the filler is neither whitespace, which the excerpt collapses before it counts characters, nor a token character, which would leave the name standing inside a longer word the scrub does not match.
+		const prefix = `WARN: ${"x".repeat(300 - 6 - loginUser.length - 1)}:`;
 		const admission = admissionOfGuardResult(
 			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
 			{ ...OPERATOR_LOCAL_VALUES, loginUser },
@@ -191,6 +207,7 @@ describe("host admission", () => {
 		if (!result.ok) {
 			expect(result.detail).toContain("<login user>");
 			expect(result.detail).not.toContain(loginUser);
+			expect(result.detail.endsWith("...")).toBe(true);
 		}
 	});
 

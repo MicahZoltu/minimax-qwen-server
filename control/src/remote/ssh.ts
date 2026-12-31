@@ -188,6 +188,20 @@ async function feedStdin(sink: Bun.FileSink | number | undefined, bytes: Uint8Ar
 	}
 }
 
+// A pipe's read reports a broken or aborted stream only by rejecting, and an unclassified rejection is no `SshError`: the watchdog's teardown fold rethrows it, so the tick that would terminate a paid instance ends instead; this single boundary translates the pipe's own failure into the transport's typed error, while an exception carrying no code is a programming error and propagates.
+async function awaitStreamResults(
+	stdout: Promise<string>,
+	stderr: Promise<string>,
+	fed: Promise<string | null>,
+): Promise<[string, string, string | null]> {
+	try {
+		return await Promise.all([stdout, stderr, fed]);
+	} catch (error) {
+		if (!isPipeReadError(error)) throw error;
+		throw new SshError(`ssh command stream failed: ${error.message}`, { cause: error });
+	}
+}
+
 export class BunCommandRunner implements CommandRunner {
 	async run(spec: CommandSpec): Promise<ExecResult> {
 		let proc: Bun.Subprocess<"ignore", "pipe", "pipe"> | Bun.Subprocess<"pipe", "pipe", "pipe">;
@@ -226,7 +240,7 @@ export class BunCommandRunner implements CommandRunner {
 		}
 		const code = await proc.exited;
 		if (timer !== undefined) clearTimeout(timer);
-		const [outText, errText, stdinFailure] = await Promise.all([stdout, stderr, fed]);
+		const [outText, errText, stdinFailure] = await awaitStreamResults(stdout, stderr, fed);
 		if (stdinFailure !== null) {
 			const note = `stdin write failed: ${stdinFailure}`;
 			return {
