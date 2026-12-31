@@ -628,6 +628,86 @@ owner_as builder`);
 	});
 });
 
+// The instance's startup command runs as root and creates /scratch/state before any host script exists, while the payload writes host.env and status.json there and the control plane reads them over SSH as the instance's login user, so the work root and the state directory are handed over whichever account this payload runs as.
+describe("host payload directories", () => {
+	function runBootstrap(body: string, workDir: string, stateDir: string): { status: number | null; stdout: string; stderr: string } {
+		const root = mkdtempSync(join(tmpdir(), "host-payload-dirs-"));
+		try {
+			const functionsFile = join(root, "bootstrap-functions.sh");
+			writeFileSync(functionsFile, bootstrapFunctions());
+			const exitCodes = BOOTSTRAP.split("\n").filter((line) => /^EXIT_[A-Z_]+=\d+$/.test(line));
+			const script = `
+set -euo pipefail
+source "$1/host/env.sh"
+source "$2"
+${exitCodes.join("\n")}
+WORK_DIR="${workDir}"
+HOST_STATE_DIR="${stateDir}"
+MODEL_DIR="$WORK_DIR/models"
+SCRATCH_DIR="$WORK_DIR/scratch"
+${body}
+`;
+			const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, functionsFile], { encoding: "utf8" });
+			return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+
+	test("hands both directories to this account when the startup command left them root-owned, and leaves alone one it already owns", () => {
+		const workDir = mkdtempSync(join(tmpdir(), "host-work-root-"));
+		try {
+			const stateDir = join(workDir, "state");
+			const stubs = `id() { case "$*" in "-u") printf "1001" ;; "-g") printf "1001" ;; *) return 1 ;; esac; }
+privileged() { printf "%s\\n" "$*"; }`;
+			const rootOwned = runBootstrap(
+				`${stubs}
+stat() { printf "0:0"; }
+ensure_work_dirs`,
+				workDir,
+				stateDir,
+			);
+			const owned = runBootstrap(
+				`${stubs}
+stat() { printf "1001:1001"; }
+ensure_work_dirs`,
+				workDir,
+				stateDir,
+			);
+
+			expect(rootOwned.status).toBe(0);
+			expect(rootOwned.stdout).toContain(`mkdir -p ${stateDir}`);
+			expect(rootOwned.stdout).toContain(`chown 1001:1001 ${stateDir}`);
+			expect(rootOwned.stdout).toContain(`chown 1001:1001 ${workDir}`);
+			expect(owned.status).toBe(0);
+			expect(owned.stdout).toBe("");
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	// The state record is the one reading the control plane gets of a boot, so a write that fails ends the boot with that reason instead of leaving a phase the probe reads as frozen for as long as the instance lives.
+	test("ends the boot with the reason when the state record cannot be written", () => {
+		const workDir = mkdtempSync(join(tmpdir(), "host-work-root-"));
+		try {
+			const result = runBootstrap(
+				`STATE_FILE="$WORK_DIR/host.env"
+STATUS_FILE="$WORK_DIR/status.json"
+signal_status() { :; }
+write_host_state() { return 1; }
+step fetch-models`,
+				workDir,
+				join(workDir, "state"),
+			);
+
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain(`bootstrap failed at fetch-models: cannot write the state record at ${workDir}/host.env`);
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+});
+
 // The guard's exit code is the only place the host says why it refused a job, so a stub nvidia-smi on PATH drives the real status script through both refusals.
 function guardExit(output: string): { code: number | null; stderr: string } {
 	const bin = mkdtempSync(join(tmpdir(), "host-guard-bin-"));
@@ -1685,6 +1765,35 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 
 			expect(read.status).toBe("1");
 			expect(read.failure).toBe("the delivered secrets document carries no TELA_API_KEY");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	// The copy carries the credential, so its removal never rests on the lines after the copy running: a payload that ends right there still leaves no document in the temp directory.
+	test("removes the copy it made when the boot ends before the removal", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			const copy = join(root, "copy.env");
+			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
+			chmodSync(document, 0o000);
+			const script = `
+set -euo pipefail
+source "$1/host/env.sh"
+HOST_SECRETS_FILE="$2"
+SECRETS_FAILURE=""
+mktemp() { printf '%s' "$COPY_PATH"; }
+privileged() { printf "TELA_API_KEY='engine-key'\\nexit 1\\n"; }
+load_delivered_secrets
+`;
+			const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, document], {
+				encoding: "utf8",
+				env: { ...process.env, COPY_PATH: copy },
+			});
+
+			expect(result.status).toBe(1);
+			expect(existsSync(copy)).toBe(false);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

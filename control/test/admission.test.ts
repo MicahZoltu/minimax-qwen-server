@@ -197,7 +197,7 @@ describe("host admission", () => {
 	test("scrubs a login user the stderr excerpt cap would cut in half", async () => {
 		const loginUser = "tela-operator-01";
 		// The user straddles the cap, so a cap and marker applied before the scrub would leave a prefix of the name that matches no configured value and no path.
-		const prefix = `WARN: ${" ".repeat(300 - 6 - 5)}`;
+		const prefix = `WARN: ${"x".repeat(300 - 6 - 5)} `;
 		const admission = admissionOfGuardResult(
 			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
 			{ ...OPERATOR_LOCAL_VALUES, loginUser },

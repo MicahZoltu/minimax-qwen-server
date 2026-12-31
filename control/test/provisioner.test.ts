@@ -503,6 +503,16 @@ function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport
 	});
 }
 
+// An instance whose host-key pin is missing refuses every connection, so the connection a teardown opens to stop its containers fails on every attempt while the paid instance still has to be terminated at the vendor.
+function unreachableSsh(): SshTransport {
+	return {
+		connect: async () => {},
+		exec: async () => ({ code: 255, stdout: "", stderr: "Host key verification failed." }),
+		close: async () => {},
+		on: () => {},
+	};
+}
+
 beforeEach(() => {
 	db = Store.open(":memory:");
 	clock = new FakeClock();
@@ -2752,20 +2762,21 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		db.upsertInstance(seededRecord({ status: "booting", readyAt: null }));
 		massed.instance = massedInstance();
 		const provisioner = makeProvisioner();
+		const reason = "the instance was booting with nothing driving it; host teardown could not run: exit 255";
 
-		await watchdogFor(provisioner).runOnce(clock.now);
+		await watchdogFor(provisioner, unreachableSsh()).runOnce(clock.now);
 
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 		expect(provisioner.current()?.status).toBe("error");
-		expect(provisioner.current()?.lastError).toBe("the instance was booting with nothing driving it");
+		expect(provisioner.current()?.lastError).toBe(reason);
 
-		await watchdogFor(provisioner).runOnce(clock.now);
+		await watchdogFor(provisioner, unreachableSsh()).runOnce(clock.now);
 
 		expect(provisioner.current()).toBeNull();
-		expect(provisioner.settledError()).toBe("the instance was booting with nothing driving it");
+		expect(provisioner.settledError()).toBe(reason);
 		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
 		expect(view.status).toBe("absent");
-		expect(view.lastError).toBe("the instance was booting with nothing driving it");
+		expect(view.lastError).toBe(reason);
 	});
 
 	// A launch that never received a vendor id has no vendor instance to ask about, so the tick settles the record with the reason and calls nothing at the vendor.
@@ -2843,19 +2854,21 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		expect(ssh.pushes[3]?.command).toContain("host-payload.tar.gz");
 	});
 
-	// Every instance uuid's pin lives in the known-hosts file, so an instance the control plane holds as ready with no pin for its uuid cannot be reached at all: it is abandoned and the next launch probes it again instead of failing every connection.
+	// Every instance uuid's pin lives in the known-hosts file, so an instance the control plane holds as ready with no pin for its uuid cannot be reached at all: it is abandoned and the next launch probes it again instead of failing every connection, and the vendor instance is terminated even though nothing could stop its containers.
 	test("abandons a ready instance with no pinned host key and tears it down with the reason on the record", async () => {
 		const provisioner = bootedToReady();
 		await provisioner.ensureInstance();
 		removeHostKeyPin();
 
-		await watchdogFor(provisioner).runOnce(clock.now);
+		await watchdogFor(provisioner, unreachableSsh()).runOnce(clock.now);
 
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 		expect(ssh.stateRecordReads).toBe(0);
 		const record = provisioner.current();
 		expect(record?.status).toBe("error");
-		expect(record?.lastError).toBe("no host key pin is recorded for instance uuid-1");
+		expect(record?.lastError).toBe(
+			"no host key pin is recorded for instance uuid-1; host teardown could not run: exit 255",
+		);
 		expect(record?.terminatedAt).not.toBeNull();
 	});
 

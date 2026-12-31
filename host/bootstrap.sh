@@ -88,7 +88,7 @@ CONTAINERS_FAILURE=""
 
 step() {
 	HOST_BOOTSTRAP_STEP="$1"
-	write_host_state "$STATE_FILE" || true
+	write_state_or_fail "$1"
 	signal_status
 }
 
@@ -98,42 +98,47 @@ fail() {
 	HOST_READY=false
 	HOST_BOOTSTRAP_STEP="$step_name"
 	HOST_ERROR="$message"
-	write_host_state "$STATE_FILE" || true
+	write_host_state "$STATE_FILE" || printf 'bootstrap: cannot write the state record at %s\n' "$STATE_FILE" >&2
 	signal_status
 	printf 'bootstrap failed at %s: %s\n' "$step_name" "$message" >&2
 	exit "$code"
 }
 
-# The work root sits directly under a root-owned /, so it is created through the privileged runner and handed to this user; everything below it is then created unprivileged, which keeps every later payload write root-free.
-ensure_work_dirs() {
-	if [ ! -d "$WORK_DIR" ] || [ ! -w "$WORK_DIR" ]; then
-		privileged mkdir -p "$WORK_DIR" || return 1
-		privileged chown "$(id -un):$(id -gn)" "$WORK_DIR" || return 1
-	fi
-	mkdir -p "$HOST_STATE_DIR" "$MODEL_DIR" "$SCRATCH_DIR"
-}
-
-# A payload that stayed root owns the state directory itself, while the control plane runs status.sh over SSH as the login user, which reads host.env and writes status.json here.
-ensure_state_dir_owner() {
-	local owner
-	owner="$(login_user_owner)"
-	if [ -z "$owner" ]; then
-		if [ "$(id -u)" -eq 0 ]; then
-			printf 'bootstrap: %s; leaving %s owned by root, which the control plane login user cannot write over SSH\n' "$(missing_login_user_reason)" "$HOST_STATE_DIR" >&2
-		fi
+# The state record is the one reading the control plane gets of a boot, so a write that fails ends the boot with that reason instead of leaving a phase the probe reads as frozen for as long as the instance lives.
+write_state_or_fail() {
+	if write_host_state "$STATE_FILE"; then
 		return 0
 	fi
-	chown "$owner" "$HOST_STATE_DIR" || return 1
-	return 0
+	fail "$EXIT_READINESS" "$1" "cannot write the state record at $STATE_FILE"
+}
+
+# The account this payload's files belong to: the login user when this process is root and can name one, because the control plane reads the state record and runs status.sh over SSH as that account, and this process's own account otherwise, which is the login user the payload re-runs itself as.
+payload_owner() {
+	local owner
+	owner="$(login_user_owner)"
+	if [ -n "$owner" ]; then
+		printf '%s' "$owner"
+		return 0
+	fi
+	printf '%s:%s' "$(id -u)" "$(id -g)"
+}
+
+# The work root sits directly under a root-owned / and the instance's startup command creates the state directory there as root before any host script exists, so both are created and handed to that account through the privileged runner whichever account this payload runs as; everything below them is then created unprivileged, which keeps every later payload write root-free.
+ensure_work_dirs() {
+	local dir owner
+	for dir in "$WORK_DIR" "$HOST_STATE_DIR"; do
+		owner="$(payload_owner)"
+		if [ "$(stat -c '%u:%g' -- "$dir" 2>/dev/null || true)" = "$owner" ]; then
+			continue
+		fi
+		privileged mkdir -p "$dir" || return 1
+		privileged chown "$owner" "$dir" || return 1
+	done
+	mkdir -p "$MODEL_DIR" "$SCRATCH_DIR"
 }
 
 if ! ensure_work_dirs; then
 	printf 'preflight: cannot create work directories under %s\n' "$WORK_DIR" >&2
-	exit "$EXIT_PREFLIGHT"
-fi
-
-if ! ensure_state_dir_owner; then
-	printf 'preflight: cannot hand %s to login user %s\n' "$HOST_STATE_DIR" "$(login_user_name)" >&2
 	exit "$EXIT_PREFLIGHT"
 fi
 
@@ -535,7 +540,7 @@ check_disk "$EXIT_SECRETS" read-secrets
 if ! load_delivered_secrets; then
 	fail "$EXIT_SECRETS" read-secrets "${SECRETS_FAILURE}"
 fi
-write_host_state "$STATE_FILE" || true
+write_state_or_fail read-secrets
 
 step pull-image
 
@@ -571,7 +576,7 @@ step ready
 HOST_PHASE=ready
 HOST_READY=true
 HOST_ERROR=""
-write_host_state "$STATE_FILE" || true
+write_state_or_fail ready
 signal_status
 
 if [ ! -s "$STATUS_FILE" ] \

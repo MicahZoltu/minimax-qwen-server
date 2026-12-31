@@ -85,8 +85,10 @@ load_delivered_secrets() {
 			SECRETS_FAILURE="could not create a temporary file to read ${source_file}"
 			return 1
 		}
+		# The copy carries the credential, so its removal is trapped the moment the copy exists rather than resting on the lines below running: a payload that ends between the copy and the removal would otherwise leave the document in the temp directory.
+		SECRETS_COPY="$readable"
+		trap 'rm -f "${SECRETS_COPY:-}"' EXIT
 		if ! privileged cat "$source_file" >"$readable" 2>/dev/null; then
-			rm -f "$readable"
 			SECRETS_FAILURE="the delivered secrets document at ${source_file} is not readable"
 			return 1
 		fi
@@ -94,6 +96,7 @@ load_delivered_secrets() {
 	. "$readable" || status=$?
 	if [ "$readable" != "$source_file" ]; then
 		rm -f "$readable"
+		SECRETS_COPY=""
 	fi
 	if [ "$status" -ne 0 ]; then
 		SECRETS_FAILURE="the delivered secrets document could not be read"

@@ -81,9 +81,8 @@ export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 }
 
 // The shipped placeholder clears the launch precondition like any other loopback origin, so a deployment nobody reaches on this machine would otherwise boot with no signal at all and mint `http://localhost` Tela links; this warns rather than refuses, because the same stored state is a working run on a workstation, and it stays out of `unconfiguredSettingsWarnings` so the launch precondition keeps its own list.
-export function placeholderOriginWarning(settings: Settings, listenHost: string): string | null {
+export function placeholderOriginWarning(settings: Settings): string | null {
 	if (settings.web.publicOrigin !== PLACEHOLDER_PUBLIC_ORIGIN) return null;
-	if (LOOPBACK_HOSTNAMES.includes(listenHost)) return null;
 	return `settings.web.publicOrigin is still the shipped placeholder ${PLACEHOLDER_PUBLIC_ORIGIN}; set the public origin in the admin UI, because the Tela links the dashboard hands out are built from it`;
 }
 

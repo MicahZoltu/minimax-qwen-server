@@ -23,6 +23,7 @@ export interface HostSecrets {
 }
 
 // The two connections the control plane makes to an instance's own files over the outbound SSH channel, and the pin both of them require: every method that reaches the instance throws `SshError` when the instance has no pinned host key, and the reason it carries reaches the instance record.
+// The transport must already be connected to the instance the alias names, because both methods run `ssh.exec` directly and that throws `SshError` on a transport nothing connected.
 export interface HostDelivery {
 	// Pushes the secrets document and then the payload archive onto the instance `alias` names, at the paths the launch command told the instance to wait for; a second call delivers again, so a reboot or a control-plane restart that lost what it pushed is served without an operator action.
 	// Throws `SshError` when a push fails, and skips the archive when the secrets push fails, so a boot never finds an archive without the secrets document beside it.

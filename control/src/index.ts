@@ -662,9 +662,9 @@ export async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
-	// A fresh install boots healthy with placeholder runtime settings and configures them through the admin UI, so these are advisory warnings rather than a startup failure; the shipped placeholder origin clears the launch precondition, so a deployment reachable from anywhere else needs this line to notice it never set one.
+	// A fresh install boots healthy with placeholder runtime settings and configures them through the admin UI, so these are advisory warnings rather than a startup failure; the shipped placeholder origin clears the launch precondition, so this line is what tells a deployment it never set one.
 	const bootWarnings = [...unconfiguredSettingsWarnings(settings)];
-	const placeholderWarning = placeholderOriginWarning(settings, LISTEN_HOST);
+	const placeholderWarning = placeholderOriginWarning(settings);
 	if (placeholderWarning !== null) bootWarnings.push(placeholderWarning);
 	for (const warning of bootWarnings) {
 		logger.warn("runtime settings are not fully configured", { warning });

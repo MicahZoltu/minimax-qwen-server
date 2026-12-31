@@ -63,6 +63,9 @@ function hostTeardownCommand(script: string): string {
 	return `if [ -f ${shellQuote(script)} ]; then ${hostScriptCommand(script)}; fi`;
 }
 
+// The host teardown stops the containers before the vendor instance goes, and an instance the control plane cannot reach has no containers it can stop: the attempt ends with the reason instead of holding the vendor terminate back and leaving a paid instance billing.
+type HostTeardownOutcome = { kind: "done" } | { kind: "busy" } | { kind: "failed"; reason: string };
+
 export class TeardownGate implements ExclusiveGate {
 	private held = false;
 
@@ -307,7 +310,7 @@ export class IdleWatchdog implements Watchdog {
 		return this.teardown(reason, force, false);
 	}
 
-	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the row the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes.
+	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the row the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes, and a host that cannot run it is terminated at the vendor anyway with that failure kept beside the reason the record settled with.
 	private async teardown(reason: string, force: boolean, recordFailure: boolean): Promise<TeardownOutcome> {
 		if (!this.gate.acquire()) {
 			return {
@@ -333,21 +336,31 @@ export class IdleWatchdog implements Watchdog {
 					};
 				}
 			}
+			let hostTeardownFailure: string | null = null;
 			const record = this.provisioner.current();
 			if (record !== null && record.ip !== null && this.ssh !== null) {
-				const completed = await this.runHostTeardown(force);
-				if (!completed) {
+				const hostTeardown = await this.runHostTeardown(force);
+				if (hostTeardown.kind === "busy") {
 					return {
 						kind: "busy",
 						reason: "work-admitted",
 						detail: "work was admitted before host teardown",
 					};
 				}
+				if (hostTeardown.kind === "failed") hostTeardownFailure = hostTeardown.reason;
 			}
+			const hostTeardownNote =
+				hostTeardownFailure === null ? null : `host teardown could not run: ${hostTeardownFailure}`;
+			const settledReason = hostTeardownNote === null ? reason : `${reason}; ${hostTeardownNote}`;
 			if (recordFailure) {
-				await this.provisioner.terminateAndFail(reason);
+				await this.provisioner.terminateAndFail(settledReason);
 			} else {
-				await this.provisioner.terminate(reason);
+				if (hostTeardownFailure !== null) {
+					this.log.warn("host teardown could not run; terminating at the vendor anyway", {
+						error: hostTeardownFailure,
+					});
+				}
+				await this.provisioner.terminate(settledReason);
 			}
 			return { kind: "terminated" };
 		} finally {
@@ -366,35 +379,33 @@ export class IdleWatchdog implements Watchdog {
 		return true;
 	}
 
-	private async runHostTeardown(force: boolean): Promise<boolean> {
+	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome> {
 		const ssh = this.ssh;
-		if (ssh === null) return true;
+		if (ssh === null) return { kind: "done" };
 		const script = hostScriptPath(
 			this.constants.host.payloadDir,
 			this.constants.host.teardownScript,
 		);
 		const timeoutMs = this.constants.provision.teardownTimeoutSec * 1000;
 		let attempt = 0;
+		let reason = "the host teardown did not answer";
 		for (;;) {
 			// Work is checked only before the first host attempt. Once teardown has begun the containers may already be stopped, so returning busy would leave a non-serving instance billing forever; queued jobs persist and run on the next provision.
 			if (attempt === 0) {
-				if (this.hasRunningJob()) return false;
-				if (!force && this.hasWork()) return false;
+				if (this.hasRunningJob()) return { kind: "busy" };
+				if (!force && this.hasWork()) return { kind: "busy" };
 			}
 			try {
 				const result = await ssh.exec(hostTeardownCommand(script), { timeoutMs });
-				if (result.code === 0) return true;
+				if (result.code === 0) return { kind: "done" };
+				reason = `exit ${result.code}`;
 			} catch (error) {
 				if (!isSshError(error)) throw error;
-				this.log.warn("host teardown attempt failed", {
-					attempt: attempt + 1,
-					error: errorMessage(error),
-				});
+				reason = errorMessage(error);
 			}
 			attempt += 1;
-			if (attempt >= this.maxTeardownAttempts) {
-				throw new ProvisionError("teardown", "host teardown failed");
-			}
+			this.log.warn("host teardown attempt failed", { attempt, error: reason });
+			if (attempt >= this.maxTeardownAttempts) return { kind: "failed", reason };
 			await this.sleep(this.backoff(attempt));
 		}
 	}

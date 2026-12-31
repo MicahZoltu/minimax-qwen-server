@@ -444,7 +444,8 @@ describe("IdleWatchdog teardown", () => {
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
-	test("surfaces a teardown failure without terminating", async () => {
+	// A host teardown that keeps failing never holds the vendor terminate back: the paid instance is terminated anyway, with the reason its containers were not stopped carried beside the reason the record settled with.
+	test("terminates at the vendor when the host teardown keeps failing, keeping that failure on the reason", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
@@ -454,8 +455,10 @@ describe("IdleWatchdog teardown", () => {
 		}
 		const watchdog = makeWatchdog(ssh);
 
-		await expect(watchdog.runOnce(base + 21 * MINUTE)).rejects.toThrow(/host teardown failed/);
-		expect(provisioner.terminateCalls).toHaveLength(0);
+		await watchdog.runOnce(base + 21 * MINUTE);
+
+		expect(ssh.execCalls).toHaveLength(5);
+		expect(provisioner.terminateCalls).toEqual([`${"idle 21m >= 20m"}; host teardown could not run: exit 1`]);
 	});
 
 	test("does nothing without a ready instance", async () => {

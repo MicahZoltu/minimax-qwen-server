@@ -575,11 +575,11 @@ describe("unconfiguredSettingsWarnings", () => {
 
 // The shipped placeholder clears the launch precondition like any other loopback origin, so a deployment that never set an origin needs one line to notice instead of minting `http://localhost` links in silence; it warns rather than refuses, because the workstation run the placeholder is right for keeps launching.
 describe("placeholderOriginWarning", () => {
-	test("warns when the stored origin is still the shipped placeholder on a listener reachable from elsewhere", () => {
+	test("warns when the stored origin is still the shipped placeholder", () => {
 		const settings: Settings = makeSettings();
 		settings.web.publicOrigin = defaultRuntimeSettings().web.publicOrigin;
 
-		const warning = placeholderOriginWarning(settings, "0.0.0.0");
+		const warning = placeholderOriginWarning(settings);
 
 		if (warning === null) throw new Error("expected the placeholder origin to warn");
 		expect(warning).toContain("settings.web.publicOrigin");
@@ -587,14 +587,8 @@ describe("placeholderOriginWarning", () => {
 		expect(warning).toContain("Tela links");
 	});
 
-	test("says nothing for a configured origin or a listener on loopback", () => {
-		const placeholder: Settings = makeSettings();
-		placeholder.web.publicOrigin = defaultRuntimeSettings().web.publicOrigin;
-		expect(placeholderOriginWarning(placeholder, "127.0.0.1")).toBeNull();
-
-		expect(
-			placeholderOriginWarning(makeSettings({ web: { publicOrigin: "https://control.example" } }), "0.0.0.0"),
-		).toBeNull();
+	test("says nothing for a configured origin", () => {
+		expect(placeholderOriginWarning(makeSettings({ web: { publicOrigin: "https://control.example" } }))).toBeNull();
 	});
 });
 

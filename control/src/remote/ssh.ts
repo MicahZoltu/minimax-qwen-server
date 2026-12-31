@@ -22,7 +22,7 @@ export interface CommandRunner {
 export type Sleep = (ms: number) => Promise<void>;
 
 export interface SshSecurityOptions {
-	// The file every instance's host key is pinned in, one entry per instance uuid; `SshTarget.hostKeyAlias` says why the pin is keyed that way.
+	// The file every instance's host key is pinned in; `SshTarget.hostKeyAlias` says why the pin is keyed that way.
 	knownHostsPath: string;
 	connectTimeoutSec: number;
 	keepaliveSec: number;

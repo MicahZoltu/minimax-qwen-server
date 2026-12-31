@@ -233,6 +233,7 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(e2e.ssh.pushed[1]?.command).toContain("host-payload.tar.gz");
 		const secrets = e2e.ssh.pushed[0]?.bytes ?? new Uint8Array();
 		expect(new TextDecoder().decode(secrets)).toContain("TELA_API_KEY=");
+		expect(new TextDecoder().decode(secrets)).toContain("HF_TOKEN=");
 		// Neither push may record a host key: the probe recorded the pin first and every credential-carrying connection only verifies it.
 		expect(e2e.ssh.pushed.every((push) => push.acceptNewHostKey === undefined)).toBe(true);
 		expect(e2e.ssh.pushed[0]?.command).not.toContain("TELA_API_KEY");
