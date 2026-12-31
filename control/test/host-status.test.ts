@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HostStatusError, parseHostState } from "../src/host-status.ts";
+import { HostStatusError, parseHostState, parseHostStateRecord } from "../src/host-status.ts";
 
 describe("parseHostState", () => {
 	test("reads phase, bootstrap step, ready, error, and models", () => {
@@ -94,5 +94,52 @@ describe("parseHostState", () => {
 		expect(state.phase).toBe("unknown");
 		expect(state.ready).toBe(false);
 		expect(state.models).toEqual([]);
+	});
+});
+
+describe("parseHostStateRecord", () => {
+	function record(overrides: Record<string, string> = {}): string {
+		const fields: Record<string, string> = {
+			state: "present",
+			phase: "awaiting-payload",
+			ready: "false",
+			step: "awaiting-payload",
+			error: "",
+			...overrides,
+		};
+		return Object.entries(fields)
+			.map(([name, value]) => `${name}=${value}`)
+			.join("\n");
+	}
+
+	test("reads the phase, ready flag, step, and error of a record", () => {
+		expect(parseHostStateRecord(record({ phase: "ready", ready: "true", step: "ready" }))).toEqual({
+			phase: "ready",
+			ready: true,
+			step: "ready",
+			error: null,
+		});
+		expect(parseHostStateRecord(record({ phase: "failed", error: "image pull failed: unauthorized" }))?.error).toBe(
+			"image pull failed: unauthorized",
+		);
+	});
+
+	test("answers null for an instance that holds no state record", () => {
+		expect(parseHostStateRecord("state=missing\n")).toBeNull();
+	});
+
+	test("caps the error text that reaches the record", () => {
+		const long = "e".repeat(400);
+		const parsed = parseHostStateRecord(record({ phase: "failed", error: long }));
+		expect(parsed?.error?.length).toBe(303);
+		expect(parsed?.error?.endsWith("...")).toBe(true);
+	});
+
+	// A phase or line the probe never prints is a defect in the probe or a record the host wrote in a vocabulary this build does not read, so it fails the read instead of being taken for a state the reconcile acts on.
+	test("fails a read whose phase it does not know or whose lines it cannot bind", () => {
+		expect(() => parseHostStateRecord(record({ phase: "draining-somewhere" }))).toThrow(HostStatusError);
+		expect(() => parseHostStateRecord("ready")).toThrow(/unreadable line/);
+		expect(() => parseHostStateRecord("phase=ready\n")).toThrow(/reported state nothing/);
+		expect(() => parseHostStateRecord(record({ ready: "yes" }))).toThrow(/carries ready yes/);
 	});
 });

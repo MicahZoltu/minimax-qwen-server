@@ -30,6 +30,64 @@ function parseHostModel(entry: Record<string, unknown>): HostModelState | null {
 	};
 }
 
+// The phases the host's own state record carries: the startup command writes awaiting-payload before any host script exists, bootstrap writes bootstrapping, ready, or failed, and the teardown writes draining and torn_down.
+export type HostPhase = "awaiting-payload" | "bootstrapping" | "ready" | "failed" | "draining" | "torn_down";
+
+const HOST_PHASES: readonly string[] = [
+	"awaiting-payload",
+	"bootstrapping",
+	"ready",
+	"failed",
+	"draining",
+	"torn_down",
+];
+
+export interface HostStateRecord {
+	phase: HostPhase;
+	ready: boolean;
+	step: string;
+	error: string | null;
+}
+
+// The record's error text reaches lastError, which every signed-in member reads, so it is bounded here the way the ssh, guard, and tunnel excerpts are.
+const MAX_RECORD_ERROR_CHARS = 300;
+
+function isHostPhase(value: string | undefined): value is HostPhase {
+	return value !== undefined && HOST_PHASES.includes(value);
+}
+
+// The probe prints the fields the reconcile reads off the state record one per line, so this reader never sees the record itself, which carries the engine API key; a line the probe did not print is a defect in the probe rather than a state to report, so it fails the read.
+export function parseHostStateRecord(text: string): HostStateRecord | null {
+	const fields = new Map<string, string>();
+	for (const line of text.split("\n")) {
+		if (line.length === 0) continue;
+		const separator = line.indexOf("=");
+		if (separator <= 0) throw new HostStatusError(`host state record probe printed an unreadable line: ${line}`);
+		fields.set(line.slice(0, separator), line.slice(separator + 1));
+	}
+	const state = fields.get("state");
+	if (state === "missing") return null;
+	if (state !== "present") {
+		throw new HostStatusError(`host state record probe reported state ${state ?? "nothing"}`);
+	}
+	const phase = fields.get("phase");
+	if (!isHostPhase(phase)) {
+		throw new HostStatusError(`host state record carries phase ${phase ?? "nothing"}`);
+	}
+	const ready = fields.get("ready");
+	if (ready !== "true" && ready !== "false") {
+		throw new HostStatusError(`host state record carries ready ${ready ?? "nothing"}`);
+	}
+	const error = fields.get("error") ?? "";
+	const bounded = error.length > MAX_RECORD_ERROR_CHARS ? `${error.slice(0, MAX_RECORD_ERROR_CHARS)}...` : error;
+	return {
+		phase,
+		ready: ready === "true",
+		step: fields.get("step") ?? "",
+		error: bounded.length > 0 ? bounded : null,
+	};
+}
+
 // The one reader of the status.sh document: the provisioner, admission, and the status view parse the host's wire format here, so no reader can drift about what the host reported.
 export function parseHostState(text: string): HostState {
 	const parsed = parseJsonText(text);

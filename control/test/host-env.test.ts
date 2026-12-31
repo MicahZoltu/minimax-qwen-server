@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_TELA_BODY_BYTES, controlConstants } from "../src/constants.ts";
+import { parseHostStateRecord } from "../src/host-status.ts";
+import { hostStateRecordCommand } from "../src/provisioner/host-delivery.ts";
 import { imageReferenceRefusal } from "../src/provisioner/launch-preconditions.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
@@ -1159,6 +1161,96 @@ describe("host image pull", () => {
 			expect(result.failure).not.toContain("hf_pull_secret");
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+});
+
+// The reconcile reads the state record the startup command and bootstrap leave behind, so the probe runs against a record written the way host/state.sh writes one.
+describe("host state record probe", () => {
+	function writeRecord(path: string, fields: Record<string, string>): void {
+		const assignments = Object.entries(fields).map(([name, value]) => `${name}=${value}`);
+		const written = spawnSync(
+			"bash",
+			[
+				"-c",
+				'for pair in "$@"; do printf "%q\n" "$pair"; done',
+				"_",
+				...assignments,
+			],
+			{ encoding: "utf8" },
+		);
+		if (written.status !== 0) throw new Error(`could not quote the record: ${written.stderr}`);
+		writeFileSync(path, written.stdout);
+	}
+
+	function probe(path: string): string {
+		const result = spawnSync("bash", ["-c", hostStateRecordCommand(path)], { encoding: "utf8" });
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		return result.stdout;
+	}
+
+	test("reports the phase, ready flag, step, and error of a record, and never the engine key it carries", () => {
+		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+		try {
+			const path = join(root, "host.env");
+			writeRecord(path, {
+				HOST_PHASE: "failed",
+				HOST_READY: "false",
+				HOST_BOOTSTRAP_STEP: "fetch-models",
+				HOST_ERROR: "model fetch failed with exit 1",
+				TELA_API_KEY: "engine-key-that-must-not-be-printed",
+			});
+
+			const output = probe(path);
+
+			expect(parseHostStateRecord(output)).toEqual({
+				phase: "failed",
+				ready: false,
+				step: "fetch-models",
+				error: "model fetch failed with exit 1",
+			});
+			expect(output).not.toContain("engine-key-that-must-not-be-printed");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports an instance that holds no state record at all", () => {
+		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+		try {
+			expect(parseHostStateRecord(probe(join(root, "host.env")))).toBeNull();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports nothing installed yet while the startup command waits, and installed once bootstrap is ready", () => {
+		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+		try {
+			const path = join(root, "host.env");
+			writeRecord(path, {
+				HOST_PHASE: "awaiting-payload",
+				HOST_READY: "false",
+				HOST_BOOTSTRAP_STEP: "awaiting-payload",
+				HOST_ERROR: "",
+			});
+			const waiting = parseHostStateRecord(probe(path));
+			expect(waiting?.phase).toBe("awaiting-payload");
+			expect(waiting?.ready).toBe(false);
+			expect(waiting?.error).toBeNull();
+
+			writeRecord(path, {
+				HOST_PHASE: "ready",
+				HOST_READY: "true",
+				HOST_BOOTSTRAP_STEP: "ready",
+				HOST_ERROR: "",
+			});
+			const installed = parseHostStateRecord(probe(path));
+			expect(installed?.phase).toBe("ready");
+			expect(installed?.ready).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

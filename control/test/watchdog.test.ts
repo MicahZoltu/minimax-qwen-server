@@ -16,6 +16,7 @@ import type {
 	ActivityKind,
 	ExecOptions,
 	ExecResult,
+	HostPayloadReconcile,
 	InstanceRecord,
 	Job,
 	JobFilter,
@@ -75,8 +76,14 @@ class FakeActivity implements ActivitySource {
 class FakeProvisioner implements WatchdogProvisioner {
 	record: InstanceRecord | null = null;
 	terminateCalls: string[] = [];
+	// The reason a record torn down with the failure kept on it settled with, kept apart from a deliberate terminate.
+	failureCalls: string[] = [];
 	terminateError: Error | null = null;
 	idleUpdates: Array<string | null> = [];
+	bootInFlightValue = false;
+	// What the instance reports it holds, and how many times the reconcile asked.
+	reconcileOutcome: HostPayloadReconcile = { kind: "none", reason: "the instance holds its payload" };
+	reconcileCalls = 0;
 
 	current(): InstanceRecord | null {
 		return this.record;
@@ -85,6 +92,18 @@ class FakeProvisioner implements WatchdogProvisioner {
 		this.terminateCalls.push(reason);
 		if (this.terminateError !== null) throw this.terminateError;
 		this.record = null;
+	}
+	async terminateAndFail(reason: string): Promise<void> {
+		this.failureCalls.push(reason);
+		if (this.terminateError !== null) throw this.terminateError;
+		this.record = null;
+	}
+	bootInFlight(): boolean {
+		return this.bootInFlightValue;
+	}
+	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
+		this.reconcileCalls += 1;
+		return this.reconcileOutcome;
 	}
 	markIdle(idleSince: string | null): void {
 		this.idleUpdates.push(idleSince);
@@ -371,7 +390,7 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
@@ -419,8 +438,8 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -514,8 +533,8 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
@@ -532,9 +551,135 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
+	});
+
+	// A payload-less instance has no teardown script, so the host teardown asks whether the payload is there instead of failing on a file the instance never received and leaving the vendor instance running behind it.
+	test("asks whether the payload is installed before running the host teardown", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const ssh = new FakeTeardownSsh();
+		const watchdog = makeWatchdog(ssh);
+
+		await watchdog.runOnce(base + 21 * MINUTE);
+
+		expect(ssh.execCalls).toEqual([
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+		]);
+	});
+
+	test("tears down a launching record nothing is driving and keeps the reason on the row", async () => {
+		const base = clock.now;
+		provisioner.record = { ...readyRecord(new Date(base).toISOString()), status: "launching" };
+		const ssh = new FakeTeardownSsh();
+		const watchdog = makeWatchdog(ssh);
+
+		const decision = await watchdog.runOnce(base + MINUTE);
+
+		expect(decision.action).toBe("teardown");
+		expect(decision.reason).toBe("the instance was launching with nothing driving it");
+		expect(provisioner.failureCalls).toEqual(["the instance was launching with nothing driving it"]);
+		expect(provisioner.terminateCalls).toEqual([]);
+	});
+
+	test("tears down a booting record nothing is driving and keeps the reason on the row", async () => {
+		const base = clock.now;
+		provisioner.record = { ...readyRecord(new Date(base).toISOString()), status: "booting" };
+		const watchdog = makeWatchdog(new FakeTeardownSsh());
+
+		const decision = await watchdog.runOnce(base + MINUTE);
+
+		expect(decision.action).toBe("teardown");
+		expect(provisioner.failureCalls).toEqual(["the instance was booting with nothing driving it"]);
+	});
+
+	test("leaves a booting record alone while the control plane is driving its boot", async () => {
+		const base = clock.now;
+		provisioner.record = { ...readyRecord(new Date(base).toISOString()), status: "booting" };
+		provisioner.bootInFlightValue = true;
+		const watchdog = makeWatchdog(new FakeTeardownSsh());
+
+		const decision = await watchdog.runOnce(base + MINUTE);
+
+		expect(decision.action).toBe("none");
+		expect(decision.reason).toBe("instance not ready");
+		expect(provisioner.failureCalls).toEqual([]);
+		expect(provisioner.terminateCalls).toEqual([]);
+		// A booting record is not the reconcile's to read: the launch chain owns the payload while it runs.
+		expect(provisioner.reconcileCalls).toBe(0);
+	});
+
+	test("asks the provisioner to reconcile the payload on a ready instance", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const watchdog = makeWatchdog();
+
+		const decision = await watchdog.runOnce(base + MINUTE);
+
+		expect(decision.action).toBe("none");
+		expect(provisioner.reconcileCalls).toBe(1);
+		expect(provisioner.terminateCalls).toEqual([]);
+	});
+
+	test("leaves the instance alone while a job is running", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		queue.jobs.push(makeJob("tela", "running", "job-running"));
+		const watchdog = makeWatchdog();
+
+		await watchdog.runOnce(base + MINUTE);
+
+		expect(provisioner.reconcileCalls).toBe(0);
+	});
+
+	test("leaves the instance alone while another instance operation holds the shared gate", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const gate = new TeardownGate();
+		expect(gate.acquire()).toBe(true);
+		const watchdog = new IdleWatchdog({
+			queue,
+			activity,
+			hub,
+			provisioner,
+			constants,
+			gate,
+			ssh: null,
+			logger: new Logger("error", () => {}, null),
+			clock: clock.clock,
+			sleep: clock.sleep,
+		});
+
+		await watchdog.runOnce(base + MINUTE);
+
+		expect(provisioner.reconcileCalls).toBe(0);
+		expect(provisioner.terminateCalls).toEqual([]);
+	});
+
+	// A payload that cannot be made to land leaves an instance that cannot serve, so the tick stops paying for it and keeps the reason on the row.
+	test("tears the instance down when the reconcile abandons the payload", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		provisioner.reconcileOutcome = {
+			kind: "abandoned",
+			reason: "the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+		};
+		const ssh = new FakeTeardownSsh();
+		const watchdog = makeWatchdog(ssh);
+
+		await watchdog.runOnce(base + MINUTE);
+
+		expect(provisioner.failureCalls).toEqual([
+			"the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+		]);
+		expect(provisioner.terminateCalls).toEqual([]);
 	});
 
 	test("does not tear down a failed instance without a uuid", async () => {
@@ -583,7 +728,7 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
@@ -621,7 +766,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(ssh.execCalls).toEqual([
-			"bash '/opt/tela-control/host/teardown.sh'",
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -680,6 +825,9 @@ describe("IdleWatchdog drain semantics", () => {
 				record = null;
 				throw new MassedNotFoundError(404, "not_found", "instance is gone");
 			},
+			async terminateAndFail(): Promise<void> {},
+			bootInFlight: () => false,
+			reconcileHostPayload: async () => ({ kind: "none", reason: "" }),
 			markIdle(): void {},
 		};
 		const watchdog = new IdleWatchdog({

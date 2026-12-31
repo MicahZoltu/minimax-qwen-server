@@ -28,6 +28,7 @@ import {
 	createHostDelivery,
 	hostPayloadArchivePath,
 	hostSecretsPath,
+	hostStateRecordPath,
 } from "../src/provisioner/host-delivery.ts";
 import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
@@ -87,6 +88,9 @@ class FakeSsh implements SshTransport {
 	probeHostKeyPolicies: Array<boolean | undefined> = [];
 	// The commands whose push fails, so a delivery failure is exercised at either file.
 	pushFailures: string[] = [];
+	// What the instance's own state record answers each reconcile read, in order, falling back to one that reports a ready instance.
+	stateRecords: ExecResult[] = [];
+	stateRecordReads = 0;
 	trueThrows = false;
 	trueResult: ExecResult | null = null;
 	statusQueue: ExecResult[] = [];
@@ -124,6 +128,10 @@ class FakeSsh implements SshTransport {
 		if (command.includes("up.sh")) {
 			this.upCalls.push(command);
 			return { code: 0, stdout: "", stderr: "" };
+		}
+		if (command.includes(hostStateRecordPath())) {
+			this.stateRecordReads += 1;
+			return this.stateRecords.shift() ?? { code: 0, stdout: stateRecord("ready", true), stderr: "" };
 		}
 		return { code: 0, stdout: "", stderr: "" };
 	}
@@ -288,6 +296,17 @@ function refusedProvisionFailure(start: RestartStart): ProvisionError {
 	return start.error;
 }
 
+// What the probe reads off the instance's state record, which is the same reading the launch command and bootstrap leave behind.
+function stateRecord(phase: string, ready: boolean, detail: { step?: string; error?: string } = {}): string {
+	return [
+		"state=present",
+		`phase=${phase}`,
+		`ready=${ready ? "true" : "false"}`,
+		`step=${detail.step ?? phase}`,
+		`error=${detail.error ?? ""}`,
+	].join("\n") + "\n";
+}
+
 function readyStatus(): string {
 	const state: HostState = {
 		phase: "ready",
@@ -450,6 +469,22 @@ function makeProvisioner(
 			}),
 		}),
 		controlKeyRegistration,
+	});
+}
+
+// The watchdog tick the running control plane drives, over the real provisioner; the host teardown is skipped unless a test passes the transport that carries it, because most of these tests are about what the tick decides and what the record keeps.
+function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport | null = null): IdleWatchdog {
+	return new IdleWatchdog({
+		queue: new DbQueueStore(db),
+		activity: { lastActivityAt: () => null, lastActivityPerUser: () => new Map() },
+		hub,
+		provisioner,
+		constants,
+		gate,
+		ssh: teardownSsh,
+		logger: new Logger("error", () => {}, null),
+		clock: clock.clock,
+		sleep: clock.sleep,
 	});
 }
 
@@ -2660,22 +2695,238 @@ describe("InstanceProvisioner host delivery", () => {
 	});
 });
 
-describe("InstanceProvisioner failure kept after an error-driven teardown", () => {
-	function watchdogFor(provisioner: InstanceProvisioner): IdleWatchdog {
-		return new IdleWatchdog({
-			queue: new DbQueueStore(db),
-			activity: { lastActivityAt: () => null, lastActivityPerUser: () => new Map() },
-			hub,
-			provisioner,
-			constants,
-			gate,
-			ssh: null,
-			logger: new Logger("error", () => {}, null),
-			clock: clock.clock,
-			sleep: clock.sleep,
-		});
+describe("InstanceProvisioner host payload reconcile", () => {
+	function bootedToReady(): InstanceProvisioner {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		return makeProvisioner();
 	}
 
+	test("pushes the secrets and the payload again to an instance waiting for them", async () => {
+		const provisioner = bootedToReady();
+		expect((await provisioner.ensureInstance()).status).toBe("ready");
+		expect(ssh.pushes).toHaveLength(2);
+
+		// A Massed restart re-runs the startup command, which waits for what the control plane pushes, so the instance reports awaiting-payload while the record still says ready.
+		ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
+		const outcome = await provisioner.reconcileHostPayload();
+
+		expect(outcome).toEqual({ kind: "delivered" });
+		expect(ssh.pushes).toHaveLength(4);
+		expect(ssh.pushes[2]?.command).toContain("host-secrets.env");
+		expect(ssh.pushes[3]?.command).toContain("host-payload.tar.gz");
+		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toBe(
+			"HF_TOKEN='hf-secret'\nTELA_API_KEY='stored-key-session-1'\n",
+		);
+	});
+
+	test("pushes to an instance whose state record is gone", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({ code: 0, stdout: "state=missing\n", stderr: "" });
+
+		expect(await provisioner.reconcileHostPayload()).toEqual({ kind: "delivered" });
+		expect(ssh.pushes).toHaveLength(4);
+	});
+
+	test("leaves an instance that holds its payload alone, whether it is ready or still installing", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({ code: 0, stdout: stateRecord("ready", true), stderr: "" });
+		ssh.stateRecords.push({ code: 0, stdout: stateRecord("bootstrapping", false), stderr: "" });
+
+		expect((await provisioner.reconcileHostPayload()).kind).toBe("none");
+		expect((await provisioner.reconcileHostPayload()).kind).toBe("none");
+		expect(ssh.pushes).toHaveLength(2);
+	});
+
+	test("abandons an instance whose own boot failed, naming the host's reason", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({
+			code: 0,
+			stdout: stateRecord("failed", false, {
+				step: "fetch-models",
+				error: "model fetch failed with exit 1",
+			}),
+			stderr: "",
+		});
+
+		const outcome = await provisioner.reconcileHostPayload();
+
+		expect(outcome).toEqual({
+			kind: "abandoned",
+			reason: "the instance's boot failed: model fetch failed with exit 1",
+		});
+		expect(ssh.pushes).toHaveLength(2);
+	});
+
+	// The pushes are bounded, so an instance that keeps losing what it was given stops costing money instead of being pushed to forever.
+	test("stops pushing after three attempts and reports the instance abandoned", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		for (let push = 0; push < 4; push += 1) {
+			ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
+		}
+
+		const outcomes = [
+			await provisioner.reconcileHostPayload(),
+			await provisioner.reconcileHostPayload(),
+			await provisioner.reconcileHostPayload(),
+			await provisioner.reconcileHostPayload(),
+		];
+
+		expect(outcomes.map((outcome) => outcome.kind)).toEqual(["delivered", "delivered", "delivered", "abandoned"]);
+		const abandoned = outcomes[3];
+		if (abandoned === undefined || abandoned.kind !== "abandoned") throw new Error("expected an abandoned outcome");
+		expect(abandoned.reason).toContain("after 3 pushes");
+		expect(abandoned.reason).toContain("installed nothing");
+		// Two pushes on the boot and three more on the reconcile: the fourth read asks the instance and pushes nothing.
+		expect(ssh.pushes).toHaveLength(8);
+	});
+
+	test("counts a failed push against the same bound and names ssh's reason", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.pushFailures = ["host-secrets.env"];
+		for (let push = 0; push < 3; push += 1) {
+			ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
+		}
+
+		const first = await provisioner.reconcileHostPayload();
+		const second = await provisioner.reconcileHostPayload();
+		const third = await provisioner.reconcileHostPayload();
+
+		expect(first.kind).toBe("none");
+		expect(second.kind).toBe("none");
+		expect(third.kind).toBe("abandoned");
+		if (third.kind !== "abandoned") throw new Error("expected an abandoned outcome");
+		expect(third.reason).toContain("host payload re-delivery failed: host secrets push exit 255");
+	});
+
+	// A Massed restart re-runs the startup command and keeps nothing the control plane pushed, so the instance waits for its payload while the record still says ready: the tick serves it with no operator action.
+	test("serves a rebooted instance again from the watchdog tick", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(ssh.pushes).toHaveLength(4);
+		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toContain(
+			"TELA_API_KEY='stored-key-session-1'",
+		);
+		// The tick asked the instance what it holds rather than trusting the record.
+		expect(ssh.stateRecordReads).toBe(1);
+	});
+
+	// An instance that cannot be given its payload back cannot serve, so the tick stops paying for it and the record keeps why.
+	test("tears the instance down with the reason when the payload cannot be made to land", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.pushFailures = ["host-secrets.env"];
+		for (let push = 0; push < 3; push += 1) {
+			ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
+		}
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+		await watchdogFor(provisioner).runOnce(clock.now);
+		expect(massed.terminateCalls).toEqual([]);
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		const record = provisioner.current();
+		expect(record?.status).toBe("error");
+		expect(record?.lastError).toContain("host payload re-delivery failed: host secrets push exit 255");
+		expect(record?.terminatedAt).not.toBeNull();
+	});
+
+	// An instance the control plane never managed to deliver to has no payload to tear down, so the host teardown still finishes and the paid instance is terminated with the delivery failure on the record.
+	test("finishes the teardown of an instance whose payload never landed", async () => {
+		massed.instance = massedInstance();
+		ssh.pushFailures = ["host-secrets.env"];
+		const provisioner = makeProvisioner();
+		const failed = await provisioner.ensureInstance();
+		expect(failed.status).toBe("error");
+		expect(failed.lastError).toContain("host delivery failed");
+
+		await watchdogFor(provisioner, ssh).runOnce(clock.now);
+
+		expect(ssh.execCalls.filter((command) => command.includes("host/teardown.sh"))).toEqual([
+			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+		]);
+		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
+		expect(provisioner.current()).toBeNull();
+		expect(provisioner.settledError()).toContain("host delivery failed");
+	});
+
+	// A control plane that died mid-boot leaves the record booting with nothing driving it, and the instance is paid for while it sits there: the tick tears it down at the vendor and the reason outlives the instance.
+	test("tears down a booting record nothing is driving and keeps the failure after the instance is gone", async () => {
+		db.upsertInstance(seededRecord({ status: "booting", readyAt: null }));
+		massed.instance = massedInstance();
+		const provisioner = makeProvisioner();
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(provisioner.current()?.status).toBe("error");
+		expect(provisioner.current()?.lastError).toBe("the instance was booting with nothing driving it");
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(provisioner.current()).toBeNull();
+		expect(provisioner.settledError()).toBe("the instance was booting with nothing driving it");
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		expect(view.status).toBe("absent");
+		expect(view.lastError).toBe("the instance was booting with nothing driving it");
+	});
+
+	// A launch that never received a vendor id has no vendor instance to ask about, so the tick settles the record with the reason and calls nothing at the vendor.
+	test("settles a launching record nothing is driving with the reason and no vendor call", async () => {
+		db.upsertInstance(seededRecord({ status: "launching", uuid: "", ip: null, readyAt: null, launchedAt: null }));
+		const provisioner = makeProvisioner();
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(massed.terminateCalls).toEqual([]);
+		expect(provisioner.current()?.lastError).toBe("the instance was launching with nothing driving it");
+		expect(provisioner.current()?.terminatedAt).not.toBeNull();
+	});
+
+	// The host's own error text reaches lastError, which every signed-in member reads, so it is redacted like every other record write.
+	test("redacts a credential the host's own failure names", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({
+			code: 0,
+			stdout: stateRecord("failed", false, { error: "engine start failed: TELA_API_KEY='leaked-engine-key'" }),
+			stderr: "",
+		});
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		const record = provisioner.current();
+		expect(record?.lastError).toContain("the instance's boot failed");
+		expect(record?.lastError).not.toContain("leaked-engine-key");
+		expect(record?.lastError).toContain("TELA_API_KEY=[redacted]");
+	});
+
+	// The payload's own status script does not exist before the payload lands, so a read that fails is no evidence the instance lost anything, and the next tick reads again.
+	test("reports nothing to do when the state record cannot be read", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({ code: 255, stdout: "", stderr: 'Load key "/keys/id_ed25519": invalid format.' });
+
+		const outcome = await provisioner.reconcileHostPayload();
+
+		if (outcome.kind !== "none") throw new Error("expected nothing to do");
+		expect(outcome.reason).toContain("host state record read exit 255");
+		expect(outcome.reason).toContain('Load key "<private key path>"');
+		expect(ssh.pushes).toHaveLength(2);
+	});
+});
+
+describe("InstanceProvisioner failure kept after an error-driven teardown", () => {
 	function hostFailureStatus(error: string): string {
 		return JSON.stringify({
 			host: {

@@ -3,10 +3,11 @@ import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { MassedNotFoundError } from "../massed/types.ts";
-import { hostScriptCommand, isSshError, type Sleep } from "../remote/ssh.ts";
+import { hostScriptCommand, isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type {
 	ActivityKind,
 	ExclusiveGate,
+	HostPayloadReconcile,
 	InstanceRecord,
 	QueueStore,
 	SseEvent,
@@ -30,7 +31,13 @@ export interface ActivitySource {
 export interface WatchdogProvisioner {
 	current(): InstanceRecord | null;
 	terminate(reason: string): Promise<void>;
+	// Tears the instance down and keeps the reason on the row, for a record nothing could finish; the watchdog reads nothing back from it, so the port promises none.
+	terminateAndFail(reason: string): Promise<unknown>;
 	markIdle(idleSince: string | null): void;
+	// Reports whether this process is driving the current record's launch or boot, which is what tells a record still making progress from one nothing advances.
+	bootInFlight(): boolean;
+	// Asks the instance what it holds and pushes again when it lost what it was given, bounded; an abandoned outcome means the instance cannot be made to serve and is to be torn down with the reason recorded.
+	reconcileHostPayload(): Promise<HostPayloadReconcile>;
 }
 
 export interface WatchdogDeps {
@@ -50,6 +57,11 @@ export interface WatchdogDeps {
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TEARDOWN_ATTEMPTS = 5;
 const DRAIN_POLL_INTERVAL_MS = 1000;
+
+// The payload may never have reached the instance, and an instance with none has no containers to stop, so the guard ends the host teardown successfully instead of failing it and leaving the vendor terminate blocked behind a retry that can never succeed.
+function hostTeardownCommand(script: string): string {
+	return `if [ -f ${shellQuote(script)} ]; then ${hostScriptCommand(script)}; fi`;
+}
 
 export class TeardownGate implements ExclusiveGate {
 	private held = false;
@@ -103,6 +115,7 @@ export class IdleWatchdog implements Watchdog {
 
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private retryingTermination = false;
+	private reconciling = false;
 	private lastTouchAt = 0;
 	private readonly lastTouchByUser = new Map<number, number>();
 	private readonly emitted = new Set<number>();
@@ -222,10 +235,37 @@ export class IdleWatchdog implements Watchdog {
 				reason: "retrying terminate",
 			};
 		}
+		// A launching or booting record nothing is driving can never become ready on its own, so the paid instance is torn down with the reason kept on the row rather than left billing in a state nothing advances.
+		if (record !== null && (record.status === "launching" || record.status === "booting") && !this.provisioner.bootInFlight()) {
+			const reason = `the instance was ${record.status} with nothing driving it`;
+			await this.teardown(reason, false, true);
+			return { action: "teardown", idleMs: 0, queueDepth: this.queue.depth(), reason };
+		}
 		this.reconcileIdle(now);
 		const decision = this.evaluate(now);
-		if (decision.action === "teardown") await this.drainAndTeardown(decision.reason, false);
+		if (decision.action === "teardown") {
+			await this.drainAndTeardown(decision.reason, false);
+			return decision;
+		}
+		await this.reconcileHost();
 		return decision;
+	}
+
+	// An instance that lost the payload archive or the secrets document it was given cannot come back on its own, so every tick asks the provisioner to read the instance's own state record and push both again when nothing is installed. A running job holds the engine a re-delivered payload brings back, and another instance operation holds the shared gate, so both leave the instance alone until they settle; a payload that cannot be made to land ends in teardown with the reason recorded.
+	// A read and two pushes can outlast the poll interval, so a tick that arrives while a reconcile runs leaves it to finish rather than counting a second attempt against the same instance.
+	private async reconcileHost(): Promise<void> {
+		if (this.reconciling) return;
+		const record = this.provisioner.current();
+		if (record === null || record.status !== "ready") return;
+		if (this.hasRunningJob() || this.gate.exclusive()) return;
+		this.reconciling = true;
+		try {
+			const outcome = await this.provisioner.reconcileHostPayload();
+			if (outcome.kind !== "abandoned") return;
+			await this.teardown(outcome.reason, true, true);
+		} finally {
+			this.reconciling = false;
+		}
 	}
 
 	private async retryTermination(): Promise<void> {
@@ -264,6 +304,11 @@ export class IdleWatchdog implements Watchdog {
 	}
 
 	async drainAndTeardown(reason: string, force = false): Promise<TeardownOutcome> {
+		return this.teardown(reason, force, false);
+	}
+
+	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the row the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes.
+	private async teardown(reason: string, force: boolean, recordFailure: boolean): Promise<TeardownOutcome> {
 		if (!this.gate.acquire()) {
 			return {
 				kind: "busy",
@@ -299,7 +344,11 @@ export class IdleWatchdog implements Watchdog {
 					};
 				}
 			}
-			await this.provisioner.terminate(reason);
+			if (recordFailure) {
+				await this.provisioner.terminateAndFail(reason);
+			} else {
+				await this.provisioner.terminate(reason);
+			}
 			return { kind: "terminated" };
 		} finally {
 			this.gate.release();
@@ -333,7 +382,7 @@ export class IdleWatchdog implements Watchdog {
 				if (!force && this.hasWork()) return false;
 			}
 			try {
-				const result = await ssh.exec(hostScriptCommand(script), { timeoutMs });
+				const result = await ssh.exec(hostTeardownCommand(script), { timeoutMs });
 				if (result.code === 0) return true;
 			} catch (error) {
 				if (!isSshError(error)) throw error;

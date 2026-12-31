@@ -119,8 +119,20 @@ export interface Provisioner {
 	refresh(): Promise<InstanceRecord>;
 	startRestart(): Promise<RestartStart>;
 	terminate(reason: string): Promise<void>;
+	// Tears the instance down and keeps the reason on the row, for a record nothing could finish; no caller reads the settled record back.
+	terminateAndFail(reason: string): Promise<unknown>;
+	// Reports whether this process is driving the current record's launch or boot, so a launching or booting record nothing drives can be told from one still making progress.
+	bootInFlight(): boolean;
+	// Asks the instance what it holds and pushes the payload and secrets again when it lost what it was given, bounded; an abandoned outcome means the instance cannot be made to serve.
+	reconcileHostPayload(): Promise<HostPayloadReconcile>;
 	markIdle(idleSince: string | null): void;
 }
+
+// The outcome of asking an instance whether it still holds the payload archive and the secrets document it was given: nothing to do, a fresh push landed, or the payload could not be made to land and the paid instance is abandoned with the reason recorded.
+export type HostPayloadReconcile =
+	| { kind: "none"; reason: string }
+	| { kind: "delivered" }
+	| { kind: "abandoned"; reason: string };
 
 export interface ExclusiveGate {
 	exclusive(): boolean;

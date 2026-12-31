@@ -46,6 +46,27 @@ export function hostSecretsPath(payloadDir: string): string {
 	return join(payloadDir, SECRETS_FILE_NAME);
 }
 
+// The state record the startup command writes before any host script exists and bootstrap rewrites at each step: the one reading of an instance that answers before the payload is installed, which is exactly when the control plane has to push it again.
+export function hostStateRecordPath(): string {
+	return "/scratch/state/host.env";
+}
+
+// The state record carries the engine API key, so the probe sources it on the instance and prints only the fields the reconcile reads; an instance whose record is missing or unreadable answers that it holds none rather than failing the read, because a record the control plane can still repair must not read as an unreadable instance.
+export function hostStateRecordCommand(recordPath: string): string {
+	const script = [
+		"set +eu",
+		`file=${shellQuote(recordPath)}`,
+		'if [ ! -f "$file" ]; then printf "state=missing\\n"; exit 0; fi',
+		'if ! . "$file" >/dev/null 2>&1; then printf "state=missing\\n"; exit 0; fi',
+		'printf "state=present\\n"',
+		'printf "phase=%s\\n" "${HOST_PHASE:-}"',
+		'printf "ready=%s\\n" "${HOST_READY:-}"',
+		'printf "step=%s\\n" "${HOST_BOOTSTRAP_STEP:-}"',
+		'printf "error=%s\\n" "$(printf "%s" "${HOST_ERROR:-}" | tr "\\n" " ")"',
+	].join("; ");
+	return `bash -c ${shellQuote(script)}`;
+}
+
 // The document is sourced by host/bootstrap.sh, so every value is shell-quoted: a token carrying a quote, a space, or a newline reaches the payload as one value instead of as shell syntax.
 export function renderHostSecretsDocument(secrets: HostSecrets): string {
 	const lines: string[] = [];

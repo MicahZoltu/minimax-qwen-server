@@ -33,6 +33,7 @@ import type {
 	ExecOptions,
 	ExecResult,
 	GpuSku,
+	HostPayloadReconcile,
 	InstanceRecord,
 	Job,
 	LaunchOptions,
@@ -426,6 +427,22 @@ export class FakeProvisioner implements Provisioner {
 		this.terminateCalls.push(reason);
 		if (this.record !== null && this.record.status === "error") this.settled = this.record.lastError;
 		this.record = null;
+	}
+	terminateFailures: string[] = [];
+	async terminateAndFail(reason: string): Promise<void> {
+		this.terminateFailures.push(reason);
+		this.settled = reason;
+		this.record = null;
+	}
+	bootInFlightValue = false;
+	bootInFlight(): boolean {
+		return this.bootInFlightValue;
+	}
+	reconcileOutcome: HostPayloadReconcile = { kind: "none", reason: "" };
+	reconcileCalls = 0;
+	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
+		this.reconcileCalls += 1;
+		return this.reconcileOutcome;
 	}
 	markIdle(idleSince: string | null): void {
 		if (this.record !== null) this.record = { ...this.record, idleSince };

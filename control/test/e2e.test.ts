@@ -399,7 +399,7 @@ describe("e2e: idle teardown", () => {
 		queue.settle(job.id, "completed");
 		decision = await watchdog.runOnce(past);
 		expect(decision.action).toBe("teardown");
-		expect(e2e.ssh.teardownCalls).toEqual(["bash '/opt/tela-control/host/teardown.sh'"]);
+		expect(e2e.ssh.teardownCalls).toEqual(["if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi"]);
 		expect(e2e.massed.requests.some((entry) => entry.path === "/instance/terminate")).toBe(true);
 		expect(provisioner.current()).toBeNull();
 	});
