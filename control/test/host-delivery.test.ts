@@ -229,8 +229,10 @@ describe("host delivery", () => {
 	});
 
 	// The filesystem reports a known-hosts file this process may not read only by throwing, and the reconcile rethrows an exception that is neither an SshError nor a ProvisionError, so an unclassified read failure would end every watchdog tick while the instance bills.
+	// The file is absent to a stat as well, which is what a permission fault on the directory holding the pin looks like, so a probe of its own would read that fault as no pin and abandon a working instance on the first tick: the errno of the read names it instead.
 	test("reports an unreadable known-hosts file as an ssh failure and pushes nothing", async () => {
 		const files = hostFiles();
+		files.files.delete(KNOWN_HOSTS_PATH);
 		files.readFile = async (path: string) => {
 			throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: "EACCES" });
 		};
@@ -244,6 +246,7 @@ describe("host delivery", () => {
 			);
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
 		expect(failure.message).toContain("the pinned host keys could not be read");
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);

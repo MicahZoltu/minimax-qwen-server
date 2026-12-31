@@ -567,6 +567,11 @@ export const immediateSleep = (_ms: number): Promise<void> =>
 // A never-settling delay lets a caller observe an abort before the delay elapses without a real timer.
 export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() => {});
 
+// The errno shape the platform reports for a path that is not in the map, so a branch on the read's own code is exercised the way the real leaf reports it.
+function missingFileError(path: string): Error & { code: string } {
+	return Object.assign(new Error(`ENOENT: no such file or directory, open '${path}'`), { code: "ENOENT" });
+}
+
 export class FakeFileAccess implements FileAccess {
 	readonly files = new Map<string, Uint8Array>();
 	// A test overrides a file's reported size here, so a byte cap can be exercised without allocating the bytes it counts.
@@ -587,10 +592,11 @@ export class FakeFileAccess implements FileAccess {
 		return false;
 	}
 
+	// The real leaf reads through `readFileSync`, which reports a path it cannot open as an errno error, and the host key pin check branches on that code: ENOENT is an absent file while any other code is a read this process may not make.
 	async readFile(path: string): Promise<Uint8Array> {
 		this.readFileCalls.push(path);
 		const bytes = this.files.get(path);
-		if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
+		if (bytes === undefined) throw missingFileError(path);
 		return bytes;
 	}
 

@@ -167,12 +167,13 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 	const archiveCommand = payloadPushCommand(options.payloadDir, archivePath);
 	const probeCommand = hostStateProbeCommand(options.stateRecordPath, secretsFile, archivePath);
 	// The filesystem reports a known-hosts file this process may not read only by throwing, and the reconcile's fold over the typed errors rethrows anything that is not an `SshError`, so this boundary translates that failure into the transport's typed error rather than letting an errno exception end the watchdog tick it was reported in.
+	// An absent file is the errno of this read rather than a separate existence probe: `FileAccess.exists` is `existsSync`, which folds every stat failure — a containing directory this process may not traverse included — into false, and reading that as no pin abandons a working instance on the first tick.
 	const readKnownHosts = async (): Promise<string> => {
-		if (!options.files.exists(options.knownHostsPath)) return "";
 		try {
 			return new TextDecoder().decode(await options.files.readFile(options.knownHostsPath));
 		} catch (error) {
 			if (!isFileSystemError(error)) throw error;
+			if (error.code === "ENOENT") return "";
 			throw new SshError(`the pinned host keys could not be read: ${describeFileSystemError(error)}`, { cause: error });
 		}
 	};

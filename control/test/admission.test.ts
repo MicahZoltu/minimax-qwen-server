@@ -194,7 +194,7 @@ describe("host admission", () => {
 
 	test("scrubs a login user that ends exactly at the stderr excerpt cap", async () => {
 		const loginUser = "tela-operator-01";
-		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match; the filler is neither whitespace, which the excerpt collapses before it counts characters, nor a token character, which would leave the name standing inside a longer word the scrub does not match.
+		// The login user's last character is the three-hundredth and the line carries on past it, where a marker appended before the scrub would leave the value followed by a dot and out of the exact-value match; the filler is not whitespace, which the excerpt collapses before it counts characters, and the colon after it is not a token character, so the name stands as its own token for the scrub instead of inside a longer word it would not match.
 		const prefix = `WARN: ${"x".repeat(300 - 6 - loginUser.length - 1)}:`;
 		const admission = admissionOfGuardResult(
 			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
@@ -214,6 +214,7 @@ describe("host admission", () => {
 	test("scrubs a login user the stderr excerpt cap would cut in half", async () => {
 		const loginUser = "tela-operator-01";
 		// The user straddles the cap, so a cap and marker applied before the scrub would leave a prefix of the name that matches no configured value and no path.
+		// The assertion is on the name's own letters rather than on a longer fragment, because a cap that lands inside the name leaves a prefix of it that ends before any punctuation.
 		const prefix = `WARN: ${"x".repeat(300 - 6 - 5)} `;
 		const admission = admissionOfGuardResult(
 			{ code: 3, stdout: "", stderr: `${prefix}${loginUser} Permission denied (publickey).` },
@@ -226,7 +227,7 @@ describe("host admission", () => {
 		if (!result.ok) {
 			expect(result.detail.length).toBeLessThanOrEqual(303);
 			expect(result.detail.endsWith("...")).toBe(true);
-			expect(result.detail).not.toContain("tela-");
+			expect(result.detail).not.toContain("tela");
 		}
 	});
 

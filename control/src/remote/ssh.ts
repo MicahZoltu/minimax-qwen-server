@@ -148,6 +148,7 @@ async function collect(
 ): Promise<string> {
 	const reader = stream.getReader();
 	const onAbort = () => {
+		// A cancel resolves the pending read as done instead of rejecting in this runtime, so the timeout's abort closes both streams without an exception and the run ends on exit code 124; the only pipe rejection this runner folds is the standard input write's EPIPE Error, which `isPipeReadError` accepts.
 		void reader.cancel();
 	};
 	signal.addEventListener("abort", onAbort, { once: true });
