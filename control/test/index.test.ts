@@ -376,6 +376,27 @@ describe("buildApp control-plane SSH key", () => {
 		expect(massed.sshKeyCreations[0]?.name).toBe("tela control");
 	});
 
+	test("registers and reports the control-plane key name its constants carry", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		// The settings store derives the stored key's public line when it is read, so the probe after the boot compares the vendor listing against the key this boot generated.
+		const settingsStore = new DbSettingsStore(store, secrets, "/control-test/secrets", defaultRuntimeSettings());
+		const base = makeConstants();
+		const constants = { ...base, massed: { ...base.massed, controlKeyName: "tela control local" } };
+		const app = await buildApp(
+			makeDeps({ massed, secrets, settingsStore, settings: settingsStore.get(), constants }).deps,
+		);
+		await waitFor(() => app.context.prerequisites.current() !== null);
+
+		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
+		expect(massed.sshKeyCreations).toEqual([{ name: "tela control local", publicKey: publicKeyLine }]);
+		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({
+			ok: true,
+			detail: "tela control local",
+		});
+	});
+
 	test("reuses the key it registered on the next boot", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();

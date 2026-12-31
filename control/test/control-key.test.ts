@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { CONTROL_KEY_MARKER_KV_KEY, controlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, CONTROL_SSH_KEY_SUFFIX_ENV, controlConstants } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedPermissionError } from "../src/massed/types.ts";
 import {
 	MutableControlKeyRegistrationState,
+	controlKeyNameForSuffix,
 	controlledPublicKeyLine,
 	ensureControlKey,
 	isMassedSshKeyName,
@@ -678,5 +679,99 @@ describe("control-plane key name", () => {
 		expect(massed.sshKeyCreations).toHaveLength(0);
 		// A name this build cannot register is a defect rather than a vendor refusal, so it records no reason a dashboard row would show.
 		expect(deps.registration.lastFailure()).toBeNull();
+	});
+});
+
+describe("control-plane key name suffix", () => {
+	const BASE_NAME = controlConstants.massed.controlKeyName;
+	const SUFFIXED_NAME = "tela control local";
+
+	function constantsFor(controlKeyName: string): ReturnType<typeof makeConstants> {
+		const base = makeConstants();
+		return { ...base, massed: { ...base.massed, controlKeyName } };
+	}
+
+	test("keeps the default name while no suffix is set", () => {
+		expect(controlKeyNameForSuffix(BASE_NAME, undefined)).toEqual({ kind: "ok", name: "tela control" });
+		expect(controlKeyNameForSuffix(BASE_NAME, "")).toEqual({ kind: "ok", name: "tela control" });
+	});
+
+	test("joins the suffix to the default name with a space Massed accepts", () => {
+		const composed = controlKeyNameForSuffix(BASE_NAME, "local");
+		if (composed.kind !== "ok") throw new Error("expected a composed name");
+		expect(composed.name).toBe(SUFFIXED_NAME);
+		expect(isMassedSshKeyName(composed.name)).toBe(true);
+	});
+
+	test("passes the suffix through as written rather than trimming it", () => {
+		expect(controlKeyNameForSuffix(BASE_NAME, " local ")).toEqual({
+			kind: "ok",
+			name: "tela control  local ",
+		});
+	});
+
+	test("refuses a suffix that cannot name a key Massed accepts", () => {
+		for (const suffix of ["local-1", "local_1", "local/1", "local!"]) {
+			const refused = controlKeyNameForSuffix(BASE_NAME, suffix);
+			if (refused.kind !== "refusal") throw new Error("expected a refusal");
+			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
+			expect(refused.reason).toContain("letters, digits and spaces");
+		}
+	});
+
+	test("attaches the suffixed name and leaves the operator's own extra key as written", () => {
+		const attachment = sshKeyNamesToAttach(
+			settingsWith({ keyOwner: "control-plane", extraSshKeyName: "laptop" }),
+			constantsFor(SUFFIXED_NAME),
+		);
+		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_NAME, "laptop"] });
+	});
+
+	test("attaches the suffixed name once when the operator names it as their extra key too", () => {
+		const attachment = sshKeyNamesToAttach(
+			settingsWith({ keyOwner: "control-plane", extraSshKeyName: SUFFIXED_NAME }),
+			constantsFor(SUFFIXED_NAME),
+		);
+		expect(attachment).toEqual({ kind: "attach", names: [SUFFIXED_NAME] });
+	});
+
+	test("leaves another deployment's key under the unsuffixed name alone", () => {
+		// Massed holds production's key under the name this deployment registered before it was given a suffix.
+		const registered = [{ id: "key-1", name: BASE_NAME, publicKey: "ssh-ed25519 AAAAproduction" }];
+		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
+		const unattachable = unattachableSshKeyNames([SUFFIXED_NAME], registered, settings, constantsFor(SUFFIXED_NAME));
+		expect(unattachable).toEqual({ notRegistered: [SUFFIXED_NAME], mismatched: [] });
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_NAME, null)).toBe(
+			"SSH key not registered in Massed: tela control local",
+		);
+	});
+
+	test("holds the suffixed name to the control plane's own public line", () => {
+		const registered = [{ id: "key-1", name: SUFFIXED_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
+		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
+		const unattachable = unattachableSshKeyNames([SUFFIXED_NAME], registered, settings, constantsFor(SUFFIXED_NAME));
+		expect(unattachable).toEqual({ notRegistered: [], mismatched: [SUFFIXED_NAME] });
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_NAME, null)).toBe(
+			"Massed holds a different key under that name: tela control local",
+		);
+	});
+
+	test("registers the stored key under the new name when a suffix is introduced after it was registered", async () => {
+		const massed = new FakeMassed();
+		const secrets = new MemorySecretsStore();
+		const kv = new FakeKv();
+		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const stored = secrets.read("sshPrivateKey");
+		const marker = kv.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		if (marker === null) throw new Error("expected a recorded control-key public line");
+
+		await ensureControlKey({ ...makeDeps(massed, secrets, kv), keyName: SUFFIXED_NAME });
+
+		expect(secrets.read("sshPrivateKey")).toBe(stored);
+		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(marker);
+		expect(massed.sshKeyCreations).toEqual([
+			{ name: BASE_NAME, publicKey: marker },
+			{ name: SUFFIXED_NAME, publicKey: marker },
+		]);
 	});
 });

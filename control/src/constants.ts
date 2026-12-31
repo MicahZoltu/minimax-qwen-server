@@ -34,6 +34,9 @@ export const MAX_RETAINED_LOG_LINE_CHARS = 4096;
 // The kv row holding the public line of the private key the control plane generated itself: a later boot compares it against the public line the stored key yields, which is how it tells its own key from one an operator pasted, and it sits outside the settings document so no settings write can claim or drop ownership of a stored key. An empty value is the cleared marker that deleting the stored key leaves behind, and it names no key.
 export const CONTROL_KEY_MARKER_KV_KEY = "control.ssh-key-public-line";
 
+// The environment variable that appends a suffix to the name the control plane registers its own generated key under: a second control plane sharing the same Massed account, such as a local test deployment beside production, needs a name of its own, and an absent or empty value leaves the name exactly as an earlier build registered it.
+export const CONTROL_SSH_KEY_SUFFIX_ENV = "CONTROL_SSH_KEY_SUFFIX";
+
 export interface ControlConstants {
 	web: { sessionHours: number };
 	massed: {
@@ -92,7 +95,7 @@ export const controlConstants: ControlConstants = {
 		// Massed's own preconfigured image, "Ubuntu Server 24.04 w/ Drivers": the host preflight fails without the NVIDIA drivers it carries, and a bare Ubuntu 24.04 base image has none, so the launch image is pinned here rather than left to a setting an operator has to get right.
 		launchImageId: 184,
 		instanceNamePrefix: "tela-control",
-		// One fixed, deterministic name: an operator reading the Massed console sees the key came from this tool, and every later boot looks the same name up to find the one key it registered instead of registering another.
+		// One fixed, deterministic name: an operator reading the Massed console sees the key came from this tool, and every later boot looks the same name up to find the one key it registered instead of registering another. `CONTROL_SSH_KEY_SUFFIX` appends a space and the operator's suffix to it, so a deployment that sets nothing keeps this name and a second deployment in the same Massed account registers one of its own.
 		// Massed's SSH key name field accepts only letters, digits, and spaces, rejecting hyphens, underscores, and other punctuation with a 4xx, so the name carries a space rather than the hyphen this tool's other names use.
 		controlKeyName: "tela control",
 		launchTimeoutSec: 300,

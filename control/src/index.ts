@@ -12,7 +12,7 @@ import {
 	resolveRoot,
 	type Paths,
 } from "./config.ts";
-import { MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./constants.ts";
+import { CONTROL_SSH_KEY_SUFFIX_ENV, MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./constants.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
@@ -34,7 +34,7 @@ import { isMassedError } from "./massed/types.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
 import { describeFileSystemError, engineExcerptDeadline, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
-import { MutableControlKeyRegistrationState } from "./provisioner/control-key.ts";
+import { MutableControlKeyRegistrationState, controlKeyNameForSuffix } from "./provisioner/control-key.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
 import {
 	QueueDispatcher,
@@ -616,6 +616,13 @@ export async function main(): Promise<void> {
 	process.on("unhandledRejection", (reason) => {
 		handleUnhandledRejection(reason, { logger, exit: (code) => process.exit(code) });
 	});
+	// The control-plane key name is composed here, beside the log-level read, because this is the one place the control plane reads its environment: a suffix whose composed name breaks Massed's key-name rule stops the boot with the rule it broke, rather than leaving every launch to refuse at the vendor for a missing key.
+	const controlKeyName = controlKeyNameForSuffix(controlConstants.massed.controlKeyName, process.env[CONTROL_SSH_KEY_SUFFIX_ENV]);
+	if (controlKeyName.kind === "refusal") {
+		logger.error("control-plane SSH key name is unusable", { error: controlKeyName.reason });
+		process.exitCode = 1;
+		return;
+	}
 	const config = loadConfig(resolveRoot());
 	const secrets = new FileSecretsStore(config.paths.secrets);
 	const store = Store.open(config.paths.dbPath);
@@ -642,7 +649,8 @@ export async function main(): Promise<void> {
 	}
 	const app = await buildApp({
 		settings,
-		constants: controlConstants,
+		// The effective key name rides the constants every consumer of it already receives, so registering, comparing against the vendor listing, and reporting the name cannot diverge.
+		constants: { ...controlConstants, massed: { ...controlConstants.massed, controlKeyName: controlKeyName.name } },
 		settingsStore,
 		secrets,
 		paths: config.paths,

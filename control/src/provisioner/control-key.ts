@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, CONTROL_SSH_KEY_SUFFIX_ENV, type ControlConstants } from "../constants.ts";
 import { errorMessage, type Logger } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
 import { redactText } from "../redaction.ts";
@@ -138,6 +138,25 @@ export function isMassedSshKeyName(name: string): boolean {
 	return /^[A-Za-z0-9 ]+$/.test(name);
 }
 
+export type ControlKeyNameChoice =
+	| { kind: "ok"; name: string }
+	| { kind: "refusal"; reason: string };
+
+// The name the control plane registers its own generated key under is the fixed default name plus the optional suffix an operator sets as CONTROL_SSH_KEY_SUFFIX, joined with a space because Massed's key-name field accepts only letters, digits and spaces.
+// An absent or empty suffix yields the default name alone, so a deployment that sets nothing keeps the key it already registered, and the composed name is held to that same charset rule here so a suffix that cannot name a Massed key stops the deployment where the environment is read instead of arriving at the vendor as an unexplained 4xx.
+// The operator's own extra key name is never suffixed: the suffix names the key the control plane generated, and a key the operator registered at Massed already carries the name they gave it there.
+export function controlKeyNameForSuffix(baseName: string, suffix: string | undefined): ControlKeyNameChoice {
+	if (suffix === undefined || suffix === "") return { kind: "ok", name: baseName };
+	const name = `${baseName} ${suffix}`;
+	if (!isMassedSshKeyName(name)) {
+		return {
+			kind: "refusal",
+			reason: `${CONTROL_SSH_KEY_SUFFIX_ENV} "${suffix}" makes the control-plane SSH key name "${name}", which cannot be registered with Massed: an SSH key name may only contain letters, digits and spaces`,
+		};
+	}
+	return { kind: "ok", name };
+}
+
 // The vendor's last refusal of the control-plane key registration, carried for the run so the probe row and the launch refusal can show an operator why the key is missing instead of leaving the reason in the log alone.
 export interface ControlKeyRegistrationState {
 	lastFailure(): string | null;
@@ -175,7 +194,8 @@ export function clearControlKeyMarker(kv: { setKv(key: string, value: string): v
 	kv.setKv(CONTROL_KEY_MARKER_KV_KEY, "");
 }
 
-// The control plane registers one key of its own under the fixed control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
+// The control plane registers one key of its own under the control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a control-plane restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
+// A suffix introduced or changed after that key was registered registers the same stored key under the new name on the next boot or re-check, leaving the entry under the previous name in the Massed account rather than trying to take it back: the ownership marker records the public line of the key the control plane generated and names no key, so a suffix change neither loses ownership of the stored key nor claims another, nothing is regenerated, and a vendor that refuses the second entry shows its refusal on the prerequisite row and in the launch refusal instead of a launch that silently attaches no key.
 export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	const storedPem = deps.secrets.read("sshPrivateKey");
 	if (storedPem !== null) {
