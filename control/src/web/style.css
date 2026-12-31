@@ -636,7 +636,7 @@ button.busy::after {
 .inline-error > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-error[hidden] { display: flex !important; visibility: hidden; }
 
-/* The failing checks of a re-check are their own rows rather than one line of joined reasons, because a joined line reads as one failure: each row names the check it belongs to and carries that check's own reason, and the list grows downward inside the Admin pane's own scrolling region, which has nothing below this last card to displace, instead of reserving a slot that stays empty while every check passes. */
+/* The list of failing checks grows downward inside the Admin pane's own scrolling region, which has nothing below this last card to displace, instead of reserving a slot that stays empty while every check passes (CONSTRAINTS.md C12). */
 .check-failures {
 	display: flex;
 	flex: none;

@@ -1856,7 +1856,7 @@ function onExtraSshKeyChange() {
 }
 
 // The verdict beside the Re-check button says only that some checks failed, so every failing check gets a row of its own below it, labelled with the name the check carries: an operator who pressed Re-check in Admin reads which checks failed and why without leaving the view, and two unrelated failures are two rows rather than one run-on line.
-// The rows are keyed by check name like every other region, so a re-check rewrites only the rows whose text changed, and the list grows downward at the bottom of the pane's last card, whose own scrolling region has nothing beneath it to displace (CONSTRAINTS.md C12).
+// The rows are keyed by check name, so a re-check rewrites only the rows whose text changed.
 function renderRecheckResult(prerequisites) {
 	const report = prerequisites || {};
 	$("recheckResult").textContent = report.ok ? "all ok" : "some checks failed";
