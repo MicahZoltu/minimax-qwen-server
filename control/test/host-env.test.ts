@@ -1,12 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { resolvePaths } from "../src/config.ts";
 import { MAX_TELA_BODY_BYTES, controlConstants } from "../src/constants.ts";
-import { parseHostStateRecord } from "../src/host-status.ts";
-import { hostStateRecordCommand } from "../src/provisioner/host-delivery.ts";
+import type { HostStateRecord } from "../src/host-status.ts";
+import { Logger } from "../src/logger.ts";
+import { buildLaunchCommand } from "../src/provisioner/instance.ts";
+import {
+	createHostDelivery,
+	hostPayloadArchivePath,
+	hostSecretsPath,
+	hostStateRecordPath,
+} from "../src/provisioner/host-delivery.ts";
 import { imageReferenceRefusal } from "../src/provisioner/launch-preconditions.ts";
+import { createTar } from "../src/tar.ts";
+import type { ExecOptions, ExecResult, SshTransport } from "../src/types.ts";
+import { FakeFileAccess } from "./fakes.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const HOST_ENV = readFileSync(join(REPO_ROOT, "host", "env.sh"), "utf8");
@@ -41,6 +53,23 @@ describe("host env agreement", () => {
 		const reference = hostEnvValue("TELA_IMAGE");
 		expect(reference).toBe(controlConstants.host.telaImage);
 		expect(imageReferenceRefusal(reference)).toBeNull();
+	});
+
+	// The state record is one file the startup command writes and bootstrap rewrites, and the control plane reads it over ssh, so the path the host derives from WORK_DIR is the path the reconcile reads.
+	test("the state record the reconcile reads is the one host/env.sh derives", () => {
+		const result = spawnSync(
+			"bash",
+			["-c", 'set -euo pipefail; source "$1/host/env.sh"; printf "%s" "$STATE_FILE"', "_", REPO_ROOT],
+			{ encoding: "utf8" },
+		);
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		expect(hostStateRecordPath()).toBe(result.stdout);
+	});
+
+	// Every pinned host key lives on the data volume beside the instance record, so a control-plane restart keeps the pins it recorded and a container rebuild does not silently lose them mid-instance.
+	test("the known-hosts file the pins are recorded in sits on the data volume", () => {
+		expect(controlConstants.ssh.knownHostsPath).toBe(join(resolvePaths(REPO_ROOT).data, "known_hosts"));
 	});
 });
 
@@ -1165,36 +1194,94 @@ describe("host image pull", () => {
 	});
 });
 
-// The reconcile reads the state record the startup command and bootstrap leave behind, so the probe runs against a record written the way host/state.sh writes one.
+// The probe the control plane runs on the instance is a bash command, so this transport executes it in a temporary directory the way the instance would; the module never sends a push here.
+class BashSsh implements SshTransport {
+	readonly commands: string[] = [];
+	readonly answers: string[] = [];
+
+	async connect(): Promise<void> {}
+
+	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
+		this.commands.push(command);
+		if (opts?.stdin !== undefined) return { code: 0, stdout: "", stderr: "" };
+		const result = spawnSync("bash", ["-c", command], { encoding: "utf8" });
+		this.answers.push(result.stdout);
+		return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+	}
+
+	async close(): Promise<void> {}
+	on(): void {}
+}
+
+// The reconcile reads the state record the startup command and bootstrap leave behind and what the probe saw of the two delivered files, so the probe runs against a record written the way host/state.sh writes one.
 describe("host state record probe", () => {
-	function writeRecord(path: string, fields: Record<string, string>): void {
-		const assignments = Object.entries(fields).map(([name, value]) => `${name}=${value}`);
-		const written = spawnSync(
-			"bash",
-			[
-				"-c",
-				'for pair in "$@"; do printf "%q\n" "$pair"; done',
-				"_",
-				...assignments,
-			],
-			{ encoding: "utf8" },
-		);
-		if (written.status !== 0) throw new Error(`could not quote the record: ${written.stderr}`);
-		writeFileSync(path, written.stdout);
+	const ALIAS = "instance-uuid-1";
+	const PASTE = new TextEncoder();
+
+	interface Probe {
+		ssh: BashSsh;
+		root: string;
+		recordPath: string;
+		secretsFile: string;
+		archivePath: string;
+		writeRecord(fields: Record<string, string>): void;
+		probe(): Promise<HostStateRecord | null>;
 	}
 
-	function probe(path: string): string {
-		const result = spawnSync("bash", ["-c", hostStateRecordCommand(path)], { encoding: "utf8" });
-		expect(result.stderr).toBe("");
-		expect(result.status).toBe(0);
-		return result.stdout;
-	}
-
-	test("reports the phase, ready flag, step, and error of a record, and never the engine key it carries", () => {
+	function makeProbe(): Probe {
 		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+		const payloadDir = join(root, "payload");
+		mkdirSync(payloadDir, { recursive: true });
+		const recordPath = join(root, "host.env");
+		const secretsFile = hostSecretsPath(payloadDir);
+		const archivePath = hostPayloadArchivePath(payloadDir);
+		writeFileSync(secretsFile, "TELA_API_KEY='engine-key'\n");
+		writeFileSync(archivePath, "archive bytes\n");
+		const files = new FakeFileAccess();
+		files.files.set(
+			"/data/known_hosts",
+			PASTE.encode(`${ALIAS} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
+		);
+		const ssh = new BashSsh();
+		const delivery = createHostDelivery({
+			ssh,
+			files,
+			hostDir: join(root, "no-host-source"),
+			payloadDir,
+			stateRecordPath: recordPath,
+			knownHostsPath: "/data/known_hosts",
+			logger: new Logger("error", () => {}, null),
+			operatorLocalValues: () => ({
+				privateKeyPath: "/keys/id_ed25519",
+				controlPath: null,
+				knownHostsPath: "/data/known_hosts",
+				loginUser: "ubuntu",
+			}),
+		});
+		return {
+			ssh,
+			root,
+			recordPath,
+			secretsFile,
+			archivePath,
+			writeRecord: (fields) => {
+				const assignments = Object.entries(fields).map(([name, value]) => `${name}=${value}`);
+				const written = spawnSync(
+					"bash",
+					["-c", 'for pair in "$@"; do printf "%q\n" "$pair"; done', "_", ...assignments],
+					{ encoding: "utf8" },
+				);
+				if (written.status !== 0) throw new Error(`could not quote the record: ${written.stderr}`);
+				writeFileSync(recordPath, written.stdout);
+			},
+			probe: () => delivery.readStateRecord(ALIAS),
+		};
+	}
+
+	test("reports the phase, ready flag, step, error, and delivered files of a record, and never the engine key it carries", async () => {
+		const harness = makeProbe();
 		try {
-			const path = join(root, "host.env");
-			writeRecord(path, {
+			harness.writeRecord({
 				HOST_PHASE: "failed",
 				HOST_READY: "false",
 				HOST_BOOTSTRAP_STEP: "fetch-models",
@@ -1202,53 +1289,402 @@ describe("host state record probe", () => {
 				TELA_API_KEY: "engine-key-that-must-not-be-printed",
 			});
 
-			const output = probe(path);
+			const record = await harness.probe();
 
-			expect(parseHostStateRecord(output)).toEqual({
+			expect(record).toEqual({
 				phase: "failed",
 				ready: false,
 				step: "fetch-models",
 				error: "model fetch failed with exit 1",
+				archivePresent: true,
+				secretsPresent: true,
 			});
-			expect(output).not.toContain("engine-key-that-must-not-be-printed");
+			for (const answer of harness.ssh.answers) {
+				expect(answer).not.toContain("engine-key-that-must-not-be-printed");
+			}
 		} finally {
-			rmSync(root, { recursive: true, force: true });
+			rmSync(harness.root, { recursive: true, force: true });
 		}
 	});
 
-	test("reports an instance that holds no state record at all", () => {
-		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+	test("reports an instance that holds no state record at all", async () => {
+		const harness = makeProbe();
 		try {
-			expect(parseHostStateRecord(probe(join(root, "host.env")))).toBeNull();
+			expect(await harness.probe()).toBeNull();
 		} finally {
-			rmSync(root, { recursive: true, force: true });
+			rmSync(harness.root, { recursive: true, force: true });
 		}
 	});
 
-	test("reports nothing installed yet while the startup command waits, and installed once bootstrap is ready", () => {
-		const root = mkdtempSync(join(tmpdir(), "state-record-"));
+	// A record that is on the instance but cannot be sourced is its own reading, so the reconcile reports it instead of pushing the payload to an instance that holds it.
+	test("reports a record that cannot be sourced as unreadable rather than absent", async () => {
+		const harness = makeProbe();
 		try {
-			const path = join(root, "host.env");
-			writeRecord(path, {
+			writeFileSync(harness.recordPath, "HOST_PHASE='unterminated\n");
+
+			await expect(harness.probe()).rejects.toThrow(/state record is unreadable/);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports nothing installed yet while the startup command waits, and installed once bootstrap is ready", async () => {
+		const harness = makeProbe();
+		try {
+			harness.writeRecord({
 				HOST_PHASE: "awaiting-payload",
 				HOST_READY: "false",
 				HOST_BOOTSTRAP_STEP: "awaiting-payload",
 				HOST_ERROR: "",
 			});
-			const waiting = parseHostStateRecord(probe(path));
+			const waiting = await harness.probe();
 			expect(waiting?.phase).toBe("awaiting-payload");
 			expect(waiting?.ready).toBe(false);
 			expect(waiting?.error).toBeNull();
 
-			writeRecord(path, {
+			harness.writeRecord({
 				HOST_PHASE: "ready",
 				HOST_READY: "true",
 				HOST_BOOTSTRAP_STEP: "ready",
 				HOST_ERROR: "",
 			});
-			const installed = parseHostStateRecord(probe(path));
+			const installed = await harness.probe();
 			expect(installed?.phase).toBe("ready");
 			expect(installed?.ready).toBe(true);
+			expect(installed?.archivePresent).toBe(true);
+			expect(installed?.secretsPresent).toBe(true);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	// The startup command writes the record as root before any host script exists, so the reconcile can meet a record this login user cannot read: the privileged runner reads it where that works, and where it does not the record is reported unreadable, but it is never reported as absent — which is what would push the payload to an instance whose record is sitting right there.
+	test("never reports a record this account cannot read as absent", async () => {
+		const harness = makeProbe();
+		try {
+			harness.writeRecord({
+				HOST_PHASE: "awaiting-payload",
+				HOST_READY: "false",
+				HOST_BOOTSTRAP_STEP: "awaiting-payload",
+				HOST_ERROR: "",
+			});
+			chmodSync(harness.recordPath, 0o000);
+
+			const reading = await harness.probe().then(
+				(record) => record?.phase ?? "absent",
+				(error: unknown) => (error instanceof Error ? error.message : "the read failed"),
+			);
+
+			expect(reading === "awaiting-payload" || reading.includes("unreadable")).toBe(true);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	// A ready instance that lost one of the two files the control plane delivered cannot come back on its own, so the probe has to report what it found rather than only the record the instance left behind.
+	test("reports which of the two delivered files the instance still holds", async () => {
+		const harness = makeProbe();
+		try {
+			harness.writeRecord({
+				HOST_PHASE: "ready",
+				HOST_READY: "true",
+				HOST_BOOTSTRAP_STEP: "ready",
+				HOST_ERROR: "",
+			});
+			rmSync(harness.secretsFile);
+
+			const record = await harness.probe();
+
+			expect(record?.archivePresent).toBe(true);
+			expect(record?.secretsPresent).toBe(false);
+
+			rmSync(harness.archivePath);
+			const emptied = await harness.probe();
+			expect(emptied?.archivePresent).toBe(false);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+});
+
+// The startup command Massed stores and re-runs is the first thing an instance runs, so its behaviour is exercised through bash in a temporary directory like the host scripts are; every expectation on the command's text lives in control/test/provisioner.test.ts.
+describe("host launch command", () => {
+	const options = {
+		payloadDir: "/opt/tela-control",
+		bootstrapScript: "host/bootstrap.sh",
+		payloadWaitSec: 2400,
+	};
+
+	// The archive carries the host scripts at 0755, which the launch command unpacks as root.
+	function payloadArchive(scripts: Record<string, string>): Uint8Array {
+		const entries = Object.entries(scripts).map(([name, contents]) => ({
+			name: `host/${name}`,
+			bytes: new TextEncoder().encode(contents),
+			mode: 0o755,
+		}));
+		return gzipSync(createTar(entries));
+	}
+
+	test("records awaiting-payload and settles the boot in failure when no payload arrives", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			expect(command).toContain('state_dir="${HOST_STATE_DIR:-/scratch/state}"');
+			expect(command).toContain("$state_dir/host.env");
+			expect(command).toContain("HOST_PHASE=%q");
+			expect(command).toContain("HOST_READY=%q");
+			expect(command).toContain("HOST_ERROR=%q");
+			expect(command).toContain("chmod 600");
+			const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
+			expect(syntax.stderr).toBe("");
+			expect(syntax.status).toBe(0);
+
+			const result = spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("bootstrap failed at awaiting-payload: no host payload was delivered within 0s");
+			const stateFile = join(temp, "state", "host.env");
+			const state = readFileSync(stateFile, "utf8");
+			expect(state).toContain("HOST_PHASE=failed");
+			expect(state).toContain("HOST_READY=false");
+			expect(state).toContain("HOST_SESSION_ID=session-1");
+			expect(state).toContain("HOST_BOOTSTRAP_STEP=awaiting-payload");
+			expect(state).toContain("HOST_ERROR=no\\ host\\ payload\\ was\\ delivered\\ within\\ 0s");
+			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// The full path a delivered instance walks: the wait ends on the files the control plane pushed, the archive is extracted, and bootstrap takes over.
+	test("extracts the delivered payload and starts bootstrap once the archive is there", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const payloadDir = join(temp, "payload");
+			mkdirSync(payloadDir, { recursive: true });
+			writeFileSync(
+				hostPayloadArchivePath(payloadDir),
+				payloadArchive({
+					"bootstrap.sh": "#!/usr/bin/env bash\nprintf 'bootstrap ran with %s\\n' \"$HOST_SECRETS_FILE\"\n",
+				}),
+			);
+			writeFileSync(hostSecretsPath(payloadDir), "TELA_API_KEY='engine-key'\n");
+			const command = buildLaunchCommand("session-1", {
+				payloadDir,
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 5,
+			});
+
+			const result = spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain(`bootstrap ran with ${hostSecretsPath(payloadDir)}`);
+			expect(readFileSync(join(payloadDir, "host", "bootstrap.sh"), "utf8")).toContain("bootstrap ran");
+			const state = readFileSync(join(temp, "state", "host.env"), "utf8");
+			expect(state).toContain("HOST_PHASE=bootstrapping");
+			expect(state).toContain("HOST_BOOTSTRAP_STEP=extracting");
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// A boot that re-runs the startup command keeps the engine API key an earlier boot stored, because the delivered secrets document is read by bootstrap after this write.
+	test("keeps the stored engine api key across a re-run of the startup command", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const stateDir = join(temp, "state");
+			const stateFile = join(stateDir, "host.env");
+			mkdirSync(stateDir, { recursive: true });
+			writeFileSync(stateFile, "HOST_PHASE=ready\nTELA_API_KEY=stored-engine-key\n");
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: stateDir },
+			});
+			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// The inline writer must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
+	test("creates the state file private under a permissive ambient umask", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			const script = `umask 022; chmod() { :; }; export -f chmod; ${command}`;
+			const result = spawnSync("bash", ["-c", script], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+			expect(result.status).toBe(1);
+			const stateFile = join(temp, "state", "host.env");
+			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// host/state.sh's write_host_state persists exactly HOST_STATE_ENGINE_NAMES, so the writer that has to run before the payload exists records the same names in the same order, or up.sh reloads a value this write never recorded.
+	test("records the engine names host/state.sh persists", () => {
+		const hostState = readFileSync(join(REPO_ROOT, "host", "state.sh"), "utf8");
+		const declared = /HOST_STATE_ENGINE_NAMES=\(([^)]*)\)/.exec(hostState)?.[1];
+		if (declared === undefined) throw new Error("host/state.sh does not set HOST_STATE_ENGINE_NAMES");
+		const engineNames = declared.split(/\s+/).filter((name) => name.length > 0);
+		const command = buildLaunchCommand("session-1", options);
+		const records = [...command.matchAll(/([A-Z0-9_]+)=%q/g)].flatMap((match) =>
+			match[1] === undefined || !match[1].startsWith("TELA_") ? [] : [match[1]],
+		);
+		const values = [
+			...new Set(
+				[...command.matchAll(/\$\{(TELA_[A-Z0-9_]+):-/g)].flatMap((match) =>
+					match[1] === undefined ? [] : [match[1]],
+				),
+			),
+		];
+		expect(records).toEqual(engineNames);
+		expect(values).toEqual(engineNames);
+	});
+});
+
+// The secrets document is the one place a credential reaches the instance, and every way it can be missing or unreadable ends in its own reading, so the reader is exercised here with the document the control plane writes.
+describe("host delivered secrets", () => {
+	interface SecretsRun {
+		status: string;
+		failure: string;
+		telaApiKey: string;
+		hfToken: string;
+		stderr: string;
+	}
+
+	// The privileged runner is stubbed where a case needs one: this account can read the file it created, so the copy the runner makes is only reachable when the test says this account cannot read the document.
+	function readSecrets(sourceFile: string, privilegedOverride = ""): SecretsRun {
+		const script = `
+set -euo pipefail
+source "$1/host/env.sh"
+HOST_SECRETS_FILE="$2"
+SECRETS_FAILURE=""
+status=0
+${privilegedOverride}
+load_delivered_secrets || status=$?
+printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TOKEN:-}"
+`;
+		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, sourceFile], { encoding: "utf8" });
+		const [status = "", failure = "", telaApiKey = "", hfToken = ""] = result.stdout.split("|");
+		return { status, failure, telaApiKey, hfToken, stderr: result.stderr };
+	}
+
+	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "HF_TOKEN='hf_delivered'\nTELA_API_KEY='engine-key'\n");
+
+			const read = readSecrets(document);
+
+			expect(read.status).toBe("0");
+			expect(read.failure).toBe("");
+			expect(read.telaApiKey).toBe("engine-key");
+			expect(read.hfToken).toBe("hf_delivered");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a document whose path the control plane never passed", () => {
+		const read = readSecrets("");
+		expect(read.status).toBe("1");
+		expect(read.failure).toBe("HOST_SECRETS_FILE is not set");
+	});
+
+	test("reports a document that was never delivered", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			const read = readSecrets(document);
+			expect(read.status).toBe("1");
+			expect(read.failure).toBe(`no secrets were delivered to ${document}`);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	// The control plane pushes the document as the account it SSHes in as, which is not always the login user the payload runs as, so the document is read through the privileged runner when this account cannot.
+	test("reads through the privileged runner a document this account cannot read", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
+			chmodSync(document, 0o000);
+
+			// The stub stands in for the privileged runner that copies the document out of a file this account cannot read.
+			const read = readSecrets(document, "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key'\"; }");
+
+			expect(read.status).toBe("0");
+			expect(read.telaApiKey).toBe("engine-key");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a document neither this account nor the privileged runner can read", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
+			chmodSync(document, 0o000);
+
+			const read = readSecrets(document, "privileged() { return 1; }");
+
+			expect(read.status).toBe("1");
+			expect(read.failure).toBe(`the delivered secrets document at ${document} is not readable`);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a document the shell cannot source", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "TELA_API_KEY='unterminated\n");
+
+			const read = readSecrets(document);
+
+			expect(read.status).toBe("1");
+			expect(read.failure).toBe("the delivered secrets document could not be read");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("reports a document that carries no engine key", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "HF_TOKEN='hf_delivered'\n");
+
+			const read = readSecrets(document);
+
+			expect(read.status).toBe("1");
+			expect(read.failure).toBe("the delivered secrets document carries no TELA_API_KEY");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

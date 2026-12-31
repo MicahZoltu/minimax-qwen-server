@@ -6,7 +6,11 @@ const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key
 const SECRET_KEY = new RegExp(SECRET_KEY_NAMES, "i");
 
 // A secret-shaped name and the value beside it, in an echoed command line, a query string, or a JSON pair inside a vendor message. The key run on either side of the secret name is bounded, so a long alphanumeric run cannot make the scan cost grow with the square of its length. An unterminated quoted value ends at the token boundary, because a host-written excerpt can be truncated mid-value.
-const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\\"']?\\s*[:=]\\s*)(\\[redacted\\]|\\"[^\\"]*\\"|'[^']*'|\\"[^\\s,;}\\]]*|'[^\\s,;}\\]]*|[^\\s,;'\\"}\\]]+)`;
+// A credential the control plane shell-quoted carries its quote as the four characters '\'' — the secrets document and the state record both hold values that way — so a single-quoted value spans those escaped quotes; without that the scan stops at the first inner quote and leaves the rest of the credential standing.
+const SHELL_QUOTED_VALUE = "'(?:[^']|'\\\\'')*'";
+// An unquoted value can carry a backslash-escaped quote too, which is how printf %q writes the state record's engine key, so an escape continues the token instead of ending it.
+const UNQUOTED_VALUE = "(?:[^\\s,;'\"}\\]\\\\]|\\\\.)+";
+const SECRET_ASSIGNMENT_PATTERN = `([A-Za-z0-9_.-]{0,32}(?:${SECRET_KEY_NAMES})[A-Za-z0-9_.-]{0,32})([\\"']?\\s*[:=]\\s*)(\\[redacted\\]|\\"[^\\"]*\\"|${SHELL_QUOTED_VALUE}|'[^']*'|\\"[^\\s,;}\\]]*|'[^\\s,;}\\]]*|${UNQUOTED_VALUE})`;
 
 const BEARER_PATTERN = "\\b(bearer)\\s+[A-Za-z0-9._~+/=-]+";
 

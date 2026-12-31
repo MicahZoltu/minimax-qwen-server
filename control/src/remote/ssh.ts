@@ -1,3 +1,4 @@
+import { redactText, scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
 import type { ExecOptions, ExecResult, SshTarget, SshTransport } from "../types.ts";
 
 export interface SshExecOptions extends ExecOptions {
@@ -21,13 +22,12 @@ export interface CommandRunner {
 export type Sleep = (ms: number) => Promise<void>;
 
 export interface SshSecurityOptions {
-	// The file every instance's host key is remembered in, one entry per instance uuid, so a key Massed's next instance presents is never compared against an earlier instance's entry.
+	// The file every instance's host key is pinned in, one entry per instance uuid; `SshTarget.hostKeyAlias` says why the pin is keyed that way.
 	knownHostsPath: string;
 	connectTimeoutSec: number;
 	keepaliveSec: number;
 }
 
-// Massed reuses instance addresses across launches and a reused address presents a different host key, so the key is remembered under the instance uuid rather than the address: an entry for one instance never conflicts with the next instance to receive its address.
 export interface SshHostKeyPin {
 	readonly alias: string;
 	// Whether this connection may record a key the known-hosts file does not hold yet; a connection that carries a credential sets it to false, so the channel that carries credentials only ever verifies a pin an earlier secret-free connection recorded.
@@ -35,10 +35,8 @@ export interface SshHostKeyPin {
 }
 
 export interface SshTransportOptions extends SshSecurityOptions {
-	probeIntervalMs?: number;
 	failureThreshold?: number;
 	runner: CommandRunner;
-	sleep: Sleep;
 }
 
 const DEFAULT_FAILURE_THRESHOLD = 3;
@@ -58,6 +56,19 @@ export class SshError extends Error {
 
 export function isSshError(error: unknown): error is SshError {
 	return error instanceof SshError;
+}
+
+// A pin the known-hosts file does not hold is its own condition rather than a generic ssh failure: OpenSSH reports it with the same fatal line as a key that changed, and the caller that owns the instance has to tell the two apart to know whether launching again repairs it.
+export class SshHostKeyPinError extends SshError {}
+
+export function isSshHostKeyPinError(error: unknown): error is SshHostKeyPinError {
+	return error instanceof SshHostKeyPinError;
+}
+
+// OpenSSH writes the alias verbatim because the connection sets HostKeyAlias to it, so the pin an instance uuid has is the line whose host field is that uuid; ssh reports a pin it could not record only as a warning and still exits zero, so the entry itself is what answers whether the pin exists.
+export function knownHostsHasPin(knownHostsText: string, alias: string): boolean {
+	if (alias.length === 0) return false;
+	return knownHostsText.split("\n").some((line) => line.split(/\s+/)[0] === alias);
 }
 
 export function shellQuote(value: string): string {
@@ -104,6 +115,14 @@ export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin)
 
 // The callers that render stderr cap an excerpt at 300 characters and scrub it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
 export const MAX_STDERR_EXCERPT_CHARS = 300;
+
+// Every ssh stderr excerpt that reaches lastError is rendered here, so a probe, a refused push, a state-record read, and a tunnel failure cannot drift about what they keep: the operator-local values ssh echoes and any secret-shaped text a host wrote are scrubbed over the whole stderr before the cap and its marker are applied, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
+export function stderrExcerpt(stderr: string, operatorLocalValues: OperatorLocalValues): string {
+	const excerpt = redactText(scrubOperatorLocalValues(stderr, operatorLocalValues)).replace(/\s+/g, " ").trim();
+	if (excerpt.length <= MAX_STDERR_EXCERPT_CHARS) return excerpt;
+	return `${excerpt.slice(0, MAX_STDERR_EXCERPT_CHARS)}...`;
+}
+
 const STDERR_SCRUB_HEADROOM_CHARS = 4096;
 const MAX_RETAINED_STDERR_CHARS = MAX_STDERR_EXCERPT_CHARS + STDERR_SCRUB_HEADROOM_CHARS;
 
@@ -149,6 +168,13 @@ async function collect(
 	return text;
 }
 
+// The guard accepts any Error carrying a string code rather than only the errno code a syscall Error reports; that scope is matched to the pipe teardown rejects observed in practice, so narrowing it to the syscall shape would let a reject outside that shape escape the boundary that folds it.
+export function isPipeReadError(error: unknown): error is Error & { code: string } {
+	if (!(error instanceof Error)) return false;
+	if (!("code" in error)) return false;
+	return typeof error.code === "string";
+}
+
 // The pipe reports a command that exited before reading its input by failing the write, so this single boundary folds that failure into the text the result carries instead of letting it escape: the command's own exit status and stderr name why the connection ended, and a command that reported success anyway must not read as a complete transfer.
 async function feedStdin(sink: Bun.FileSink | number | undefined, bytes: Uint8Array): Promise<string | null> {
 	if (sink === undefined || typeof sink === "number") return "the command has no standard input pipe";
@@ -157,7 +183,7 @@ async function feedStdin(sink: Bun.FileSink | number | undefined, bytes: Uint8Ar
 		await sink.end();
 		return null;
 	} catch (error) {
-		if (!(error instanceof Error)) throw error;
+		if (!isPipeReadError(error)) throw error;
 		return error.message;
 	}
 }
@@ -216,7 +242,6 @@ export class BunCommandRunner implements CommandRunner {
 export class SshCliTransport implements SshTransport {
 	private readonly options: SshTransportOptions;
 	private readonly runner: CommandRunner;
-	private readonly sleep: Sleep;
 	private readonly failureThreshold: number;
 	private target: SshTarget | null = null;
 	private closed = true;
@@ -226,7 +251,6 @@ export class SshCliTransport implements SshTransport {
 	constructor(options: SshTransportOptions) {
 		this.options = options;
 		this.runner = options.runner;
-		this.sleep = options.sleep;
 		this.failureThreshold = options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
 	}
 
@@ -235,6 +259,10 @@ export class SshCliTransport implements SshTransport {
 		if (target.user.length === 0) throw new Error("ssh target user is required");
 		if (target.privateKeyPath.length === 0) {
 			throw new Error("ssh private key path is required");
+		}
+		// The alias is what the connection's host-key pin is keyed on, so a target without one would verify another instance's entry instead of its own.
+		if (target.hostKeyAlias.length === 0) {
+			throw new Error("ssh host key alias is required");
 		}
 		this.target = target;
 		this.closed = false;
@@ -277,11 +305,7 @@ export class SshCliTransport implements SshTransport {
 		];
 	}
 
-	private async run(
-		argv: string[],
-		opts: SshExecOptions | undefined,
-		track: boolean,
-	): Promise<ExecResult> {
+	private async run(argv: string[], opts: SshExecOptions | undefined): Promise<ExecResult> {
 		const onOutput = opts?.onOutput;
 		const onStdout =
 			onOutput === undefined ? undefined : (chunk: string) => onOutput("stdout", chunk);
@@ -295,10 +319,10 @@ export class SshCliTransport implements SshTransport {
 				onStdout,
 				onStderr,
 			});
-			if (track) this.observe(result.code);
+			this.observe(result.code);
 			return result;
 		} catch (err) {
-			if (track) this.observe(SSH_CONNECTION_FAILURE_CODE);
+			this.observe(SSH_CONNECTION_FAILURE_CODE);
 			throw err;
 		}
 	}
@@ -320,24 +344,7 @@ export class SshCliTransport implements SshTransport {
 	}
 
 	async exec(command: string, opts?: SshExecOptions): Promise<ExecResult> {
-		const argv = this.execArgv(command, opts);
-		return this.run(argv, opts, true);
-	}
-
-	// The probe is the one connection allowed to record a host key the known-hosts file does not hold yet, because it is the one connection that carries no credential.
-	async waitForSsh(timeoutMs: number): Promise<boolean> {
-		const interval = this.options.probeIntervalMs ?? 1000;
-		const deadline = Date.now() + timeoutMs;
-		for (;;) {
-			try {
-				const result = await this.run(this.execArgv("true", { acceptNewHostKey: true }), undefined, false);
-				if (result.code === 0) return true;
-			} catch (error) {
-				if (!isSshError(error)) throw error;
-			}
-			if (Date.now() >= deadline) return false;
-			await this.sleep(interval);
-		}
+		return this.run(this.execArgv(command, opts), opts);
 	}
 
 	on(event: "close", handler: () => void): void {

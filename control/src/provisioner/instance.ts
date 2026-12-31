@@ -4,10 +4,10 @@ import { hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { newId } from "../ids.ts";
-import { isHostStatusError, parseHostState, parseHostStateRecord, type HostStateRecord } from "../host-status.ts";
+import { isHostStatusError, parseHostState, type HostStateRecord } from "../host-status.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { redactText, scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
+import { redactText, type OperatorLocalValues } from "../redaction.ts";
 import {
 	type ProductSelection,
 	productSelectionRefusal,
@@ -28,8 +28,10 @@ import {
 import {
 	hostScriptCommand,
 	isSshError,
+	isSshHostKeyPinError,
 	resolveSshUser,
 	shellQuote,
+	stderrExcerpt,
 	type Sleep,
 } from "../remote/ssh.ts";
 import { parseHuggingFaceLoraLink, type SettingsProvider } from "../settings.ts";
@@ -65,7 +67,6 @@ import {
 import {
 	hostPayloadArchivePath,
 	hostSecretsPath,
-	hostStateRecordCommand,
 	hostStateRecordPath,
 	type HostDelivery,
 } from "./host-delivery.ts";
@@ -140,8 +141,6 @@ const SSH_PROBE_TIMEOUT_MS = 10_000;
 const STATUS_TIMEOUT_MS = 30_000;
 const CONTAINER_RECOVER_TIMEOUT_MS = 600_000;
 const TUNNEL_OPEN_ATTEMPTS = 3;
-// The probe reason reaches lastError, which is stored, served by GET /api/instance, and rendered by the dashboard, so ssh's stderr is bounded there like the guard and tunnel excerpts are.
-const MAX_SSH_PROBE_STDERR_EXCERPT_CHARS = 300;
 const TUNNEL_RETRY_DELAY_MS = 5_000;
 
 // Re-delivering the payload to an instance that lost it is bounded, so an instance that keeps losing what it was given, or a push that never lands, ends in teardown with the reason recorded instead of an endless loop of pushes.
@@ -331,16 +330,10 @@ function neverReadyReason(error: string | null): string {
 	return error === null ? "host never became ready" : `host never became ready: ${error}`;
 }
 
-// OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed; the reason reaches lastError, so the operator-local values ssh echoes on its own command line are scrubbed over the whole stderr before the length cap and its marker are applied, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
+// OpenSSH reports a key it cannot load or a refused login as exit 255 with the reason on stderr, so the exit status alone would leave an operator guessing why the probe failed.
 function sshProbeReason(result: ExecResult, operatorLocalValues: OperatorLocalValues): string {
-	const detail = sshStderrExcerpt(result.stderr, operatorLocalValues);
+	const detail = stderrExcerpt(result.stderr, operatorLocalValues);
 	return detail.length > 0 ? `ssh probe exit ${result.code}: ${detail}` : `ssh probe exit ${result.code}`;
-}
-
-function sshStderrExcerpt(stderr: string, operatorLocalValues: OperatorLocalValues): string {
-	const excerpt = scrubOperatorLocalValues(stderr, operatorLocalValues).replace(/\s+/g, " ").trim();
-	if (excerpt.length <= MAX_SSH_PROBE_STDERR_EXCERPT_CHARS) return excerpt;
-	return `${excerpt.slice(0, MAX_SSH_PROBE_STDERR_EXCERPT_CHARS)}...`;
 }
 
 export class InstanceProvisioner implements Provisioner {
@@ -990,7 +983,7 @@ export class InstanceProvisioner implements Provisioner {
 	// A push that fails leaves an instance that can never boot, so the record settles and the paid instance is torn down rather than left running for a watchdog that never sees it become ready.
 	private async deliverHostPayload(stamp: RecordStamp): Promise<InstanceRecord | null> {
 		try {
-			await this.hostDelivery.deliver({
+			await this.hostDelivery.deliver(stamp.uuid, {
 				hfToken: this.hfTokenProvider(),
 				telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
 			});
@@ -1003,7 +996,7 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// A ready instance that lost the payload archive or the secrets document it was given cannot come back on its own, and a Massed restart re-runs the startup command, which waits for what the control plane pushes: the watchdog tick reads the instance's own state record and pushes both again when nothing is installed, so a reboot or a control-plane restart that lost what it pushed needs no operator action.
+	// A ready instance that lost the payload archive or the secrets document it was given cannot come back on its own, and a Massed restart re-runs the startup command, which waits for what the control plane pushes: the watchdog tick reads the instance's own state record and what the probe saw of the two delivered files, and pushes both again when nothing is installed or when the record still says ready while one of them is gone, so a reboot or a control-plane restart that lost what it pushed needs no operator action.
 	// The pushes are bounded per instance, so an instance that keeps losing what it was given, or a push that never lands, is reported as abandoned and the watchdog tears it down with the reason recorded.
 	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
 		const record = this.current();
@@ -1013,11 +1006,28 @@ export class InstanceProvisioner implements Provisioner {
 		try {
 			state = await this.readHostStateRecord();
 		} catch (error) {
-			if (!(error instanceof ProvisionError)) throw error;
-			this.log.debug("host state record read failed", { error: error.message });
+			// An instance with no pinned host key cannot be read at all and no later tick would find one, so the instance is abandoned and the next launch records a pin.
+			if (isSshHostKeyPinError(error)) {
+				this.log.warn("the instance has no pinned host key; abandoning it", {
+					uuid: record.uuid,
+					error: error.message,
+				});
+				return { kind: "abandoned", reason: error.message };
+			}
+			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
+			this.log.warn("host state record read failed", { error: error.message });
 			return { kind: "none", reason: error.message };
 		}
 		if (state === null || state.phase === "awaiting-payload") return this.pushHostPayload(record.uuid);
+		// A record that still reads ready while the probe found one of the two delivered files gone is a ready instance that lost what it was given: it cannot come back on its own, so it is served again like an instance waiting for its payload.
+		if (state.phase === "ready" && state.ready && (!state.archivePresent || !state.secretsPresent)) {
+			this.log.warn("the ready instance lost what the control plane delivered; pushing it again", {
+				uuid: record.uuid,
+				archivePresent: state.archivePresent,
+				secretsPresent: state.secretsPresent,
+			});
+			return this.pushHostPayload(record.uuid);
+		}
 		// Every other reading means the instance is not waiting for a push, so whatever went wrong before is over.
 		this.hostRedelivery = null;
 		if (state.phase === "bootstrapping") return { kind: "none", reason: "the instance is bootstrapping" };
@@ -1039,7 +1049,7 @@ export class InstanceProvisioner implements Provisioner {
 			return { kind: "abandoned", reason: `the instance holds no host payload after ${attempts} pushes: ${detail}` };
 		}
 		try {
-			await this.hostDelivery.deliver({
+			await this.hostDelivery.deliver(uuid, {
 				hfToken: this.hfTokenProvider(),
 				telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
 			});
@@ -1057,22 +1067,11 @@ export class InstanceProvisioner implements Provisioner {
 		return { kind: "delivered" };
 	}
 
-	// The payload's status script does not exist before the payload is installed, so this reads the state record the startup command wrote rather than the payload, and it verifies the pin the probe recorded like every other connection that carries or reads anything of the instance.
+	// The payload's status script does not exist before the payload is installed, so the reconcile reads the state record the startup command wrote rather than the payload: the connection is opened here because the provisioner owns the target, and the read itself belongs to the host delivery module.
 	private async readHostStateRecord(): Promise<HostStateRecord | null> {
 		const target = this.sshTarget();
 		await this.ssh.connect(target);
-		const result = await this.ssh.exec(hostStateRecordCommand(hostStateRecordPath()), { timeoutMs: STATUS_TIMEOUT_MS });
-		if (result.code !== 0) {
-			const detail = sshStderrExcerpt(result.stderr, this.operatorLocalValues(target));
-			const exit = `host state record read exit ${result.code}`;
-			throw new ProvisionError("ssh", detail.length > 0 ? `${exit}: ${detail}` : exit);
-		}
-		try {
-			return parseHostStateRecord(result.stdout);
-		} catch (error) {
-			if (!isHostStatusError(error)) throw error;
-			throw new ProvisionError("ssh", error.message, { cause: error });
-		}
+		return this.hostDelivery.readStateRecord(target.hostKeyAlias);
 	}
 
 	// No stored Tela API key means the engine a live instance was started with cannot be reached with the key this control plane holds, which is what a control plane that lost its own state sees, so a caller holding one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
@@ -1315,7 +1314,7 @@ export class InstanceProvisioner implements Provisioner {
 		const uuid = this.record?.uuid;
 		if (uuid === undefined || uuid.length === 0) return;
 		if (this.launchTerminated()) return;
-			try {
+		try {
 			await this.massed.restart([uuid]);
 		} catch (error) {
 			if (!isMassedError(error)) throw error;

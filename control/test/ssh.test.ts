@@ -6,7 +6,9 @@ import {
 	SshError,
 	appendRetainedStderr,
 	hostScriptCommand,
+	knownHostsHasPin,
 	resolveSshUser,
+	stderrExcerpt,
 	type CommandRunner,
 	type CommandSpec,
 	type SshTransportOptions,
@@ -57,7 +59,7 @@ class StreamingRunner implements CommandRunner {
 function options(
 	overrides: Partial<SshTransportOptions> & { runner: CommandRunner },
 ): SshTransportOptions {
-	return { ...SECURITY, sleep: async () => {}, ...overrides };
+	return { ...SECURITY, ...overrides };
 }
 
 describe("SshCliTransport.exec", () => {
@@ -175,6 +177,14 @@ describe("SshCliTransport.exec", () => {
 			/private key/,
 		);
 	});
+
+	// The alias keys the connection's host-key pin, so a target without one would verify another instance's entry instead of its own.
+	test("rejects a connect target without a host key alias", async () => {
+		const ssh = new SshCliTransport(options({ runner: new ScriptedRunner() }));
+		await expect(ssh.connect({ ...TARGET, hostKeyAlias: "" })).rejects.toThrow(
+			/host key alias/,
+		);
+	});
 });
 
 describe("resolveSshUser", () => {
@@ -199,68 +209,6 @@ describe("hostScriptCommand", () => {
 		expect(hostScriptCommand("/opt/it's here/up.sh", ["model;rm -rf /"])).toBe(
 			"bash '/opt/it'\\''s here/up.sh' 'model;rm -rf /'",
 		);
-	});
-});
-
-describe("SshCliTransport.waitForSsh", () => {
-	test("returns true once the probe exits zero", async () => {
-		let calls = 0;
-		const runner: CommandRunner = {
-			async run(): Promise<ExecResult> {
-				calls += 1;
-				return calls < 3
-					? { code: 255, stdout: "", stderr: "refused" }
-					: { code: 0, stdout: "", stderr: "" };
-			},
-		};
-		const ssh = new SshCliTransport(
-			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
-		);
-		await ssh.connect(TARGET);
-		expect(await ssh.waitForSsh(1000)).toBe(true);
-		expect(calls).toBe(3);
-	});
-
-	test("returns false after the timeout elapses", async () => {
-		let calls = 0;
-		const runner: CommandRunner = {
-			async run(): Promise<ExecResult> {
-				calls += 1;
-				return { code: 255, stdout: "", stderr: "refused" };
-			},
-		};
-		const ssh = new SshCliTransport(
-			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
-		);
-		await ssh.connect(TARGET);
-		expect(await ssh.waitForSsh(20)).toBe(false);
-		expect(calls).toBeGreaterThan(0);
-	});
-
-	test("treats a classified runner failure as not-yet-reachable", async () => {
-		const runner: CommandRunner = {
-			async run(): Promise<ExecResult> {
-				throw new SshError("ssh binary missing");
-			},
-		};
-		const ssh = new SshCliTransport(
-			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
-		);
-		await ssh.connect(TARGET);
-		expect(await ssh.waitForSsh(20)).toBe(false);
-	});
-
-	test("propagates a programming error from the runner", async () => {
-		const runner: CommandRunner = {
-			async run(): Promise<ExecResult> {
-				throw new TypeError("runner bug");
-			},
-		};
-		const ssh = new SshCliTransport(
-			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
-		);
-		await ssh.connect(TARGET);
-		await expect(ssh.waitForSsh(20)).rejects.toThrow("runner bug");
 	});
 });
 
@@ -323,25 +271,6 @@ describe("SshCliTransport lifecycle", () => {
 		expect(ssh.isConnected()).toBe(true);
 	});
 
-	test("does not treat boot-time probe failures as loss", async () => {
-		const runner: CommandRunner = {
-			async run(): Promise<ExecResult> {
-				return { code: 255, stdout: "", stderr: "refused" };
-			},
-		};
-		const ssh = new SshCliTransport(
-			options({ runner, sleep: async () => {}, probeIntervalMs: 1 }),
-		);
-		await ssh.connect(TARGET);
-		let closed = 0;
-		ssh.on("close", () => {
-			closed += 1;
-		});
-		expect(await ssh.waitForSsh(20)).toBe(false);
-		expect(closed).toBe(0);
-		expect(ssh.isConnected()).toBe(true);
-	});
-
 	test("never exposes the private key contents", async () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(options({ runner }));
@@ -350,6 +279,61 @@ describe("SshCliTransport lifecycle", () => {
 		const argv = runner.spec(0).argv;
 		expect(argv).toContain("/keys/id_ed25519");
 		expect(argv.some((arg) => arg.includes("PRIVATE KEY"))).toBe(false);
+	});
+});
+
+// OpenSSH writes the alias verbatim, so the pin an instance uuid has is the line whose host field is that uuid; the file also holds entries for every instance the control plane has ever launched, which is why the alias is what is looked for.
+describe("knownHostsHasPin", () => {
+	test("finds the entry keyed on the instance uuid and not another instance's", () => {
+		const file = [
+			"instance-uuid-1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIone",
+			"instance-uuid-2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo",
+		].join("\n");
+
+		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(true);
+		expect(knownHostsHasPin(file, "instance-uuid-2")).toBe(true);
+		expect(knownHostsHasPin(file, "instance-uuid-3")).toBe(false);
+	});
+
+	test("does not take an address entry or a hashed entry for a uuid pin", () => {
+		const file = [
+			"203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIone",
+			"|1|hashedhost= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo",
+			"",
+		].join("\n");
+
+		expect(knownHostsHasPin(file, "203.0.113.10")).toBe(true);
+		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(false);
+		expect(knownHostsHasPin(file, "")).toBe(false);
+		expect(knownHostsHasPin("", "instance-uuid-1")).toBe(false);
+	});
+});
+
+describe("stderrExcerpt", () => {
+	const OPERATOR_VALUES = {
+		privateKeyPath: "/keys/id_ed25519",
+		controlPath: null,
+		knownHostsPath: "/data/known_hosts",
+		loginUser: "root",
+	};
+
+	// Every stderr excerpt that reaches lastError runs through here, so a host that wrote a credential and an operator path into its own stderr leaves neither standing.
+	test("scrubs the operator-local values and secret-shaped text and collapses the lines", () => {
+		const excerpt = stderrExcerpt(
+			"Load key '/keys/id_ed25519': invalid format.\nroot@203.0.113.10: TELA_API_KEY='leaked-engine-key'\n",
+			OPERATOR_VALUES,
+		);
+
+		expect(excerpt).toContain("Load key '<private key path>': invalid format.");
+		expect(excerpt).toContain("<login user>@203.0.113.10");
+		expect(excerpt).toContain("TELA_API_KEY=[redacted]");
+		expect(excerpt).not.toContain("leaked-engine-key");
+		expect(excerpt.includes("\n")).toBe(false);
+	});
+
+	test("caps the excerpt and marks the truncation", () => {
+		const excerpt = stderrExcerpt("x".repeat(MAX_STDERR_EXCERPT_CHARS + 50), OPERATOR_VALUES);
+		expect(excerpt).toBe(`${"x".repeat(MAX_STDERR_EXCERPT_CHARS)}...`);
 	});
 });
 

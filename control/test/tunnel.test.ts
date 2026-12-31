@@ -6,6 +6,7 @@ import {
 	MASTER_CHECK_ATTEMPTS,
 	MASTER_CHECK_INTERVAL_MS,
 	TunnelManager,
+	tunnelManagerKey,
 	type KillSignal,
 	type ProcessSpawner,
 	type SpawnedProcess,
@@ -388,6 +389,19 @@ describe("TunnelManager master readiness budget", () => {
 	test("waits longer for the master than the ssh connect timeout allows", () => {
 		const budgetMs = MASTER_CHECK_ATTEMPTS * MASTER_CHECK_INTERVAL_MS;
 		expect(budgetMs).toBeGreaterThan(controlConstants.ssh.connectTimeoutSec * 1000);
+	});
+});
+
+// A manager closes over the target it was built for, so a manager held under a key that omits the pin identity would verify the next instance at the same address against the previous instance's entry.
+describe("tunnel manager identity", () => {
+	test("keys a manager on every field it closes over, including the host-key pin", () => {
+		const base = tunnelManagerKey(TARGET);
+
+		expect(tunnelManagerKey({ ...TARGET })).toBe(base);
+		expect(tunnelManagerKey({ ...TARGET, hostKeyAlias: "instance-uuid-2" })).not.toBe(base);
+		expect(tunnelManagerKey({ ...TARGET, privateKeyPath: "/keys/other_ed25519" })).not.toBe(base);
+		expect(tunnelManagerKey({ ...TARGET, user: "ubuntu" })).not.toBe(base);
+		expect(tunnelManagerKey({ ...TARGET, host: "203.0.113.11" })).not.toBe(base);
 	});
 });
 

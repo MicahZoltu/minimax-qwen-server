@@ -405,7 +405,7 @@ export interface SshTarget {
 	user: string;
 	port: number;
 	privateKeyPath: string;
-	// The name the instance's host key is remembered under, which is the instance uuid rather than the address Massed hands out again to a later instance.
+	// The name the instance's host key is pinned under, which is the instance uuid: Massed reuses instance addresses across launches and a reused address presents a different host key, so an entry keyed on the address would conflict with the next instance to receive it.
 	hostKeyAlias: string;
 }
 

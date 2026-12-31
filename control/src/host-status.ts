@@ -1,3 +1,5 @@
+// Two readers of the host's own reporting live here, and they fail differently on purpose: `parseHostState` reads the status document a running host writes and defaults every field it cannot bind, because a partial answer still names the phase and the models, while `parseHostStateRecord` reads what the control plane's own probe printed about the state record and throws on anything it cannot bind, because a reading it guessed at could tear down a healthy instance.
+
 import { parseJsonText } from "./json.ts";
 import { isRecord } from "./models/support.ts";
 import type { HostModelState, HostState } from "./types.ts";
@@ -31,32 +33,35 @@ function parseHostModel(entry: Record<string, unknown>): HostModelState | null {
 }
 
 // The phases the host's own state record carries: the startup command writes awaiting-payload before any host script exists, bootstrap writes bootstrapping, ready, or failed, and the teardown writes draining and torn_down.
-export type HostPhase = "awaiting-payload" | "bootstrapping" | "ready" | "failed" | "draining" | "torn_down";
-
-const HOST_PHASES: readonly string[] = [
+const HOST_PHASES = [
 	"awaiting-payload",
 	"bootstrapping",
 	"ready",
 	"failed",
 	"draining",
 	"torn_down",
-];
+] as const;
+
+export type HostPhase = (typeof HOST_PHASES)[number];
 
 export interface HostStateRecord {
 	phase: HostPhase;
 	ready: boolean;
 	step: string;
 	error: string | null;
+	// Whether the payload archive and the secrets document the control plane pushed are still on the instance: a ready instance that lost either cannot come back on its own, and the reconcile pushes both again.
+	archivePresent: boolean;
+	secretsPresent: boolean;
 }
 
 // The record's error text reaches lastError, which every signed-in member reads, so it is bounded here the way the ssh, guard, and tunnel excerpts are.
 const MAX_RECORD_ERROR_CHARS = 300;
 
 function isHostPhase(value: string | undefined): value is HostPhase {
-	return value !== undefined && HOST_PHASES.includes(value);
+	return HOST_PHASES.some((phase) => phase === value);
 }
 
-// The probe prints the fields the reconcile reads off the state record one per line, so this reader never sees the record itself, which carries the engine API key; a line the probe did not print is a defect in the probe rather than a state to report, so it fails the read.
+// The probe prints the fields the reconcile reads off the state record one per line, so this reader never sees the record itself, which carries the engine API key; a line the probe did not print is a defect in the probe rather than a state to report, so it fails the read, while an instance that holds no record at all answers null because the reconcile can still push one to it.
 export function parseHostStateRecord(text: string): HostStateRecord | null {
 	const fields = new Map<string, string>();
 	for (const line of text.split("\n")) {
@@ -67,6 +72,10 @@ export function parseHostStateRecord(text: string): HostStateRecord | null {
 	}
 	const state = fields.get("state");
 	if (state === "missing") return null;
+	// A record that is on the instance but could not be sourced is its own reading: taking it for an absent one would push the payload to an instance that holds it and count the pushes towards a teardown.
+	if (state === "unreadable") {
+		throw new HostStatusError("the instance's state record is unreadable");
+	}
 	if (state !== "present") {
 		throw new HostStatusError(`host state record probe reported state ${state ?? "nothing"}`);
 	}
@@ -85,7 +94,16 @@ export function parseHostStateRecord(text: string): HostStateRecord | null {
 		ready: ready === "true",
 		step: fields.get("step") ?? "",
 		error: bounded.length > 0 ? bounded : null,
+		archivePresent: presenceField(fields, "archive"),
+		secretsPresent: presenceField(fields, "secrets"),
 	};
+}
+
+function presenceField(fields: Map<string, string>, name: string): boolean {
+	const value = fields.get(name);
+	if (value === "present") return true;
+	if (value === "missing") return false;
+	throw new HostStatusError(`host state record probe reported ${name} ${value ?? "nothing"}`);
 }
 
 // The one reader of the status.sh document: the provisioner, admission, and the status view parse the host's wire format here, so no reader can drift about what the host reported.

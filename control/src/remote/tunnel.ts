@@ -1,10 +1,11 @@
 import { existsSync, rmSync } from "node:fs";
-import { scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
+import type { OperatorLocalValues } from "../redaction.ts";
 import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from "../types.ts";
 import {
 	appendRetainedStderr,
-	MAX_STDERR_EXCERPT_CHARS,
+	isPipeReadError,
 	sshSecurityArgs,
+	stderrExcerpt,
 	type Sleep,
 	type SshHostKeyPin,
 	type SshSecurityOptions,
@@ -70,6 +71,11 @@ export class BunProcessSpawner implements ProcessSpawner {
 			},
 		};
 	}
+}
+
+// A tunnel manager is built for one target and closes over its address, login user, key, and host-key alias, so every one of them is part of the identity a cache may hold it under: Massed hands the same address to a later instance, and a manager kept from an earlier one would verify the new instance against the old alias.
+export function tunnelManagerKey(target: SshTarget): string {
+	return `${target.host}:${target.port}:${target.user}:${target.hostKeyAlias}:${target.privateKeyPath}`;
 }
 
 export interface TunnelManagerOptions {
@@ -273,13 +279,6 @@ interface StderrChunkReader {
 
 type StderrRead = { readonly kind: "chunk"; readonly bytes: Uint8Array } | { readonly kind: "ended" };
 
-// The guard accepts any Error carrying a string code rather than only the errno code a syscall Error reports; that scope is matched to the pipe teardown rejects observed in practice, so narrowing it to the syscall shape would let a reject outside that shape escape this boundary as a propagating failure.
-function isPipeReadError(error: unknown): error is Error & { code: string } {
-	if (!(error instanceof Error)) return false;
-	if (!("code" in error)) return false;
-	return typeof error.code === "string";
-}
-
 // This single boundary folds a pipe teardown rejection into the end-of-stream result the contract promises, so the excerpt keeps whatever arrived before the pipe died; any other exception is a programming error and propagates.
 async function readStderrChunk(reader: StderrChunkReader): Promise<StderrRead> {
 	try {
@@ -292,15 +291,7 @@ async function readStderrChunk(reader: StderrChunkReader): Promise<StderrRead> {
 	}
 }
 
-// The accumulated buffer is already bounded by appendRetainedStderr, so the text stays whole until this scrubs it: the whitespace collapse, the length cap, and its marker all run on the scrubbed text, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.
-function stderrExcerpt(raw: string, operatorLocalValues: OperatorLocalValues): string {
-	const excerpt = scrubOperatorLocalValues(raw, operatorLocalValues).replace(/\s+/g, " ").trim();
-	if (excerpt.length > MAX_STDERR_EXCERPT_CHARS) {
-		return `${excerpt.slice(0, MAX_STDERR_EXCERPT_CHARS)}...`;
-	}
-	return excerpt;
-}
-
+// The accumulated buffer is already bounded by appendRetainedStderr, so the text stays whole until the shared excerpt scrubs and caps it.
 function describeStderr(masterStderr: string, checkStderr: string, operatorLocalValues: OperatorLocalValues): string {
 	const parts: string[] = [];
 	const master = stderrExcerpt(masterStderr, operatorLocalValues);

@@ -2,18 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
 import { Logger } from "../src/logger.ts";
 import {
-	buildHostPayload,
 	createHostDelivery,
 	hostPayloadArchivePath,
 	hostSecretsPath,
 	renderHostSecretsDocument,
+	type HostDelivery,
 } from "../src/provisioner/host-delivery.ts";
-import { isSshError } from "../src/remote/ssh.ts";
+import { isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
 import type { ExecOptions, ExecResult, SshTransport } from "../src/types.ts";
 import { FakeFileAccess } from "./fakes.ts";
 
 const PAYLOAD_DIR = "/opt/tela-control";
 const HOST_SOURCE_DIR = "/host-source/host";
+const STATE_RECORD_PATH = "/scratch/state/host.env";
+const KNOWN_HOSTS_PATH = "/data/known_hosts";
+const INSTANCE = "instance-uuid-1";
 
 class RecordingSsh implements SshTransport {
 	readonly calls: Array<{ command: string; bytes: Uint8Array | null; acceptNewHostKey: boolean | undefined }> = [];
@@ -38,33 +41,62 @@ function hostFiles(): FakeFileAccess {
 	const files = new FakeFileAccess();
 	files.files.set(`${HOST_SOURCE_DIR}/bootstrap.sh`, new TextEncoder().encode("#!/usr/bin/env bash\n"));
 	files.files.set(`${HOST_SOURCE_DIR}/env.sh`, new TextEncoder().encode("# env\n"));
+	pinHostKey(files, INSTANCE);
 	return files;
 }
 
-function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()) {
+// The probe records one entry per instance uuid before any connection carries a credential, so a fake instance that can be delivered to holds that entry.
+function pinHostKey(files: FakeFileAccess, alias: string): void {
+	files.files.set(
+		KNOWN_HOSTS_PATH,
+		new TextEncoder().encode(`${alias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
+	);
+}
+
+function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()): HostDelivery {
 	return createHostDelivery({
 		ssh,
 		files,
 		hostDir: HOST_SOURCE_DIR,
 		payloadDir: PAYLOAD_DIR,
+		stateRecordPath: STATE_RECORD_PATH,
+		knownHostsPath: KNOWN_HOSTS_PATH,
 		logger: new Logger("error", () => {}, null),
 		operatorLocalValues: () => ({
 			privateKeyPath: "/keys/id_ed25519",
 			controlPath: null,
-			knownHostsPath: "/data/known_hosts",
+			knownHostsPath: KNOWN_HOSTS_PATH,
 			loginUser: "ubuntu",
 		}),
 	});
+}
+
+function probeAnswer(overrides: Record<string, string> = {}): string {
+	const fields: Record<string, string> = {
+		state: "present",
+		phase: "ready",
+		ready: "true",
+		step: "ready",
+		error: "",
+		archive: "present",
+		secrets: "present",
+		...overrides,
+	};
+	return `${Object.entries(fields)
+		.map(([name, value]) => `${name}=${value}`)
+		.join("\n")}\n`;
 }
 
 describe("host payload archive", () => {
 	test("records every host script as executable and the rest of the payload as a file", async () => {
 		const files = hostFiles();
 		files.files.set(`${HOST_SOURCE_DIR}/notes.txt`, new TextEncoder().encode("notes\n"));
+		const ssh = new RecordingSsh();
 
-		const archive = await buildHostPayload(HOST_SOURCE_DIR, files);
+		await makeDelivery(ssh, files).deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" });
+
+		const archive = ssh.calls[1]?.bytes ?? new Uint8Array();
 		const entries = new TextDecoder().decode(gunzipSync(archive)).replaceAll("\0", " ");
-
 		expect(entries).toContain("host/notes.txt");
 		expect(entries).toContain("host/bootstrap.sh");
 		expect(entries).toContain("0000644");
@@ -92,7 +124,7 @@ describe("host secrets document", () => {
 describe("host delivery", () => {
 	test("sends the secrets document and then the payload archive, keeping every credential off the command line", async () => {
 		const ssh = new RecordingSsh();
-		await makeDelivery(ssh).deliver({ hfToken: "hf_secret", telaApiKey: "engine-key" });
+		await makeDelivery(ssh).deliver(INSTANCE, { hfToken: "hf_secret", telaApiKey: "engine-key" });
 
 		expect(ssh.calls).toHaveLength(2);
 		const [secrets, payload] = ssh.calls;
@@ -120,8 +152,8 @@ describe("host delivery", () => {
 	test("delivers again on a second call", async () => {
 		const ssh = new RecordingSsh();
 		const delivery = makeDelivery(ssh);
-		await delivery.deliver({ hfToken: null, telaApiKey: "engine-key" });
-		await delivery.deliver({ hfToken: null, telaApiKey: "engine-key" });
+		await delivery.deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" });
+		await delivery.deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" });
 
 		expect(ssh.calls).toHaveLength(4);
 		const firstArchive = ssh.calls[1]?.bytes;
@@ -141,10 +173,10 @@ describe("host delivery", () => {
 		const ssh = new RecordingSsh();
 		const delivery = makeDelivery(ssh, files);
 
-		await expect(delivery.deliver({ hfToken: null, telaApiKey: "engine-key" })).rejects.toThrow(
+		await expect(delivery.deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" })).rejects.toThrow(
 			/disk hiccup/,
 		);
-		await delivery.deliver({ hfToken: null, telaApiKey: "engine-key" });
+		await delivery.deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" });
 
 		expect(ssh.calls.filter((call) => call.command.includes("host-payload.tar.gz"))).toHaveLength(1);
 	});
@@ -161,7 +193,7 @@ describe("host delivery", () => {
 		});
 
 		const failure = await makeDelivery(ssh)
-			.deliver({ hfToken: null, telaApiKey: "leaked-engine-key" })
+			.deliver(INSTANCE, { hfToken: null, telaApiKey: "leaked-engine-key" })
 			.then(
 				() => new Error("expected the delivery to fail"),
 				(error: unknown) => error,
@@ -174,5 +206,122 @@ describe("host delivery", () => {
 		expect(failure.message).toContain("TELA_API_KEY=[redacted]");
 		// The archive is not pushed once the secrets document failed to land, so a boot never finds one without the other.
 		expect(ssh.calls).toHaveLength(1);
+	});
+
+	// ssh records a host key it could not save only as a warning and still exits zero, so the pin is read from the known-hosts file here instead of being taken from the probe's exit status; without this the push would fail later with its own host-key refusal.
+	test("names the missing pin before a credential crosses and pushes nothing", async () => {
+		const files = hostFiles();
+		files.files.delete(KNOWN_HOSTS_PATH);
+		const ssh = new RecordingSsh();
+
+		const failure = await makeDelivery(ssh, files)
+			.deliver(INSTANCE, { hfToken: "hf_secret", telaApiKey: "engine-key" })
+			.then(
+				() => new Error("expected the delivery to fail"),
+				(error: unknown) => error,
+			);
+
+		if (!isSshHostKeyPinError(failure)) {
+			throw new Error(`expected a host key pin error, got ${String(failure)}`);
+		}
+		expect(failure.message).toBe(`no host key pin is recorded for instance ${INSTANCE}`);
+		expect(ssh.calls).toEqual([]);
+	});
+
+	test("refuses a pin the known-hosts file holds for another instance only", async () => {
+		const files = hostFiles();
+		files.files.delete(KNOWN_HOSTS_PATH);
+		pinHostKey(files, "some-other-instance");
+		const ssh = new RecordingSsh();
+
+		await expect(
+			makeDelivery(ssh, files).deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" }),
+		).rejects.toThrow(`no host key pin is recorded for instance ${INSTANCE}`);
+		expect(ssh.calls).toEqual([]);
+	});
+});
+
+describe("host state record read", () => {
+	test("reads what the probe reports about the record and the two delivered files", async () => {
+		const ssh = new RecordingSsh();
+		ssh.results.push({
+			code: 0,
+			stdout: probeAnswer({ archive: "missing", phase: "ready" }),
+			stderr: "",
+		});
+
+		const record = await makeDelivery(ssh).readStateRecord(INSTANCE);
+
+		expect(record).toEqual({
+			phase: "ready",
+			ready: true,
+			step: "ready",
+			error: null,
+			archivePresent: false,
+			secretsPresent: true,
+		});
+		expect(ssh.calls).toHaveLength(1);
+		expect(ssh.calls[0]?.command).toContain(STATE_RECORD_PATH);
+		expect(ssh.calls[0]?.bytes).toBeNull();
+	});
+
+	test("answers null for an instance that holds no state record at all", async () => {
+		const ssh = new RecordingSsh();
+		ssh.results.push({
+			code: 0,
+			stdout: "secrets=missing\narchive=missing\nstate=missing\n",
+			stderr: "",
+		});
+
+		expect(await makeDelivery(ssh).readStateRecord(INSTANCE)).toBeNull();
+	});
+
+	// A record that is on the instance but could not be sourced is its own reading, so the reconcile reports it instead of pushing the payload to an instance that holds it.
+	test("reports an unreadable record as its own fault rather than as an absent one", async () => {
+		const ssh = new RecordingSsh();
+		ssh.results.push({
+			code: 0,
+			stdout: "secrets=present\narchive=present\nstate=unreadable\n",
+			stderr: "",
+		});
+
+		await expect(makeDelivery(ssh).readStateRecord(INSTANCE)).rejects.toThrow(
+			/state record is unreadable/,
+		);
+	});
+
+	test("reports a failed read with ssh's own reason scrubbed and bounded", async () => {
+		const ssh = new RecordingSsh();
+		ssh.results.push({
+			code: 255,
+			stdout: "",
+			stderr: [
+				'Load key "/keys/id_ed25519": invalid format.',
+				"ubuntu@203.0.113.10: Permission denied (publickey).",
+			].join("\n"),
+		});
+
+		const failure = await makeDelivery(ssh)
+			.readStateRecord(INSTANCE)
+			.then(
+				() => new Error("expected the read to fail"),
+				(error: unknown) => error,
+			);
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("host state record read exit 255");
+		expect(failure.message).toContain('Load key "<private key path>"');
+		expect(failure.message).toContain("<login user>@203.0.113.10");
+	});
+
+	test("reads nothing over a connection with no pinned host key", async () => {
+		const files = hostFiles();
+		files.files.delete(KNOWN_HOSTS_PATH);
+		const ssh = new RecordingSsh();
+
+		await expect(makeDelivery(ssh, files).readStateRecord(INSTANCE)).rejects.toThrow(
+			`no host key pin is recorded for instance ${INSTANCE}`,
+		);
+		expect(ssh.calls).toEqual([]);
 	});
 });

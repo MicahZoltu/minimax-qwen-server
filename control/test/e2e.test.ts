@@ -86,6 +86,14 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	const recordingFetch = new RecordingFetch(tela.fetch);
 	// The settings come from the store the app writes its generated control-plane key into, so a launch reads the public line of the key this run actually registered with the mock vendor.
 	const secrets = new MemorySecretsStore();
+	// A deployment with a Hugging Face token stored is the one a launch command must keep the credential out of, so the fixture stores one.
+	secrets.write("hfToken", "hf-secret");
+	// The probe recorded this instance's host key under its uuid, which is what lets the payload and the secrets document cross the channel.
+	const files = new FakeFileAccess();
+	files.files.set(
+		makeConstants().ssh.knownHostsPath,
+		new TextEncoder().encode("instance-uuid-1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n"),
+	);
 	const settingsStore = new DbSettingsStore(
 		store,
 		secrets,
@@ -110,7 +118,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		constants,
 		paths: makePaths("/control-e2e-test"),
 		webDir: WEB_DIR,
-		files: new FakeFileAccess(),
+		files,
 		logs: createLogBuffer(),
 		store,
 		ssh,

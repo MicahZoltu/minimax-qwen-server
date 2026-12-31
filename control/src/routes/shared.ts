@@ -45,7 +45,7 @@ export function requireUser(info: RequestInfo): AuthUser {
 	return info.user;
 }
 
-// One parser for both bearer boundaries — the session router's launch-token endpoints and the /tela façade — so they cannot disagree about what a bearer header is.
+// The /tela façade authenticates with a bearer secret alone rather than the session cookie, and this is the one reader of that header.
 export function bearerToken(req: Request): string | null {
 	const header = req.headers.get("authorization");
 	if (header === null) return null;

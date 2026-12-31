@@ -24,6 +24,7 @@ import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secre
 import {
 	DbSettingsStore,
 	staticSettingsStore,
+	placeholderOriginWarning,
 	unconfiguredSettingsWarnings,
 	type RuntimeSettingsStore,
 	type SettingsProvider,
@@ -43,11 +44,11 @@ import {
 	type QueuePresenter,
 } from "./queue/dispatcher.ts";
 import { DbQueueStore } from "./queue/store.ts";
-import { createHostDelivery } from "./provisioner/host-delivery.ts";
+import { createHostDelivery, hostStateRecordPath } from "./provisioner/host-delivery.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
 import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
-import { BunProcessSpawner, TunnelManager } from "./remote/tunnel.ts";
+import { BunProcessSpawner, TunnelManager, tunnelManagerKey } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
 import { isPlainError } from "./routes/settings.ts";
 import { toJobView } from "./routes/shared.ts";
@@ -146,7 +147,8 @@ class TunnelController implements TunnelControllerLike {
 	}
 
 	private async ensureManager(target: SshTarget): Promise<TunnelManager> {
-		const key = `${target.host}:${target.user}`;
+		// The manager closes over the target's key and host-key alias as well as its address, so a manager kept from an instance that held the same address would verify the next instance against the earlier one's pin.
+		const key = tunnelManagerKey(target);
 		if (this.manager !== null && this.key === key) return this.manager;
 		await this.closeAll();
 		const ssh = this.constants.ssh;
@@ -353,7 +355,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			connectTimeoutSec: constants.ssh.connectTimeoutSec,
 			keepaliveSec: constants.ssh.keepaliveSec,
 			runner: new BunCommandRunner(),
-			sleep: defaultSleep,
 		});
 	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
@@ -433,6 +434,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 				files,
 				hostDir: paths.host,
 				payloadDir: constants.host.payloadDir,
+				stateRecordPath: hostStateRecordPath(),
+				knownHostsPath: constants.ssh.knownHostsPath,
 				logger,
 				operatorLocalValues,
 			}),
@@ -659,8 +662,11 @@ export async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
-	// A fresh install boots healthy with placeholder runtime settings and configures them through the admin UI, so these are advisory warnings rather than a startup failure.
-	for (const warning of unconfiguredSettingsWarnings(settings)) {
+	// A fresh install boots healthy with placeholder runtime settings and configures them through the admin UI, so these are advisory warnings rather than a startup failure; the shipped placeholder origin clears the launch precondition, so a deployment reachable from anywhere else needs this line to notice it never set one.
+	const bootWarnings = [...unconfiguredSettingsWarnings(settings)];
+	const placeholderWarning = placeholderOriginWarning(settings, LISTEN_HOST);
+	if (placeholderWarning !== null) bootWarnings.push(placeholderWarning);
+	for (const warning of bootWarnings) {
 		logger.warn("runtime settings are not fully configured", { warning });
 	}
 	const app = await buildApp({

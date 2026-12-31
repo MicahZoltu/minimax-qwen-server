@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger, errorMessage } from "../src/logger.ts";
@@ -23,13 +20,7 @@ import {
 } from "../src/provisioner/instance.ts";
 import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import {
-	buildHostPayload,
-	createHostDelivery,
-	hostPayloadArchivePath,
-	hostSecretsPath,
-	hostStateRecordPath,
-} from "../src/provisioner/host-delivery.ts";
+import { createHostDelivery, hostStateRecordPath } from "../src/provisioner/host-delivery.ts";
 import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { FakeFileAccess } from "./fakes.ts";
@@ -93,12 +84,25 @@ class FakeSsh implements SshTransport {
 	stateRecordReads = 0;
 	trueThrows = false;
 	trueResult: ExecResult | null = null;
+	// The fake probe writes the pin into the known-hosts file the delivery reads, the way ssh's accept-new does; a test clearing this is an instance whose pin ssh could not save.
+	recordPinOnProbe = true;
+	pinFile: FakeFileAccess | null = null;
 	statusQueue: ExecResult[] = [];
 	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
 
 	async connect(target: SshTarget): Promise<void> {
 		this.connectCalls += 1;
 		this.targets.push(target);
+	}
+
+	private recordPin(): void {
+		if (!this.recordPinOnProbe || this.pinFile === null) return;
+		const target = this.targets.at(-1);
+		if (target === undefined) return;
+		this.pinFile.files.set(
+			KNOWN_HOSTS_PATH,
+			new TextEncoder().encode(`${target.hostKeyAlias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
+		);
 	}
 
 	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
@@ -117,8 +121,9 @@ class FakeSsh implements SshTransport {
 		if (command === "true") {
 			this.probeHostKeyPolicies.push(opts?.acceptNewHostKey);
 			if (this.trueThrows) throw new SshError("ssh connection refused");
-			if (this.trueResult !== null) return this.trueResult;
-			return { code: 0, stdout: "", stderr: "" };
+			const result = this.trueResult ?? { code: 0, stdout: "", stderr: "" };
+			if (result.code === 0 && opts?.acceptNewHostKey === true) this.recordPin();
+			return result;
 		}
 		if (command.includes("status")) {
 			const next = this.statusQueue.shift();
@@ -296,9 +301,15 @@ function refusedProvisionFailure(start: RestartStart): ProvisionError {
 	return start.error;
 }
 
-// What the probe reads off the instance's state record, which is the same reading the launch command and bootstrap leave behind.
-function stateRecord(phase: string, ready: boolean, detail: { step?: string; error?: string } = {}): string {
+// What the probe reads off the instance's state record, which is the same reading the launch command and bootstrap leave behind; the two delivered files sit beside the record in it, so a test meaning a healthy instance names both as present.
+function stateRecord(
+	phase: string,
+	ready: boolean,
+	detail: { step?: string; error?: string; archive?: "present" | "missing"; secrets?: "present" | "missing" } = {},
+): string {
 	return [
+		`secrets=${detail.secrets ?? "present"}`,
+		`archive=${detail.archive ?? "present"}`,
 		"state=present",
 		`phase=${phase}`,
 		`ready=${ready ? "true" : "false"}`,
@@ -410,9 +421,11 @@ let settings: Settings;
 let constants: ControlConstants;
 let controlKeyRegistration: MutableControlKeyRegistrationState;
 let gate: TeardownGate;
+let hostPayloadFiles: FakeFileAccess;
 
 // The delivery reads the payload it pushes out of the host directory, so a test hands it an in-memory host script rather than the repository's.
 const HOST_SOURCE_DIR = "/host-payload-source";
+const KNOWN_HOSTS_PATH = "/data/known_hosts";
 
 function hostFiles(bootstrap = "#!/usr/bin/env bash\n"): FakeFileAccess {
 	const files = new FakeFileAccess();
@@ -457,9 +470,11 @@ function makeProvisioner(
 		hfTokenProvider: () => hfToken,
 		hostDelivery: createHostDelivery({
 			ssh,
-			files: hostFiles(),
+			files: hostPayloadFiles,
 			hostDir: HOST_SOURCE_DIR,
 			payloadDir: makeConstants().host.payloadDir,
+			stateRecordPath: hostStateRecordPath(),
+			knownHostsPath: KNOWN_HOSTS_PATH,
 			logger,
 			operatorLocalValues: () => ({
 				privateKeyPath: settings.ssh.privateKeyPath,
@@ -497,7 +512,14 @@ beforeEach(() => {
 	hub = new FakeHub();
 	controlKeyRegistration = new MutableControlKeyRegistrationState();
 	gate = new TeardownGate();
+	hostPayloadFiles = hostFiles();
+	ssh.pinFile = hostPayloadFiles;
 });
+
+// The pin the probe recorded is a line in the known-hosts file, so a test that means an instance launched before pins were recorded removes that line.
+function removeHostKeyPin(): void {
+	hostPayloadFiles.files.delete(KNOWN_HOSTS_PATH);
+}
 
 afterEach(() => {
 	db.close();
@@ -538,141 +560,6 @@ describe("buildLaunchCommand", () => {
 		expect(command).not.toContain("https://");
 	});
 
-	test("records awaiting-payload and settles the boot in failure when no payload arrives", () => {
-		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
-		try {
-			const command = buildLaunchCommand("session-1", {
-				payloadDir: join(temp, "payload"),
-				bootstrapScript: "host/bootstrap.sh",
-				payloadWaitSec: 0,
-			});
-			expect(command).toContain('state_dir="${HOST_STATE_DIR:-/scratch/state}"');
-			expect(command).toContain("$state_dir/host.env");
-			expect(command).toContain("HOST_PHASE=%q");
-			expect(command).toContain("HOST_READY=%q");
-			expect(command).toContain("HOST_ERROR=%q");
-			expect(command).toContain("chmod 600");
-			const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
-			expect(syntax.stderr).toBe("");
-			expect(syntax.status).toBe(0);
-
-			const result = spawnSync("bash", ["-c", command], {
-				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
-			});
-			expect(result.status).toBe(1);
-			expect(result.stderr).toContain("bootstrap failed at awaiting-payload: no host payload was delivered within 0s");
-			const stateFile = join(temp, "state", "host.env");
-			const state = readFileSync(stateFile, "utf8");
-			expect(state).toContain("HOST_PHASE=failed");
-			expect(state).toContain("HOST_READY=false");
-			expect(state).toContain("HOST_SESSION_ID=session-1");
-			expect(state).toContain("HOST_BOOTSTRAP_STEP=awaiting-payload");
-			expect(state).toContain("HOST_ERROR=no\\ host\\ payload\\ was\\ delivered\\ within\\ 0s");
-			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
-		} finally {
-			rmSync(temp, { recursive: true, force: true });
-		}
-	});
-
-	// The full path a delivered instance walks: the wait ends on the files the control plane pushed, the archive is extracted, and bootstrap takes over.
-	test("extracts the delivered payload and starts bootstrap once the archive is there", async () => {
-		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
-		try {
-			const payloadDir = join(temp, "payload");
-			const files = hostFiles(
-				"#!/usr/bin/env bash\nprintf 'bootstrap ran with %s\\n' \"$HOST_SECRETS_FILE\"\n",
-			);
-			mkdirSync(payloadDir, { recursive: true });
-			writeFileSync(hostPayloadArchivePath(payloadDir), await buildHostPayload(HOST_SOURCE_DIR, files));
-			writeFileSync(hostSecretsPath(payloadDir), "TELA_API_KEY='engine-key'\n");
-			const command = buildLaunchCommand("session-1", {
-				payloadDir,
-				bootstrapScript: "host/bootstrap.sh",
-				payloadWaitSec: 5,
-			});
-
-			const result = spawnSync("bash", ["-c", command], {
-				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
-			});
-
-			expect(result.status).toBe(0);
-			expect(result.stdout).toContain(`bootstrap ran with ${hostSecretsPath(payloadDir)}`);
-			expect(readFileSync(join(payloadDir, "host", "bootstrap.sh"), "utf8")).toContain("bootstrap ran");
-			const state = readFileSync(join(temp, "state", "host.env"), "utf8");
-			expect(state).toContain("HOST_PHASE=bootstrapping");
-			expect(state).toContain("HOST_BOOTSTRAP_STEP=extracting");
-		} finally {
-			rmSync(temp, { recursive: true, force: true });
-		}
-	});
-
-	// A boot that re-runs the startup command keeps the engine API key an earlier boot stored, because the delivered secrets document is read by bootstrap after this write.
-	test("keeps the stored engine api key across a re-run of the startup command", () => {
-		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
-		try {
-			const stateDir = join(temp, "state");
-			const stateFile = join(stateDir, "host.env");
-			mkdirSync(stateDir, { recursive: true });
-			writeFileSync(stateFile, "HOST_PHASE=ready\nTELA_API_KEY=stored-engine-key\n");
-			const command = buildLaunchCommand("session-1", {
-				payloadDir: join(temp, "payload"),
-				bootstrapScript: "host/bootstrap.sh",
-				payloadWaitSec: 0,
-			});
-			spawnSync("bash", ["-c", command], {
-				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: stateDir },
-			});
-			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
-		} finally {
-			rmSync(temp, { recursive: true, force: true });
-		}
-	});
-
-	// The inline writer must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
-	test("creates the state file private under a permissive ambient umask", () => {
-		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
-		try {
-			const command = buildLaunchCommand("session-1", {
-				payloadDir: join(temp, "payload"),
-				bootstrapScript: "host/bootstrap.sh",
-				payloadWaitSec: 0,
-			});
-			const script = `umask 022; chmod() { :; }; export -f chmod; ${command}`;
-			const result = spawnSync("bash", ["-c", script], {
-				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
-			});
-			expect(result.status).toBe(1);
-			const stateFile = join(temp, "state", "host.env");
-			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
-		} finally {
-			rmSync(temp, { recursive: true, force: true });
-		}
-	});
-
-	// host/state.sh's write_host_state persists exactly HOST_STATE_ENGINE_NAMES, so the writer that has to run before the payload exists records the same names in the same order, or up.sh reloads a value this write never recorded.
-	test("records the engine names host/state.sh persists", () => {
-		const hostState = readFileSync(join(import.meta.dir, "..", "..", "host", "state.sh"), "utf8");
-		const declared = /HOST_STATE_ENGINE_NAMES=\(([^)]*)\)/.exec(hostState)?.[1];
-		if (declared === undefined) throw new Error("host/state.sh does not set HOST_STATE_ENGINE_NAMES");
-		const engineNames = declared.split(/\s+/).filter((name) => name.length > 0);
-		const command = buildLaunchCommand("session-1", baseOptions);
-		const records = [...command.matchAll(/([A-Z0-9_]+)=%q/g)].flatMap((match) =>
-			match[1] === undefined || !match[1].startsWith("TELA_") ? [] : [match[1]],
-		);
-		const values = [
-			...new Set(
-				[...command.matchAll(/\$\{(TELA_[A-Z0-9_]+):-/g)].flatMap((match) =>
-					match[1] === undefined ? [] : [match[1]],
-				),
-			),
-		];
-		expect(records).toEqual(engineNames);
-		expect(values).toEqual(engineNames);
-	});
 });
 
 describe("InstanceProvisioner launch sequence", () => {
@@ -2923,6 +2810,70 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		expect(outcome.reason).toContain("host state record read exit 255");
 		expect(outcome.reason).toContain('Load key "<private key path>"');
 		expect(ssh.pushes).toHaveLength(2);
+	});
+
+	// A record that is on the instance but cannot be sourced is not an absent record: pushing to it would spend the re-delivery bound and end in the watchdog tearing down an instance that still holds its payload.
+	test("reports an unreadable state record and pushes nothing", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({ code: 0, stdout: "state=unreadable\n", stderr: "" });
+
+		const outcome = await provisioner.reconcileHostPayload();
+
+		if (outcome.kind !== "none") throw new Error("expected nothing to do");
+		expect(outcome.reason).toBe("the instance's state record is unreadable");
+		expect(ssh.pushes).toHaveLength(2);
+	});
+
+	// The control plane generates the secrets document and pushes the payload archive, so a ready instance that lost one of the two while its record still reads ready is served again rather than left unable to come back on its own.
+	test("pushes the payload again to a ready instance that lost one of the two delivered files", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		ssh.stateRecords.push({
+			code: 0,
+			stdout: stateRecord("ready", true, { secrets: "missing" }),
+			stderr: "",
+		});
+
+		const outcome = await provisioner.reconcileHostPayload();
+
+		expect(outcome).toEqual({ kind: "delivered" });
+		expect(ssh.pushes).toHaveLength(4);
+		expect(ssh.pushes[2]?.command).toContain("host-secrets.env");
+		expect(ssh.pushes[3]?.command).toContain("host-payload.tar.gz");
+	});
+
+	// Every instance uuid's pin lives in the known-hosts file, so an instance the control plane holds as ready with no pin for its uuid cannot be reached at all: it is abandoned and the next launch probes it again instead of failing every connection.
+	test("abandons a ready instance with no pinned host key and tears it down with the reason on the record", async () => {
+		const provisioner = bootedToReady();
+		await provisioner.ensureInstance();
+		removeHostKeyPin();
+
+		await watchdogFor(provisioner).runOnce(clock.now);
+
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(ssh.stateRecordReads).toBe(0);
+		const record = provisioner.current();
+		expect(record?.status).toBe("error");
+		expect(record?.lastError).toBe("no host key pin is recorded for instance uuid-1");
+		expect(record?.terminatedAt).not.toBeNull();
+	});
+
+	// ssh reports a host key it could not save only as a warning and exits zero, so a push over an instance whose pin was never recorded names the real fault instead of the host-key refusal ssh would answer with.
+	test("names the missing pin when the delivery has none to verify", async () => {
+		massed.instance = massedInstance();
+		ssh.recordPinOnProbe = false;
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toBe(
+			"host delivery failed: no host key pin is recorded for instance uuid-1",
+		);
+		expect(record.terminatedAt).not.toBeNull();
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(ssh.pushes).toHaveLength(0);
 	});
 });
 

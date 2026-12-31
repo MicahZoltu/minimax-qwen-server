@@ -25,9 +25,12 @@ export interface RuntimeSettingsStore extends SettingsProvider {
 	update(patch: unknown): RuntimeSettings;
 }
 
+// The origin a fresh install ships with: the browser on the machine the control plane runs on reaches it, and it is also what a deployment that never sets an origin keeps, which is why `placeholderOriginWarning` watches for it.
+const PLACEHOLDER_PUBLIC_ORIGIN = "http://localhost";
+
 export function defaultRuntimeSettings(): RuntimeSettings {
 	return {
-		web: { publicOrigin: "http://localhost" },
+		web: { publicOrigin: PLACEHOLDER_PUBLIC_ORIGIN },
 		massed: { extraSshKeyName: null },
 		tela: {
 			loraUrl: null,
@@ -75,6 +78,13 @@ export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 		);
 	}
 	return warnings;
+}
+
+// The shipped placeholder clears the launch precondition like any other loopback origin, so a deployment nobody reaches on this machine would otherwise boot with no signal at all and mint `http://localhost` Tela links; this warns rather than refuses, because the same stored state is a working run on a workstation, and it stays out of `unconfiguredSettingsWarnings` so the launch precondition keeps its own list.
+export function placeholderOriginWarning(settings: Settings, listenHost: string): string | null {
+	if (settings.web.publicOrigin !== PLACEHOLDER_PUBLIC_ORIGIN) return null;
+	if (LOOPBACK_HOSTNAMES.includes(listenHost)) return null;
+	return `settings.web.publicOrigin is still the shipped placeholder ${PLACEHOLDER_PUBLIC_ORIGIN}; set the public origin in the admin UI, because the Tela links the dashboard hands out are built from it`;
 }
 
 export interface HuggingFaceLoraReference {

@@ -55,13 +55,15 @@ describe("Logger", () => {
 		expect(record.username).toBe("alice");
 	});
 
-	test("redacts the echoed startup command that carries the launch token", () => {
+	// Massed echoes the stored startup command back on instance reads, so the whole echoed command is withheld under either spelling of its key rather than scanned for the settings inside it.
+	test("redacts the echoed startup command", () => {
 		const { logger, lines } = capture();
-		logger.warn("instance", { command_startup: "CONTROL_URL=x HOST_LAUNCH_TOKEN=abc" });
-		logger.warn("instance", { commandStartup: "CONTROL_URL=x HOST_LAUNCH_TOKEN=abc" });
+		const command = "HOST_SESSION_ID='session-1' TELA_SAMPLER='euler' bash -lc 'launch_write awaiting-payload'";
+		logger.warn("instance", { command_startup: command });
+		logger.warn("instance", { commandStartup: command });
 		expect(parseLine(requireString(lines()[0], "log line")).command_startup).toBe("[redacted]");
 		expect(parseLine(requireString(lines()[1], "log line")).commandStartup).toBe("[redacted]");
-		expect(lines()[0]).not.toContain("HOST_LAUNCH_TOKEN");
+		expect(lines()[0]).not.toContain("TELA_SAMPLER");
 	});
 
 	test("redacts secret-shaped text inside string values under ordinary keys", () => {

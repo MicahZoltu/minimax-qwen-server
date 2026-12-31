@@ -44,7 +44,6 @@ describe("startup smoke test", () => {
 	test("boots on plain HTTP and serves the dashboard", async () => {
 		const paths = makePaths(TEST_ROOT);
 		const files = new FakeFileAccess();
-		files.files.set(join(paths.host, "bootstrap.sh"), new TextEncoder().encode("#!/bin/sh\n"));
 		files.files.set(
 			join(WEB_DIR, "index.html"),
 			new TextEncoder().encode("<html><body>app</body></html>"),
@@ -81,12 +80,16 @@ describe("startup smoke test", () => {
 			now: () => Date.now(),
 		});
 
-		// Nothing an instance used to pull from the control plane is served any more: the control plane opens the SSH channel to the instance and pushes the payload over it, so a host path falls through to the dashboard page.
-		const payload = await app.context.router.handle(request("/host/payload.tar.gz"));
-		expect(payload.headers.get("content-type")).not.toBe("application/gzip");
-
 		const page = await app.context.router.handle(request("/"));
 		expect(page.status).toBe(200);
 		expect(page.headers.get("content-type")).toContain("text/html");
+
+		// Nothing an instance used to pull from the control plane is served any more: the control plane opens the SSH channel to the instance and pushes the payload and the secrets over it, so every host path answers the dashboard page rather than a host route that was left standing or reinstated.
+		for (const hostPath of ["/host/payload.tar.gz", "/host/secrets"]) {
+			const response = await app.context.router.handle(request(hostPath));
+			expect(response.status).toBe(200);
+			expect(response.headers.get("content-type")).toContain("text/html");
+			expect(await response.text()).toContain("app");
+		}
 	});
 });

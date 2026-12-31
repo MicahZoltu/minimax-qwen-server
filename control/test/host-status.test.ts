@@ -105,6 +105,8 @@ describe("parseHostStateRecord", () => {
 			ready: "false",
 			step: "awaiting-payload",
 			error: "",
+			archive: "present",
+			secrets: "present",
 			...overrides,
 		};
 		return Object.entries(fields)
@@ -112,12 +114,16 @@ describe("parseHostStateRecord", () => {
 			.join("\n");
 	}
 
-	test("reads the phase, ready flag, step, and error of a record", () => {
-		expect(parseHostStateRecord(record({ phase: "ready", ready: "true", step: "ready" }))).toEqual({
+	test("reads the phase, ready flag, step, error, and delivered files of a record", () => {
+		expect(
+			parseHostStateRecord(record({ phase: "ready", ready: "true", step: "ready", archive: "missing" })),
+		).toEqual({
 			phase: "ready",
 			ready: true,
 			step: "ready",
 			error: null,
+			archivePresent: false,
+			secretsPresent: true,
 		});
 		expect(parseHostStateRecord(record({ phase: "failed", error: "image pull failed: unauthorized" }))?.error).toBe(
 			"image pull failed: unauthorized",
@@ -126,6 +132,11 @@ describe("parseHostStateRecord", () => {
 
 	test("answers null for an instance that holds no state record", () => {
 		expect(parseHostStateRecord("state=missing\n")).toBeNull();
+	});
+
+	// A record that is present but could not be sourced is its own reading: taking it for an absent one would report the instance as holding nothing and push its payload again.
+	test("fails a record it cannot read rather than answering that the instance holds none", () => {
+		expect(() => parseHostStateRecord("state=unreadable\n")).toThrow(/state record is unreadable/);
 	});
 
 	test("caps the error text that reaches the record", () => {
@@ -141,5 +152,15 @@ describe("parseHostStateRecord", () => {
 		expect(() => parseHostStateRecord("ready")).toThrow(/unreadable line/);
 		expect(() => parseHostStateRecord("phase=ready\n")).toThrow(/reported state nothing/);
 		expect(() => parseHostStateRecord(record({ ready: "yes" }))).toThrow(/carries ready yes/);
+	});
+
+	// The two delivered files are what tells a ready instance that lost them from one that still holds them, so a reading without them is a probe defect rather than a state to act on.
+	test("fails a read that reports neither delivered file", () => {
+		expect(() => parseHostStateRecord(record({ archive: "gone" }))).toThrow(/reported archive gone/);
+		const withoutSecrets = record()
+			.split("\n")
+			.filter((line) => !line.startsWith("secrets="))
+			.join("\n");
+		expect(() => parseHostStateRecord(withoutSecrets)).toThrow(/reported secrets nothing/);
 	});
 });

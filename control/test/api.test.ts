@@ -232,6 +232,44 @@ describe("auth routes", () => {
 		expect(res.headers.get("set-cookie")).toContain(`${COOKIE_NAME}=`);
 	});
 
+	// The public origin decides the session cookie's Secure flag and the Tela links the dashboard hands out, which is all it decides now that no instance calls the control plane.
+	test("sets the session cookie Secure on an https origin and leaves it off on a loopback http origin", async () => {
+		const login = async (): Promise<string> => {
+			const res = await context.router.handle(
+				request("/api/auth/login", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ username: "admin", password: "secret" }),
+				}),
+			);
+			return res.headers.get("set-cookie") ?? "";
+		};
+
+		expect(await login()).toContain("; Secure");
+
+		context.settings.web.publicOrigin = "http://localhost:8080";
+		const local = await login();
+		expect(local).toContain(`${COOKIE_NAME}=`);
+		expect(local).not.toContain("Secure");
+	});
+
+	// A control plane served on loopback over plain http launches and operates an instance, so the links a member's dashboard mints point at that origin.
+	test("mints a Tela link at a loopback http origin", async () => {
+		context.settings.web.publicOrigin = "http://localhost:8080";
+
+		const minted = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
+				method: "POST",
+				headers: { [CSRF_HEADER]: "1" },
+			}),
+		);
+
+		expect(minted.status).toBe(201);
+		const link = requireString((await jsonRecord(minted)).link, "link");
+		expect(link).toStartWith("http://");
+		expect(link).toEndWith("@localhost:8080/tela");
+	});
+
 	test("rejects bad credentials and malformed bodies", async () => {
 		const wrong = await context.router.handle(
 			request("/api/auth/login", {

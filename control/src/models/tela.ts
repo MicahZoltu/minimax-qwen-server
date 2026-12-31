@@ -49,7 +49,7 @@ const OUTPUT_MEDIA_TYPES: ReadonlyMap<string, { mime: string; extension: string 
 ]);
 const FALLBACK_OUTPUT_MEDIA_TYPE = { mime: "video/mp4", extension: ".mp4" } as const;
 
-// The api key arrives with the launch secrets once the instance has booted, so its absence is the same transient condition in the health probe and the request path, and both classify it as retryable.
+// The control plane generates the engine API key and stores it before the instance it launches is started with that same key, so a caller that finds none is reading a control plane that has not stored one yet: the same transient condition in the health probe and the request path, which both classify as retryable.
 function requireApiKey(apiKey: string | null): string {
 	if (apiKey === null || apiKey.length === 0) {
 		throw new AdapterError("tela api key is not available", { retryable: true });

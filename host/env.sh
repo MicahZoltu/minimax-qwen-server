@@ -66,6 +66,46 @@ export TELA_STEPS="${TELA_STEPS:-}"
 export TELA_SHIFT="${TELA_SHIFT:-}"
 export TELA_CFG="${TELA_CFG:-}"
 
+# The control plane is a client to this instance, so it pushes the secrets document over the SSH channel it opens outward rather than serving it on a route the instance would have to reach back to.
+# The document is the shell assignment file the control plane wrote, and it is sourced the way host/state.sh's own file is; every way it can be missing or unreadable ends in a non-zero return with the reason in SECRETS_FAILURE, so the caller's fail names it.
+load_delivered_secrets() {
+	local source_file="${HOST_SECRETS_FILE:-}" readable status=0
+	if [ -z "$source_file" ]; then
+		SECRETS_FAILURE="HOST_SECRETS_FILE is not set"
+		return 1
+	fi
+	if [ ! -s "$source_file" ]; then
+		SECRETS_FAILURE="no secrets were delivered to ${source_file}"
+		return 1
+	fi
+	# The control plane pushes the document as the account it SSHes in as, which is not always the login user this payload runs as, so the privileged runner reads a document this account cannot.
+	readable="$source_file"
+	if [ ! -r "$source_file" ]; then
+		readable="$(mktemp)" || {
+			SECRETS_FAILURE="could not create a temporary file to read ${source_file}"
+			return 1
+		}
+		if ! privileged cat "$source_file" >"$readable" 2>/dev/null; then
+			rm -f "$readable"
+			SECRETS_FAILURE="the delivered secrets document at ${source_file} is not readable"
+			return 1
+		fi
+	fi
+	. "$readable" || status=$?
+	if [ "$readable" != "$source_file" ]; then
+		rm -f "$readable"
+	fi
+	if [ "$status" -ne 0 ]; then
+		SECRETS_FAILURE="the delivered secrets document could not be read"
+		return 1
+	fi
+	if [ -z "${TELA_API_KEY:-}" ]; then
+		SECRETS_FAILURE="the delivered secrets document carries no TELA_API_KEY"
+		return 1
+	fi
+	return 0
+}
+
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved, and host/state.sh names the subset it persists separately, in HOST_STATE_ENGINE_NAMES.
 HOST_INJECTED_NAMES=(
 	"HOST_SESSION_ID"

@@ -61,6 +61,24 @@ describe("redaction", () => {
 		expect(text).toContain('"nested":{"password":"[redacted]"}');
 	});
 
+	// The secrets document the control plane pushes carries shell-quoted values, and the state record the host writes carries printf %q ones, so a credential holding a quote has to be scrubbed to its end in both shapes.
+	test("scrubs a shell-quoted credential that carries a quote to the end of its value", () => {
+		const document = "HF_TOKEN='hf_it'\\''s here'\nTELA_API_KEY='engine-key'\n";
+		const scrubbed = redactText(document);
+		expect(scrubbed).toBe("HF_TOKEN=[redacted]\nTELA_API_KEY=[redacted]\n");
+		expect(scrubbed).not.toContain("engine-key");
+		expect(scrubbed).not.toContain("s here");
+	});
+
+	test("scrubs a credential the state record wrote with an escaped quote", () => {
+		const record = "HOST_PHASE=ready\nTELA_API_KEY=ab\\'cd\nHF_TOKEN=hf_secret\n";
+		const scrubbed = redactText(record);
+		expect(scrubbed).toContain("TELA_API_KEY=[redacted]");
+		expect(scrubbed).toContain("HF_TOKEN=[redacted]");
+		expect(scrubbed).not.toContain("cd");
+		expect(scrubbed).not.toContain("hf_secret");
+	});
+
 	test("scrubs the TELA launch settings a vendor can echo in a startup command", () => {
 		const command = [
 			"TELA_LORA_DOWNLOAD='Ideogram-4.6|loras/pika.safetensors|loras/pika.safetensors|main'",
