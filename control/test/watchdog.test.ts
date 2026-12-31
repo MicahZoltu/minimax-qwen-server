@@ -521,6 +521,34 @@ describe("IdleWatchdog teardown", () => {
 		expect(provisioner.terminateCalls).toHaveLength(0);
 	});
 
+	// A restart holds the gate the idle tick asks its teardown through, so nothing is torn down and the decision says so instead of reporting a teardown that never happened.
+	test("reports no teardown when another instance operation holds the gate the idle tick asked through", async () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const gate = new TeardownGate();
+		expect(gate.acquire()).toBe(true);
+		const watchdog = new IdleWatchdog({
+			queue,
+			activity,
+			hub,
+			provisioner,
+			constants,
+			ssh: new FakeTeardownSsh(),
+			gate,
+			logger: new Logger("error", () => {}, null),
+			clock: clock.clock,
+			sleep: clock.sleep,
+		});
+
+		const decision = await watchdog.runOnce(base + 21 * MINUTE);
+
+		expect(decision.action).toBe("none");
+		expect(decision.reason).toBe("a teardown or restart is already in progress");
+		expect(provisioner.terminateCalls).toEqual([]);
+		expect(provisioner.failureCalls).toEqual([]);
+	});
+
 	test("finishes terminate when work arrives during host teardown and preserves the queued job", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());

@@ -241,18 +241,16 @@ export class IdleWatchdog implements Watchdog {
 		// A launching or booting record nothing is driving can never become ready on its own, so the paid instance is torn down with the reason kept on the row rather than left billing in a state nothing advances.
 		if (record !== null && (record.status === "launching" || record.status === "booting") && !this.provisioner.bootInFlight()) {
 			const reason = `the instance was ${record.status} with nothing driving it`;
-			const outcome = await this.teardown(reason, false, true);
-			// A teardown another operation or queued work held leaves the record where it is for the next tick to try again, so the decision reports the teardown that happened rather than the one it asked for.
-			if (outcome.kind !== "terminated") {
-				return { action: "none", idleMs: 0, queueDepth: this.queue.depth(), reason: outcome.detail };
-			}
-			return { action: "teardown", idleMs: 0, queueDepth: this.queue.depth(), reason };
+			return this.teardownDecision(await this.teardown(reason, false, true), 0, reason);
 		}
 		this.reconcileIdle(now);
 		const decision = this.evaluate(now);
 		if (decision.action === "teardown") {
-			await this.drainAndTeardown(decision.reason, false);
-			return decision;
+			return this.teardownDecision(
+				await this.drainAndTeardown(decision.reason, false),
+				decision.idleMs,
+				decision.reason,
+			);
 		}
 		await this.reconcileHost();
 		return decision;
@@ -370,6 +368,13 @@ export class IdleWatchdog implements Watchdog {
 		} finally {
 			this.gate.release();
 		}
+	}
+
+	// A teardown another instance operation holds, or queued work blocks, leaves the record where it is for the next tick to try again, so the decision a tick reports names the teardown that happened rather than the one it asked for.
+	private teardownDecision(outcome: TeardownOutcome, idleMs: number, reason: string): WatchdogDecision {
+		const queueDepth = this.queue.depth();
+		if (outcome.kind !== "terminated") return { action: "none", idleMs, queueDepth, reason: outcome.detail };
+		return { action: "teardown", idleMs, queueDepth, reason };
 	}
 
 	private async waitForRunningJob(): Promise<boolean> {
