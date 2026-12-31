@@ -350,7 +350,7 @@ describe("startup prerequisite probe", () => {
 	});
 
 	test("reports the launch refusal the launch path raises without echoing the configured origin", async () => {
-		const settings = makeSettings({ web: { publicOrigin: "http://localhost" } });
+		const settings = makeSettings({ web: { publicOrigin: "http://control.example" } });
 		const constants = makeConstants();
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
@@ -363,7 +363,7 @@ describe("startup prerequisite probe", () => {
 		const refusal = launchRefusal(settings, constants);
 		if (refusal === null) throw new Error("expected a launch refusal");
 		expect(launch).toEqual({ name: "launch", ok: false, detail: refusal });
-		expect(launch?.detail).not.toContain("http://localhost");
+		expect(launch?.detail).not.toContain("http://control.example");
 	});
 
 	test("reports a non-digest-pinned engine image without echoing the reference", async () => {

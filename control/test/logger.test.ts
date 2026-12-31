@@ -133,7 +133,7 @@ describe("Logger retained sink", () => {
 			retained.push(line);
 		});
 
-		logger.warn("launch token refused", { reason: "missing", token: "secret-token" });
+		logger.warn("host push failed", { reason: "missing", token: "secret-token" });
 
 		expect(retained).toHaveLength(1);
 		expect(retained[0]).toBe(stdout[0]);

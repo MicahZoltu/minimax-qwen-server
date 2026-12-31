@@ -54,10 +54,32 @@ describe("imageReferenceRefusal", () => {
 
 describe("launchRefusal", () => {
 	test("returns the unconfigured public origin warning unchanged", () => {
-		const settings = makeSettings({ web: { publicOrigin: "http://localhost" } });
+		const settings = makeSettings({ web: { publicOrigin: "http://control.example" } });
 		const warning = unconfiguredSettingsWarnings(settings)[0];
 		if (warning === undefined) throw new Error("expected an unconfigured settings warning");
+		// The refusal names what still depends on the origin, which is the browser's cookie and the Tela links, not a fetch the instance makes.
+		expect(warning).toContain("session cookie");
+		expect(warning).toContain("Tela links");
 		expect(launchRefusal(settings, makeConstants())).toBe(warning);
+	});
+
+	// The instance never calls the control plane, so a control plane served on loopback over plain http launches and operates an instance without a TLS proxy.
+	test("clears the public origin precondition for a control plane served on loopback", () => {
+		for (const origin of ["http://localhost", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"]) {
+			const settings = makeSettings({ web: { publicOrigin: origin } });
+			expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
+			expect(launchRefusal(settings, makeConstants())).toBeNull();
+		}
+	});
+
+	test("refuses plain http on a public address, and accepts https elsewhere", () => {
+		const open = makeSettings({ web: { publicOrigin: "http://control.example" } });
+		const warning = unconfiguredSettingsWarnings(open)[0];
+		if (warning === undefined) throw new Error("expected an unconfigured settings warning");
+		expect(launchRefusal(open, makeConstants())).toBe(warning);
+		expect(
+			launchRefusal(makeSettings({ web: { publicOrigin: "https://control.example" } }), makeConstants()),
+		).toBeNull();
 	});
 
 	test("returns the image refusal when the origin is configured and the image is not pinned", () => {
@@ -70,7 +92,7 @@ describe("launchRefusal", () => {
 	});
 
 	test("reports the unconfigured origin before the image when both fail", () => {
-		const settings = makeSettings({ web: { publicOrigin: "http://localhost" } });
+		const settings = makeSettings({ web: { publicOrigin: "http://control.example" } });
 		const constants = makeConstants({
 			host: { ...makeConstants().host, telaImage: "ghcr.io/micahzoltu/tela:latest" },
 		});

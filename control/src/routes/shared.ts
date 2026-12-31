@@ -63,14 +63,6 @@ export function isOneOf<Value extends string>(value: unknown, allowed: readonly 
 	return typeof value === "string" && allowed.some((allowedValue) => allowedValue === value);
 }
 
-export function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
-	if (typeof error !== "object") return false;
-	if (error === null) return false;
-	if (!("code" in error)) return false;
-	if (typeof error.code !== "string") return false;
-	return true;
-}
-
 // The health poll, the session API, and the /tela façade read one rule for the queue depth cap, so the draining word the health poll reports is the refusal a full queue gives a submission.
 export function queueAtCapacity(ctx: AppContext): boolean {
 	return ctx.queue.depth() >= ctx.constants.queue.maxDepth;

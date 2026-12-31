@@ -56,10 +56,23 @@ function isHttpsUrl(value: string): boolean {
 	return parsed !== null && parsed.protocol === "https:";
 }
 
+// An origin served to this machine alone needs no TLS: the browser reaches it over loopback, where the session cookie and the Tela links it builds are as safe as the machine itself.
+const LOOPBACK_HOSTNAMES: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+
+function isLoopbackHttpOrigin(value: string): boolean {
+	const parsed = tryParseUrl(value);
+	if (parsed === null || parsed.protocol !== "http:") return false;
+	return LOOPBACK_HOSTNAMES.includes(parsed.hostname);
+}
+
+// The origin no longer has to be reachable by anything but the browser, since the control plane is a client to the instance rather than the other way round; what still depends on it is the browser's session cookie's Secure flag and the Tela links the dashboard hands out, so an origin served in the open stays refused until it is https.
 export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 	const warnings: string[] = [];
-	if (!isHttpsUrl(settings.web.publicOrigin)) {
-		warnings.push("settings.web.publicOrigin is not an https URL; set the public origin in the admin UI");
+	const origin = settings.web.publicOrigin;
+	if (!isHttpsUrl(origin) && !isLoopbackHttpOrigin(origin)) {
+		warnings.push(
+			"settings.web.publicOrigin is not an https URL; set the public origin in the admin UI, because the session cookie's Secure flag and the Tela links are built from it",
+		);
 	}
 	return warnings;
 }
@@ -141,7 +154,7 @@ function requireString(value: unknown, where: string): string {
 	return value;
 }
 
-// Downstream code concatenates "<publicOrigin>/host/...", so the value must be the exact origin; parsed.origin drops a trailing slash and any path, query, or fragment, so comparing against it rejects all of those.
+// The value is the exact origin the browser's session cookie and the Tela links are built from, so parsed.origin drops a trailing slash and any path, query, or fragment, and comparing against it rejects all of those.
 function isExactHttpOrigin(origin: string): boolean {
 	const parsed = tryParseUrl(origin);
 	if (parsed === null) return false;

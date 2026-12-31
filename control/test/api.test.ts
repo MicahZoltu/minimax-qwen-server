@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES, controlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
-import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
@@ -48,11 +46,6 @@ const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
 
 function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://localhost${path}`, init);
-}
-
-function hostRequest(path: string): Request {
-	const token = context.launchSecrets.issue("host-session");
-	return request(path, { headers: { authorization: `Bearer ${token}` } });
 }
 
 function authed(token: string, path: string, init: RequestInit = {}): Request {
@@ -2408,164 +2401,6 @@ function makeReady(): InstanceRecord {
 	};
 }
 
-describe("host payload routes", () => {
-	test("requires a launch token for the host payload", async () => {
-		expect((await context.router.handle(request("/host/payload.tar.gz"))).status).toBe(401);
-
-		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toBe("application/gzip");
-		const bytes = new Uint8Array(await res.arrayBuffer());
-		expect(bytes.length).toBeGreaterThan(0);
-		expect(bytes[0]).toBe(0x1f);
-		expect(bytes[1]).toBe(0x8b);
-	});
-
-	test("rebuilds the payload after a transient filesystem failure", async () => {
-		const files = harness.files;
-		const readFile = files.readFile.bind(files);
-		let attempts = 0;
-		files.readFile = async (path) => {
-			attempts += 1;
-			if (attempts === 1) throw Object.assign(new Error("disk hiccup"), { code: "EIO" });
-			return readFile(path);
-		};
-
-		const failed = await context.router.handle(hostRequest("/host/payload.tar.gz"));
-		expect(failed.status).toBe(503);
-
-		const retried = await context.router.handle(hostRequest("/host/payload.tar.gz"));
-		expect(retried.status).toBe(200);
-		expect(retried.headers.get("content-type")).toBe("application/gzip");
-	});
-
-	test("records the host scripts as executable in the payload archive", async () => {
-		const res = await context.router.handle(hostRequest("/host/payload.tar.gz"));
-		const archive = gunzipSync(new Uint8Array(await res.arrayBuffer()));
-		const decoder = new TextDecoder();
-
-		expect(decoder.decode(archive.subarray(0, 100)).replace(/\0.*$/, "")).toBe("host/bootstrap.sh");
-		expect(decoder.decode(archive.subarray(100, 108))).toBe("0000755\0");
-	});
-
-	test("serves no individual host script outside the payload archive", async () => {
-		expect((await context.router.handle(hostRequest("/host/bootstrap.sh"))).status).toBe(404);
-	});
-});
-
-describe("launch secret endpoint", () => {
-	test("rejects a missing or invalid token", async () => {
-		const missing = await context.router.handle(request("/host/secrets"));
-		expect(missing.status).toBe(401);
-		const invalid = await context.router.handle(
-			request("/host/secrets", { headers: { authorization: "Bearer nope" } }),
-		);
-		expect(invalid.status).toBe(401);
-	});
-
-	test("logs a refused launch token with the route and reason but never the token value, and retains the line for the admin Logs view", async () => {
-		const lines: string[] = [];
-		const retained: string[] = [];
-		const local = makeContext(store, {
-			logger: new Logger(
-				"warn",
-				(line) => lines.push(line),
-				(line) => retained.push(line),
-			),
-		});
-		registerRoutes(local.context.router);
-
-		const unknown = await local.context.router.handle(
-			request("/host/secrets", { headers: { authorization: "Bearer refused-launch-token" } }),
-		);
-		expect(unknown.status).toBe(401);
-
-		const refusals = lines.filter((line) => line.includes("launch token refused"));
-		expect(refusals).toHaveLength(1);
-		expect(refusals[0]).toContain('"message":"launch token refused"');
-		expect(refusals[0]).toContain('"path":"/host/secrets"');
-		expect(refusals[0]).toContain('"reason":"unknown or expired"');
-		expect(refusals[0]).toContain('"level":"warn"');
-		expect(refusals[0]).not.toContain("refused-launch-token");
-		expect(retained).toHaveLength(1);
-		expect(retained[0]).toBe(refusals[0]);
-		expect(retained[0]).not.toContain("refused-launch-token");
-	});
-
-	test("shows a refused launch token in the lines an admin reads from the control plane log", async () => {
-		const logs = createLogBuffer();
-		const local = makeContext(store, {
-			logs,
-			logger: new Logger("warn", () => {}, (line) => logs.record(line)),
-		});
-		registerRoutes(local.context.router);
-
-		const refused = await local.context.router.handle(
-			request("/host/secrets", { headers: { authorization: "Bearer refused-launch-token" } }),
-		);
-		expect(refused.status).toBe(401);
-
-		const res = await local.context.router.handle(authed(ADMIN_TOKEN, "/api/logs"));
-		expect(res.status).toBe(200);
-		const body = await jsonRecord(res);
-		const lines = requireArray(body.lines, "lines").map((line) => requireString(line, "log line"));
-		expect(lines).toHaveLength(1);
-		expect(lines[0]).toContain('"message":"launch token refused"');
-		expect(lines[0]).toContain('"path":"/host/secrets"');
-		expect(lines[0]).toContain('"reason":"unknown or expired"');
-		expect(lines[0]).not.toContain("refused-launch-token");
-	});
-
-	test("logs one refusal per window and counts the refusals that window suppressed", async () => {
-		let now = 1_000;
-		const lines: string[] = [];
-		const local = makeContext(store, {
-			logger: new Logger("warn", (line) => lines.push(line), null),
-			now: () => now,
-		});
-		registerRoutes(local.context.router);
-
-		for (let i = 0; i < 20; i += 1) {
-			const res = await local.context.router.handle(request("/host/secrets"));
-			expect(res.status).toBe(401);
-		}
-
-		const firstWindow = lines.filter((line) => line.includes("launch token refused"));
-		expect(firstWindow).toHaveLength(1);
-		expect(firstWindow[0]).toContain('"path":"/host/secrets"');
-		expect(firstWindow[0]).toContain('"reason":"missing"');
-		expect(firstWindow[0]).toContain('"suppressed":0');
-
-		now += 60_000;
-		const payloadRefusal = await local.context.router.handle(request("/host/payload.tar.gz"));
-		expect(payloadRefusal.status).toBe(401);
-
-		const bothWindows = lines.filter((line) => line.includes("launch token refused"));
-		expect(bothWindows).toHaveLength(2);
-		expect(bothWindows[1]).toContain('"path":"/host/payload.tar.gz"');
-		expect(bothWindows[1]).toContain('"suppressed":19');
-	});
-
-	test("serves HF_TOKEN and TELA_API_KEY over a short-lived tokenized endpoint", async () => {
-		let sequence = 0;
-		const local = makeContext(store, {
-			launchSecrets: createLaunchSecrets({
-				ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
-				hfToken: "hf-secret",
-				clock: () => Date.now(),
-				randomToken: () => `launch-secret-${(sequence += 1)}`,
-			}),
-		});
-		registerRoutes(local.context.router);
-		const token = local.context.launchSecrets.issue("session-1");
-		const res = await local.context.router.handle(
-			request("/host/secrets", { headers: { authorization: `Bearer ${token}` } }),
-		);
-		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ HF_TOKEN: "hf-secret", TELA_API_KEY: "launch-secret-2" });
-	});
-});
-
 describe("sse events", () => {
 	test("opens a stream for authenticated users", async () => {
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/events"));
@@ -3489,7 +3324,7 @@ describe("control plane logs route", () => {
 		const wired = makeContext(store, { logs, logger });
 		registerRoutes(wired.context.router);
 
-		wired.context.logger.warn("launch token refused", { path: "/host/secrets", reason: "missing", token: "secret-token" });
+		wired.context.logger.warn("host push failed", { path: "/opt/tela-control", reason: "missing", token: "secret-token" });
 		wired.context.logger.credential("initial admin password generated", { username: "admin", password: "generated-secret" });
 
 		const res = await wired.context.router.handle(authed(ADMIN_TOKEN, "/api/logs"));

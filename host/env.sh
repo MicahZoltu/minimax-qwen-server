@@ -51,8 +51,8 @@ TELA_HF_DOWNLOADS=(
 )
 
 # Injected by the control plane; not operator configuration.
-export CONTROL_URL="${CONTROL_URL:-}"
-export HOST_LAUNCH_TOKEN="${HOST_LAUNCH_TOKEN:-}"
+# The path the control plane pushes this boot's secrets document to over SSH, which bootstrap reads HF_TOKEN and TELA_API_KEY out of.
+export HOST_SECRETS_FILE="${HOST_SECRETS_FILE:-}"
 export HOST_LOGIN_USER="${HOST_LOGIN_USER:-}"
 export HOST_SESSION_ID="${HOST_SESSION_ID:-unknown}"
 export HF_TOKEN="${HF_TOKEN:-}"
@@ -68,11 +68,8 @@ export TELA_CFG="${TELA_CFG:-}"
 
 # Named once here so the re-exec in bootstrap.sh carries every injected variable across sudo; HOST_LOGIN_USER is absent because the re-exec sets it to the account this payload resolved, and host/state.sh names the subset it persists separately, in HOST_STATE_ENGINE_NAMES.
 HOST_INJECTED_NAMES=(
-	"CONTROL_URL"
-	"HOST_LAUNCH_TOKEN"
 	"HOST_SESSION_ID"
-	"HF_TOKEN"
-	"TELA_API_KEY"
+	"HOST_SECRETS_FILE"
 	"TELA_LORA_DOWNLOAD"
 	"TELA_LORA_STRENGTH"
 	"TELA_SAMPLER"

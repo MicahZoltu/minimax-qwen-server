@@ -41,7 +41,7 @@ function request(path: string, init: RequestInit = {}): Request {
 }
 
 describe("startup smoke test", () => {
-	test("boots on plain HTTP and serves the host payload with a launch token", async () => {
+	test("boots on plain HTTP and serves the dashboard", async () => {
 		const paths = makePaths(TEST_ROOT);
 		const files = new FakeFileAccess();
 		files.files.set(join(paths.host, "bootstrap.sh"), new TextEncoder().encode("#!/bin/sh\n"));
@@ -81,19 +81,9 @@ describe("startup smoke test", () => {
 			now: () => Date.now(),
 		});
 
-		const unauthorized = await app.context.router.handle(request("/host/payload.tar.gz"));
-		expect(unauthorized.status).toBe(401);
-
-		const token = app.context.launchSecrets.issue("smoke-session");
-		const res = await app.context.router.handle(
-			request("/host/payload.tar.gz", { headers: { authorization: `Bearer ${token}` } }),
-		);
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toBe("application/gzip");
-		const bytes = new Uint8Array(await res.arrayBuffer());
-		expect(bytes.length).toBeGreaterThan(0);
-		expect(bytes[0]).toBe(0x1f);
-		expect(bytes[1]).toBe(0x8b);
+		// Nothing an instance used to pull from the control plane is served any more: the control plane opens the SSH channel to the instance and pushes the payload over it, so a host path falls through to the dashboard page.
+		const payload = await app.context.router.handle(request("/host/payload.tar.gz"));
+		expect(payload.headers.get("content-type")).not.toBe("application/gzip");
 
 		const page = await app.context.router.handle(request("/"));
 		expect(page.status).toBe(200);

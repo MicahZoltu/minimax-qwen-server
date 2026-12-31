@@ -70,7 +70,7 @@ export interface ControlConstants {
 	ssh: {
 		user: string;
 		port: number;
-		knownHostsPath: string | null;
+		knownHostsPath: string;
 		connectTimeoutSec: number;
 		keepaliveSec: number;
 		tunnels: SshTunnels;
@@ -108,7 +108,8 @@ export const controlConstants: ControlConstants = {
 	ssh: {
 		user: "root",
 		port: 22,
-		knownHostsPath: null,
+		// The pinned host key of every instance the control plane reaches, one entry per instance uuid, on the volume the instance record lives on: both survive a control-plane restart together, and a lost /data loses nothing a pin could have checked.
+		knownHostsPath: "/data/known_hosts",
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,
 		// The tunnel forwards to the port the host's engine listens on (host/env.sh TELA_PORT), which control/test/host-env.test.ts checks.

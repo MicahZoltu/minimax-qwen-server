@@ -4,7 +4,6 @@ import type { ControlConstants } from "../constants.ts";
 import type { Store } from "../db.ts";
 import { newId } from "../ids.ts";
 import { isHostStatusError, parseHostState } from "../host-status.ts";
-import type { LaunchSecrets } from "../launch-secrets.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
 import { redactText, scrubOperatorLocalValues, type OperatorLocalValues } from "../redaction.ts";
@@ -33,6 +32,7 @@ import {
 	type Sleep,
 } from "../remote/ssh.ts";
 import { parseHuggingFaceLoraLink, type SettingsProvider } from "../settings.ts";
+import type { TelaApiKeys } from "../tela-api-key.ts";
 import type {
 	GpuSku,
 	HostState,
@@ -60,6 +60,7 @@ import {
 	unattachableSshKeyNames,
 	type ControlKeyRegistrationState,
 } from "./control-key.ts";
+import { hostPayloadArchivePath, hostSecretsPath, type HostDelivery } from "./host-delivery.ts";
 import { launchRefusal } from "./launch-preconditions.ts";
 
 export type ProvisionFailure =
@@ -117,7 +118,9 @@ export interface ProvisionerDeps {
 	pollIntervalMs?: number;
 	maxLaunchAttempts?: number;
 	maxTeardownAttempts?: number;
-	launchSecrets?: LaunchSecrets;
+	telaApiKeys: TelaApiKeys;
+	hfTokenProvider: () => string | null;
+	hostDelivery: HostDelivery;
 	controlKeyRegistration: ControlKeyRegistrationState;
 }
 
@@ -141,32 +144,34 @@ export interface LaunchCommandOptions {
 	payloadDir: string;
 	bootstrapScript: string;
 	env?: Record<string, string>;
-	launchToken?: string | null;
+	// How long the instance waits for the control plane to push its payload and secrets, which is the allowance the control plane's own boot wait uses: the host and the control plane give up on the same window from their own sides.
+	payloadWaitSec: number;
 }
 
-export function buildLaunchCommand(
-	controlUrl: string,
-	sessionId: string,
-	options: LaunchCommandOptions,
-): string {
-	const base = controlUrl.replace(/\/+$/, "");
+// The control plane pushes the payload and the secrets over the SSH channel it opens outward to the instance, so this command fetches nothing and carries no credential: Massed stores the startup command and echoes it back on instance reads, so a secret here would be readable by anyone holding the Massed account token.
+export function buildLaunchCommand(sessionId: string, options: LaunchCommandOptions): string {
 	const payloadDir = options.payloadDir;
+	const archive = hostPayloadArchivePath(payloadDir);
+	const secretsFile = hostSecretsPath(payloadDir);
 	const bootstrap = hostScriptPath(payloadDir, options.bootstrapScript);
 	const env: Record<string, string> = {
 		...options.env,
-		CONTROL_URL: base,
 		HOST_SESSION_ID: sessionId,
-		HOST_LAUNCH_TOKEN: options.launchToken ?? "",
+		HOST_SECRETS_FILE: secretsFile,
 	};
-	// The payload fetch runs before any host script exists, so host/state.sh's write_host_state is not available here and this writer stays inline: its fields are the seven header fields that writer emits plus the eight names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
-	// The path resolves as host/env.sh does, the write is guarded so set -e cannot skip the record, and the excerpt matches host/env.sh failure_excerpt.
-	// As in host/state.sh, the temp file is written under umask 077 because it carries TELA_API_KEY, so it is private from creation rather than only from the chmod.
-	const payloadFailure =
-		'launch_fail() { local message="$1" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; ( umask 077; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\nTELA_LORA_DOWNLOAD=%q\\nTELA_LORA_STRENGTH=%q\\nTELA_SAMPLER=%q\\nTELA_SIGMA_KNOTS=%q\\nTELA_STEPS=%q\\nTELA_SHIFT=%q\\nTELA_CFG=%q\\n\' failed false "${HOST_SESSION_ID:-}" "$now" "$now" fetch-payload "$message" "${TELA_API_KEY:-}" "${TELA_LORA_DOWNLOAD:-}" "${TELA_LORA_STRENGTH:-}" "${TELA_SAMPLER:-}" "${TELA_SIGMA_KNOTS:-}" "${TELA_STEPS:-}" "${TELA_SHIFT:-}" "${TELA_CFG:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true ); chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; printf \'bootstrap failed at fetch-payload: %s\\n\' "$message" >&2; exit 1; };';
-	const payloadFetch =
-		'state_dir="${HOST_STATE_DIR:-/scratch/state}"; state_file="$state_dir/host.env"; errfile="/tmp/host-payload.err.$$"; curl_status=0; curl -fsSL -H "Authorization: Bearer $HOST_LAUNCH_TOKEN" "$CONTROL_URL/host/payload.tar.gz" -o /tmp/host-payload.tar.gz 2>"$errfile" || curl_status=$?; if [ "$curl_status" -ne 0 ]; then detail="$(tr -s \'[:space:]\' \' \' <"$errfile" 2>/dev/null || true)"; rm -f "$errfile"; detail="${detail# }"; detail="${detail% }"; if [ "${#detail}" -gt 300 ]; then detail="${detail:0:300}..."; fi; if [ -z "$detail" ]; then detail="curl exit $curl_status"; else detail="curl exit $curl_status: $detail"; fi; launch_fail "launch payload fetch failed: $detail"; fi; rm -f "$errfile";';
-	const inner =
-		`set -euo pipefail; ${payloadFailure} ${payloadFetch} mkdir -p ${shellQuote(payloadDir)}; tar -xzf /tmp/host-payload.tar.gz -C ${shellQuote(payloadDir)}; exec ${hostScriptCommand(bootstrap)}`;
+	// The payload is not on the instance when this command first runs, so this writer runs before any host script exists: host/state.sh's write_host_state is not available here, so its fields are the seven header fields that writer emits plus the eight names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
+	// The path resolves as host/env.sh does and every write is guarded so set -e cannot skip the record.
+	// As in host/state.sh, the temp file is written under umask 077 because it carries TELA_API_KEY, so it is private from creation rather than only from the chmod; a boot that re-runs this command keeps the key an earlier boot stored, because the delivered secrets document is read by bootstrap after this write.
+	const statePaths =
+		'state_dir="${HOST_STATE_DIR:-/scratch/state}"; state_file="$state_dir/host.env"; prior_key=""; if [ -f "$state_file" ]; then prior_key="$(set +eu; . "$state_file" >/dev/null 2>&1 || exit 0; printf \'%s\' "${TELA_API_KEY:-}")"; fi; tela_api_key="${TELA_API_KEY:-$prior_key}";';
+	const stateWriter =
+		'launch_write() { local phase="$1" ready="$2" step="$3" message="$4" now; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; mkdir -p "$state_dir" 2>/dev/null || true; ( umask 077; { printf \'HOST_PHASE=%q\\nHOST_READY=%q\\nHOST_SESSION_ID=%q\\nHOST_STARTED_AT=%q\\nHOST_UPDATED_AT=%q\\nHOST_BOOTSTRAP_STEP=%q\\nHOST_ERROR=%q\\nTELA_API_KEY=%q\\nTELA_LORA_DOWNLOAD=%q\\nTELA_LORA_STRENGTH=%q\\nTELA_SAMPLER=%q\\nTELA_SIGMA_KNOTS=%q\\nTELA_STEPS=%q\\nTELA_SHIFT=%q\\nTELA_CFG=%q\\n\' "$phase" "$ready" "${HOST_SESSION_ID:-}" "$now" "$now" "$step" "$message" "$tela_api_key" "${TELA_LORA_DOWNLOAD:-}" "${TELA_LORA_STRENGTH:-}" "${TELA_SAMPLER:-}" "${TELA_SIGMA_KNOTS:-}" "${TELA_STEPS:-}" "${TELA_SHIFT:-}" "${TELA_CFG:-}"; } >"$state_file.tmp.$$" 2>/dev/null || true ); chmod 600 "$state_file.tmp.$$" 2>/dev/null || true; mv -f "$state_file.tmp.$$" "$state_file" 2>/dev/null || true; };';
+	const stateFailure =
+		'launch_fail() { launch_write failed false "$1" "$2"; printf \'bootstrap failed at %s: %s\\n\' "$1" "$2" >&2; exit 1; };';
+	// The startup command waits for the archive the control plane pushes last, so a boot that proceeds finds the secrets document beside it; a boot whose files are already in place, as a reboot of the same instance is, proceeds at once.
+	const payloadWait = `archive=${shellQuote(archive)}; secrets_file=${shellQuote(secretsFile)}; waited=0; while [ ! -s "$archive" ] || [ ! -s "$secrets_file" ]; do if [ "$waited" -ge ${options.payloadWaitSec} ]; then launch_fail awaiting-payload "no host payload was delivered within ${options.payloadWaitSec}s"; fi; sleep 5; waited=$((waited + 5)); done;`;
+	const payloadInstall = `launch_write bootstrapping false extracting ""; mkdir -p ${shellQuote(payloadDir)} || launch_fail awaiting-payload "cannot create the host payload directory"; tar -xzf "$archive" -C ${shellQuote(payloadDir)} || launch_fail awaiting-payload "cannot extract the host payload archive"; exec ${hostScriptCommand(bootstrap)}`;
+	const inner = `set -euo pipefail; ${statePaths} ${stateWriter} ${stateFailure} launch_write awaiting-payload false awaiting-payload ""; ${payloadWait} ${payloadInstall}`;
 	const prefix = Object.entries(env)
 		.map(([key, value]) => `${key}=${shellQuote(value)}`)
 		.join(" ");
@@ -274,13 +279,6 @@ function bootDurationSeconds(record: InstanceRecord): number | null {
 	return Math.round((ready - launched) / 1000);
 }
 
-// A record settled in one of these states names an instance that is gone or being destroyed, so the launch token that started it has no further use; a ready record keeps its token because a restart reboots the instance, and the restart renews that token for the new boot.
-const LAUNCH_TOKEN_REVOKE_STATUSES: readonly InstanceStatus[] = ["error", "terminated"];
-
-function revokesLaunchToken(status: InstanceStatus): boolean {
-	return LAUNCH_TOKEN_REVOKE_STATUSES.includes(status);
-}
-
 // The row snapshot a serialized body checks after every await: every write advances the revision, so a restart that rewrites the same booting status is still detected, while the watchdog's idle stamp writes without advancing it and leaves the snapshot current.
 interface RecordStamp {
 	uuid: string;
@@ -352,13 +350,13 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly pollIntervalMs: number;
 	private readonly maxLaunchAttempts: number;
 	private readonly maxTeardownAttempts: number;
-	private readonly launchSecrets: LaunchSecrets | null;
+	private readonly telaApiKeys: TelaApiKeys;
+	private readonly hfTokenProvider: () => string | null;
+	private readonly hostDelivery: HostDelivery;
 	private readonly controlKeyRegistration: ControlKeyRegistrationState;
 	private readonly recovered = new Set<string>();
 
 	private record: InstanceRecord | null = null;
-	// The token this provisioner issued for the launch it is running, so the write that settles that launch gives up that token alone while another launch of the same session keeps its own.
-	private launchToken: string | null = null;
 	private serial: Promise<void> = Promise.resolve();
 	private writeRevision = 0;
 	private readonly serialContext = new AsyncLocalStorage<boolean>();
@@ -382,7 +380,9 @@ export class InstanceProvisioner implements Provisioner {
 		this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
-		this.launchSecrets = deps.launchSecrets ?? null;
+		this.telaApiKeys = deps.telaApiKeys;
+		this.hfTokenProvider = deps.hfTokenProvider;
+		this.hostDelivery = deps.hostDelivery;
 		this.controlKeyRegistration = deps.controlKeyRegistration;
 	}
 
@@ -599,8 +599,6 @@ export class InstanceProvisioner implements Provisioner {
 				return { kind: "refused", error: new ProvisionError("conflict", "the instance is being terminated; launch a new one once it is gone") };
 			}
 			this.record = record;
-			// A restart reboots the instance, whose startup command fetches the payload and secrets with the pass the launch gave it, so that pass is renewed before the reboot; a pass that idled past its lifetime would otherwise answer 401 and the restart would end in a teardown.
-			this.renewLaunchPass();
 			try {
 				await this.massed.restart([record.uuid]);
 			} catch (error) {
@@ -631,13 +629,6 @@ export class InstanceProvisioner implements Provisioner {
 		} finally {
 			this.gate.release();
 		}
-	}
-
-	// The pass the instance's startup command carries is the one this provisioner issued for the launch, so a restart renews that one; a pass issued by an earlier control-plane process is not in memory and has nothing to renew.
-	private renewLaunchPass(): void {
-		const token = this.launchToken;
-		if (token === null) return;
-		this.launchSecrets?.renew(token);
 	}
 
 	async terminate(reason: string): Promise<void> {
@@ -732,18 +723,16 @@ export class InstanceProvisioner implements Provisioner {
 			if (this.launchTerminated()) return this.currentRecord();
 
 			const instanceName = this.instanceNameOverride ?? this.deriveInstanceName();
-			const launchToken = this.launchSecrets?.issue(this.sessionId) ?? null;
-			this.launchToken = launchToken;
 			const spec: LaunchSpec = {
 				imageId,
 				productName: sku.name,
 				regionName,
 				instanceName,
-				command: buildLaunchCommand(this.settings.web.publicOrigin, this.sessionId, {
+				command: buildLaunchCommand(this.sessionId, {
 					payloadDir: this.constants.host.payloadDir,
 					bootstrapScript: this.constants.host.bootstrapScript,
 					env: this.launchEnv(),
-					launchToken,
+					payloadWaitSec: this.constants.provision.bootTimeoutSec,
 				}),
 				sshKeys: sshKeyNames,
 			};
@@ -941,6 +930,8 @@ export class InstanceProvisioner implements Provisioner {
 					return this.terminateAndFail(`SSH unreachable: ${retried.reason}`);
 				}
 			}
+			const delivered = await this.deliverHostPayload(stamp);
+			if (delivered !== null) return delivered;
 			try {
 				await this.openTunnels(stamp);
 			} catch (error) {
@@ -961,9 +952,26 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// No Tela API key means the instance cannot be used, so a caller with a live one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
+	// The instance boots from what the control plane pushes over the SSH channel it opens outward, so the push runs once the probe has proved SSH answers and the pin that probe recorded is in place.
+	// A push that fails leaves an instance that can never boot, so the record settles and the paid instance is torn down rather than left running for a watchdog that never sees it become ready.
+	private async deliverHostPayload(stamp: RecordStamp): Promise<InstanceRecord | null> {
+		try {
+			await this.hostDelivery.deliver({
+				hfToken: this.hfTokenProvider(),
+				telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
+			});
+			return null;
+		} catch (error) {
+			if (!isSshError(error)) throw error;
+			const settled = this.supersededRecord(stamp);
+			if (settled !== null) return settled;
+			return this.terminateAndFail(`host delivery failed: ${error.message}`);
+		}
+	}
+
+	// No stored Tela API key means the engine a live instance was started with cannot be reached with the key this control plane holds, which is what a control plane that lost its own state sees, so a caller holding one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
 	private hasTelaApiKey(): boolean {
-		return this.launchSecrets === null || this.launchSecrets.telaApiKey(this.sessionId) !== null;
+		return this.telaApiKeys.telaApiKey(this.sessionId) !== null;
 	}
 
 	private async launchFresh(reason: string, requestedRegion: string | undefined): Promise<InstanceRecord> {
@@ -1061,12 +1069,15 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not.
+	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not; it carries no credential, so it is the one connection allowed to record the instance's host key.
 	private async probeSsh(): Promise<string | null> {
 		try {
 			const target = this.sshTarget();
 			await this.ssh.connect(target);
-			const result = await this.ssh.exec("true", { timeoutMs: SSH_PROBE_TIMEOUT_MS });
+			const result = await this.ssh.exec("true", {
+				timeoutMs: SSH_PROBE_TIMEOUT_MS,
+				acceptNewHostKey: true,
+			});
 			if (result.code === 0) return null;
 			return sshProbeReason(result, this.operatorLocalValues(target));
 		} catch (error) {
@@ -1198,9 +1209,7 @@ export class InstanceProvisioner implements Provisioner {
 		const uuid = this.record?.uuid;
 		if (uuid === undefined || uuid.length === 0) return;
 		if (this.launchTerminated()) return;
-		// The auto-restart reboots the instance, whose startup command fetches the payload and secrets with the launch pass, so the pass is renewed here as the manual restart does.
-		this.renewLaunchPass();
-		try {
+			try {
 			await this.massed.restart([uuid]);
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
@@ -1246,6 +1255,9 @@ export class InstanceProvisioner implements Provisioner {
 		if (record === null || record.ip === null) {
 			throw new ProvisionError("ssh", "instance IP is not known");
 		}
+		if (record.uuid.length === 0) {
+			throw new ProvisionError("ssh", "instance uuid is not known");
+		}
 		const privateKeyPath = this.settings.ssh.privateKeyPath;
 		if (privateKeyPath === null) {
 			throw new ProvisionError("ssh", "no SSH private key configured");
@@ -1255,6 +1267,7 @@ export class InstanceProvisioner implements Provisioner {
 			user: resolveSshUser(record.sshUser, this.constants.ssh.user),
 			port: this.constants.ssh.port,
 			privateKeyPath,
+			hostKeyAlias: record.uuid,
 		};
 	}
 
@@ -1326,16 +1339,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.record = next;
 		if (options.advancesRevision !== false) this.writeRevision += 1;
 		if (next.uuid.length > 0) this.store.upsertInstance(next);
-		if (patch.status !== undefined) {
-			this.emitStatus(next.status);
-			// A record that settles in error or terminated names an instance that is gone or being destroyed, so this write gives up the token that launched it; a ready record keeps its token, because a restart reboots the instance and its host fetches the payload and secrets again with that token, which the restart renews.
-			// The token is dropped before it is revoked, so a second settling write for the same launch leaves alone whatever token a later launch of the same session has issued.
-			if (revokesLaunchToken(patch.status)) {
-				const token = this.launchToken;
-				this.launchToken = null;
-				if (token !== null) this.launchSecrets?.revoke(token);
-			}
-		}
+		if (patch.status !== undefined) this.emitStatus(next.status);
 		return next;
 	}
 

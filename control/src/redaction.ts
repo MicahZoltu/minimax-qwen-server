@@ -1,6 +1,6 @@
 const REDACTED = "[redacted]";
 
-// Massed echoes an instance's startup command back, and that command embeds HOST_LAUNCH_TOKEN, so every key naming a secret-shaped field carries a secret; the TELA launch settings ride the same echoed command and are scrubbed with it because a vendor echo can reach lastError, which every signed-in member reads.
+// A vendor or host message can echo a credential, or the startup command Massed stores and echoes back, which carries the TELA launch settings, so every key naming a secret-shaped field carries a secret and the TELA settings ride the same scrub: an echo can reach lastError, which every signed-in member reads.
 const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key|private[_-]?key|command[_-]?startup|tela[_-]lora[_-]download|tela[_-]lora[_-]strength|tela[_-]sampler|tela[_-]sigma[_-]knots|tela[_-]steps|tela[_-]shift|tela[_-]cfg";
 
 const SECRET_KEY = new RegExp(SECRET_KEY_NAMES, "i");

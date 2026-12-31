@@ -17,6 +17,7 @@ const TARGET: SshTarget = {
 	user: "root",
 	port: 2222,
 	privateKeyPath: "/keys/id_ed25519",
+	hostKeyAlias: "instance-uuid-1",
 };
 
 const SECURITY = {
@@ -76,6 +77,8 @@ describe("SshCliTransport.exec", () => {
 		expect(argv).toContain("IdentitiesOnly=yes");
 		expect(argv).toContain("StrictHostKeyChecking=yes");
 		expect(argv).toContain("UserKnownHostsFile=/etc/control/known_hosts");
+		// The pin is keyed on the instance uuid, so the key Massed's next instance presents at the same address is never compared against this one's.
+		expect(argv).toContain("HostKeyAlias=instance-uuid-1");
 		expect(argv).toContain("ConnectTimeout=20");
 		expect(argv).toContain("ServerAliveInterval=15");
 		expect(argv).toContain("-i");
@@ -96,17 +99,28 @@ describe("SshCliTransport.exec", () => {
 		expect(argv.some((arg) => arg.startsWith("root@"))).toBe(false);
 	});
 
-	test("accepts a new host key and keeps no record of it when no known-hosts file is configured", async () => {
+	test("records a new host key only when the caller allows it, and otherwise verifies the pin", async () => {
 		const runner = new ScriptedRunner();
-		const ssh = new SshCliTransport(
-			options({ runner, knownHostsPath: null }),
-		);
+		const ssh = new SshCliTransport(options({ runner }));
 		await ssh.connect(TARGET);
+		await ssh.exec("true", { acceptNewHostKey: true });
 		await ssh.exec("true");
-		const argv = runner.spec(0).argv;
-		expect(argv).toContain("StrictHostKeyChecking=accept-new");
-		expect(argv).toContain("UserKnownHostsFile=/dev/null");
-		expect(argv).not.toContain("StrictHostKeyChecking=yes");
+		expect(runner.spec(0).argv).toContain("StrictHostKeyChecking=accept-new");
+		expect(runner.spec(1).argv).toContain("StrictHostKeyChecking=yes");
+	});
+
+	// A connection carrying standard input carries a credential, so the transport never lets it record a host key even when its caller asked for that: the pin has to have been recorded by a secret-free connection first.
+	test("verifies the pin on a connection that carries standard input", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+		await ssh.connect(TARGET);
+		const bytes = new TextEncoder().encode("TELA_API_KEY='secret'\n");
+		await ssh.exec("tee /tmp/delivered-file", { stdin: bytes, acceptNewHostKey: true });
+		const spec = runner.spec(0);
+		expect(spec.argv).toContain("StrictHostKeyChecking=yes");
+		expect(spec.argv).not.toContain("StrictHostKeyChecking=accept-new");
+		expect(spec.stdin).toEqual(bytes);
+		expect(spec.argv.join(" ")).not.toContain("secret");
 	});
 
 	test("prefixes the remote command with cd when cwd is given", async () => {

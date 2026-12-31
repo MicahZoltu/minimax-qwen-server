@@ -212,8 +212,22 @@ describe("e2e: provisioning lifecycle", () => {
 		if (launch === undefined) throw new Error("launch request was not recorded");
 		const body = launchBody(launch.body);
 		expect(body.sshKeys).toEqual(["tela control"]);
-		expect(body.command).toContain("CONTROL_URL=");
-		expect(body.command).toContain("bootstrap.sh");
+		// The startup command the vendor stores carries no credential and no control-plane address: the instance is served over the SSH channel the control plane opens to it.
+		expect(body.command).toEqual(expect.stringContaining("bootstrap.sh"));
+		expect(body.command).toEqual(expect.stringContaining("HOST_SECRETS_FILE='/opt/tela-control/host-secrets.env'"));
+		expect(body.command).not.toContain("HOST_LAUNCH_TOKEN");
+		expect(body.command).not.toContain("CONTROL_URL");
+		expect(body.command).not.toContain("hf-secret");
+
+		// The secrets document and then the payload archive cross the channel on standard input, in that order, so a boot that starts on the archive finds the secrets beside it.
+		expect(e2e.ssh.pushed).toHaveLength(2);
+		expect(e2e.ssh.pushed[0]?.command).toContain("host-secrets.env");
+		expect(e2e.ssh.pushed[1]?.command).toContain("host-payload.tar.gz");
+		const secrets = e2e.ssh.pushed[0]?.bytes ?? new Uint8Array();
+		expect(new TextDecoder().decode(secrets)).toContain("TELA_API_KEY=");
+		// Neither push may record a host key: the probe recorded the pin first and every credential-carrying connection only verifies it.
+		expect(e2e.ssh.pushed.every((push) => push.acceptNewHostKey === undefined)).toBe(true);
+		expect(e2e.ssh.pushed[0]?.command).not.toContain("TELA_API_KEY");
 
 		expect(e2e.tunnels.named).toEqual(["tela"]);
 		expect(e2e.ssh.execCalls).toContain("true");
@@ -455,7 +469,7 @@ describe("e2e: HTTP surface", () => {
 		await context.provisioner.ensureInstance();
 		const cookie = await adminCookie(context);
 		e2e.massed.override("POST", "/instance/restart", () => ({
-			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='restart-conflict-secret'",
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for TELA_API_KEY='restart-conflict-secret'",
 		}));
 
 		const res = await context.router.handle(
@@ -469,6 +483,6 @@ describe("e2e: HTTP surface", () => {
 		const body = requireRecord(await res.json(), "restart refusal body");
 		const reason = requireString(body.error, "restart refusal reason");
 		expect(reason).not.toContain("restart-conflict-secret");
-		expect(reason).toContain("HOST_LAUNCH_TOKEN=[redacted]");
+		expect(reason).toContain("TELA_API_KEY=[redacted]");
 	});
 });

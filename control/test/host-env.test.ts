@@ -667,11 +667,8 @@ function hostInjectedNames(): string[] {
 describe("host injected variables", () => {
 	test("lists every injected variable in the order the sudo re-exec carries them without the login user", () => {
 		expect(hostInjectedNames()).toEqual([
-			"CONTROL_URL",
-			"HOST_LAUNCH_TOKEN",
 			"HOST_SESSION_ID",
-			"HF_TOKEN",
-			"TELA_API_KEY",
+			"HOST_SECRETS_FILE",
 			"TELA_LORA_DOWNLOAD",
 			"TELA_LORA_STRENGTH",
 			"TELA_SAMPLER",

@@ -359,7 +359,7 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	};
 }
 
-// An instance launched without a startup command reports command_startup as null, so the field is optional; its value echoes the launch command and its launch token, so the shape is validated and the value is not retained.
+// An instance launched without a startup command reports command_startup as null, so the field is optional; its value echoes the startup command Massed stored, so the shape is validated and the value is not retained.
 function validateInstanceCommandStartup(value: unknown, where: string): void {
 	if (value === undefined || value === null) return;
 	if (!isString(value)) throw invalidPayload(`${where}.command_startup must be a string or null`);

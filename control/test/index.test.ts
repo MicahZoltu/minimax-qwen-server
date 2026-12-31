@@ -252,14 +252,15 @@ describe("buildApp wiring", () => {
 		const first = await buildApp(makeDeps({ files, paths }).deps);
 		const sessionId = store.getKv("control.session-id");
 		if (sessionId === null) throw new Error("expected a persisted session id");
-		first.context.launchSecrets.issue(sessionId);
-		const key = first.context.launchSecrets.telaApiKey(sessionId);
-		if (key === null) throw new Error("expected an issued tela api key");
+		// A control plane that has issued no key for the session answers null rather than minting one an instance's engine was never started with.
+		expect(first.context.telaApiKeys.telaApiKey(sessionId)).toBeNull();
+		const key = first.context.telaApiKeys.ensureTelaApiKey(sessionId);
 
 		const second = await buildApp(makeDeps({ files, paths }).deps);
 
 		expect(store.getKv("control.session-id")).toBe(sessionId);
-		expect(second.context.launchSecrets.telaApiKey(sessionId)).toBe(key);
+		expect(second.context.telaApiKeys.telaApiKey(sessionId)).toBe(key);
+		expect(second.context.telaApiKeys.ensureTelaApiKey(sessionId)).toBe(key);
 	});
 
 	test("creates the first admin only once and forces a password change", async () => {

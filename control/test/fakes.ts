@@ -3,7 +3,6 @@ import { Auth, hashToken } from "../src/auth.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
 import type { Store } from "../src/db.ts";
-import { createLaunchSecrets, launchTokenTtlMs } from "../src/launch-secrets.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
@@ -11,13 +10,14 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, controlConstants, type ControlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../src/constants.ts";
 import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
 } from "../src/provisioner/control-key.ts";
 import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
+import { createTelaApiKeys } from "../src/tela-api-key.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
@@ -60,7 +60,7 @@ import type {
 const CONTROL_DIR = join(import.meta.dir, "..");
 export const WEB_DIR = join(CONTROL_DIR, "src", "web");
 
-let launchTokenSequence = 0;
+let apiKeySequence = 0;
 
 export function makePaths(tmp: string): Paths {
 	return {
@@ -125,7 +125,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 		ssh: {
 			user: "root",
 			port: 22,
-			knownHostsPath: null,
+			knownHostsPath: "/data/known_hosts",
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
 			tunnels: { tela: 8765 },
@@ -278,11 +278,17 @@ export class FakeHostSsh implements SshTransport {
 	execCalls: string[] = [];
 	upCalls: string[] = [];
 	teardownCalls: string[] = [];
+	// The commands that carried bytes on standard input, with what they carried, which is how the payload and the secrets document reach an instance.
+	pushed: Array<{ command: string; bytes: Uint8Array; acceptNewHostKey: boolean | undefined }> = [];
 
 	async connect(): Promise<void> {}
 
-	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
+	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
 		this.execCalls.push(command);
+		if (opts?.stdin !== undefined) {
+			this.pushed.push({ command, bytes: opts.stdin, acceptNewHostKey: opts.acceptNewHostKey });
+			return { code: 0, stdout: "", stderr: "" };
+		}
 		if (command === "true") return { code: 0, stdout: "", stderr: "" };
 		if (command.includes("status.sh") && command.includes("--guard")) {
 			return this.guardOk
@@ -698,10 +704,10 @@ export function makeContext(
 		provisioner,
 		watchdog,
 		engine,
-		launchSecrets: createLaunchSecrets({
-			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
-			clock: () => Date.now(),
-			randomToken: () => `launch-token-${(launchTokenSequence += 1)}`,
+		telaApiKeys: createTelaApiKeys({
+			load: () => null,
+			save: () => {},
+			randomKey: () => `tela-api-key-${(apiKeySequence += 1)}`,
 		}),
 		prerequisites: new MutablePrerequisiteState(),
 		controlKeyRegistration: new MutableControlKeyRegistrationState(),

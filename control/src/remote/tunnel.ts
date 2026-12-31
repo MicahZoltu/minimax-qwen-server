@@ -6,6 +6,7 @@ import {
 	MAX_STDERR_EXCERPT_CHARS,
 	sshSecurityArgs,
 	type Sleep,
+	type SshHostKeyPin,
 	type SshSecurityOptions,
 } from "./ssh.ts";
 
@@ -129,8 +130,10 @@ export class TunnelManager {
 	}
 
 	private baseArgs(): string[] {
+		// A tunnel carries no credential and reuses the pin the probe recorded, so it verifies that pin instead of being allowed to record one of its own.
+		const pin: SshHostKeyPin = { alias: this.target.hostKeyAlias, acceptNewHostKey: false };
 		return [
-			...sshSecurityArgs(this.security),
+			...sshSecurityArgs(this.security, pin),
 			"-i",
 			this.target.privateKeyPath,
 			"-p",

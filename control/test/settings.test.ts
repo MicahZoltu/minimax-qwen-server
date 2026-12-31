@@ -555,12 +555,20 @@ describe("unconfiguredSettingsWarnings", () => {
 		expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
 	});
 
-	test("warns when the public origin is not https", () => {
+	test("warns when the public origin is served in the open without TLS", () => {
 		const settings: Settings = makeSettings();
-		settings.web.publicOrigin = "http://localhost";
+		settings.web.publicOrigin = "http://control.example";
 		const warnings = unconfiguredSettingsWarnings(settings);
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]).toMatch(/settings\.web\.publicOrigin/);
+		expect(warnings[0]).toContain("session cookie");
+		expect(warnings[0]).toContain("Tela links");
+	});
+
+	test("accepts a plain http origin on loopback, which is the machine the control plane runs on", () => {
+		const settings: Settings = makeSettings();
+		settings.web.publicOrigin = "http://localhost:8080";
+		expect(unconfiguredSettingsWarnings(settings)).toEqual([]);
 	});
 });
 

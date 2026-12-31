@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
@@ -23,10 +23,17 @@ import {
 } from "../src/provisioner/instance.ts";
 import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import { createLaunchSecrets, launchTokenTtlMs, type LaunchSecrets } from "../src/launch-secrets.ts";
+import {
+	buildHostPayload,
+	createHostDelivery,
+	hostPayloadArchivePath,
+	hostSecretsPath,
+} from "../src/provisioner/host-delivery.ts";
+import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
+import { FakeFileAccess } from "./fakes.ts";
 import { SshError } from "../src/remote/ssh.ts";
-import { controlConstants, type ControlConstants } from "../src/constants.ts";
+import type { ControlConstants } from "../src/constants.ts";
 import type {
 	ExecOptions,
 	ExecResult,
@@ -74,6 +81,12 @@ class FakeSsh implements SshTransport {
 	targets: SshTarget[] = [];
 	execCalls: string[] = [];
 	upCalls: string[] = [];
+	// Every command that carried bytes on standard input, with what it carried and the host-key policy it ran under.
+	pushes: Array<{ command: string; bytes: Uint8Array; acceptNewHostKey: boolean | undefined }> = [];
+	// The host-key policy each secret-free probe ran under.
+	probeHostKeyPolicies: Array<boolean | undefined> = [];
+	// The commands whose push fails, so a delivery failure is exercised at either file.
+	pushFailures: string[] = [];
 	trueThrows = false;
 	trueResult: ExecResult | null = null;
 	statusQueue: ExecResult[] = [];
@@ -84,9 +97,21 @@ class FakeSsh implements SshTransport {
 		this.targets.push(target);
 	}
 
-	async exec(command: string, _opts?: ExecOptions): Promise<ExecResult> {
+	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
 		this.execCalls.push(command);
+		if (opts?.stdin !== undefined) {
+			this.pushes.push({ command, bytes: opts.stdin, acceptNewHostKey: opts.acceptNewHostKey });
+			if (this.pushFailures.some((marker) => command.includes(marker))) {
+				return {
+					code: 255,
+					stdout: "",
+					stderr: `Load key "${opts.cwd ?? "/keys/id_ed25519"}": invalid format.`,
+				};
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		}
 		if (command === "true") {
+			this.probeHostKeyPolicies.push(opts?.acceptNewHostKey);
 			if (this.trueThrows) throw new SshError("ssh connection refused");
 			if (this.trueResult !== null) return this.trueResult;
 			return { code: 0, stdout: "", stderr: "" };
@@ -339,7 +364,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 		ssh: {
 			user: "root",
 			port: 22,
-			knownHostsPath: null,
+			knownHostsPath: "/data/known_hosts",
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
 			tunnels: { tela: 8765 },
@@ -367,10 +392,29 @@ let constants: ControlConstants;
 let controlKeyRegistration: MutableControlKeyRegistrationState;
 let gate: TeardownGate;
 
+// The delivery reads the payload it pushes out of the host directory, so a test hands it an in-memory host script rather than the repository's.
+const HOST_SOURCE_DIR = "/host-payload-source";
+
+function hostFiles(bootstrap = "#!/usr/bin/env bash\n"): FakeFileAccess {
+	const files = new FakeFileAccess();
+	files.files.set(join(HOST_SOURCE_DIR, "bootstrap.sh"), new TextEncoder().encode(bootstrap));
+	return files;
+}
+
+// A control plane that already holds the session's engine API key, which is what a record left by an earlier launch of the same control plane is read against.
+function storedTelaApiKeys(): TelaApiKeys {
+	return createTelaApiKeys({
+		load: (sessionId) => `stored-key-${sessionId}`,
+		save: () => {},
+		randomKey: () => "generated-key",
+	});
+}
+
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
-	launchSecrets?: LaunchSecrets,
+	telaApiKeys: TelaApiKeys = storedTelaApiKeys(),
 	logger: Logger = new Logger("error", () => {}, null),
+	hfToken: string | null = "hf-secret",
 ): InstanceProvisioner {
 	settings = makeSettings(overrides);
 	constants = makeConstants();
@@ -390,7 +434,21 @@ function makeProvisioner(
 		random: () => 1,
 		sessionId: "session-1",
 		instanceName: "tela-control-test",
-		launchSecrets,
+		telaApiKeys,
+		hfTokenProvider: () => hfToken,
+		hostDelivery: createHostDelivery({
+			ssh,
+			files: hostFiles(),
+			hostDir: HOST_SOURCE_DIR,
+			payloadDir: makeConstants().host.payloadDir,
+			logger,
+			operatorLocalValues: () => ({
+				privateKeyPath: settings.ssh.privateKeyPath,
+				controlPath: null,
+				knownHostsPath: constants.ssh.knownHostsPath,
+				loginUser: "root",
+			}),
+		}),
 		controlKeyRegistration,
 	});
 }
@@ -411,53 +469,47 @@ afterEach(() => {
 });
 
 describe("buildLaunchCommand", () => {
-	test("produces the single-line curl|bash bootstrap command", () => {
-		const command = buildLaunchCommand("https://control.example:8443/", "session-1", {
-			payloadDir: "/opt/tela-control",
-			bootstrapScript: "host/bootstrap.sh",
-			env: {
-				HOST_LOGIN_USER: "Ubuntu",
-			},
-			launchToken: "launch-token",
+	const baseOptions = {
+		payloadDir: "/opt/tela-control",
+		bootstrapScript: "host/bootstrap.sh",
+		payloadWaitSec: 2400,
+	};
+
+	test("produces a single-line startup command that waits for the payload and then starts bootstrap", () => {
+		const command = buildLaunchCommand("session-1", {
+			...baseOptions,
+			env: { HOST_LOGIN_USER: "Ubuntu" },
 		});
-		expect(command).toContain("CONTROL_URL='https://control.example:8443'");
 		expect(command).toContain("HOST_SESSION_ID='session-1'");
-		expect(command).not.toContain("WORK_DIR");
-		expect(command).toContain("HOST_LAUNCH_TOKEN='launch-token'");
+		expect(command).toContain("HOST_SECRETS_FILE='/opt/tela-control/host-secrets.env'");
 		expect(command).toContain("HOST_LOGIN_USER='Ubuntu'");
-		expect(command).toContain("curl -fsSL");
-		expect(command).toContain("Authorization: Bearer $HOST_LAUNCH_TOKEN");
-		expect(command).toContain("/host/payload.tar.gz");
+		expect(command).not.toContain("WORK_DIR");
+		expect(command).not.toContain("curl");
+		expect(command).toContain("/opt/tela-control/host-payload.tar.gz");
+		expect(command).toContain("launch_write awaiting-payload false awaiting-payload");
+		expect(command).toContain("tar -xzf");
 		expect(command).toContain("exec bash");
 		expect(command).toContain("/opt/tela-control/host/bootstrap.sh");
 		expect(command.includes("\n")).toBe(false);
 	});
 
-	test("never requests TLS bypass flags", () => {
-		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
-			payloadDir: "/opt/tela-control",
-			bootstrapScript: "host/bootstrap.sh",
-		});
-		expect(command).not.toContain("curl -fsSLk");
-		expect(command).not.toContain("HOST_INSECURE_TLS");
-	});
-
-	test("never embeds an HF token", () => {
-		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
-			payloadDir: "/opt/tela-control",
-			bootstrapScript: "host/bootstrap.sh",
-			launchToken: "launch-token",
-		});
+	// Massed stores the startup command and echoes it back on instance reads, so a credential here would be readable by anyone holding the Massed account token.
+	test("carries no credential and no control-plane address", () => {
+		const command = buildLaunchCommand("session-1", baseOptions);
+		expect(command).not.toContain("CONTROL_URL");
+		expect(command).not.toContain("HOST_LAUNCH_TOKEN");
 		expect(command).not.toContain("HF_TOKEN");
+		expect(command).not.toContain("Bearer");
+		expect(command).not.toContain("https://");
 	});
 
-	test("writes a failure state with the fetch reason when the payload fetch fails", () => {
+	test("records awaiting-payload and settles the boot in failure when no payload arrives", () => {
 		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
 		try {
-			const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+			const command = buildLaunchCommand("session-1", {
 				payloadDir: join(temp, "payload"),
 				bootstrapScript: "host/bootstrap.sh",
-				launchToken: "launch-token",
+				payloadWaitSec: 0,
 			});
 			expect(command).toContain('state_dir="${HOST_STATE_DIR:-/scratch/state}"');
 			expect(command).toContain("$state_dir/host.env");
@@ -465,44 +517,95 @@ describe("buildLaunchCommand", () => {
 			expect(command).toContain("HOST_READY=%q");
 			expect(command).toContain("HOST_ERROR=%q");
 			expect(command).toContain("chmod 600");
-			expect(command).toContain("launch payload fetch failed");
-			expect(command).toContain("curl exit $curl_status");
 			const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
 			expect(syntax.stderr).toBe("");
 			expect(syntax.status).toBe(0);
 
-			const script =
-				`curl() { printf 'curl: (22) The requested URL returned error: 404\\n' >&2; return 22; }; export -f curl; ${command}`;
-			const result = spawnSync("bash", ["-c", script], {
+			const result = spawnSync("bash", ["-c", command], {
 				encoding: "utf8",
 				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
 			});
 			expect(result.status).toBe(1);
-			expect(result.stderr).toContain("launch payload fetch failed: curl exit 22");
+			expect(result.stderr).toContain("bootstrap failed at awaiting-payload: no host payload was delivered within 0s");
 			const stateFile = join(temp, "state", "host.env");
 			const state = readFileSync(stateFile, "utf8");
 			expect(state).toContain("HOST_PHASE=failed");
 			expect(state).toContain("HOST_READY=false");
 			expect(state).toContain("HOST_SESSION_ID=session-1");
-			expect(state).toContain("HOST_BOOTSTRAP_STEP=fetch-payload");
-			expect(state).toContain("HOST_ERROR=launch\\ payload\\ fetch\\ failed");
-			expect(state).toContain("404");
+			expect(state).toContain("HOST_BOOTSTRAP_STEP=awaiting-payload");
+			expect(state).toContain("HOST_ERROR=no\\ host\\ payload\\ was\\ delivered\\ within\\ 0s");
 			expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// The full path a delivered instance walks: the wait ends on the files the control plane pushed, the archive is extracted, and bootstrap takes over.
+	test("extracts the delivered payload and starts bootstrap once the archive is there", async () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const payloadDir = join(temp, "payload");
+			const files = hostFiles(
+				"#!/usr/bin/env bash\nprintf 'bootstrap ran with %s\\n' \"$HOST_SECRETS_FILE\"\n",
+			);
+			mkdirSync(payloadDir, { recursive: true });
+			writeFileSync(hostPayloadArchivePath(payloadDir), await buildHostPayload(HOST_SOURCE_DIR, files));
+			writeFileSync(hostSecretsPath(payloadDir), "TELA_API_KEY='engine-key'\n");
+			const command = buildLaunchCommand("session-1", {
+				payloadDir,
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 5,
+			});
+
+			const result = spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+			});
+
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain(`bootstrap ran with ${hostSecretsPath(payloadDir)}`);
+			expect(readFileSync(join(payloadDir, "host", "bootstrap.sh"), "utf8")).toContain("bootstrap ran");
+			const state = readFileSync(join(temp, "state", "host.env"), "utf8");
+			expect(state).toContain("HOST_PHASE=bootstrapping");
+			expect(state).toContain("HOST_BOOTSTRAP_STEP=extracting");
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// A boot that re-runs the startup command keeps the engine API key an earlier boot stored, because the delivered secrets document is read by bootstrap after this write.
+	test("keeps the stored engine api key across a re-run of the startup command", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const stateDir = join(temp, "state");
+			const stateFile = join(stateDir, "host.env");
+			mkdirSync(stateDir, { recursive: true });
+			writeFileSync(stateFile, "HOST_PHASE=ready\nTELA_API_KEY=stored-engine-key\n");
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: stateDir },
+			});
+			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
 		} finally {
 			rmSync(temp, { recursive: true, force: true });
 		}
 	});
 
 	// The inline writer must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
-	test("creates the failure state file private under a permissive ambient umask", () => {
+	test("creates the state file private under a permissive ambient umask", () => {
 		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
 		try {
-			const command = buildLaunchCommand("https://control.example:8443", "session-1", {
+			const command = buildLaunchCommand("session-1", {
 				payloadDir: join(temp, "payload"),
 				bootstrapScript: "host/bootstrap.sh",
-				launchToken: "launch-token",
+				payloadWaitSec: 0,
 			});
-			const script = `umask 022; chmod() { :; }; export -f chmod; curl() { return 22; }; export -f curl; ${command}`;
+			const script = `umask 022; chmod() { :; }; export -f chmod; ${command}`;
 			const result = spawnSync("bash", ["-c", script], {
 				encoding: "utf8",
 				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
@@ -515,22 +618,23 @@ describe("buildLaunchCommand", () => {
 		}
 	});
 
-	// host/state.sh's write_host_state persists exactly HOST_STATE_ENGINE_NAMES, so the writer that has to run before the payload exists has to record the same names in the same order, or up.sh reloads a value the failed fetch never wrote.
+	// host/state.sh's write_host_state persists exactly HOST_STATE_ENGINE_NAMES, so the writer that has to run before the payload exists records the same names in the same order, or up.sh reloads a value this write never recorded.
 	test("records the engine names host/state.sh persists", () => {
 		const hostState = readFileSync(join(import.meta.dir, "..", "..", "host", "state.sh"), "utf8");
 		const declared = /HOST_STATE_ENGINE_NAMES=\(([^)]*)\)/.exec(hostState)?.[1];
 		if (declared === undefined) throw new Error("host/state.sh does not set HOST_STATE_ENGINE_NAMES");
 		const engineNames = declared.split(/\s+/).filter((name) => name.length > 0);
-		const command = buildLaunchCommand("https://control.example:8443", "session-1", {
-			payloadDir: "/opt/tela-control",
-			bootstrapScript: "host/bootstrap.sh",
-		});
+		const command = buildLaunchCommand("session-1", baseOptions);
 		const records = [...command.matchAll(/([A-Z0-9_]+)=%q/g)].flatMap((match) =>
 			match[1] === undefined || !match[1].startsWith("TELA_") ? [] : [match[1]],
 		);
-		const values = [...command.matchAll(/\$\{(TELA_[A-Z0-9_]+):-\}/g)].flatMap((match) =>
-			match[1] === undefined ? [] : [match[1]],
-		);
+		const values = [
+			...new Set(
+				[...command.matchAll(/\$\{(TELA_[A-Z0-9_]+):-/g)].flatMap((match) =>
+					match[1] === undefined ? [] : [match[1]],
+				),
+			),
+		];
 		expect(records).toEqual(engineNames);
 		expect(values).toEqual(engineNames);
 	});
@@ -556,9 +660,12 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(spec.productName).toBe("gpu_1x_pro_6000_blackwell");
 		expect(spec.regionName).toBe("any");
 		expect(spec.sshKeys).toEqual(["tela control"]);
-		expect(spec.command).toContain("curl -fsSL");
+		expect(spec.command).toContain("/opt/tela-control/host-payload.tar.gz");
 		expect(spec.command).not.toContain("WORK_DIR");
 		expect(spec.command).not.toContain("HF_TOKEN");
+		// The instance is served over the SSH channel the control plane opens to it, so the command fetches nothing and carries no credential.
+		expect(spec.command).not.toContain("CONTROL_URL");
+		expect(spec.command).not.toContain("curl");
 		expect(spec.instanceName).toBe("tela-control-test");
 
 		const stored = db.getInstance("uuid-1");
@@ -668,12 +775,13 @@ describe("InstanceProvisioner launch sequence", () => {
 		expect(massed.launchCalls).toHaveLength(1);
 	});
 
-	test("replaces an active instance when the tela api key is not in memory", async () => {
+	// A control plane that lost its own state holds no key for the instance's engine, which is what it can no longer reach: the live instance is replaced rather than left unusable.
+	test("replaces an active instance when the tela api key is not stored", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const first = makeProvisioner(
 			{},
-			createLaunchSecrets({ ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec), clock: clock.clock, randomToken: () => "first-secret" }),
+			createTelaApiKeys({ load: () => null, save: () => {}, randomKey: () => "first-secret" }),
 		);
 		await first.ensureInstance();
 
@@ -681,7 +789,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const restarted = makeProvisioner(
 			{},
-			createLaunchSecrets({ ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec), clock: clock.clock, randomToken: () => "second-secret" }),
+			createTelaApiKeys({ load: () => null, save: () => {}, randomKey: () => "second-secret" }),
 		);
 		const record = await restarted.ensureInstance();
 
@@ -928,15 +1036,28 @@ describe("InstanceProvisioner launch sequence", () => {
 });
 
 describe("InstanceProvisioner launch preconditions", () => {
-	test("refuses a launch with an unconfigured public origin before any vendor call", async () => {
-		const provisioner = makeProvisioner({ web: { publicOrigin: "http://localhost" } });
+	test("refuses a launch whose public origin is served in the open without TLS, before any vendor call", async () => {
+		const provisioner = makeProvisioner({ web: { publicOrigin: "http://control.example" } });
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("settings.web.publicOrigin");
+		expect(record.lastError).toContain("session cookie");
 		expect(massed.launchCalls).toHaveLength(0);
 		expect(massed.inventoryCalls).toBe(0);
+	});
+
+	// Nothing the instance does reaches back to the control plane, so a control plane served on loopback over plain http launches an instance without a TLS proxy.
+	test("launches from a control plane served on loopback over plain http", async () => {
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({ web: { publicOrigin: "http://localhost:8080" } });
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("ready");
+		expect(massed.launchCalls).toHaveLength(1);
 	});
 
 	test("refuses a launch with a bare-tag engine image before any vendor call", async () => {
@@ -1001,9 +1122,8 @@ describe("InstanceProvisioner engine launch environment", () => {
 		const envPrefix = command.slice(0, command.indexOf(" bash -lc "));
 		const envNames = envPrefix.split(" ").map((pair) => pair.split("=")[0]);
 		expect([...envNames].sort()).toEqual([
-			"CONTROL_URL",
-			"HOST_LAUNCH_TOKEN",
 			"HOST_LOGIN_USER",
+			"HOST_SECRETS_FILE",
 			"HOST_SESSION_ID",
 			"TELA_CFG",
 			"TELA_LORA_DOWNLOAD",
@@ -2437,173 +2557,106 @@ describe("InstanceProvisioner lifecycle logs", () => {
 	});
 });
 
-describe("InstanceProvisioner launch token lifetime", () => {
-	function launchSecretsWithSequence(sequence: () => number): LaunchSecrets {
-		return createLaunchSecrets({
-			hfToken: "hf-secret",
-			ttlMs: launchTokenTtlMs(controlConstants.provision.bootTimeoutSec),
-			clock: clock.clock,
-			randomToken: () => `secret-${sequence()}`,
-		});
-	}
-
-	function tokenFromLaunch(): string {
-		const spec = massed.launchCalls[0];
-		if (spec === undefined) throw new Error("no launch was recorded");
-		const command = spec.command;
-		if (command === undefined) throw new Error("the launch carried no command");
-		const match = /HOST_LAUNCH_TOKEN='([^']*)'/.exec(command);
-		const token = match?.[1];
-		if (token === undefined || token.length === 0) {
-			throw new Error("the launch command carries no launch token");
-		}
-		return token;
-	}
-
-	test("keeps the launch token resolvable after the launch reaches ready", async () => {
+describe("InstanceProvisioner host delivery", () => {
+	test("pushes the payload and the secrets between the SSH probe and the tunnel", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
-		let resolvableWhileBooting = false;
-		const readStatus = ssh.exec.bind(ssh);
-		ssh.exec = async (command, opts) => {
-			const result = await readStatus(command, opts);
-			if (command.includes("status") && !resolvableWhileBooting) {
-				resolvableWhileBooting = secrets.resolve(tokenFromLaunch()) !== null;
-			}
-			return result;
+		const pushesWhenTheTunnelOpened: number[] = [];
+		const openNamed = tunnels.openNamed.bind(tunnels);
+		tunnels.openNamed = async (target, name) => {
+			pushesWhenTheTunnelOpened.push(ssh.pushes.length);
+			return openNamed(target, name);
 		};
+		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		expect(resolvableWhileBooting).toBe(true);
-		// A restart reboots a ready instance whose startup command still carries this token, so the pass stays resolvable and the restart renews its lifetime.
-		expect(secrets.resolve(tokenFromLaunch())?.sessionId).toBe("session-1");
+		expect(ssh.pushes).toHaveLength(2);
+		expect(ssh.pushes[0]?.command).toContain("host-secrets.env");
+		expect(ssh.pushes[1]?.command).toContain("host-payload.tar.gz");
+		expect(pushesWhenTheTunnelOpened).toEqual([2]);
+		// The probe is the one connection allowed to record the instance's host key, and every push only verifies the pin it recorded.
+		expect(ssh.probeHostKeyPolicies.length).toBeGreaterThan(0);
+		expect(ssh.probeHostKeyPolicies.every((allowed) => allowed === true)).toBe(true);
+		expect(ssh.pushes.every((push) => push.acceptNewHostKey === undefined)).toBe(true);
+		expect(ssh.targets.every((target) => target.hostKeyAlias === "uuid-1")).toBe(true);
 	});
 
-	test("renews the launch pass on restart so an instance that idled past it still boots", async () => {
+	test("delivers the engine api key the adapters present and the configured Hugging Face token", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("ready");
-		const token = tokenFromLaunch();
-		// The instance idles far past the launch pass, which is exactly the state a restart of a long-running instance starts from.
-		clock.now += launchTokenTtlMs(controlConstants.provision.bootTimeoutSec) * 10;
-		expect(secrets.resolve(token)).toBeNull();
-
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const start = await provisioner.startRestart();
-		expect(start.kind).toBe("restarting");
-		if (start.kind !== "restarting") throw new Error("expected a restarting start");
-		const restarted = await start.settled;
-
-		expect(restarted.status).toBe("ready");
-		expect(massed.restartCalls).toEqual([["uuid-1"]]);
-		expect(secrets.resolve(token)?.sessionId).toBe("session-1");
-	});
-
-	test("renews the launch pass when an auto-restart follows a boot timeout", async () => {
-		massed.instance = massedInstance();
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
-		const booting = massedInstance({ osBooted: false });
-		const booted = massedInstance({ osBooted: true });
-		massed.getInstanceResponses.push(booting, booting, booting, booted);
-		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const provisioner = makeProvisioner({}, storedTelaApiKeys(), new Logger("error", () => {}, null), "hf_configured");
 
 		const record = await provisioner.ensureInstance();
-		const token = tokenFromLaunch();
 
 		expect(record.status).toBe("ready");
-		expect(massed.restartCalls).toEqual([["uuid-1"]]);
-		// The auto-restart happened at the first boot window's deadline, so the renewed pass outlives the original TTL.
-		clock.now += 3_000;
-		expect(secrets.resolve(token)?.sessionId).toBe("session-1");
+		const document = new TextDecoder().decode(ssh.pushes[0]?.bytes ?? new Uint8Array());
+		expect(document).toBe("HF_TOKEN='hf_configured'\nTELA_API_KEY='stored-key-session-1'\n");
 	});
 
-	test("revokes the launch token when a ready instance is later terminated", async () => {
+	// A control plane that has issued no key for the session mints one at the push, so the key the engine is started with and the key every adapter presents afterwards are the same.
+	test("generates and stores the engine api key when the push needs one", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
+		const saved = new Map<string, string>();
+		const provisioner = makeProvisioner(
+			{},
+			createTelaApiKeys({
+				load: (sessionId) => saved.get(sessionId) ?? null,
+				save: (sessionId, key) => {
+					saved.set(sessionId, key);
+				},
+				randomKey: () => "fresh-key",
+			}),
+			new Logger("error", () => {}, null),
+			null,
+		);
 
 		const record = await provisioner.ensureInstance();
+
 		expect(record.status).toBe("ready");
-		expect(secrets.resolve(tokenFromLaunch())?.sessionId).toBe("session-1");
-
-		await provisioner.terminate("manual terminate");
-
-		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+		expect(saved.get("session-1")).toBe("fresh-key");
+		expect(new TextDecoder().decode(ssh.pushes[0]?.bytes ?? new Uint8Array())).toBe(
+			"TELA_API_KEY='fresh-key'\n",
+		);
 	});
 
-	test("revokes the launch token when the launch settles in error", async () => {
-		massed.instance = massedInstance({ osBooted: false, active: true });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
+	// An instance that cannot be given its payload can never boot, so the record names the failure and the paid instance is torn down rather than left running.
+	test("settles the record in error and terminates the instance when the delivery fails", async () => {
+		massed.instance = massedInstance();
+		ssh.pushFailures = ["host-secrets.env"];
+		const provisioner = makeProvisioner();
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("error");
-		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
+		expect(record.lastError).toContain("host delivery failed");
+		expect(record.lastError).toContain("host secrets push exit 255");
+		expect(record.terminatedAt).not.toBeNull();
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(tunnels.opened).toEqual([]);
+		expect(ssh.execCalls.some((command) => command.includes("status.sh"))).toBe(false);
 	});
 
-	test("revokes the launch token when the instance is terminated mid-launch", async () => {
+	test("delivers again when a restart re-runs the startup command", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
-		let resolvableBeforeTerminate = false;
-		const readStatus = ssh.exec.bind(ssh);
-		ssh.exec = async (command, opts) => {
-			const result = await readStatus(command, opts);
-			if (command.includes("status")) {
-				resolvableBeforeTerminate = secrets.resolve(tokenFromLaunch()) !== null;
-				await provisioner.terminate("manual terminate");
-			}
-			return result;
-		};
+		const provisioner = makeProvisioner();
+		await provisioner.ensureInstance();
+		expect(ssh.pushes).toHaveLength(2);
 
-		const record = await provisioner.ensureInstance();
-
-		expect(record.status).toBe("terminated");
-		expect(resolvableBeforeTerminate).toBe(true);
-		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
-	});
-
-	test("leaves a token issued for another launch of the same session resolvable when this launch settles", async () => {
-		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		let issued = 0;
-		const secrets = launchSecretsWithSequence(() => (issued += 1));
-		const provisioner = makeProvisioner({}, secrets);
-		let concurrent: string | null = null;
-		const readStatus = ssh.exec.bind(ssh);
-		ssh.exec = async (command, opts) => {
-			const result = await readStatus(command, opts);
-			if (command.includes("status") && concurrent === null) {
-				concurrent = secrets.issue("session-1");
-			}
-			return result;
-		};
+		const start = await provisioner.startRestart();
+		if (start.kind !== "restarting") throw new Error("expected a restarting start");
+		const restarted = await start.settled;
 
-		const record = await provisioner.ensureInstance();
-		expect(record.status).toBe("ready");
-		if (concurrent === null) throw new Error("no concurrent launch token was issued");
-
-		await provisioner.terminate("manual terminate");
-
-		expect(secrets.resolve(tokenFromLaunch())).toBeNull();
-		expect(secrets.resolve(concurrent)?.sessionId).toBe("session-1");
+		expect(restarted.status).toBe("ready");
+		expect(ssh.pushes).toHaveLength(4);
+		// A boot that re-runs the startup command keeps the engine key an earlier boot stored, and the fresh document carries that same key.
+		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toContain(
+			"TELA_API_KEY='stored-key-session-1'",
+		);
 	});
 });
 

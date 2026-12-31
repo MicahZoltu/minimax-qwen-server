@@ -16,9 +16,9 @@ import { CONTROL_SSH_KEY_SUFFIX_ENV, MAX_TELA_BODY_BYTES, controlConstants, type
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
-import { createLaunchSecrets, launchTokenTtlMs } from "./launch-secrets.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
+import { createTelaApiKeys, type TelaApiKeys } from "./tela-api-key.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import {
@@ -43,6 +43,7 @@ import {
 	type QueuePresenter,
 } from "./queue/dispatcher.ts";
 import { DbQueueStore } from "./queue/store.ts";
+import { createHostDelivery } from "./provisioner/host-delivery.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
 import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
 import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
@@ -110,7 +111,7 @@ export interface AppDeps {
 	provisioner?: Provisioner;
 	watchdog?: Watchdog;
 	engine?: EngineHealthProbe;
-	launchSecrets?: ReturnType<typeof createLaunchSecrets>;
+	telaApiKeys?: TelaApiKeys;
 	prerequisites?: MutablePrerequisiteState;
 	fetch: typeof fetch;
 	now: () => number;
@@ -182,20 +183,28 @@ class TunnelController implements TunnelControllerLike {
 		});
 	}
 
-	async sync(record: InstanceRecord | null): Promise<void> {
-		// The launch path owns the master that openTunnels is waiting on while the instance boots, so a sync in that window must not close it.
-		if (record?.status === "booting") return;
+	// A record has a tunnel target only while it names a ready instance whose address and vendor id are known and a private key is stored.
+	private tunnelTarget(record: InstanceRecord | null): SshTarget | null {
 		const privateKeyPath = this.settings.ssh.privateKeyPath;
-		if (record === null || record.status !== "ready" || record.ip === null || privateKeyPath === null) {
-			await this.closeAll();
-			return;
-		}
-		const target: SshTarget = {
+		if (record === null || record.status !== "ready" || record.ip === null) return null;
+		if (record.uuid.length === 0 || privateKeyPath === null) return null;
+		return {
 			host: record.ip,
 			user: resolveSshUser(record.sshUser, this.constants.ssh.user),
 			port: this.constants.ssh.port,
 			privateKeyPath,
+			hostKeyAlias: record.uuid,
 		};
+	}
+
+	async sync(record: InstanceRecord | null): Promise<void> {
+		// The launch path owns the master that openTunnels is waiting on while the instance boots, so a sync in that window must not close it.
+		if (record?.status === "booting") return;
+		const target = this.tunnelTarget(record);
+		if (target === null) {
+			await this.closeAll();
+			return;
+		}
 		// The forwarding failure is surfaced through the logger rather than swallowed; the next sync retries it.
 		try {
 			await this.openNamed(target, TELA_MODEL);
@@ -353,29 +362,27 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const sessionId = storedSessionId !== null && storedSessionId.length > 0 ? storedSessionId : newId();
 	if (storedSessionId !== sessionId) store.setKv(SESSION_ID_KV_KEY, sessionId);
 	const telaApiKeyKvKey = (id: string): string => `${TELA_API_KEY_KV_PREFIX}${id}`;
-	const launchSecrets =
-		deps.launchSecrets ??
-		createLaunchSecrets({
-			hfTokenProvider: () => secrets.read("hfToken"),
-			loadTelaApiKey: (id) => store.getKv(telaApiKeyKvKey(id)),
-			saveTelaApiKey: (id, key) => store.setKv(telaApiKeyKvKey(id), key),
-			ttlMs: launchTokenTtlMs(constants.provision.bootTimeoutSec),
-			clock: deps.now,
-			randomToken: () => randomBytes(32).toString("hex"),
+	const telaApiKeys =
+		deps.telaApiKeys ??
+		createTelaApiKeys({
+			load: (id) => store.getKv(telaApiKeyKvKey(id)),
+			save: (id, key) => store.setKv(telaApiKeyKvKey(id), key),
+			randomKey: () => randomBytes(32).toString("hex"),
 		});
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
 	// One carrier serves the boot registration, every re-check the settings routes start, the prerequisite probe, and the provisioner's launch refusal, so a vendor refusal of the control-plane key reaches the dashboard that reports the key missing.
 	const controlKeyRegistration = new MutableControlKeyRegistrationState();
-	// The guard detail carries ssh's own stderr to the admission event every signed-in member reads, and ssh echoes the operator-local values on its command line into it; the exec ssh opens no control socket, and the rest are read when a refusal is scrubbed because the control key is stored after this point and the login user comes from the instance record.
+	// The guard detail and a refused host push carry ssh's own stderr to the admission event and the instance record every signed-in member reads, and ssh echoes the operator-local values on its command line into it; the exec ssh opens no control socket, and the rest are read when a refusal is scrubbed because the control key is stored after this point and the login user comes from the instance record.
+	const operatorLocalValues = () => ({
+		privateKeyPath: settingsStore.get().ssh.privateKeyPath,
+		controlPath: null,
+		knownHostsPath: constants.ssh.knownHostsPath,
+		loginUser: resolveSshUser(store.latestInstance()?.sshUser ?? null, constants.ssh.user),
+	});
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
 		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
-		operatorLocalValues: () => ({
-			privateKeyPath: settingsStore.get().ssh.privateKeyPath,
-			controlPath: null,
-			knownHostsPath: constants.ssh.knownHostsPath,
-			loginUser: resolveSshUser(store.latestInstance()?.sshUser ?? null, constants.ssh.user),
-		}),
+		operatorLocalValues,
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
 	const recorder: OutputRecorder = {
@@ -388,7 +395,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			telaBaseUrl,
 			recorder,
 			deps.fetch,
-			() => launchSecrets.telaApiKey(sessionId),
+			() => telaApiKeys.telaApiKey(sessionId),
 			paths.inputs,
 			files,
 			logger,
@@ -399,7 +406,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		createTelaHealthProbe({
 			fetch: deps.fetch,
 			baseUrl: telaBaseUrl,
-			apiKey: () => launchSecrets.telaApiKey(sessionId),
+			apiKey: () => telaApiKeys.telaApiKey(sessionId),
 			clock: deps.now,
 		});
 	const provisioner =
@@ -419,7 +426,16 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			sleep: defaultSleep,
 			random: Math.random,
 			sessionId,
-			launchSecrets,
+			telaApiKeys,
+			hfTokenProvider: () => secrets.read("hfToken"),
+			hostDelivery: createHostDelivery({
+				ssh,
+				files,
+				hostDir: paths.host,
+				payloadDir: constants.host.payloadDir,
+				logger,
+				operatorLocalValues,
+			}),
 			controlKeyRegistration,
 		});
 	const watchdog =
@@ -489,7 +505,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		provisioner,
 		watchdog,
 		engine,
-		launchSecrets,
+		telaApiKeys,
 		prerequisites,
 		controlKeyRegistration,
 		fetch: deps.fetch,

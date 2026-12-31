@@ -230,7 +230,7 @@ function makeConstants(): ControlConstants {
 		ssh: {
 			user: "root",
 			port: 22,
-			knownHostsPath: null,
+			knownHostsPath: "/data/known_hosts",
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
 			tunnels: { tela: 8765 },

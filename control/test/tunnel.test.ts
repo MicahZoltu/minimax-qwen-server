@@ -17,6 +17,7 @@ const TARGET: SshTarget = {
 	user: "root",
 	port: 2222,
 	privateKeyPath: "/keys/id_ed25519",
+	hostKeyAlias: "instance-uuid-1",
 };
 
 const SECURITY = {
@@ -391,10 +392,10 @@ describe("TunnelManager master readiness budget", () => {
 });
 
 describe("TunnelManager host key handling", () => {
-	test("keeps no known-hosts record when no file is configured", async () => {
+	test("verifies the instance's pinned host key in the shared known-hosts file", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner, TARGET, {
-			knownHostsPath: null,
+			knownHostsPath: "/data/known_hosts",
 			connectTimeoutSec: 20,
 			keepaliveSec: 15,
 		});
@@ -403,9 +404,10 @@ describe("TunnelManager host key handling", () => {
 
 		expect(spawner.spawns.length).toBeGreaterThan(0);
 		for (const argv of spawner.spawns) {
-			expect(argv).toContain("StrictHostKeyChecking=accept-new");
-			expect(argv).toContain("UserKnownHostsFile=/dev/null");
-			expect(argv).not.toContain("StrictHostKeyChecking=yes");
+			expect(argv).toContain("StrictHostKeyChecking=yes");
+			expect(argv).toContain("UserKnownHostsFile=/data/known_hosts");
+			expect(argv).toContain("HostKeyAlias=instance-uuid-1");
+			expect(argv).not.toContain("StrictHostKeyChecking=accept-new");
 		}
 	});
 });

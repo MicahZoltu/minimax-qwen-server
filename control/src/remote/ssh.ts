@@ -8,6 +8,8 @@ export interface CommandSpec {
 	argv: string[];
 	cwd?: string;
 	timeoutMs?: number;
+	// Bytes handed to the command on its standard input, which is how a credential crosses the connection without ever reaching a command line.
+	stdin?: Uint8Array;
 	onStdout?: (chunk: string) => void;
 	onStderr?: (chunk: string) => void;
 }
@@ -19,9 +21,17 @@ export interface CommandRunner {
 export type Sleep = (ms: number) => Promise<void>;
 
 export interface SshSecurityOptions {
-	knownHostsPath: string | null;
+	// The file every instance's host key is remembered in, one entry per instance uuid, so a key Massed's next instance presents is never compared against an earlier instance's entry.
+	knownHostsPath: string;
 	connectTimeoutSec: number;
 	keepaliveSec: number;
+}
+
+// Massed reuses instance addresses across launches and a reused address presents a different host key, so the key is remembered under the instance uuid rather than the address: an entry for one instance never conflicts with the next instance to receive its address.
+export interface SshHostKeyPin {
+	readonly alias: string;
+	// Whether this connection may record a key the known-hosts file does not hold yet; a connection that carries a credential sets it to false, so the channel that carries credentials only ever verifies a pin an earlier secret-free connection recorded.
+	readonly acceptNewHostKey: boolean;
 }
 
 export interface SshTransportOptions extends SshSecurityOptions {
@@ -65,8 +75,8 @@ export function resolveSshUser(reported: string | null, fallback: string): strin
 	return trimmed.length > 0 ? trimmed : fallback;
 }
 
-export function sshSecurityArgs(options: SshSecurityOptions): string[] {
-	const args = [
+export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin): string[] {
+	return [
 		"-o",
 		"BatchMode=yes",
 		"-o",
@@ -83,19 +93,13 @@ export function sshSecurityArgs(options: SshSecurityOptions): string[] {
 		`ServerAliveInterval=${options.keepaliveSec}`,
 		"-o",
 		"ServerAliveCountMax=3",
+		"-o",
+		`StrictHostKeyChecking=${pin.acceptNewHostKey ? "accept-new" : "yes"}`,
+		"-o",
+		`UserKnownHostsFile=${options.knownHostsPath}`,
+		"-o",
+		`HostKeyAlias=${pin.alias}`,
 	];
-	if (options.knownHostsPath !== null) {
-		args.push(
-			"-o",
-			"StrictHostKeyChecking=yes",
-			"-o",
-			`UserKnownHostsFile=${options.knownHostsPath}`,
-		);
-		return args;
-	}
-	// Massed reuses instance IPs across launches, and a reused IP presents a different host key, so a remembered key would fail every later connection to that address; the unpinned transport records nothing to conflict with.
-	args.push("-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=/dev/null");
-	return args;
 }
 
 // The callers that render stderr cap an excerpt at 300 characters and scrub it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
@@ -145,16 +149,37 @@ async function collect(
 	return text;
 }
 
+// The pipe reports a command that exited before reading its input by failing the write, so this single boundary folds that failure into the text the result carries instead of letting it escape: the command's own exit status and stderr name why the connection ended, and a command that reported success anyway must not read as a complete transfer.
+async function feedStdin(sink: Bun.FileSink | number | undefined, bytes: Uint8Array): Promise<string | null> {
+	if (sink === undefined || typeof sink === "number") return "the command has no standard input pipe";
+	try {
+		await sink.write(bytes);
+		await sink.end();
+		return null;
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return error.message;
+	}
+}
+
 export class BunCommandRunner implements CommandRunner {
 	async run(spec: CommandSpec): Promise<ExecResult> {
-		let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+		let proc: Bun.Subprocess<"ignore", "pipe", "pipe"> | Bun.Subprocess<"pipe", "pipe", "pipe">;
 		try {
-			proc = Bun.spawn(spec.argv, {
-				cwd: spec.cwd,
-				stdin: "ignore",
-				stdout: "pipe",
-				stderr: "pipe",
-			});
+			proc =
+				spec.stdin === undefined
+					? Bun.spawn(spec.argv, {
+							cwd: spec.cwd,
+							stdin: "ignore",
+							stdout: "pipe",
+							stderr: "pipe",
+						})
+					: Bun.spawn(spec.argv, {
+							cwd: spec.cwd,
+							stdin: "pipe",
+							stdout: "pipe",
+							stderr: "pipe",
+						});
 		} catch (err) {
 			const detail = err instanceof Error ? err.message : String(err);
 			throw new SshError(`failed to run ${spec.argv[0] ?? "command"}: ${detail}`, { cause: err });
@@ -162,6 +187,8 @@ export class BunCommandRunner implements CommandRunner {
 		const controller = new AbortController();
 		const stdout = collect(proc.stdout, controller.signal, spec.onStdout, appendAll);
 		const stderr = collect(proc.stderr, controller.signal, spec.onStderr, appendRetainedStderr);
+		// The input is written while stdout and stderr are being drained, so a command that answers on one stream before reading all of its input cannot deadlock against a full pipe.
+		const fed = spec.stdin === undefined ? Promise.resolve(null) : feedStdin(proc.stdin, spec.stdin);
 		let timedOut = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		if (spec.timeoutMs !== undefined && spec.timeoutMs > 0) {
@@ -173,7 +200,15 @@ export class BunCommandRunner implements CommandRunner {
 		}
 		const code = await proc.exited;
 		if (timer !== undefined) clearTimeout(timer);
-		const [outText, errText] = await Promise.all([stdout, stderr]);
+		const [outText, errText, stdinFailure] = await Promise.all([stdout, stderr, fed]);
+		if (stdinFailure !== null) {
+			const note = `stdin write failed: ${stdinFailure}`;
+			return {
+				code: code === 0 ? 1 : code,
+				stdout: outText,
+				stderr: errText.length === 0 ? note : `${errText}\n${note}`,
+			};
+		}
 		return { code: timedOut ? 124 : code, stdout: outText, stderr: errText };
 	}
 }
@@ -221,13 +256,18 @@ export class SshCliTransport implements SshTransport {
 		return `${target.user}@${target.host}`;
 	}
 
-	private execArgv(command: string, cwd?: string): string[] {
+	private execArgv(command: string, opts?: SshExecOptions): string[] {
 		const target = this.requireTarget();
-		const remote = cwd === undefined ? command : `cd -- ${shellQuote(cwd)} && ${command}`;
+		const remote = opts?.cwd === undefined ? command : `cd -- ${shellQuote(opts.cwd)} && ${command}`;
+		// A connection carrying standard input carries a credential, so it verifies the pin an earlier connection recorded instead of being allowed to record one itself.
+		const pin: SshHostKeyPin = {
+			alias: target.hostKeyAlias,
+			acceptNewHostKey: opts?.acceptNewHostKey === true && opts?.stdin === undefined,
+		};
 		return [
 			"ssh",
 			"-T",
-			...sshSecurityArgs(this.options),
+			...sshSecurityArgs(this.options, pin),
 			"-i",
 			target.privateKeyPath,
 			"-p",
@@ -251,6 +291,7 @@ export class SshCliTransport implements SshTransport {
 			const result = await this.runner.run({
 				argv,
 				timeoutMs: opts?.timeoutMs,
+				stdin: opts?.stdin,
 				onStdout,
 				onStderr,
 			});
@@ -279,16 +320,17 @@ export class SshCliTransport implements SshTransport {
 	}
 
 	async exec(command: string, opts?: SshExecOptions): Promise<ExecResult> {
-		const argv = this.execArgv(command, opts?.cwd);
+		const argv = this.execArgv(command, opts);
 		return this.run(argv, opts, true);
 	}
 
+	// The probe is the one connection allowed to record a host key the known-hosts file does not hold yet, because it is the one connection that carries no credential.
 	async waitForSsh(timeoutMs: number): Promise<boolean> {
 		const interval = this.options.probeIntervalMs ?? 1000;
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {
 			try {
-				const result = await this.run(this.execArgv("true"), undefined, false);
+				const result = await this.run(this.execArgv("true", { acceptNewHostKey: true }), undefined, false);
 				if (result.code === 0) return true;
 			} catch (error) {
 				if (!isSshError(error)) throw error;

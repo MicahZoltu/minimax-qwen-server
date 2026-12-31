@@ -393,11 +393,17 @@ export interface SshTarget {
 	user: string;
 	port: number;
 	privateKeyPath: string;
+	// The name the instance's host key is remembered under, which is the instance uuid rather than the address Massed hands out again to a later instance.
+	hostKeyAlias: string;
 }
 
 export interface ExecOptions {
 	timeoutMs?: number;
 	cwd?: string;
+	// Bytes delivered to the command on standard input; a connection that carries them carries a credential, so its host key is only ever verified against a pin an earlier connection recorded.
+	stdin?: Uint8Array;
+	// Whether this connection may record a host key the known-hosts file does not hold yet; only a connection that carries no credential sets it.
+	acceptNewHostKey?: boolean;
 }
 
 export interface ExecResult {
