@@ -710,11 +710,12 @@ describe("control-plane key name suffix", () => {
 		});
 	});
 
-	test("refuses a suffix of only spaces, which Massed would hold under the default name", () => {
+	test("refuses a suffix of only spaces, which compares as the default name in the control plane's own lookup", () => {
 		for (const suffix of [" ", "  ", "   "]) {
 			const refused = controlKeyNameForSuffix(KEY_NAME, suffix);
 			if (refused.kind !== "refusal") throw new Error("expected a refusal");
 			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
+			expect(refused.reason).toContain(`compares as the same name as "${KEY_NAME}"`);
 		}
 	});
 

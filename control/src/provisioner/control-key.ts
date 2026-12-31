@@ -151,7 +151,7 @@ export function controlKeyNameForSuffix(baseName: string, suffix: string | undef
 	if (suffix.trim() === "") {
 		return {
 			kind: "refusal",
-			reason: `${CONTROL_SSH_KEY_SUFFIX_ENV} "${suffix}" makes the control-plane SSH key name "${name}", which Massed holds under the same name as "${baseName}": a suffix needs at least one letter or digit`,
+			reason: `${CONTROL_SSH_KEY_SUFFIX_ENV} "${suffix}" makes the control-plane SSH key name "${name}", which this control plane's own normalized key-name lookup compares as the same name as "${baseName}": a suffix needs at least one letter or digit`,
 		};
 	}
 	if (!isMassedSshKeyName(name)) {
