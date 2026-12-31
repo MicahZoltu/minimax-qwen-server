@@ -123,7 +123,7 @@ export interface Provisioner {
 	terminateAndFail(reason: string): Promise<unknown>;
 	// Reports whether this process is driving the current record's launch or boot, so a launching or booting record nothing drives can be told from one still making progress.
 	bootInFlight(): boolean;
-	// Asks the instance what it holds and pushes the payload and secrets again when it lost what it was given, bounded; an abandoned outcome means the instance cannot be made to serve.
+	// Asks the instance what it holds and pushes the payload archive and the secrets document again when it lost what it was given, bounded; an abandoned outcome means the instance cannot be made to serve.
 	reconcileHostDelivery(): Promise<HostDeliveryReconcile>;
 	markIdle(idleSince: string | null): void;
 }

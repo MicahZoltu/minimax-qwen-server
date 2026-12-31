@@ -204,7 +204,7 @@ describe("MassedClient instances", () => {
 		mock.always("GET", "/instance", {
 			body: {
 				runningInstances: [
-					{ ...defaultInstance("command"), command_startup: "bash -lc 'HOST_LAUNCH_TOKEN=secret'" },
+					{ ...defaultInstance("command"), command_startup: "bash -lc 'TELA_API_KEY=launch-secret'" },
 					{ ...defaultInstance("no-command"), command_startup: null },
 				],
 			},
@@ -411,7 +411,7 @@ describe("MassedClient launch, restart, terminate", () => {
 	test("redacts a vendor launch warning that echoes the startup command", async () => {
 		mock.launch.body = {
 			response: "instance-uuid-1",
-			warning: "rejected HOST_LAUNCH_TOKEN='launch-secret' bash -lc bootstrap",
+			warning: "rejected TELA_API_KEY='launch-secret' bash -lc bootstrap",
 		};
 		const client = makeClient();
 		const result = await client.launch({
@@ -627,7 +627,7 @@ describe("MassedClient error mapping", () => {
 
 	test("redacts a vendor message that echoes the launch command", async () => {
 		mock.fail("GET", "/ssh-keys", 422, {
-			message: "rejected command: HOST_LAUNCH_TOKEN='launch-secret' bash -lc 'set -euo pipefail'",
+			message: "rejected command: TELA_API_KEY='launch-secret' bash -lc 'set -euo pipefail'",
 			code: "validation_error",
 		});
 		const client = makeClient({ maxAttempts: 1 });
@@ -753,14 +753,14 @@ describe("MassedClient transport failures", () => {
 
 	test("scrubs a secret-shaped platform message out of the transport error it builds", async () => {
 		mock.always("GET", "/gpu-inventory", {
-			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='transport-failure-secret'",
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for TELA_API_KEY='transport-failure-secret'",
 		});
 		const client = makeClient({ maxAttempts: 1 });
 
 		const message = await transportMessageOf(client.inventory());
 
 		expect(message).not.toContain("transport-failure-secret");
-		expect(message).toContain("HOST_LAUNCH_TOKEN=[redacted]");
+		expect(message).toContain("TELA_API_KEY=[redacted]");
 	});
 
 	test("scrubs a credential out of the address the timeout message names", async () => {
@@ -872,14 +872,14 @@ describe("BillingClient", () => {
 
 	test("scrubs a secret-shaped value out of a transport failure before it becomes the balance row reason", async () => {
 		mock.always("GET", "/account/billing", {
-			networkError: "connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='balance-transport-secret'",
+			networkError: "connect ECONNREFUSED 203.0.113.9:443 for TELA_API_KEY='balance-transport-secret'",
 		});
 		const billing = makeBilling({ maxAttempts: 1 });
 
 		const reason = unavailableReasonOf(await billing.balance());
 
 		expect(reason).not.toContain("balance-transport-secret");
-		expect(reason).toContain("HOST_LAUNCH_TOKEN=[redacted]");
+		expect(reason).toContain("TELA_API_KEY=[redacted]");
 	});
 
 	test("reports a malformed billing payload as unavailable instead of zero", async () => {

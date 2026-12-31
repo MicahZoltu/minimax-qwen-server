@@ -390,9 +390,7 @@ describe("IdleWatchdog teardown", () => {
 		const decision = await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(decision.action).toBe("teardown");
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
 	});
@@ -438,10 +436,7 @@ describe("IdleWatchdog teardown", () => {
 
 		await watchdog.runOnce(base + 21 * MINUTE);
 
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND, HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
@@ -564,10 +559,7 @@ describe("IdleWatchdog teardown", () => {
 		const decision = await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(decision.action).toBe("teardown");
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND, HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
 	});
@@ -582,9 +574,7 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 
@@ -598,9 +588,7 @@ describe("IdleWatchdog teardown", () => {
 
 		await watchdog.runOnce(base + 21 * MINUTE);
 
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 	});
 
 	test("tears down a launching record nothing is driving and keeps the reason on the row", async () => {
@@ -715,7 +703,7 @@ describe("IdleWatchdog teardown", () => {
 		activity.global = base;
 		provisioner.reconcileOutcome = {
 			kind: "abandoned",
-			reason: "the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+			reason: "the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
 		};
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
@@ -724,10 +712,10 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe(
-			"the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+			"the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
 		);
 		expect(provisioner.failureCalls).toEqual([
-			"the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+			"the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
 		]);
 		expect(provisioner.terminateCalls).toEqual([]);
 	});
@@ -777,9 +765,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(queue.get(job.id)?.status).toBe("completed");
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
 
@@ -815,9 +801,7 @@ describe("IdleWatchdog drain semantics", () => {
 		const outcome = await watchdog.drainAndTeardown("manual terminate", true);
 
 		expect(outcome).toEqual({ kind: "terminated" });
-		expect(ssh.execCalls).toEqual([
-			HOST_TEARDOWN_COMMAND,
-		]);
+		expect(ssh.execCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
 

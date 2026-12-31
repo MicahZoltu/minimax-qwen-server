@@ -56,7 +56,8 @@ export function hostSecretsPath(payloadDir: string): string {
 	return join(payloadDir, SECRETS_FILE_NAME);
 }
 
-// The state record the startup command writes before any host script exists and bootstrap rewrites at each step: the one reading of an instance that answers before the payload is installed, which is exactly when the control plane has to push it again.
+// The state record the startup command writes before any host script exists and bootstrap rewrites at each step: the one reading of an instance that answers before the payload is installed.
+// An instance that answers before the payload is installed holds neither delivered file, which is exactly when the control plane has to push the payload archive and the secrets document again.
 export function hostStateRecordPath(): string {
 	return "/scratch/state/host.env";
 }

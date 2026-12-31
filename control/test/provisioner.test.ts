@@ -426,6 +426,7 @@ let hostPayloadFiles: FakeFileAccess;
 // The delivery reads the payload it pushes out of the host directory, so a test hands it an in-memory host script rather than the repository's.
 const HOST_SOURCE_DIR = "/host-payload-source";
 const KNOWN_HOSTS_PATH = "/data/known_hosts";
+const HOST_TEARDOWN_COMMAND = "if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi";
 
 function hostFiles(bootstrap = "#!/usr/bin/env bash\n"): FakeFileAccess {
 	const files = new FakeFileAccess();
@@ -564,7 +565,6 @@ describe("buildLaunchCommand", () => {
 	test("carries no credential and no control-plane address", () => {
 		const command = buildLaunchCommand("session-1", baseOptions);
 		expect(command).not.toContain("CONTROL_URL");
-		expect(command).not.toContain("HOST_LAUNCH_TOKEN");
 		expect(command).not.toContain("HF_TOKEN");
 		expect(command).not.toContain("Bearer");
 		expect(command).not.toContain("https://");
@@ -2591,7 +2591,7 @@ describe("InstanceProvisioner host delivery", () => {
 	});
 });
 
-describe("InstanceProvisioner host payload reconcile", () => {
+describe("InstanceProvisioner host delivery reconcile", () => {
 	function bootedToReady(): InstanceProvisioner {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -2675,7 +2675,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		expect(outcomes.map((outcome) => outcome.kind)).toEqual(["delivered", "delivered", "delivered", "abandoned"]);
 		const abandoned = outcomes[3];
 		if (abandoned === undefined || abandoned.kind !== "abandoned") throw new Error("expected an abandoned outcome");
-		expect(abandoned.reason).toContain("after 3 pushes");
+		expect(abandoned.reason).toContain("after 3 deliveries");
 		expect(abandoned.reason).toContain("installed nothing");
 		// Two pushes on the boot and two on each of the three reconciled pushes: the fourth read asks the instance and pushes nothing.
 		expect(ssh.pushes).toHaveLength(8);
@@ -2697,7 +2697,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		expect(second.kind).toBe("none");
 		expect(third.kind).toBe("abandoned");
 		if (third.kind !== "abandoned") throw new Error("expected an abandoned outcome");
-		expect(third.reason).toContain("host payload re-delivery failed: host secrets push exit 255");
+		expect(third.reason).toContain("host delivery failed: host secrets push exit 255");
 	});
 
 	// A Massed restart re-runs the startup command and keeps nothing the control plane pushed, so the instance waits for its payload while the record still says ready: the tick serves it with no operator action.
@@ -2733,7 +2733,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 		const record = provisioner.current();
 		expect(record?.status).toBe("error");
-		expect(record?.lastError).toContain("host payload re-delivery failed: host secrets push exit 255");
+		expect(record?.lastError).toContain("host delivery failed: host secrets push exit 255");
 		expect(record?.terminatedAt).not.toBeNull();
 	});
 
@@ -2748,9 +2748,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 
 		await watchdogFor(provisioner, ssh).runOnce(clock.now);
 
-		expect(ssh.execCalls.filter((command) => command.includes("host/teardown.sh"))).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
-		]);
+		expect(ssh.execCalls.filter((command) => command.includes("host/teardown.sh"))).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(db.getInstance("uuid-1")?.status).toBe("terminated");
 		expect(provisioner.current()).toBeNull();
 		expect(provisioner.settledError()).toContain("host delivery failed");

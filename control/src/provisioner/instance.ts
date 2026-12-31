@@ -1052,7 +1052,7 @@ export class InstanceProvisioner implements Provisioner {
 		const attempts = pending === null ? 0 : pending.attempts;
 		if (pending !== null && attempts >= MAX_HOST_DELIVERY_ATTEMPTS) {
 			const detail = pending.failure ?? "the pushes landed and the instance installed nothing";
-			return { kind: "abandoned", reason: `the instance holds no host payload after ${attempts} pushes: ${detail}` };
+			return { kind: "abandoned", reason: `the instance holds neither the payload archive nor the secrets document after ${attempts} deliveries: ${detail}` };
 		}
 		try {
 			await this.hostDelivery.deliver(uuid, this.hostSecrets());
@@ -1060,13 +1060,13 @@ export class InstanceProvisioner implements Provisioner {
 			if (!isSshError(error)) throw error;
 			this.hostDeliveryAttempts = { uuid, attempts: attempts + 1, failure: error.message };
 			if (attempts + 1 >= MAX_HOST_DELIVERY_ATTEMPTS) {
-				return { kind: "abandoned", reason: `host payload re-delivery failed: ${error.message}` };
+				return { kind: "abandoned", reason: `host delivery failed: ${error.message}` };
 			}
-			this.log.warn("host payload re-delivery failed; will retry", { attempt: attempts + 1, error: error.message });
-			return { kind: "none", reason: "the host payload push failed" };
+			this.log.warn("host delivery failed; will retry", { attempt: attempts + 1, error: error.message });
+			return { kind: "none", reason: "host delivery failed" };
 		}
 		this.hostDeliveryAttempts = { uuid, attempts: attempts + 1, failure: null };
-		this.log.info("host payload delivered again", { uuid, attempt: attempts + 1 });
+		this.log.info("host delivery landed again", { uuid, attempt: attempts + 1 });
 		return { kind: "delivered" };
 	}
 

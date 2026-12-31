@@ -366,6 +366,8 @@ export class FakeProvisioner implements Provisioner {
 	// The error the fake's last torn-down record settled with, standing in for the stored row the real provisioner reads back.
 	settled: string | null = null;
 	terminateCalls: string[] = [];
+	// The reasons the fake recorded for a teardown that keeps its failure on the record.
+	terminateFailures: string[] = [];
 	ensureCalls = 0;
 	// The region each launch asked for, so a route test reads what the launch body was checked into.
 	ensureRegions: Array<string | undefined> = [];
@@ -374,6 +376,12 @@ export class FakeProvisioner implements Provisioner {
 	bootGate: Promise<void> | null = null;
 	// A test assigns this refusal to have the restart route answer 409, standing in for the provisioner's own precondition and vendor refusals.
 	restartRefusal: ProvisionError | null = null;
+	// Whether this process claims to be driving the current record's boot.
+	bootInFlightValue = false;
+	// What the instance reports it holds, which decides the outcome the reconcile answers.
+	reconcileOutcome: HostDeliveryReconcile = { kind: "none", reason: "" };
+	// How many times a watchdog tick asked the provisioner to reconcile the host delivery.
+	reconcileCalls = 0;
 	async ensureInstance(opts?: LaunchOptions): Promise<InstanceRecord> {
 		this.ensureCalls += 1;
 		this.ensureRegions.push(opts?.regionName);
@@ -425,22 +433,14 @@ export class FakeProvisioner implements Provisioner {
 		if (this.record !== null && this.record.status === "error") this.settled = this.record.lastError;
 		this.record = null;
 	}
-	// The reasons the fake recorded for a teardown that keeps its failure on the record.
-	terminateFailures: string[] = [];
 	async terminateAndFail(reason: string): Promise<void> {
 		this.terminateFailures.push(reason);
 		this.settled = reason;
 		this.record = null;
 	}
-	// Whether this process claims to be driving the current record's boot.
-	bootInFlightValue = false;
 	bootInFlight(): boolean {
 		return this.bootInFlightValue;
 	}
-	// What the instance reports it holds, which decides the outcome the reconcile answers.
-	reconcileOutcome: HostDeliveryReconcile = { kind: "none", reason: "" };
-	// How many times a watchdog tick asked the provisioner to reconcile the host delivery.
-	reconcileCalls = 0;
 	async reconcileHostDelivery(): Promise<HostDeliveryReconcile> {
 		this.reconcileCalls += 1;
 		return this.reconcileOutcome;

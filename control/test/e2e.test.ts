@@ -226,7 +226,6 @@ describe("e2e: provisioning lifecycle", () => {
 		// The startup command the vendor stores carries no credential and no control-plane address: the instance is served over the SSH channel the control plane opens to it.
 		expect(body.command).toContain("bootstrap.sh");
 		expect(body.command).toContain(`HOST_SECRETS_FILE='${hostSecretsPath(payloadDir)}'`);
-		expect(body.command).not.toContain("HOST_LAUNCH_TOKEN");
 		expect(body.command).not.toContain("CONTROL_URL");
 		expect(body.command).not.toContain("hf-secret");
 
