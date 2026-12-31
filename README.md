@@ -17,7 +17,7 @@ Users submit through a queue-backed `/tela` HTTP façade: every submission becom
 4. You read `GET /tela/v1/videos/{id}` for status and `GET /tela/v1/videos/{id}/content` for the file.
 
 Global concurrency is 1, so one job runs at a time and the rest wait in queue order; any user can reorder a queued job in the Queue view or with `PATCH /api/queue/{id}`.
-The instance's only public inbound port is SSH on 22, which the control plane uses for its commands and for one local forward of the Tela port; the engine binds the instance's loopback only, and only the control plane terminates it.
+The instance's only public inbound port is SSH on 22, which the control plane uses for its commands, for pushing the boot payload and secrets, and for one local forward of the Tela port; the engine binds the instance's loopback only, and only the control plane terminates it.
 Nothing on the instance survives it and there is no persistent volume, so every launch re-downloads the model stack and a cold boot takes a long time.
 
 ## Submitting a job

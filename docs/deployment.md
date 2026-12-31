@@ -10,6 +10,7 @@ On a Massed Ubuntu host the login user is not in the `docker` group, so the `doc
 - A Docker Swarm host, single node is fine, with network access to pull from `ghcr.io`.
 - A TLS-terminating reverse proxy (nginx or Caddy) with a certificate for the public hostname, forwarding to the control service over the stack network.
 - DNS for that hostname.
+- No address an instance can reach: nothing on an instance requests anything from the control plane, so the proxy and the hostname above serve browsers alone, and a run on a workstation needs neither, as "Build and publish the control image" describes.
 - A Massed Compute account with billing configured and a full-access API token that also has the account's "View billing" permission, which the dashboard's account balance read needs (without that permission the balance row reads as unavailable with the reason), and that may register SSH keys: the control plane generates its own key on first boot and registers it with Massed under the name `tela control`, so no SSH key is part of the setup. Massed's key-name field accepts only letters, digits, and spaces, which is why the name carries a space rather than punctuation. An account used by more than one deployment — a local test deployment beside production — holds one entry per name, so only one deployment can keep the unsuffixed `tela control`. `CONTROL_SSH_KEY_SUFFIX` gives the others a name of their own, as "Deploy on the Swarm host" describes. A token that cannot register keys leaves that key unregistered: the SSH-key prerequisite row names `tela control` as not registered in Massed and carries the vendor's reason for the refusal, and each re-check retries the registration. An SSH key of your own is optional and is covered in "Massed key, runtime settings, and secrets".
 - No launch-image setting: `control/src/constants.ts` pins Massed's image id 184 ("Ubuntu Server 24.04 w/ Drivers"), which carries the NVIDIA drivers the host payload preflight requires and whose login user `Ubuntu` has passwordless `sudo`, so the control plane SSHes as the user Massed reports for the instance and the host payload runs its privileged steps through `sudo -n`; changing the image means editing that constant and re-deploying the control plane.
 - GHCR credentials with `read:packages` so the Swarm host can pull the control plane image.
@@ -41,6 +42,7 @@ docker run --rm -p 8080:80 \
 ```
 
 The run above registers `tela control local`; the suffix has to satisfy Massed's letters, digits, and spaces rule, and any other character stops the container at startup with the rule it broke rather than reaching the vendor. A suffix of only spaces stops it too, because the composed name compares as the default under the control plane's own normalized lookup.
+The run needs no public address, no DNS record, and no TLS proxy: the browser reaches it at `http://localhost:8080`, which clears the launch precondition, and the instance it launches boots from the payload and secrets the control plane pushes to it over SSH.
 
 ## Tela engine image
 
@@ -82,6 +84,29 @@ Both volumes outlive the container, so the durable control-plane state is the wh
 With no job running and the queue empty, the idle watchdog (`watchdog` in `control/src/constants.ts`) polls every 30 s, reminds at 15, 10, and 5 minutes idle, and terminates the instance at 20 minutes idle.
 The same tick asks an instance whose record says `ready` what its own state record holds — the `host.env` file the startup command writes under `/scratch/state` before any host script exists, which is the one reading the control plane still gets when the payload it was given is gone — and pushes the payload archive and the secrets document to it again when it is waiting for them, so a Massed-initiated restart that lost them, an instance that lost what it was given, or a control plane restarted since the launch is served with no operator action. A running job or another instance operation holding the shared gate leaves the instance alone until it settles, and `MAX_HOST_REDELIVERY_ATTEMPTS` (3) pushes in `control/src/provisioner/instance.ts` that leave the instance still waiting end in teardown with the reason on the record.
 A `launching` or `booting` record the control plane is no longer driving is torn down the same way, with `the instance was launching with nothing driving it` or `the instance was booting with nothing driving it` kept on the record, so a control plane that died mid-boot leaves neither a record nothing advances nor a paid instance the watchdog cannot terminate.
+
+## How an instance boots
+
+The launch hands Massed a startup command with the instance, and Massed stores that command and re-runs it on every boot of the instance, including a restart started from the dashboard or by the provisioner.
+The command names the session id, the path the secrets document arrives at, and the launch-time `tela` settings, and carries no credential: Massed echoes the stored command back on instance reads, so anything on it would be readable with the Massed account token.
+It writes the state record at `/scratch/state/host.env` under phase `awaiting-payload`, waits for the payload archive and the secrets document to appear under `/opt/tela-control`, extracts the archive over that directory, and execs `host/bootstrap.sh`; a boot whose files are already in place — a Massed restart of the same instance — proceeds at once, and a wait that outlasts `provision.bootTimeoutSec` (2400 s in `control/src/constants.ts`) fails the step `awaiting-payload` with `no host payload was delivered within <n>s`.
+
+Nothing on the instance requests anything from the control plane, so the control plane needs no route, token, or address an instance can reach: it is a client to the instance from the launch onward.
+Its boot chain polls Massed until the instance reports booted, probes SSH until the instance answers, pushes the two files, opens the tunnel, and then reads `host/status.sh --json` over SSH until the host reports ready.
+The probe is the one connection that carries no credential, and the only one allowed to record a host key: it pins the key under the instance uuid in `/data/known_hosts`, and every later connection — the push, the status read, the admission guard, the tunnel — verifies that pin, so a reused instance address cannot be talked to with an earlier instance's key and no credential crosses an unpinned connection.
+
+The secrets document at `/opt/tela-control/host-secrets.env` goes first and the payload archive at `/opt/tela-control/host-payload.tar.gz` last, each on the connection's standard input rather than on a command line, so no credential reaches the instance's process list or the startup command Massed echoes back.
+Each push lands through a temporary file renamed into place, so the boot never reads a half-written file, and the startup command waits on the archive, so a boot that starts on the archive finds the secrets beside it.
+`host/bootstrap.sh` sources that document at step `read-secrets` and takes `HF_TOKEN` for the model download and `TELA_API_KEY` for the engine from it.
+
+Each failure of that sequence names itself:
+
+- `host delivery failed: host secrets push exit <code>: <excerpt>` and `host delivery failed: host payload archive push exit <code>: <excerpt>` — a push the launch chain made did not land, with ssh's own stderr as the excerpt; the launch settles in `error` with that reason and the instance is torn down.
+- `no host payload was delivered within <n>s` — the startup command's wait ran out at step `awaiting-payload`, and the message is on the instance's stderr and in the state record.
+- `no secrets were delivered to <path>`, `the delivered secrets document at <path> is not readable`, and `the delivered secrets document carries no TELA_API_KEY` — the document the boot reads is missing, unreadable by the login user, or short of the engine key, and the boot fails at step `read-secrets` with that reason.
+- `host never became ready: <reason>` — the boot chain's own wait ran out, and the reason names what kept the status read failing: `status.sh exit 127` when the payload the control plane pushed was never extracted, because the status script the chain runs is not on the instance.
+- `the instance's boot failed: <reason>` — the watchdog read a `failed` phase out of the state record of an instance it holds as `ready`, so the host gave up on a boot the control plane still had as serving.
+- `the instance holds no host payload after 3 pushes: <detail>` and `host payload re-delivery failed: <detail>` — the watchdog's bound on re-delivery, after which it tears the instance down with that reason on the record.
 
 ## Reverse proxy
 
@@ -125,9 +150,6 @@ The caps that remain are what the control plane needs to stage and queue a reque
 Prompt length and the numeric ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
 The engine's refusal reaches the job error.
 The `/tela/v1/videos` location matches that cap because a submission body carries base64 reference frames, while every other path keeps nginx's 1m default, and each path admits the credential named for it: `/healthz`, `/api/auth/login`, and the web UI's static files need none, `/tela/*` stands outside the session router and needs a Tela link's bearer secret, and every other `/api/*` route needs the session cookie.
-No path is served to the instances: the control plane is a client to the instance rather than the other way round, so the payload and the secrets reach an instance over the SSH channel the control plane opens to it, and the control plane needs no address an instance can reach.
-The startup command Massed stores and echoes back on instance reads therefore carries no credential: it names the session id, the delivered secrets file, and the launch-time `tela` settings, and waits for the control plane to push the payload archive and the secrets document over that channel.
-The SSH channel pins each instance's host key under its instance uuid in `/data/known_hosts`: the secret-free SSH probe is the one connection allowed to record a key, and every later connection — the push, the status read, the admission guard, the tunnel — verifies that pin, so a reused instance address cannot be talked to with an earlier instance's key and no credential crosses an unpinned connection.
 The session router caps a body at its own 1 MiB (`MAX_ROUTER_BODY_BYTES`) on every path it serves: a declared `content-length` over that cap is refused with a 413 before a byte is read and before the route lookup, auth, and CSRF checks, and an observed body is cancelled at the same cap with the same 413 once a matched route reads it; a body sent without a declared length to a path that reads none is still bounded only by `Bun.serve`'s 300 MiB `maxRequestBodySize`, and on the paths above the proxy refuses such a body at its 1m default before the service sees it.
 `proxy_request_buffering off` hands the submission body to the control plane as it arrives instead of spooling up to 300 MiB per connection into the proxy's temp files, and the façade reads a submission body only after it has accepted the bearer secret.
 Caddy applies no default body limit, so the block below sets one on each path.
@@ -173,7 +195,7 @@ A mount under a path prefix therefore needs the proxy to redirect `/prefix` to `
 The single-origin blocks above serve the UI at `/`, which already ends with a slash.
 
 A proxy in its own stack joins the stack's external `traefik` network, where the control service answers to `control_control`: that is what `docker stack deploy` names `<stack>_<service>`, and the Swarm service name is what another stack resolves on a shared overlay network.
-Set `web.publicOrigin` to the exact external HTTPS origin: the service builds its `Secure` session cookie and the Tela links it hands out from it, and it trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
+Set `web.publicOrigin` to the exact external HTTPS origin the browser uses: it is the browser's origin alone, since nothing on the instance calls the control plane, and the service builds its `Secure` session cookie and the Tela links it hands out from it; the service trusts the rightmost `X-Forwarded-For` entry because it is always behind this proxy.
 
 ## First-run admin and users
 
@@ -246,7 +268,7 @@ The Admin view edits the nine runtime settings, which live in SQLite:
 
 | Setting | Meaning |
 | --- | --- |
-| `web.publicOrigin` | The exact external HTTPS origin. |
+| `web.publicOrigin` | The exact origin the browser uses: it decides the session cookie's `Secure` flag and the Tela links the dashboard hands out, and nothing else, because no instance calls the control plane. |
 | `massed.extraSshKeyName` | Optional. The Massed name of your own SSH key to attach to every instance, chosen in Admin -> Runtime from the account's registered keys; the empty "attach no extra key" choice attaches none. |
 | `tela.loraUrl` | Optional. The Hugging Face LoRA link in Admin -> Runtime; default `null`, which runs the engine on its base checkpoint with no LoRA. |
 | `tela.loraStrength` | The LoRA strength in Admin -> Runtime; default `1.0`. |
