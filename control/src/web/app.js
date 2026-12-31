@@ -23,7 +23,7 @@ const SETTINGS_FIELD_IDS = ["setPublicOrigin", "setLoraUrl", "setLoraStrength", 
 
 const NO_EXTRA_SSH_KEY_LABEL = "attach no extra key";
 
-const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"];
+const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "secretsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"];
 
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
@@ -415,6 +415,8 @@ function clearSession() {
 	state.renderedFields = {};
 	state.runtime = null;
 	state.instance = null;
+	// With no record left to report, the Overview offers no instance action until the next account's own read answers.
+	applyInstanceActions();
 	state.queue = [];
 	state.queueDepth = null;
 	state.outputs = [];
@@ -455,13 +457,16 @@ function clearSettingsForm() {
 	});
 }
 
+// A status cell holds "unread" wherever the page has no answer to show: the state the markup ships, the state ending a session returns the cells to, and the state a failed read leaves them in.
+function setSecretStatusUnread(name) {
+	const node = $("secretStatus-" + name);
+	setText(node, "unread");
+	setClassName(node, "muted");
+}
+
 // The secret statuses are the Admin view's loaded answers, so ending a session puts them back to the unread state the markup starts with instead of leaving the previous account's set or not-set verdict on the page.
 function resetSecretStatuses() {
-	SECRET_NAMES.forEach(function (name) {
-		const node = $("secretStatus-" + name);
-		setText(node, "not set");
-		setClassName(node, "muted");
-	});
+	SECRET_NAMES.forEach(setSecretStatusUnread);
 }
 
 // loadOutputs submits these controls, so a filter the previous account typed would ride the next account's first Outputs read.
@@ -551,6 +556,7 @@ function selectTab(name) {
 	if (name === "tela") loadOwnTelaLink();
 	if (name === "settings") loadSettings();
 	if (name === "logs") {
+		loadJobs();
 		loadStatus("statusError");
 		loadControlLog($("loadControlLog"));
 	}
@@ -572,7 +578,7 @@ function setUserMenuOpen(open) {
 }
 
 function refreshAll() {
-	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadJobs(), loadStatus("dashboardError")]);
+	return Promise.all([loadInstance(), loadQueue(), loadOutputs(), loadStatus("dashboardError")]);
 }
 
 function loadDashboard() {
@@ -691,7 +697,15 @@ function instanceActionVisibility(instance) {
 	return { launch: launchable, restart: live && !ending, terminate: (live || launching) && !ending };
 }
 
+// The buttons report what a read answered, so an instance the page has not read yet leaves the card with no action at all: assuming an absent instance offers a launch a live one refuses, and the first answer then takes the button away again.
 function applyInstanceActions() {
+	if (state.instance === null) {
+		setHidden($("launchBtn"), true);
+		setHidden($("troubleshoot"), true);
+		setHidden($("restartBtn"), true);
+		setHidden($("terminateBtn"), true);
+		return;
+	}
 	const allowed = instanceActionVisibility(state.instance);
 	setHidden($("launchBtn"), !allowed.launch);
 	setHidden($("troubleshoot"), !allowed.restart);
@@ -816,9 +830,9 @@ function updateQueueRow(nodes, entry) {
 	});
 }
 
-// The listing below the head holds jobs of every status and, for a member, only their own, so the head reports the instance-wide queued count a status snapshot carries instead of the number of rows it happens to show.
+// The listing below the head holds jobs of every status and, for a member, only their own, while the count beside it spans every user's jobs because the instance is shared, so the head names whose work it counts instead of reading as the number of rows shown.
 function renderQueueDepth() {
-	setText($("queueDepth"), state.queueDepth === null ? "" : state.queueDepth + " queued");
+	setText($("queueDepth"), state.queueDepth === null ? "" : countText(state.queueDepth, "job queued", "jobs queued") + " across all users");
 }
 
 // The host probe is left out because the count needs no SSH round trip, for the same reason the instance confirmations skip it, and a failed read keeps the last count the head was given rather than reporting a depth of zero.
@@ -1402,18 +1416,23 @@ function loadSshKeys() {
 		});
 }
 
+// The secrets read owns the Secrets card's error line, so its failure names itself there instead of riding the settings read's chain, where a newer settings read drops it, and the cells fall back to unread rather than keeping a verdict this read could not confirm.
 function loadSecrets() {
 	const seq = beginRegionRead("secrets");
 	return api("api/settings/secrets").then(function (data) {
 		if (!isNewestRegionRead("secrets", seq)) return;
 		const status = data.secrets || {};
 		// The stored SSH key is generated by the control plane and has no row in this table, so only the secrets the table renders are updated here.
-		["massedToken", "hfToken"].forEach(function (name) {
+		SECRET_NAMES.forEach(function (name) {
 			const node = $("secretStatus-" + name);
 			const isSet = status[name] === true;
 			setText(node, isSet ? "set" : "not set");
 			setClassName(node, isSet ? "ok" : "muted");
 		});
+	}).catch(function (err) {
+		if (!isNewestRegionRead("secrets", seq)) return;
+		SECRET_NAMES.forEach(setSecretStatusUnread);
+		setError("secretsError", err.message);
 	});
 }
 
@@ -1668,12 +1687,14 @@ function loadOwnTelaLink() {
 	});
 }
 
+// A read's answer or a mint in this session is what this renders, so the link action appears here with the label that answer implies rather than before the page has read one.
 function renderOwnTelaLink() {
 	const createdAt = state.ownTelaLinkCreatedAt;
 	const hasLink = Boolean(createdAt || state.ownTelaLink);
 	const entries = [{ key: "status", label: "Status", value: hasLink ? "set" : "none", className: hasLink ? "ok" : "muted" }];
 	if (createdAt) entries.push({ key: "minted", label: "Minted", value: createdAt });
 	renderFields($("telaLinkInfo"), entries);
+	setHidden($("rotateTelaLinkBtn"), false);
 	setText($("rotateTelaLinkBtn"), hasLink ? "Rotate link" : "Mint link");
 	setHidden($("revokeTelaLinkBtn"), !hasLink);
 	setHidden($("telaLinkReveal"), state.ownTelaLink === null);
@@ -1732,11 +1753,17 @@ function revokeOwnTelaLink() {
 	});
 }
 
+// Ending a session leaves this region holding no answer rather than a verdict, so the next session's first read paints its loading line in the slot the answer will fill instead of reading "none" until that read returns.
 function clearOwnTelaLink() {
 	state.ownTelaLinkMintSeq += 1;
 	state.ownTelaLink = null;
 	state.ownTelaLinkCreatedAt = null;
-	renderOwnTelaLink();
+	clear($("telaLinkInfo"));
+	setHidden($("rotateTelaLinkBtn"), true);
+	setHidden($("revokeTelaLinkBtn"), true);
+	setHidden($("telaLinkReveal"), true);
+	const linkInput = $("telaLinkValue");
+	if (linkInput.value !== "") linkInput.value = "";
 }
 
 function reloadOwnTelaLink() {
@@ -1763,7 +1790,7 @@ function loadSettings() {
 
 // Reload re-checks the prerequisites as well as re-reading the Admin view, because the reason a registration failed is what an operator comes back to the Admin view to retry; the re-check runs beside the view read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the view's error slot.
 function reloadSettings() {
-	const errors = errorSnapshot(["settingsError", "sshKeysError", "telaLinksError"]);
+	const errors = errorSnapshot(["settingsError", "secretsError", "sshKeysError", "telaLinksError"]);
 	return withBusyControl($("refreshSettings"), function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
 	}).then(function () {
@@ -1872,7 +1899,7 @@ function saveSecret(button, name) {
 		setError("settingsError", "Enter a value for " + name + ".");
 		return Promise.resolve();
 	}
-	const errors = errorSnapshot(["settingsError"]);
+	const errors = errorSnapshot(["settingsError", "secretsError"]);
 	const epoch = sessionEpoch();
 	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "PUT", json: { value: value } })
@@ -1890,7 +1917,7 @@ function saveSecret(button, name) {
 }
 
 function deleteSecret(button, name) {
-	const errors = errorSnapshot(["settingsError"]);
+	const errors = errorSnapshot(["settingsError", "secretsError"]);
 	const epoch = sessionEpoch();
 	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "DELETE" })

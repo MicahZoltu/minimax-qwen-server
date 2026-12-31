@@ -110,10 +110,10 @@
 						</div>
 						<footer class="card-foot">
 							<div class="button-row">
-								<button id="launchBtn" type="button" class="primary">Launch</button>
-								<button id="terminateBtn" type="button" class="danger">Terminate</button>
+								<button id="launchBtn" type="button" class="primary" hidden>Launch</button>
+								<button id="terminateBtn" type="button" class="danger" hidden>Terminate</button>
 							</div>
-							<details id="troubleshoot" class="troubleshoot">
+							<details id="troubleshoot" class="troubleshoot" hidden>
 								<summary>Troubleshooting</summary>
 								<p class="helper">A restart re-runs the startup command the last launch used and takes the instance offline for every user until it boots again.</p>
 								<button id="restartBtn" type="button" class="ghost">Restart</button>
@@ -203,7 +203,7 @@
 					<div class="card-body">
 						<dl id="telaLinkInfo" class="kv"></dl>
 						<div class="button-row">
-							<button id="rotateTelaLinkBtn" type="button" class="primary">Mint link</button>
+							<button id="rotateTelaLinkBtn" type="button" class="primary" hidden>Mint link</button>
 							<button id="revokeTelaLinkBtn" type="button" class="danger" hidden>Revoke link</button>
 						</div>
 						<div id="telaLinkReveal" class="control-row" hidden>
@@ -347,13 +347,14 @@
 							<h3 class="card-title">Secrets</h3>
 						</header>
 						<div class="card-body">
+							<div id="secretsError" class="inline-error" hidden></div>
 							<div class="table-wrap table-wrap-inline">
 								<table>
 									<thead><tr><th>Secret</th><th>Status</th><th>New value</th><th>Actions</th></tr></thead>
 									<tbody>
 										<tr>
 											<td class="mono">massedToken</td>
-											<td id="secretStatus-massedToken" class="muted">not set</td>
+											<td id="secretStatus-massedToken" class="muted">unread</td>
 											<td><input id="secretValue-massedToken" type="password" autocomplete="off"></td>
 											<td>
 												<button type="button" class="small" data-secret-save="massedToken">Save</button>
@@ -362,7 +363,7 @@
 										</tr>
 										<tr>
 											<td class="mono">hfToken</td>
-											<td id="secretStatus-hfToken" class="muted">not set</td>
+											<td id="secretStatus-hfToken" class="muted">unread</td>
 											<td><input id="secretValue-hfToken" type="password" autocomplete="off"></td>
 											<td>
 												<button type="button" class="small" data-secret-save="hfToken">Save</button>
