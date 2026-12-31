@@ -7,7 +7,7 @@ import { hostScriptCommand, isSshError, shellQuote, type Sleep } from "../remote
 import type {
 	ActivityKind,
 	ExclusiveGate,
-	HostPayloadReconcile,
+	HostDeliveryReconcile,
 	InstanceRecord,
 	QueueStore,
 	SseEvent,
@@ -37,7 +37,7 @@ export interface WatchdogProvisioner {
 	// Reports whether this process is driving the current record's launch or boot, which is what tells a record still making progress from one nothing advances.
 	bootInFlight(): boolean;
 	// Asks the instance what it holds and pushes again when it lost what it was given, bounded; an abandoned outcome means the instance cannot be made to serve and is to be torn down with the reason recorded.
-	reconcileHostPayload(): Promise<HostPayloadReconcile>;
+	reconcileHostDelivery(): Promise<HostDeliveryReconcile>;
 }
 
 export interface WatchdogDeps {
@@ -241,7 +241,7 @@ export class IdleWatchdog implements Watchdog {
 		// A launching or booting record nothing is driving can never become ready on its own, so the paid instance is torn down with the reason kept on the row rather than left billing in a state nothing advances.
 		if (record !== null && (record.status === "launching" || record.status === "booting") && !this.provisioner.bootInFlight()) {
 			const reason = `the instance was ${record.status} with nothing driving it`;
-			return this.teardownDecision(await this.teardown(reason, false, true), 0, reason);
+			return this.teardownDecision(await this.teardown({ reason, force: false, recordFailure: true }), 0, reason);
 		}
 		this.reconcileIdle(now);
 		const decision = this.evaluate(now);
@@ -252,22 +252,25 @@ export class IdleWatchdog implements Watchdog {
 				decision.reason,
 			);
 		}
-		await this.reconcileHost();
-		return decision;
+		return (await this.reconcileHost(decision.idleMs)) ?? decision;
 	}
 
 	// An instance that lost the payload archive or the secrets document it was given cannot come back on its own, so every tick asks the provisioner to read the instance's own state record and push both again when nothing is installed. A running job holds the engine a re-delivered payload brings back, and another instance operation holds the shared gate, so both leave the instance alone until they settle; a payload that cannot be made to land ends in teardown with the reason recorded.
 	// A read and two pushes can outlast the poll interval, so a tick that arrives while a reconcile runs leaves it to finish rather than counting a second attempt against the same instance.
-	private async reconcileHost(): Promise<void> {
-		if (this.reconciling) return;
+	private async reconcileHost(idleMs: number): Promise<WatchdogDecision | null> {
+		if (this.reconciling) return null;
 		const record = this.provisioner.current();
-		if (record === null || record.status !== "ready") return;
-		if (this.hasRunningJob() || this.gate.exclusive()) return;
+		if (record === null || record.status !== "ready") return null;
+		if (this.hasRunningJob() || this.gate.exclusive()) return null;
 		this.reconciling = true;
 		try {
-			const outcome = await this.provisioner.reconcileHostPayload();
-			if (outcome.kind !== "abandoned") return;
-			await this.teardown(outcome.reason, true, true);
+			const outcome = await this.provisioner.reconcileHostDelivery();
+			if (outcome.kind !== "abandoned") return null;
+			return this.teardownDecision(
+				await this.teardown({ reason: outcome.reason, force: true, recordFailure: true }),
+				idleMs,
+				outcome.reason,
+			);
 		} finally {
 			this.reconciling = false;
 		}
@@ -309,11 +312,12 @@ export class IdleWatchdog implements Watchdog {
 	}
 
 	async drainAndTeardown(reason: string, force = false): Promise<TeardownOutcome> {
-		return this.teardown(reason, force, false);
+		return this.teardown({ reason, force, recordFailure: false });
 	}
 
 	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the row the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes, and a host that cannot run it is terminated at the vendor anyway with that failure kept beside the reason the record settled with.
-	private async teardown(reason: string, force: boolean, recordFailure: boolean): Promise<TeardownOutcome> {
+	private async teardown(options: { reason: string; force: boolean; recordFailure: boolean }): Promise<TeardownOutcome> {
+		const { reason, force, recordFailure } = options;
 		if (!this.gate.acquire()) {
 			return {
 				kind: "busy",

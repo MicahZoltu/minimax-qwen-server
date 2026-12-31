@@ -246,21 +246,24 @@ describe("buildApp wiring", () => {
 		expect(files.files.has(live)).toBe(true);
 	});
 
-	test("reloads a persisted tela api key across a restart", async () => {
-		const files = new FakeFileAccess();
-		const paths = makePaths("/control-test");
-		const first = await buildApp(makeDeps({ files, paths }).deps);
+	test("presents the session's persisted tela api key to the engine health probe after a restart", async () => {
+		const firstFetch = new FakeFetch();
+		const first = await buildApp(makeDeps({ fetch: firstFetch.fetch }).deps);
 		const sessionId = store.getKv("control.session-id");
 		if (sessionId === null) throw new Error("expected a persisted session id");
 		// A control plane that has issued no key for the session answers null rather than minting one an instance's engine was never started with.
-		expect(first.context.telaApiKeys.telaApiKey(sessionId)).toBeNull();
-		const key = first.context.telaApiKeys.ensureTelaApiKey(sessionId);
+		expect(await first.context.engine.health()).toBeNull();
+		expect(firstFetch.calls).toHaveLength(0);
 
-		const second = await buildApp(makeDeps({ files, paths }).deps);
+		store.setKv(`control.tela-api-key.${sessionId}`, "persisted-key");
+		const secondFetch = new FakeFetch();
+		const second = await buildApp(makeDeps({ fetch: secondFetch.fetch }).deps);
+		await second.context.engine.health();
 
 		expect(store.getKv("control.session-id")).toBe(sessionId);
-		expect(second.context.telaApiKeys.telaApiKey(sessionId)).toBe(key);
-		expect(second.context.telaApiKeys.ensureTelaApiKey(sessionId)).toBe(key);
+		expect(secondFetch.calls).toHaveLength(1);
+		const headers = secondFetch.calls[0]?.init?.headers;
+		expect(new Headers(headers).get("authorization")).toBe("Bearer persisted-key");
 	});
 
 	test("creates the first admin only once and forces a password change", async () => {

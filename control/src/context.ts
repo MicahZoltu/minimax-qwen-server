@@ -13,7 +13,6 @@ import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
 import { createSubmissionWindow, type SubmissionWindow } from "./submission-window.ts";
-import type { TelaApiKeys } from "./tela-api-key.ts";
 import type {
 	Admission,
 	BillingClient,
@@ -65,7 +64,6 @@ export interface AppContext extends RouterContext {
 	provisioner: Provisioner;
 	watchdog: Watchdog;
 	engine: EngineHealthProbe;
-	telaApiKeys: TelaApiKeys;
 	prerequisites: PrerequisiteState;
 	// Both submission paths draw on this one window, so a user cannot enqueue past the cap by switching from the façade to the session route.
 	submissions: SubmissionWindow;
@@ -105,7 +103,6 @@ export interface AppContextDeps {
 	provisioner: Provisioner;
 	watchdog: Watchdog;
 	engine: EngineHealthProbe;
-	telaApiKeys: TelaApiKeys;
 	prerequisites: PrerequisiteState;
 	controlKeyRegistration: ControlKeyRegistrationState;
 	submissions?: SubmissionWindow;

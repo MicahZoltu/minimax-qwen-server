@@ -38,7 +38,7 @@ import { parseHuggingFaceLoraLink, type SettingsProvider } from "../settings.ts"
 import type { TelaApiKeys } from "../tela-api-key.ts";
 import type {
 	GpuSku,
-	HostPayloadReconcile,
+	HostDeliveryReconcile,
 	HostState,
 	InstanceRecord,
 	InstanceStatus,
@@ -69,6 +69,7 @@ import {
 	hostSecretsPath,
 	hostStateRecordPath,
 	type HostDelivery,
+	type HostSecrets,
 } from "./host-delivery.ts";
 import { launchRefusal } from "./launch-preconditions.ts";
 
@@ -144,7 +145,7 @@ const TUNNEL_OPEN_ATTEMPTS = 3;
 const TUNNEL_RETRY_DELAY_MS = 5_000;
 
 // Re-delivering the payload to an instance that lost it is bounded, so an instance that keeps losing what it was given, or a push that never lands, ends in teardown with the reason recorded instead of an endless loop of pushes.
-const MAX_HOST_REDELIVERY_ATTEMPTS = 3;
+const MAX_HOST_DELIVERY_ATTEMPTS = 3;
 
 // Massed's single-instance route answers an empty list for a short window after a launch response, so an instance it has not listed yet is retried for this long, or for the boot timeout when that is shorter, and that wait is logged once.
 const REGISTRATION_GRACE_MS = 60_000;
@@ -170,7 +171,8 @@ export function buildLaunchCommand(sessionId: string, options: LaunchCommandOpti
 		HOST_SECRETS_FILE: secretsFile,
 	};
 	// The payload is not on the instance when this command first runs, so this writer runs before any host script exists: host/state.sh's write_host_state is not available here, so its fields are the seven header fields that writer emits plus the eight names in HOST_STATE_ENGINE_NAMES, and a name added to HOST_STATE_ENGINE_NAMES must be added here too.
-	// The path resolves as host/env.sh does and every write is guarded so set -e cannot skip the record, and the directory it resolves to is the one the reconcile reads the record out of, so both come from hostStateRecordPath.
+	// The path resolves as host/env.sh does and every write is guarded so set -e cannot skip the record.
+	// The directory it resolves to is the one the reconcile reads the record out of, so the path the startup command writes and the directory the reconcile reads both come from hostStateRecordPath.
 	// As in host/state.sh, the temp file is written under umask 077 because it carries TELA_API_KEY, so it is private from creation rather than only from the chmod; a boot that re-runs this command keeps the key an earlier boot stored, because the delivered secrets document is read by bootstrap after this write.
 	const stateDir = dirname(hostStateRecordPath());
 	const statePaths =
@@ -363,7 +365,7 @@ export class InstanceProvisioner implements Provisioner {
 
 	private record: InstanceRecord | null = null;
 	private bootsInFlight = 0;
-	private hostRedelivery: { uuid: string; attempts: number; failure: string | null } | null = null;
+	private hostDeliveryAttempts: { uuid: string; attempts: number; failure: string | null } | null = null;
 	private serial: Promise<void> = Promise.resolve();
 	private writeRevision = 0;
 	private readonly serialContext = new AsyncLocalStorage<boolean>();
@@ -983,10 +985,7 @@ export class InstanceProvisioner implements Provisioner {
 	// A push that fails leaves an instance that can never boot, so the record settles and the paid instance is torn down rather than left running for a watchdog that never sees it become ready.
 	private async deliverHostPayload(stamp: RecordStamp): Promise<InstanceRecord | null> {
 		try {
-			await this.hostDelivery.deliver(stamp.uuid, {
-				hfToken: this.hfTokenProvider(),
-				telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
-			});
+			await this.hostDelivery.deliver(stamp.uuid, this.hostSecrets());
 			return null;
 		} catch (error) {
 			if (!isSshError(error)) throw error;
@@ -996,9 +995,16 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
+	private hostSecrets(): HostSecrets {
+		return {
+			hfToken: this.hfTokenProvider(),
+			telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
+		};
+	}
+
 	// A ready instance that lost the payload archive or the secrets document it was given cannot come back on its own, and a Massed restart re-runs the startup command, which waits for what the control plane pushes: the watchdog tick reads the instance's own state record and what the probe saw of the two delivered files, and pushes both again when nothing is installed or when the record still says ready while one of them is gone, so a reboot or a control-plane restart that lost what it pushed needs no operator action.
 	// The pushes are bounded per instance, so an instance that keeps losing what it was given, or a push that never lands, is reported as abandoned and the watchdog tears it down with the reason recorded.
-	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
+	async reconcileHostDelivery(): Promise<HostDeliveryReconcile> {
 		const record = this.current();
 		if (record === null || record.status !== "ready") return { kind: "none", reason: "no ready instance" };
 		if (record.ip === null) return { kind: "none", reason: "the instance address is not known" };
@@ -1018,7 +1024,7 @@ export class InstanceProvisioner implements Provisioner {
 			this.log.warn("host state record read failed", { error: error.message });
 			return { kind: "none", reason: error.message };
 		}
-		if (state === null || state.phase === "awaiting-payload") return this.pushHostPayload(record.uuid);
+		if (state === null || state.phase === "awaiting-payload") return this.pushHostDelivery(record.uuid);
 		// A record that still reads ready while the probe found one of the two delivered files gone is a ready instance that lost what it was given: it cannot come back on its own, so it is served again like an instance waiting for its payload.
 		if (state.phase === "ready" && state.ready && (!state.archivePresent || !state.secretsPresent)) {
 			this.log.warn("the ready instance lost what the control plane delivered; pushing it again", {
@@ -1026,10 +1032,10 @@ export class InstanceProvisioner implements Provisioner {
 				archivePresent: state.archivePresent,
 				secretsPresent: state.secretsPresent,
 			});
-			return this.pushHostPayload(record.uuid);
+			return this.pushHostDelivery(record.uuid);
 		}
 		// Every other reading means the instance is not waiting for a push, so whatever went wrong before is over.
-		this.hostRedelivery = null;
+		this.hostDeliveryAttempts = null;
 		if (state.phase === "bootstrapping") return { kind: "none", reason: "the instance is bootstrapping" };
 		if (state.phase === "ready") {
 			if (!state.ready) return { kind: "none", reason: "the instance is finishing its boot" };
@@ -1041,28 +1047,25 @@ export class InstanceProvisioner implements Provisioner {
 		return { kind: "abandoned", reason: `the instance reported phase ${state.phase}` };
 	}
 
-	private async pushHostPayload(uuid: string): Promise<HostPayloadReconcile> {
-		const pending = this.hostRedelivery !== null && this.hostRedelivery.uuid === uuid ? this.hostRedelivery : null;
+	private async pushHostDelivery(uuid: string): Promise<HostDeliveryReconcile> {
+		const pending = this.hostDeliveryAttempts !== null && this.hostDeliveryAttempts.uuid === uuid ? this.hostDeliveryAttempts : null;
 		const attempts = pending === null ? 0 : pending.attempts;
-		if (pending !== null && attempts >= MAX_HOST_REDELIVERY_ATTEMPTS) {
+		if (pending !== null && attempts >= MAX_HOST_DELIVERY_ATTEMPTS) {
 			const detail = pending.failure ?? "the pushes landed and the instance installed nothing";
 			return { kind: "abandoned", reason: `the instance holds no host payload after ${attempts} pushes: ${detail}` };
 		}
 		try {
-			await this.hostDelivery.deliver(uuid, {
-				hfToken: this.hfTokenProvider(),
-				telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
-			});
+			await this.hostDelivery.deliver(uuid, this.hostSecrets());
 		} catch (error) {
 			if (!isSshError(error)) throw error;
-			this.hostRedelivery = { uuid, attempts: attempts + 1, failure: error.message };
-			if (attempts + 1 >= MAX_HOST_REDELIVERY_ATTEMPTS) {
+			this.hostDeliveryAttempts = { uuid, attempts: attempts + 1, failure: error.message };
+			if (attempts + 1 >= MAX_HOST_DELIVERY_ATTEMPTS) {
 				return { kind: "abandoned", reason: `host payload re-delivery failed: ${error.message}` };
 			}
 			this.log.warn("host payload re-delivery failed; will retry", { attempt: attempts + 1, error: error.message });
 			return { kind: "none", reason: "the host payload push failed" };
 		}
-		this.hostRedelivery = { uuid, attempts: attempts + 1, failure: null };
+		this.hostDeliveryAttempts = { uuid, attempts: attempts + 1, failure: null };
 		this.log.info("host payload delivered again", { uuid, attempt: attempts + 1 });
 		return { kind: "delivered" };
 	}

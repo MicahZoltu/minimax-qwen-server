@@ -113,7 +113,7 @@ export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin)
 	];
 }
 
-// The callers that render stderr cap an excerpt at 300 characters and scrub it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
+// `stderrExcerpt` caps an excerpt at this many characters and scrubs it whole, so a configured operator value that straddles the excerpt cap has to reach the scrub intact: the retained text runs this far past the cap, which covers the longest path a configured value can be (PATH_MAX) and a login user several times over what one can hold.
 export const MAX_STDERR_EXCERPT_CHARS = 300;
 
 // Every ssh stderr excerpt that reaches lastError is rendered here, so a probe, a refused push, a state-record read, and a tunnel failure cannot drift about what they keep: the operator-local values ssh echoes and any secret-shaped text a host wrote are scrubbed over the whole stderr before the cap and its marker are applied, because a configured value ending at the cap boundary would otherwise be followed by the marker's dot and escape the exact-value match.

@@ -86,6 +86,7 @@ load_delivered_secrets() {
 			return 1
 		}
 		# The copy carries the credential, so its removal is trapped the moment the copy exists rather than resting on the lines below running: a payload that ends between the copy and the removal would otherwise leave the document in the temp directory.
+		# The EXIT trap outlives this function's locals, so the path it removes is the global SECRETS_COPY, and the trap replaces any the sourcing script set.
 		SECRETS_COPY="$readable"
 		trap 'rm -f "${SECRETS_COPY:-}"' EXIT
 		if ! privileged cat "$source_file" >"$readable" 2>/dev/null; then

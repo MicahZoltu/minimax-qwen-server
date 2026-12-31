@@ -569,7 +569,6 @@ describe("buildLaunchCommand", () => {
 		expect(command).not.toContain("Bearer");
 		expect(command).not.toContain("https://");
 	});
-
 });
 
 describe("InstanceProvisioner launch sequence", () => {
@@ -1808,7 +1807,7 @@ describe("InstanceProvisioner failure modes", () => {
 		const provisioner = makeProvisioner();
 		massed.restartErrors.push(
 			new MassedTransportError(
-				"connect ECONNREFUSED 203.0.113.9:443 for HOST_LAUNCH_TOKEN='restart-transport-secret'",
+				"connect ECONNREFUSED 203.0.113.9:443 for TELA_API_KEY='restart-transport-secret'",
 			),
 		);
 
@@ -1816,7 +1815,7 @@ describe("InstanceProvisioner failure modes", () => {
 
 		expect(failure.kind).toBe("transport");
 		expect(failure.message).not.toContain("restart-transport-secret");
-		expect(failure.message).toContain("HOST_LAUNCH_TOKEN=[redacted]");
+		expect(failure.message).toContain("TELA_API_KEY=[redacted]");
 	});
 
 	test("classifies a restart of an instance Massed no longer lists as a conflict", async () => {
@@ -2231,7 +2230,7 @@ describe("InstanceProvisioner failure modes", () => {
 	test("redacts the launch warning before persisting it", async () => {
 		massed.launchResults.push({
 			uuid: "uuid-1",
-			warning: "quota warning: HOST_LAUNCH_TOKEN='launch-secret' bash -lc bootstrap",
+			warning: "quota warning: TELA_API_KEY='launch-secret' bash -lc bootstrap",
 		});
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -2606,7 +2605,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 
 		// A Massed restart re-runs the startup command, which waits for what the control plane pushes, so the instance reports awaiting-payload while the record still says ready.
 		ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
-		const outcome = await provisioner.reconcileHostPayload();
+		const outcome = await provisioner.reconcileHostDelivery();
 
 		expect(outcome).toEqual({ kind: "delivered" });
 		expect(ssh.pushes).toHaveLength(4);
@@ -2622,7 +2621,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		await provisioner.ensureInstance();
 		ssh.stateRecords.push({ code: 0, stdout: "state=missing\n", stderr: "" });
 
-		expect(await provisioner.reconcileHostPayload()).toEqual({ kind: "delivered" });
+		expect(await provisioner.reconcileHostDelivery()).toEqual({ kind: "delivered" });
 		expect(ssh.pushes).toHaveLength(4);
 	});
 
@@ -2632,8 +2631,8 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		ssh.stateRecords.push({ code: 0, stdout: stateRecord("ready", true), stderr: "" });
 		ssh.stateRecords.push({ code: 0, stdout: stateRecord("bootstrapping", false), stderr: "" });
 
-		expect((await provisioner.reconcileHostPayload()).kind).toBe("none");
-		expect((await provisioner.reconcileHostPayload()).kind).toBe("none");
+		expect((await provisioner.reconcileHostDelivery()).kind).toBe("none");
+		expect((await provisioner.reconcileHostDelivery()).kind).toBe("none");
 		expect(ssh.pushes).toHaveLength(2);
 	});
 
@@ -2649,7 +2648,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 			stderr: "",
 		});
 
-		const outcome = await provisioner.reconcileHostPayload();
+		const outcome = await provisioner.reconcileHostDelivery();
 
 		expect(outcome).toEqual({
 			kind: "abandoned",
@@ -2667,10 +2666,10 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		}
 
 		const outcomes = [
-			await provisioner.reconcileHostPayload(),
-			await provisioner.reconcileHostPayload(),
-			await provisioner.reconcileHostPayload(),
-			await provisioner.reconcileHostPayload(),
+			await provisioner.reconcileHostDelivery(),
+			await provisioner.reconcileHostDelivery(),
+			await provisioner.reconcileHostDelivery(),
+			await provisioner.reconcileHostDelivery(),
 		];
 
 		expect(outcomes.map((outcome) => outcome.kind)).toEqual(["delivered", "delivered", "delivered", "abandoned"]);
@@ -2678,7 +2677,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		if (abandoned === undefined || abandoned.kind !== "abandoned") throw new Error("expected an abandoned outcome");
 		expect(abandoned.reason).toContain("after 3 pushes");
 		expect(abandoned.reason).toContain("installed nothing");
-		// Two pushes on the boot and three more on the reconcile: the fourth read asks the instance and pushes nothing.
+		// Two pushes on the boot and two on each of the three reconciled pushes: the fourth read asks the instance and pushes nothing.
 		expect(ssh.pushes).toHaveLength(8);
 	});
 
@@ -2690,9 +2689,9 @@ describe("InstanceProvisioner host payload reconcile", () => {
 			ssh.stateRecords.push({ code: 0, stdout: stateRecord("awaiting-payload", false), stderr: "" });
 		}
 
-		const first = await provisioner.reconcileHostPayload();
-		const second = await provisioner.reconcileHostPayload();
-		const third = await provisioner.reconcileHostPayload();
+		const first = await provisioner.reconcileHostDelivery();
+		const second = await provisioner.reconcileHostDelivery();
+		const third = await provisioner.reconcileHostDelivery();
 
 		expect(first.kind).toBe("none");
 		expect(second.kind).toBe("none");
@@ -2815,10 +2814,10 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		await provisioner.ensureInstance();
 		ssh.stateRecords.push({ code: 255, stdout: "", stderr: 'Load key "/keys/id_ed25519": invalid format.' });
 
-		const outcome = await provisioner.reconcileHostPayload();
+		const outcome = await provisioner.reconcileHostDelivery();
 
 		if (outcome.kind !== "none") throw new Error("expected nothing to do");
-		expect(outcome.reason).toContain("host state record read exit 255");
+		expect(outcome.reason).toContain("host state-record probe exit 255");
 		expect(outcome.reason).toContain('Load key "<private key path>"');
 		expect(ssh.pushes).toHaveLength(2);
 	});
@@ -2829,7 +2828,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 		await provisioner.ensureInstance();
 		ssh.stateRecords.push({ code: 0, stdout: "state=unreadable\n", stderr: "" });
 
-		const outcome = await provisioner.reconcileHostPayload();
+		const outcome = await provisioner.reconcileHostDelivery();
 
 		if (outcome.kind !== "none") throw new Error("expected nothing to do");
 		expect(outcome.reason).toBe("the instance's state record is unreadable");
@@ -2846,7 +2845,7 @@ describe("InstanceProvisioner host payload reconcile", () => {
 			stderr: "",
 		});
 
-		const outcome = await provisioner.reconcileHostPayload();
+		const outcome = await provisioner.reconcileHostDelivery();
 
 		expect(outcome).toEqual({ kind: "delivered" });
 		expect(ssh.pushes).toHaveLength(4);

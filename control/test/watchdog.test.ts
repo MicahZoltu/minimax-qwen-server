@@ -16,7 +16,7 @@ import type {
 	ActivityKind,
 	ExecOptions,
 	ExecResult,
-	HostPayloadReconcile,
+	HostDeliveryReconcile,
 	InstanceRecord,
 	Job,
 	JobFilter,
@@ -82,7 +82,7 @@ class FakeProvisioner implements WatchdogProvisioner {
 	idleUpdates: Array<string | null> = [];
 	bootInFlightValue = false;
 	// What the instance reports it holds, and how many times the reconcile asked.
-	reconcileOutcome: HostPayloadReconcile = { kind: "none", reason: "the instance holds its payload" };
+	reconcileOutcome: HostDeliveryReconcile = { kind: "none", reason: "the instance holds its payload" };
 	reconcileCalls = 0;
 
 	current(): InstanceRecord | null {
@@ -101,7 +101,7 @@ class FakeProvisioner implements WatchdogProvisioner {
 	bootInFlight(): boolean {
 		return this.bootInFlightValue;
 	}
-	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
+	async reconcileHostDelivery(): Promise<HostDeliveryReconcile> {
 		this.reconcileCalls += 1;
 		return this.reconcileOutcome;
 	}
@@ -288,6 +288,7 @@ function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 }
 
 const MINUTE = 60_000;
+const HOST_TEARDOWN_COMMAND = "if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi";
 
 beforeEach(() => {
 	clock = new FakeClock();
@@ -390,7 +391,7 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(provisioner.terminateCalls[0]).toContain("idle");
@@ -438,8 +439,8 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -564,8 +565,8 @@ describe("IdleWatchdog teardown", () => {
 
 		expect(decision.action).toBe("teardown");
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 		expect(queue.depth()).toBe(1);
@@ -582,7 +583,7 @@ describe("IdleWatchdog teardown", () => {
 		expect(decision.action).toBe("teardown");
 		expect(decision.reason).toBe("error cleanup");
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -598,7 +599,7 @@ describe("IdleWatchdog teardown", () => {
 		await watchdog.runOnce(base + 21 * MINUTE);
 
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
 		]);
 	});
 
@@ -719,8 +720,12 @@ describe("IdleWatchdog teardown", () => {
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
-		await watchdog.runOnce(base + MINUTE);
+		const decision = await watchdog.runOnce(base + MINUTE);
 
+		expect(decision.action).toBe("teardown");
+		expect(decision.reason).toBe(
+			"the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
+		);
 		expect(provisioner.failureCalls).toEqual([
 			"the instance holds no host payload after 3 pushes: the pushes landed and the instance installed nothing",
 		]);
@@ -773,7 +778,7 @@ describe("IdleWatchdog drain semantics", () => {
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toEqual(["manual terminate"]);
 	});
@@ -811,7 +816,7 @@ describe("IdleWatchdog drain semantics", () => {
 
 		expect(outcome).toEqual({ kind: "terminated" });
 		expect(ssh.execCalls).toEqual([
-			"if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi",
+			HOST_TEARDOWN_COMMAND,
 		]);
 		expect(provisioner.terminateCalls).toHaveLength(1);
 	});
@@ -872,7 +877,7 @@ describe("IdleWatchdog drain semantics", () => {
 			},
 			async terminateAndFail(): Promise<void> {},
 			bootInFlight: () => false,
-			reconcileHostPayload: async () => ({ kind: "none", reason: "" }),
+			reconcileHostDelivery: async () => ({ kind: "none", reason: "" }),
 			markIdle(): void {},
 		};
 		const watchdog = new IdleWatchdog({

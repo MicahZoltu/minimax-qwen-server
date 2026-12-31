@@ -45,7 +45,7 @@ function hostFiles(): FakeFileAccess {
 	return files;
 }
 
-// The probe records one entry per instance uuid before any connection carries a credential, so a fake instance that can be delivered to holds that entry.
+// The probe records one entry per instance uuid before any connection carries a credential, so a control plane that can deliver to the fake instance holds that entry in the known-hosts file this FakeFileAccess carries.
 function pinHostKey(files: FakeFileAccess, alias: string): void {
 	files.files.set(
 		KNOWN_HOSTS_PATH,
@@ -87,6 +87,24 @@ function probeAnswer(overrides: Record<string, string> = {}): string {
 		.join("\n")}\n`;
 }
 
+// The archive is the ustar the encoder writes, so the test walks its headers and reads each entry's own mode rather than searching the bytes for an octal string.
+function archivedModes(archive: Uint8Array): Map<string, number> {
+	const bytes = gunzipSync(archive);
+	const decoder = new TextDecoder();
+	const modes = new Map<string, number>();
+	let offset = 0;
+	while (offset + 512 <= bytes.byteLength) {
+		const header = bytes.subarray(offset, offset + 512);
+		const name = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/, "");
+		if (name.length === 0) break;
+		const mode = Number.parseInt(decoder.decode(header.subarray(100, 108)).replace(/\0.*$/, ""), 8);
+		const size = Number.parseInt(decoder.decode(header.subarray(124, 136)).replace(/\0.*$/, ""), 8);
+		modes.set(name, mode);
+		offset += 512 + Math.ceil(size / 512) * 512;
+	}
+	return modes;
+}
+
 describe("host payload archive", () => {
 	test("records every host script as executable and the rest of the payload as a file", async () => {
 		const files = hostFiles();
@@ -95,12 +113,10 @@ describe("host payload archive", () => {
 
 		await makeDelivery(ssh, files).deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" });
 
-		const archive = ssh.calls[1]?.bytes ?? new Uint8Array();
-		const entries = new TextDecoder().decode(gunzipSync(archive)).replaceAll("\0", " ");
-		expect(entries).toContain("host/notes.txt");
-		expect(entries).toContain("host/bootstrap.sh");
-		expect(entries).toContain("0000644");
-		expect(entries).toContain("0000755");
+		const modes = archivedModes(ssh.calls[1]?.bytes ?? new Uint8Array());
+		expect(modes.get("host/bootstrap.sh")).toBe(0o755);
+		expect(modes.get("host/env.sh")).toBe(0o755);
+		expect(modes.get("host/notes.txt")).toBe(0o644);
 	});
 });
 
@@ -265,7 +281,7 @@ describe("host delivery", () => {
 	});
 });
 
-describe("host state record read", () => {
+describe("host state-record probe", () => {
 	test("reads what the probe reports about the record and the two delivered files", async () => {
 		const ssh = new RecordingSsh();
 		ssh.results.push({
@@ -333,7 +349,7 @@ describe("host state record read", () => {
 			);
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
-		expect(failure.message).toContain("host state record read exit 255");
+		expect(failure.message).toContain("host state-record probe exit 255");
 		expect(failure.message).toContain('Load key "<private key path>"');
 		expect(failure.message).toContain("<login user>@203.0.113.10");
 	});

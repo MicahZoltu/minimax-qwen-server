@@ -84,7 +84,7 @@ describe("startup smoke test", () => {
 		expect(page.status).toBe(200);
 		expect(page.headers.get("content-type")).toContain("text/html");
 
-		// Nothing an instance used to pull from the control plane is served any more: the control plane opens the SSH channel to the instance and pushes the payload and the secrets over it, so every host path answers the dashboard page rather than a host route that was left standing or reinstated.
+		// The control plane pushes the payload archive and the secrets document over the SSH channel it opens to the instance, so it serves no host route and every host path answers the dashboard page.
 		for (const hostPath of ["/host/payload.tar.gz", "/host/secrets"]) {
 			const response = await app.context.router.handle(request(hostPath));
 			expect(response.status).toBe(200);

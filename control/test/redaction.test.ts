@@ -23,8 +23,8 @@ describe("redaction", () => {
 	});
 
 	test("scrubs an unterminated quoted value to the end of its token", () => {
-		expect(redactText("HOST_LAUNCH_TOKEN='abc123 remaining text")).toBe(
-			"HOST_LAUNCH_TOKEN=[redacted] remaining text",
+		expect(redactText("TELA_API_KEY='abc123 remaining text")).toBe(
+			"TELA_API_KEY=[redacted] remaining text",
 		);
 		expect(redactText('password="hunter2')).toBe("password=[redacted]");
 		expect(redactText('token="a b"')).toBe("token=[redacted]");

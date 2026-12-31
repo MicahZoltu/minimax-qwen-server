@@ -106,10 +106,11 @@ fail() {
 
 # The state record is the one reading the control plane gets of a boot, so a write that fails ends the boot with that reason instead of leaving a phase the probe reads as frozen for as long as the instance lives.
 write_state_or_fail() {
+	local step_name="$1"
 	if write_host_state "$STATE_FILE"; then
 		return 0
 	fi
-	fail "$EXIT_READINESS" "$1" "cannot write the state record at $STATE_FILE"
+	fail "$EXIT_READINESS" "$step_name" "cannot write the state record at $STATE_FILE"
 }
 
 # The account this payload's files belong to: the login user when this process is root and can name one, because the control plane reads the state record and runs status.sh over SSH as that account, and this process's own account otherwise, which is the login user the payload re-runs itself as.
@@ -126,8 +127,8 @@ payload_owner() {
 # The work root sits directly under a root-owned / and the instance's startup command creates the state directory there as root before any host script exists, so both are created and handed to that account through the privileged runner whichever account this payload runs as; everything below them is then created unprivileged, which keeps every later payload write root-free.
 ensure_work_dirs() {
 	local dir owner
+	owner="$(payload_owner)"
 	for dir in "$WORK_DIR" "$HOST_STATE_DIR"; do
-		owner="$(payload_owner)"
 		if [ "$(stat -c '%u:%g' -- "$dir" 2>/dev/null || true)" = "$owner" ]; then
 			continue
 		fi

@@ -2,7 +2,6 @@
 export interface TelaApiKeys {
 	// The stored key for a session, or null when this control plane holds none, so a caller deciding whether a running instance can still be used reads the answer that was stored rather than minting a key the engine never saw.
 	telaApiKey(sessionId: string): string | null;
-	// The stored key for a session, generating and storing one when there is none.
 	ensureTelaApiKey(sessionId: string): string;
 }
 

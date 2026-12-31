@@ -1274,15 +1274,13 @@ describe("host image pull", () => {
 	});
 });
 
-// The probe the control plane runs on the instance is a bash command, so this transport executes it in a temporary directory the way the instance would; the module never sends a push here.
+// The probe the control plane runs on the instance is a bash command, so this transport executes it with `bash -c` in the inherited working directory; only the record file it reads sits in the temporary directory, and the module never sends a push here.
 class BashSsh implements SshTransport {
-	readonly commands: string[] = [];
 	readonly answers: string[] = [];
 
 	async connect(): Promise<void> {}
 
 	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
-		this.commands.push(command);
 		if (opts?.stdin !== undefined) return { code: 0, stdout: "", stderr: "" };
 		const result = spawnSync("bash", ["-c", command], { encoding: "utf8" });
 		this.answers.push(result.stdout);
@@ -1296,7 +1294,6 @@ class BashSsh implements SshTransport {
 // The reconcile reads the state record the startup command and bootstrap leave behind and what the probe saw of the two delivered files, so the probe runs against a record written the way host/state.sh writes one.
 describe("host state record probe", () => {
 	const ALIAS = "instance-uuid-1";
-	const PASTE = new TextEncoder();
 
 	interface Probe {
 		ssh: BashSsh;
@@ -1320,7 +1317,7 @@ describe("host state record probe", () => {
 		const files = new FakeFileAccess();
 		files.files.set(
 			"/data/known_hosts",
-			PASTE.encode(`${ALIAS} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
+			new TextEncoder().encode(`${ALIAS} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
 		);
 		const ssh = new BashSsh();
 		const delivery = createHostDelivery({

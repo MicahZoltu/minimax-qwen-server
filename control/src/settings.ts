@@ -68,7 +68,7 @@ function isLoopbackHttpOrigin(value: string): boolean {
 	return LOOPBACK_HOSTNAMES.includes(parsed.hostname);
 }
 
-// The origin no longer has to be reachable by anything but the browser, since the control plane is a client to the instance rather than the other way round; what still depends on it is the browser's session cookie's Secure flag and the Tela links the dashboard hands out, so an origin served in the open stays refused until it is https.
+// The browser is the only party that reaches the origin, and what depends on it is the browser's session cookie's Secure flag and the Tela links the dashboard hands out, so an origin on a public address stays refused until it is https.
 export function unconfiguredSettingsWarnings(settings: Settings): string[] {
 	const warnings: string[] = [];
 	const origin = settings.web.publicOrigin;

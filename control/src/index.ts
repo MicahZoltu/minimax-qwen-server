@@ -147,7 +147,6 @@ class TunnelController implements TunnelControllerLike {
 	}
 
 	private async ensureManager(target: SshTarget): Promise<TunnelManager> {
-		// The manager closes over the target's key and host-key alias as well as its address, so a manager kept from an instance that held the same address would verify the next instance against the earlier one's pin.
 		const key = tunnelManagerKey(target);
 		if (this.manager !== null && this.key === key) return this.manager;
 		await this.closeAll();
@@ -508,7 +507,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		provisioner,
 		watchdog,
 		engine,
-		telaApiKeys,
 		prerequisites,
 		controlKeyRegistration,
 		fetch: deps.fetch,

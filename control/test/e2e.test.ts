@@ -22,6 +22,7 @@ import { createLogBuffer } from "../src/log-buffer.ts";
 import { createMassedClient } from "../src/massed/client.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
+import { hostPayloadArchivePath, hostSecretsPath } from "../src/provisioner/host-delivery.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import type { ControlConstants } from "../src/constants.ts";
@@ -44,6 +45,7 @@ import { MockTela } from "./mock-tela.ts";
 
 const MINUTE = 60_000;
 const MASSED_BASE_URL = "https://massed.test";
+const HOST_TEARDOWN_COMMAND = "if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi";
 
 class FakeClock {
 	now: number;
@@ -219,18 +221,19 @@ describe("e2e: provisioning lifecycle", () => {
 		expect(launch).toBeDefined();
 		if (launch === undefined) throw new Error("launch request was not recorded");
 		const body = launchBody(launch.body);
+		const payloadDir = e2e.constants.host.payloadDir;
 		expect(body.sshKeys).toEqual(["tela control"]);
 		// The startup command the vendor stores carries no credential and no control-plane address: the instance is served over the SSH channel the control plane opens to it.
-		expect(body.command).toEqual(expect.stringContaining("bootstrap.sh"));
-		expect(body.command).toEqual(expect.stringContaining("HOST_SECRETS_FILE='/opt/tela-control/host-secrets.env'"));
+		expect(body.command).toContain("bootstrap.sh");
+		expect(body.command).toContain(`HOST_SECRETS_FILE='${hostSecretsPath(payloadDir)}'`);
 		expect(body.command).not.toContain("HOST_LAUNCH_TOKEN");
 		expect(body.command).not.toContain("CONTROL_URL");
 		expect(body.command).not.toContain("hf-secret");
 
 		// The secrets document and then the payload archive cross the channel on standard input, in that order, so a boot that starts on the archive finds the secrets beside it.
 		expect(e2e.ssh.pushed).toHaveLength(2);
-		expect(e2e.ssh.pushed[0]?.command).toContain("host-secrets.env");
-		expect(e2e.ssh.pushed[1]?.command).toContain("host-payload.tar.gz");
+		expect(e2e.ssh.pushed[0]?.command).toContain(hostSecretsPath(payloadDir));
+		expect(e2e.ssh.pushed[1]?.command).toContain(hostPayloadArchivePath(payloadDir));
 		const secrets = e2e.ssh.pushed[0]?.bytes ?? new Uint8Array();
 		expect(new TextDecoder().decode(secrets)).toContain("TELA_API_KEY=");
 		expect(new TextDecoder().decode(secrets)).toContain("HF_TOKEN=");
@@ -408,7 +411,7 @@ describe("e2e: idle teardown", () => {
 		queue.settle(job.id, "completed");
 		decision = await watchdog.runOnce(past);
 		expect(decision.action).toBe("teardown");
-		expect(e2e.ssh.teardownCalls).toEqual(["if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi"]);
+		expect(e2e.ssh.teardownCalls).toEqual([HOST_TEARDOWN_COMMAND]);
 		expect(e2e.massed.requests.some((entry) => entry.path === "/instance/terminate")).toBe(true);
 		expect(provisioner.current()).toBeNull();
 	});

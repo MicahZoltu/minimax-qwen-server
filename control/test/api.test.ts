@@ -234,7 +234,7 @@ describe("auth routes", () => {
 
 	// The public origin decides the session cookie's Secure flag and the Tela links the dashboard hands out, which is all it decides now that no instance calls the control plane.
 	test("sets the session cookie Secure on an https origin and leaves it off on a loopback http origin", async () => {
-		const login = async (): Promise<string> => {
+		const loginCookie = async (): Promise<string> => {
 			const res = await context.router.handle(
 				request("/api/auth/login", {
 					method: "POST",
@@ -245,10 +245,10 @@ describe("auth routes", () => {
 			return res.headers.get("set-cookie") ?? "";
 		};
 
-		expect(await login()).toContain("; Secure");
+		expect(await loginCookie()).toContain("; Secure");
 
 		context.settings.web.publicOrigin = "http://localhost:8080";
-		const local = await login();
+		const local = await loginCookie();
 		expect(local).toContain(`${COOKIE_NAME}=`);
 		expect(local).not.toContain("Secure");
 	});

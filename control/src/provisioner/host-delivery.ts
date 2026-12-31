@@ -7,7 +7,7 @@ import type { OperatorLocalValues } from "../redaction.ts";
 import { SshError, SshHostKeyPinError, knownHostsHasPin, shellQuote, stderrExcerpt } from "../remote/ssh.ts";
 import type { FileAccess } from "../router.ts";
 import { createTar, type TarEntry } from "../tar.ts";
-import type { SshTransport } from "../types.ts";
+import type { ExecResult, SshTransport } from "../types.ts";
 
 const HOST_SCRIPT_MODE = 0o755;
 const PAYLOAD_FILE_MODE = 0o644;
@@ -153,11 +153,11 @@ function payloadPushCommand(payloadDir: string, archivePath: string): string {
 	return `bash -c ${shellQuote(script)}`;
 }
 
-// OpenSSH reports a refused push with the reason on stderr and nothing else, so the reason rides the failure; it carries no credential, because the credential was never on the command line, and the shared excerpt scrubs what ssh echoes on its own and bounds what reaches lastError.
-function pushFailure(what: string, result: { code: number; stderr: string }, operatorLocalValues: OperatorLocalValues): SshError {
+// OpenSSH reports a refused push or state-record probe with the reason on stderr and nothing else, so the reason rides the failure; it carries no credential, because the credential was never on the command line, and the shared excerpt scrubs what ssh echoes on its own and bounds what reaches lastError.
+function sshExitFailure(step: string, result: ExecResult, operatorLocalValues: OperatorLocalValues): SshError {
 	const excerpt = stderrExcerpt(result.stderr, operatorLocalValues);
 	const detail = excerpt.length > 0 ? `: ${excerpt}` : "";
-	return new SshError(`host ${what} push exit ${result.code}${detail}`);
+	return new SshError(`host ${step} exit ${result.code}${detail}`);
 }
 
 export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
@@ -193,10 +193,10 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 		});
 		return build;
 	};
-	const push = async (command: string, bytes: Uint8Array, what: string): Promise<void> => {
+	const push = async (command: string, bytes: Uint8Array, artifact: string): Promise<void> => {
 		const result = await options.ssh.exec(command, { stdin: bytes, timeoutMs: PUSH_TIMEOUT_MS });
 		if (result.code === 0) return;
-		throw pushFailure(what, result, options.operatorLocalValues());
+		throw sshExitFailure(`${artifact} push`, result, options.operatorLocalValues());
 	};
 	return {
 		deliver: async (alias, secrets) => {
@@ -212,9 +212,7 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 			await requirePin(alias);
 			const result = await options.ssh.exec(probeCommand, { timeoutMs: STATE_RECORD_TIMEOUT_MS });
 			if (result.code !== 0) {
-				const detail = stderrExcerpt(result.stderr, options.operatorLocalValues());
-				const exit = `host state record read exit ${result.code}`;
-				throw new SshError(detail.length > 0 ? `${exit}: ${detail}` : exit);
+				throw sshExitFailure("state-record probe", result, options.operatorLocalValues());
 			}
 			try {
 				return parseHostStateRecord(result.stdout);

@@ -108,7 +108,7 @@ export const controlConstants: ControlConstants = {
 	ssh: {
 		user: "root",
 		port: 22,
-		// The pinned host key of every instance the control plane reaches, one entry per instance uuid, on the volume the instance record lives on: both survive a control-plane restart together, and a lost /data loses nothing a pin could have checked.
+		// The pinned host key of every instance the control plane reaches, one entry per instance uuid, on the volume the instance record lives on: the pins live beside the instance record they check against, so both survive a control-plane restart together and losing /data takes the records the pins could check against with them.
 		knownHostsPath: "/data/known_hosts",
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,

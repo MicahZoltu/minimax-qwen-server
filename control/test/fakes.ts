@@ -17,7 +17,6 @@ import {
 } from "../src/provisioner/control-key.ts";
 import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
-import { createTelaApiKeys } from "../src/tela-api-key.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
@@ -33,7 +32,7 @@ import type {
 	ExecOptions,
 	ExecResult,
 	GpuSku,
-	HostPayloadReconcile,
+	HostDeliveryReconcile,
 	InstanceRecord,
 	Job,
 	LaunchOptions,
@@ -60,8 +59,6 @@ import type {
 
 const CONTROL_DIR = join(import.meta.dir, "..");
 export const WEB_DIR = join(CONTROL_DIR, "src", "web");
-
-let apiKeySequence = 0;
 
 export function makePaths(tmp: string): Paths {
 	return {
@@ -428,19 +425,23 @@ export class FakeProvisioner implements Provisioner {
 		if (this.record !== null && this.record.status === "error") this.settled = this.record.lastError;
 		this.record = null;
 	}
+	// The reasons the fake recorded for a teardown that keeps its failure on the record.
 	terminateFailures: string[] = [];
 	async terminateAndFail(reason: string): Promise<void> {
 		this.terminateFailures.push(reason);
 		this.settled = reason;
 		this.record = null;
 	}
+	// Whether this process claims to be driving the current record's boot.
 	bootInFlightValue = false;
 	bootInFlight(): boolean {
 		return this.bootInFlightValue;
 	}
-	reconcileOutcome: HostPayloadReconcile = { kind: "none", reason: "" };
+	// What the instance reports it holds, which decides the outcome the reconcile answers.
+	reconcileOutcome: HostDeliveryReconcile = { kind: "none", reason: "" };
+	// How many times a watchdog tick asked the provisioner to reconcile the host delivery.
 	reconcileCalls = 0;
-	async reconcileHostPayload(): Promise<HostPayloadReconcile> {
+	async reconcileHostDelivery(): Promise<HostDeliveryReconcile> {
 		this.reconcileCalls += 1;
 		return this.reconcileOutcome;
 	}
@@ -727,11 +728,6 @@ export function makeContext(
 		provisioner,
 		watchdog,
 		engine,
-		telaApiKeys: createTelaApiKeys({
-			load: () => null,
-			save: () => {},
-			randomKey: () => `tela-api-key-${(apiKeySequence += 1)}`,
-		}),
 		prerequisites: new MutablePrerequisiteState(),
 		controlKeyRegistration: new MutableControlKeyRegistrationState(),
 		fetch: fetch.fetch,
