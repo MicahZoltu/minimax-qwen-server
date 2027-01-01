@@ -22,7 +22,7 @@ No secret is needed at build or start time: the Massed token and an optional Hug
 `.github/workflows/build-control-image.yml` builds `control/Dockerfile` from the repository root and pushes `ghcr.io/<owner>/<repo>`.
 A push to `main` publishes `sha-<short-sha>` and `latest`; a `v<digits>` tag publishes `sha-<short-sha>` and that exact tag; a pull request builds without pushing, and a manual run publishes when its ref is `main` and only builds otherwise.
 Pin a deploy to a `sha-<short-sha>` tag or a digest rather than `latest`.
-The build is also the validation gate: the `RUN` block in `control/Dockerfile` runs `bun run typecheck` and `bun test`, and the workflow itself runs no test step.
+The build is also the validation gate: the `RUN` block in `control/Dockerfile` runs `bun run typecheck` and `bun test`, and the workflow itself runs no test step. The suite covers business logic only, so the host payload's fail-fast preflight checks are runtime checks on the instance rather than part of the gate.
 The base image is pinned by digest, and the apt packages come from a Debian snapshot whose `InRelease` digests the Dockerfile verifies.
 
 To reproduce the CI image locally:

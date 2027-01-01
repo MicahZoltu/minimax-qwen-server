@@ -30,7 +30,7 @@ Code quality is of the utmost importance. Take the time to do things well rather
 
 ### In-memory, fast tests
 
-Tests must run purely in-memory, must not hit the network, and must not depend on external services. Every test should run in milliseconds so the full suite is never a burden to run frequently. See "Testing Policy" below for the full rules.
+Tests cover business logic and complexity only, and must run purely in-memory, must not hit the network, and must not depend on external services or on the machine they run on. The one exception is the shell decision-logic tests over the `host/*.sh` scripts, which spawn `bash` in a temporary directory with the external tools stubbed. Every test should run in milliseconds so the full suite is never a burden to run frequently. See "Testing Policy" below for the full rules.
 
 ### Testable business logic
 
@@ -242,6 +242,8 @@ if (isErrnoException(error) && error.code === 'ENOENT') {
 
 ## Testing Policy
 
+Automated tests cover **business logic and complexity only**: the parsing, validation, formatting, transformation, decision-making, and orchestration this project writes. They are not the place to check the local system, third-party libraries and tools, the value of constants, or documentation prose — each of those is verified where it lives, by the type checker, by review, or by the runtime check that actually depends on it.
+
 Code should be structured so that most business logic falls into a **testable surface area** — pure functions that accept their dependencies as parameters rather than reaching for globals. The goal is to maximize the ratio of testable logic to untested integration glue.
 
 ### Testable (write tests for)
@@ -251,6 +253,16 @@ Pure functions and logic that can be exercised by passing inputs and asserting o
 ### Not testable (don't write tests for)
 
 Thin integration layers that wire dependencies to the outside world. This includes API calls, filesystem reads, subprocess spawning, and the main orchestration that composes everything together. These are inherently coupled to external systems and should be kept as thin as possible so they contain minimal logic worth testing.
+
+Also outside the suite:
+
+- **The local system.** Whether a path is readable, what a file's mode bits are, which user or uid the suite runs as, whether `sudo` is passwordless — a test asserting the machine asserts the machine, passing or failing by where it runs. A one-off manual check during development to learn how the system behaves is fine; turning it into a permanent test is not.
+- **Third-party libraries and tools.** The suite never asserts what `bash`, `ssh`, `docker`, `nvidia-smi`, `hf`, or `id` does or prints, and never requires one of them to be installed. Where a decision this project makes passes through a tool, the tool is stubbed (see "In-memory tests only").
+- **Constants and prose.** A test asserting a constant's value only repeats the constant, and a test comparing `docs/*.md`, `README.md`, or a comment against the code only pins wording and fires on edits that change no behavior. State a fact once, where it lives, and let review catch drift.
+
+### Shell scripts fail fast at runtime, and that is not a test
+
+A shell script that refuses to continue with a clear error message — a preflight reporting `nvidia-smi not found`, a guard refusing an unpinned connection or a failed launch precondition — is valuable, and that check belongs in the script, where the condition exists and where the script runs. It stays a runtime check: it is not moved into the suite, not replaced by a test over a stub, and not deleted, softened, or given a fallback because the suite does not cover it. What the suite covers of a script is its decision logic, on the terms "In-memory tests only" sets out.
 
 ### Making dependencies injectable
 
@@ -288,15 +300,15 @@ export function createParseConfiguration(environment: Record<string, string | un
 // Orchestration - receives pre-configured leaf via dependencies
 export function runAnalysis(dependencies: { parseConfiguration: () => Configuration }): void {
 	const configuration = dependencies.parseConfiguration()
-	// ...
+	// ... logic ...
 }
 ```
 
 ### In-memory tests only
 
-Tests must run purely in-memory. Do not make network requests, touch the filesystem (including temporary directories), spawn subprocesses, or depend on external services. Use fakes for every external dependency (network clients, timers, storage, randomness, subprocesses). The goal is fast iteration: every test should run in milliseconds.
+Tests must run purely in-memory. Do not make network requests, touch the filesystem (including temporary directories), spawn subprocesses, or depend on external services. Use fakes for every external dependency (network clients, timers, storage, randomness, subprocesses). Nothing in the suite is skipped, disabled, or made conditional on the account or machine it runs on: a test that cannot run wherever the suite runs is out of scope rather than conditionally skipped. The goal is fast iteration: every test should run in milliseconds.
 
-The one exception is `control/test/host-env.test.ts`, which exercises, in a temporary directory it removes, the `host/*.sh` shell functions and the three commands the control plane builds for `bash` and the suite runs: the instance's startup command, the state-record probe, and the admission guard `host/status.sh --guard`.
+The one exception is the shell decision-logic tests, which spawn `bash` in a temporary directory the test removes, with `docker`, `nvidia-smi`, `hf`, and `id` stubbed, and assert the decisions the `host/*.sh` scripts make for the three commands the control plane builds for `bash` and the suite runs: the instance's startup command, the state-record probe, and the admission guard `host/status.sh --guard`. The exception covers that decision logic and stops there — no filesystem-permission, uid, or account assertions, and no pin on a constant or on prose. Neither the scripts nor the production code grow a seam, flag, or export whose only purpose is to let a test reach something it could not otherwise reach: the tests exercise the scripts as the control plane runs them.
 
 Integration against real external services is a separate concern handled outside the unit-test run, never in the test suite.
 
@@ -610,7 +622,7 @@ Comment and newline quality is a review judgment, not a build-gate failure. No a
 **Do not rely on internal memory for version numbers, release dates, package versions, or any other time-sensitive facts that may have changed since training.** Always use available tools to look up the latest information online before making claims about:
 
 - Software or library versions
-- Release dates or version lifecycles
+- Release dates and version lifecycles
 - Current best practices, standards, or specifications
 - API behavior, endpoints, or schemas of external services
 - Security advisories, CVE status, or vulnerability reports

@@ -21,11 +21,13 @@ A behavior change updates the code and `docs/deployment.md` together, and does n
 ## Development environment
 
 The dev environment has `bun` (1.3.x) but no Docker, NVIDIA tooling, or Python; the shipped image (`control/Dockerfile`) pins `oven/bun:1.4.3-debian`, so verify against the pinned image when runtime differences matter.
-Anything that talks to the Tela engine must be testable against the in-repo mock in `control/test/mock-tela.ts`; the test suite is GPU-free, Docker-free, and network-free.
+Anything that talks to the Tela engine must be testable against the in-repo mock in `control/test/mock-tela.ts`; the test suite is GPU-free, Docker-free, and network-free, and stays off the filesystem apart from the shell decision-logic tests, which run `host/*.sh` under `bash` in a temporary directory with `docker`, `nvidia-smi`, `hf`, and `id` stubbed.
 There is no `shellcheck`; `bash -n` plus careful review is the substitute.
 Do not claim a script ran on hardware it did not run on.
 
 ## Testing and validation
+
+`AGENTS.md` "Testing Policy" is the rule for what the suite covers and the one exception for the shell decision-logic tests; a shell script's fail-fast check stays a runtime check in the script, and the suite does not stand in for it.
 
 Run before declaring work done:
 
@@ -36,7 +38,7 @@ for f in host/*.sh; do bash -n "$f"; done
 
 ## Definition of done
 
-- Behavior is covered by tests that run without a GPU.
+- Business logic is covered by tests that run without a GPU, Docker, or network.
 - The queue is persistent and resumable: killing and restarting the control plane must not corrupt state or lose completed work.
 - Migrations are immutable once shipped; a new data change is a new numbered migration.
 - Timings are recorded as data, not inferred from log scraping where a structured value is available.
