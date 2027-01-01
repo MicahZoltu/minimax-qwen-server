@@ -11,6 +11,7 @@ import {
 	type HostSecrets,
 } from "../src/provisioner/host-delivery.ts";
 import { SshError, SshHostKeyPinError, isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
+import { TarError } from "../src/tar.ts";
 import type { ExecOptions, ExecResult, SshTransport } from "../src/types.ts";
 import { FakeFileAccess } from "./fakes.ts";
 
@@ -150,11 +151,13 @@ describe("host payload build", () => {
 
 			if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 			expect(isSshHostKeyPinError(failure)).toBe(false);
+			// The encoder's own refusal is what the delivery reports, so the archive fault is told apart from the source faults by the cause it wraps.
+			expect(failure.cause).toBeInstanceOf(TarError);
 			expect(ssh.calls).toEqual([]);
 		}
 	});
 
-	// The archive keys every member under the directory the script sits in, so a script spelled without that directory names an entry the archive never holds: the refusal says which entry the delivery requires instead of claiming the source lacks a script it plainly has.
+	// The archive keys every member under the directory the script sits in, so a script spelled without that directory names an entry the archive never holds; the delivery refuses that itself, once the archive is built, rather than as the encoder's own fault.
 	test("refuses a bootstrap script whose own directory the archive does not key it under", async () => {
 		const ssh = new RecordingSsh();
 
@@ -162,6 +165,7 @@ describe("host payload build", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.cause).toBeUndefined();
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -175,6 +179,7 @@ describe("host payload build", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.cause).toBeInstanceOf(TarError);
 		expect(ssh.calls).toEqual([]);
 	});
 });

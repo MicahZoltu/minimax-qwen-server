@@ -33,6 +33,11 @@ function hostEnvValue(name: string): string {
 	throw new Error(`host/env.sh does not set ${name}`);
 }
 
+// Every child runs on an environment the harness builds, so a name the developer happens to have exported cannot reach a host script: host/env.sh binds TELA_API_KEY, HF_TOKEN, and the tuning names from the environment with a default.
+function childEnvironment(overrides: Record<string, string> = {}): Record<string, string> {
+	return { PATH: "/usr/bin:/bin", ...overrides };
+}
+
 type ServeArgsEnv = {
 	loraDownload: string;
 	loraStrength: string;
@@ -45,7 +50,7 @@ type ServeArgsEnv = {
 
 function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 	const env = {
-		...process.env,
+		...childEnvironment(),
 		TELA_API_KEY: "test-key",
 		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
 		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
@@ -68,7 +73,7 @@ function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 
 function serveArgsFailure(overrides: Partial<ServeArgsEnv> = {}): { status: number | null; stderr: string } {
 	const env = {
-		...process.env,
+		...childEnvironment(),
 		TELA_API_KEY: "test-key",
 		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
 		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
@@ -397,7 +402,7 @@ start_tela
 		const result = spawnSync(
 			"bash",
 			["-c", script, "_", REPO_ROOT, functionsFile, loraDownload, dockerLog],
-			{ encoding: "utf8" },
+			{ encoding: "utf8", env: childEnvironment() },
 		);
 		return {
 			status: result.status,
@@ -434,7 +439,7 @@ function engineHealthReady(body: string): boolean {
 	const result = spawnSync(
 		"bash",
 		["-c", 'set -euo pipefail; source "$1/host/health.sh"; engine_health_body_ready "$2"', "_", REPO_ROOT, body],
-		{ encoding: "utf8" },
+		{ encoding: "utf8", env: childEnvironment() },
 	);
 	expect(result.stderr).toBe("");
 	return result.status === 0;
@@ -477,7 +482,10 @@ MODEL_DIR="$WORK_DIR/models"
 SCRATCH_DIR="$WORK_DIR/scratch"
 ${body}
 `;
-			const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, functionsFile], { encoding: "utf8" });
+			const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, functionsFile], {
+				encoding: "utf8",
+				env: childEnvironment(),
+			});
 			return { status: result.status, stderr: result.stderr };
 		} finally {
 			rmSync(root, { recursive: true, force: true });
@@ -506,26 +514,45 @@ step fetch-models`,
 	});
 });
 
-// The guard's exit code is the only place the host says why it refused a job, so a stub nvidia-smi on PATH drives the real status script through both refusals.
+// The guard's exit code is the only place the host says why it refused a job, so the real status script runs with nvidia-smi reporting the reading under test, docker refusing, and id naming a login user; it also sources the instance's own state record, which is not this machine's to hold, so the child shell sources only what the payload ships.
 function guardExit(output: string): number | null {
-	const bin = mkdtempSync(join(tmpdir(), "host-guard-bin-"));
+	const root = mkdtempSync(join(tmpdir(), "host-guard-"));
 	try {
+		const bin = join(root, "bin");
+		mkdirSync(bin, { recursive: true });
 		writeFileSync(join(bin, "nvidia-smi"), `#!/usr/bin/env bash\nprintf '%s\\n' '${output}'\n`, { mode: 0o755 });
+		writeFileSync(join(bin, "docker"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+		writeFileSync(join(bin, "id"), "#!/usr/bin/env bash\nprintf '%s\\n' 1000\n", { mode: 0o755 });
+		const shellEnv = join(root, "guard-shell.sh");
+		writeFileSync(
+			shellEnv,
+			`source() {
+	case "$1" in
+	/scratch/*) return 0 ;;
+	esac
+	builtin source "$@"
+}
+.() { source "$@"; }
+`,
+		);
 		const result = spawnSync("bash", [join(REPO_ROOT, "host", "status.sh"), "--guard"], {
 			encoding: "utf8",
-			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+			cwd: root,
+			env: childEnvironment({ PATH: `${bin}:/usr/bin:/bin`, BASH_ENV: shellEnv }),
 		});
 		return result.status;
 	} finally {
-		rmSync(bin, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
 	}
 }
 
 describe("host guard refusals", () => {
+	// The probes sit either side of the threshold the script itself carries, so retuning GPU_WARN_MB moves them with it; the exit codes are the contract the control plane's admission reads.
 	test("answers an unreadable memory probe and a hot GPU with distinct exit codes", () => {
+		const warnMb = Number(hostEnvValue("GPU_WARN_MB"));
 		expect(guardExit("N/A")).toBe(3);
-		expect(guardExit("95000")).toBe(1);
-		expect(guardExit("1000")).toBe(0);
+		expect(guardExit(String(warnMb + 1))).toBe(1);
+		expect(guardExit(String(warnMb - 1))).toBe(0);
 	});
 });
 
@@ -540,7 +567,7 @@ function failureExcerpt(input: string): string {
 			REPO_ROOT,
 			input,
 		],
-		{ encoding: "utf8" },
+		{ encoding: "utf8", env: childEnvironment() },
 	);
 	expect(result.stderr).toBe("");
 	expect(result.status).toBe(0);
@@ -567,7 +594,7 @@ function reloadEngineValues(caller: Record<string, string>, stateLines: string):
 	try {
 		const stateFile = join(root, "host.env");
 		writeFileSync(stateFile, stateLines);
-		const env = { ...process.env };
+		const env = childEnvironment();
 		for (const name of [
 			"TELA_API_KEY",
 			"TELA_LORA_DOWNLOAD",
@@ -744,8 +771,7 @@ function makeFetchHarness(): FetchHarness {
 		const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, root], {
 			encoding: "utf8",
 			env: {
-				...process.env,
-				PATH: `${bin}:${process.env.PATH ?? ""}`,
+				PATH: `${bin}:/usr/bin:/bin`,
 				HF_STUB_LOG: logFile,
 				HF_STUB_STDERR: failWith,
 				...extraEnv,
@@ -936,7 +962,7 @@ function makeSecretFailureHarness(): {
 			const command = `set -euo pipefail; source "$1/host/env.sh"; source "$2"; HOST_ROOT="$3"; CONTAINERS_FAILURE=""; PULL_FAILURE=""; status=0; docker_cmd() { printf '%s\\n' "$SECRET_STUB_OUTPUT"; return 1; }; ${body}; printf "%s" "$${failure}"; exit "$status"`;
 			const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, hostDir], {
 				encoding: "utf8",
-				env: { ...process.env, SECRET_STUB_OUTPUT: stubOutput, ...extraEnv },
+				env: childEnvironment({ SECRET_STUB_OUTPUT: stubOutput, ...extraEnv }),
 			});
 			return { status: result.status, failure: result.stdout, stderr: result.stderr };
 		},
@@ -994,15 +1020,24 @@ describe("host image pull", () => {
 	});
 });
 
-// The probe the control plane runs on the instance is a bash command, so this transport executes it with `bash -c` in the inherited working directory; only the record file it reads sits in the temporary directory, and the module never sends a push here.
+// The probe the control plane runs on the instance is a bash command, so this transport executes it with `bash -c` in the harness's own temporary directory on a minimal environment; the record file the probe reads is the only thing there, and the module never sends a push here.
 class BashSsh implements SshTransport {
 	readonly answers: string[] = [];
+	private readonly workingDirectory: string;
+
+	constructor(workingDirectory: string) {
+		this.workingDirectory = workingDirectory;
+	}
 
 	async connect(): Promise<void> {}
 
 	async exec(command: string, opts?: ExecOptions): Promise<ExecResult> {
 		if (opts?.stdin !== undefined) return { code: 0, stdout: "", stderr: "" };
-		const result = spawnSync("bash", ["-c", command], { encoding: "utf8" });
+		const result = spawnSync("bash", ["-c", command], {
+			encoding: "utf8",
+			cwd: this.workingDirectory,
+			env: childEnvironment(),
+		});
 		this.answers.push(result.stdout);
 		return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 	}
@@ -1039,7 +1074,7 @@ describe("host state record probe", () => {
 			"/data/known_hosts",
 			new TextEncoder().encode(`${ALIAS} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n`),
 		);
-		const ssh = new BashSsh();
+		const ssh = new BashSsh(root);
 		const delivery = createHostDelivery({
 			ssh,
 			files,
@@ -1067,7 +1102,7 @@ describe("host state record probe", () => {
 				const written = spawnSync(
 					"bash",
 					["-c", 'for pair in "$@"; do printf "%s=%q\n" "${pair%%=*}" "${pair#*=}"; done', "_", ...assignments],
-					{ encoding: "utf8" },
+					{ encoding: "utf8", env: childEnvironment() },
 				);
 				if (written.status !== 0) throw new Error(`could not quote the record: ${written.stderr}`);
 				writeFileSync(recordPath, written.stdout);
@@ -1226,7 +1261,7 @@ describe("host launch command", () => {
 			});
 			const result = spawnSync("bash", ["-c", command], {
 				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+				env: childEnvironment({ HOST_STATE_DIR: join(temp, "state") }),
 			});
 			expect(result.status).toBe(1);
 			expect(result.stderr).toContain("awaiting-payload");
@@ -1263,7 +1298,7 @@ describe("host launch command", () => {
 
 			const result = spawnSync("bash", ["-c", command], {
 				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: join(temp, "state") },
+				env: childEnvironment({ HOST_STATE_DIR: join(temp, "state") }),
 			});
 
 			expect(result.status).toBe(0);
@@ -1292,7 +1327,7 @@ describe("host launch command", () => {
 			});
 			spawnSync("bash", ["-c", command], {
 				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: stateDir },
+				env: childEnvironment({ HOST_STATE_DIR: stateDir }),
 			});
 			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
 		} finally {
@@ -1313,12 +1348,15 @@ describe("host launch command", () => {
 				payloadWaitSec: 0,
 			});
 			for (const stored of ["engine-key", "engine key", "it's", "back\\slash", "", "line\nbreak"]) {
-				const quoted = spawnSync("bash", ["-c", `printf '%q' "$1"`, "_", stored], { encoding: "utf8" });
+				const quoted = spawnSync("bash", ["-c", `printf '%q' "$1"`, "_", stored], {
+					encoding: "utf8",
+					env: childEnvironment(),
+				});
 				if (quoted.status !== 0) throw new Error(`could not quote ${JSON.stringify(stored)}: ${quoted.stderr}`);
 				writeFileSync(stateFile, `HOST_PHASE=ready\nTELA_API_KEY=${quoted.stdout}\n`);
 				spawnSync("bash", ["-c", command], {
 					encoding: "utf8",
-					env: { ...process.env, HOST_STATE_DIR: stateDir },
+					env: childEnvironment({ HOST_STATE_DIR: stateDir }),
 				});
 				const written = readFileSync(stateFile, "utf8")
 					.split("\n")
@@ -1347,7 +1385,7 @@ describe("host launch command", () => {
 			});
 			spawnSync("bash", ["-c", command], {
 				encoding: "utf8",
-				env: { ...process.env, HOST_STATE_DIR: stateDir },
+				env: childEnvironment({ HOST_STATE_DIR: stateDir }),
 			});
 			expect(existsSync(marker)).toBe(false);
 			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
@@ -1376,7 +1414,10 @@ status=0
 load_delivered_secrets || status=$?
 printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TOKEN:-}"
 `;
-		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, sourceFile], { encoding: "utf8" });
+		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, sourceFile], {
+			encoding: "utf8",
+			env: childEnvironment(),
+		});
 		const [status = "", failure = "", telaApiKey = "", hfToken = ""] = result.stdout.split("|");
 		return { status, failure, telaApiKey, hfToken };
 	}

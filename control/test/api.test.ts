@@ -333,24 +333,26 @@ describe("auth routes", () => {
 	});
 
 	test("tells a wrong current password apart from a dead session", async () => {
-		// The page tells a wrong current password from a session that expired by the message this route answers, so both messages are pinned here.
+		// Both answers are a 401, so the page tells a wrong current password from an expired session by the message; the case asserts the wrong-password answer names the password and the two answers read differently.
 		const wrong = await context.router.handle(
 			jsonPost(MEMBER_TOKEN, "/api/auth/change-password", {
 				currentPassword: "not-the-password",
 				newPassword: "new-password",
 			}),
 		);
-		expect(wrong.status).toBe(401);
-		expect(await errorBodyOf(wrong)).toContain("password");
-
 		const expired = await context.router.handle(
 			jsonPost("expired-token", "/api/auth/change-password", {
 				currentPassword: "secret",
 				newPassword: "new-password",
 			}),
 		);
+
+		expect(wrong.status).toBe(401);
 		expect(expired.status).toBe(401);
-		expect(await errorBodyOf(expired)).toContain("unauthorized");
+		const wrongReason = await errorBodyOf(wrong);
+		const expiredReason = await errorBodyOf(expired);
+		expect(wrongReason).toContain("password");
+		expect(expiredReason).not.toBe(wrongReason);
 	});
 });
 
@@ -688,11 +690,9 @@ describe("instance routes", () => {
 		await immediateSleep(0);
 	});
 
-	test("answers a restart refusal with its reason", async () => {
-		harness.provisioner.restartRefusal = new ProvisionError(
-			"conflict",
-			"the instance has been terminated; launch a new one",
-		);
+	test("answers a restart refusal with the reason the provisioner refused with", async () => {
+		const reason = "the instance has been terminated; launch a new one";
+		harness.provisioner.restartRefusal = new ProvisionError("conflict", reason);
 
 		const restarted = await context.router.handle(
 			authed(ADMIN_TOKEN, "/api/instance/restart", {
@@ -702,13 +702,14 @@ describe("instance routes", () => {
 		);
 
 		expect(restarted.status).toBe(409);
-		expect(await errorBodyOf(restarted)).not.toBe("");
+		expect(await errorBodyOf(restarted)).toContain(reason);
 	});
 
-	test("answers a terminate refusal with its reason instead of a 500", async () => {
+	test("answers a terminate refusal with the reason it failed for instead of a 500", async () => {
+		const reason = "terminate failed after 5 attempts";
 		harness.provisioner.record = makeInstanceRecord();
 		context.provisioner.terminate = async () => {
-			throw new ProvisionError("teardown", "terminate failed after 5 attempts");
+			throw new ProvisionError("teardown", reason);
 		};
 
 		const terminated = await context.router.handle(
@@ -719,7 +720,7 @@ describe("instance routes", () => {
 		);
 
 		expect(terminated.status).toBe(409);
-		expect(await errorBodyOf(terminated)).not.toBe("");
+		expect(await errorBodyOf(terminated)).toContain(reason);
 	});
 
 	test("answers a restart defect with a 500", async () => {
@@ -947,8 +948,9 @@ describe("instance routes", () => {
 	});
 
 	test("refuses a launch regionName when the inventory read fails", async () => {
+		const failure = "inventory down";
 		harness.massed.inventory = async () => {
-			throw new MassedTransportError("inventory down");
+			throw new MassedTransportError(failure);
 		};
 
 		const launched = await context.router.handle(
@@ -960,7 +962,7 @@ describe("instance routes", () => {
 		);
 
 		expect(launched.status).toBe(503);
-		expect(await errorBodyOf(launched)).not.toBe("");
+		expect(await errorBodyOf(launched)).toContain(failure);
 		expect(harness.provisioner.ensureCalls).toBe(0);
 	});
 

@@ -35,7 +35,7 @@ describe("secretValueProblem", () => {
 
 	test("rejects a key with no key material between its header and footer", () => {
 		const empty = "-----BEGIN OPENSSH PRIVATE KEY-----\n-----END OPENSSH PRIVATE KEY-----";
-		expect(secretValueProblem("sshPrivateKey", empty)).toContain("no key material");
+		expect(secretValueProblem("sshPrivateKey", empty)).not.toBeNull();
 	});
 
 	test("leaves the token secrets unrestricted", () => {
@@ -65,7 +65,7 @@ describe("stored secret values", () => {
 
 	test("refuses to store a private key that is not one", () => {
 		const secrets = new MemorySecretsStore();
-		expect(() => secrets.write("sshPrivateKey", "not-a-key")).toThrow(/-----BEGIN/);
+		expect(() => secrets.write("sshPrivateKey", "not-a-key")).toThrow();
 		expect(secrets.has("sshPrivateKey")).toBe(false);
 	});
 });

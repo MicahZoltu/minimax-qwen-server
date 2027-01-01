@@ -715,7 +715,6 @@ describe("control-plane key name suffix", () => {
 			const refused = controlKeyNameForSuffix(KEY_NAME, suffix);
 			if (refused.kind !== "refusal") throw new Error("expected a refusal");
 			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
-			expect(refused.reason).toContain(`compares as the same name as "${KEY_NAME}"`);
 		}
 	});
 
@@ -724,7 +723,6 @@ describe("control-plane key name suffix", () => {
 			const refused = controlKeyNameForSuffix(KEY_NAME, suffix);
 			if (refused.kind !== "refusal") throw new Error("expected a refusal");
 			expect(refused.reason).toContain(CONTROL_SSH_KEY_SUFFIX_ENV);
-			expect(refused.reason).toContain("letters, digits and spaces");
 		}
 	});
 

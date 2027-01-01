@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { controlConstants } from "../src/constants.ts";
-import type { SshSecurityOptions, Sleep } from "../src/remote/ssh.ts";
+import { SshDestinationError, type SshSecurityOptions, type Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
 import {
 	MASTER_CHECK_ATTEMPTS,
@@ -195,7 +195,8 @@ describe("TunnelManager.start", () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner, { ...TARGET, user: "-oProxyCommand=/bin/true" });
 
-		await expect(tunnels.start("tela")).rejects.toThrow();
+		// The destination check is the transport's typed refusal, so a caller that folds SshError settles on it rather than rethrowing an unclassified error.
+		await expect(tunnels.start("tela")).rejects.toThrow(SshDestinationError);
 		expect(spawner.spawns).toEqual([]);
 	});
 

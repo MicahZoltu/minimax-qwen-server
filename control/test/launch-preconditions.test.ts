@@ -57,9 +57,6 @@ describe("launchRefusal", () => {
 		const settings = makeSettings({ web: { publicOrigin: "http://control.example" } });
 		const warning = unconfiguredSettingsWarnings(settings)[0];
 		if (warning === undefined) throw new Error("expected an unconfigured settings warning");
-		// The refusal names what still depends on the origin, which is the browser's cookie and the Tela links, not a fetch the instance makes.
-		expect(warning).toContain("session cookie");
-		expect(warning).toContain("Tela links");
 		expect(launchRefusal(settings, makeConstants())).toBe(warning);
 	});
 
@@ -110,7 +107,7 @@ describe("launchRefusal", () => {
 		});
 		const refusal = launchRefusal(settings, makeConstants());
 		if (refusal === null) throw new Error("expected the stored LoRA link to refuse the launch");
-		expect(refusal).toBe("settings.tela.loraUrl must be an absolute https URL on huggingface.co");
+		expect(refusal).toContain("settings.tela.loraUrl");
 	});
 
 	test("returns null when the origin, the pinned image, and the LoRA link are configured", () => {

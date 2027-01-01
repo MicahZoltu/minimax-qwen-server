@@ -31,7 +31,7 @@ export function hostScriptPath(payloadDir: string, script: string): string {
 	return join(payloadDir, script);
 }
 
-export function resolvePaths(root: string): Paths {
+function resolvePaths(root: string): Paths {
 	const control = join(root, "control");
 	const data = "/data";
 	return {

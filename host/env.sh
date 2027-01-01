@@ -269,7 +269,7 @@ tela_serve_args() {
 
 # The first launch after a fresh deployment has no instance record to report a login user from, so the payload falls back to the account Massed injected its launch key into: a regular account (uid at least 1000, never the 65534 nobody) whose authorized_keys is non-empty. The newest key file wins, because that is the key written at this launch, and byte order on the account name settles a tie between two files written within the same second.
 discover_login_user() {
-	local passwd="${1:-/etc/passwd}" account _password uid _gid _gecos home _shell keys mtime
+	local account _password uid _gid _gecos home _shell keys mtime
 	local candidates=() ordered=()
 	while IFS=: read -r account _password uid _gid _gecos home _shell; do
 		case "$uid" in ''|*[!0-9]*) continue ;; esac
@@ -285,7 +285,7 @@ discover_login_user() {
 			continue
 		fi
 		candidates+=("$mtime"$'\t'"$account")
-	done <"$passwd"
+	done </etc/passwd
 	if [ "${#candidates[@]}" -eq 0 ]; then
 		return 0
 	fi

@@ -728,7 +728,10 @@ describe("tela adapter", () => {
 		const handle = adapter.resume(makeJob({ remoteId: "p9" }), makeCtx(fetchImpl));
 		if (handle === null) throw new Error("expected a handle");
 		adapter.release(handle);
-		await expect(adapter.poll(handle)).rejects.toThrow();
+		// A poll for a handle the adapter no longer holds is a caller defect rather than a classified engine failure, so the rejection is a plain Error and not an AdapterError a caller would retry or report as the engine's.
+		const failure: unknown = await adapter.poll(handle).catch((caught: unknown) => caught);
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure instanceof AdapterError).toBe(false);
 	});
 });
 

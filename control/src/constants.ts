@@ -1,7 +1,7 @@
 import { TELA_MODEL } from "./model-identity.ts";
 import type { SshTunnels } from "./types.ts";
 
-// The largest Tela request body the façade accepts, which the engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`) sits at or above — control/test/host-env.test.ts pins that the engine's limit is at least this large, not that the two are equal: the 220 MiB of decoded media one request may carry below inflates to about 293 MiB of base64, and the params allowance adds another 256 KiB, leaving room inside 300 MiB for the data-URI prefixes and the JSON around them, so this body cap binds first and the engine never refuses a body the control plane accepted.
+// The largest Tela request body the façade accepts, which the engine's own limit (`TELA_MAX_BODY_MB` in `host/env.sh`) sits at or above — not equal to it: the 220 MiB of decoded media one request may carry below inflates to about 293 MiB of base64, and the params allowance adds another 256 KiB, leaving room inside 300 MiB for the data-URI prefixes and the JSON around them, so this body cap binds first and the engine never refuses a body the control plane accepted. Review holds the two values in that relation; no automated test does.
 export const MAX_TELA_BODY_BYTES = 300 * 1024 * 1024;
 
 // A job keeps its request for as long as its row exists and re-serializes it into every queue event, so the params one request may store are capped far below the body a reference frame may fill.
@@ -112,7 +112,7 @@ export const controlConstants: ControlConstants = {
 		knownHostsPath: "/data/known_hosts",
 		connectTimeoutSec: 20,
 		keepaliveSec: 15,
-		// The tunnel forwards to the port the host's engine listens on (host/env.sh TELA_PORT), which control/test/host-env.test.ts checks.
+		// The tunnel forwards to the port the host's engine listens on (host/env.sh TELA_PORT), which review holds against that file.
 		tunnels: { [TELA_MODEL]: 8765 },
 	},
 	host: {
@@ -121,7 +121,7 @@ export const controlConstants: ControlConstants = {
 		upScript: "host/up.sh",
 		teardownScript: "host/teardown.sh",
 		statusScript: "host/status.sh",
-		// The published engine image the instance pulls at boot; it mirrors `TELA_IMAGE` in `host/env.sh` because the host scripts cannot read TypeScript, and `control/test/host-env.test.ts` checks the two stay equal.
+		// The published engine image the instance pulls at boot; it mirrors `TELA_IMAGE` in `host/env.sh` because the host scripts cannot read TypeScript, and review holds the two equal.
 		telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
 	},
 };
