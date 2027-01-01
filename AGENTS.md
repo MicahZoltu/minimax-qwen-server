@@ -30,7 +30,7 @@ Code quality is of the utmost importance. Take the time to do things well rather
 
 ### In-memory, fast tests
 
-Tests cover business logic and complexity only, and must run purely in-memory, must not hit the network, and must not depend on external services or on the machine they run on. The one exception is the shell decision-logic tests over the `host/*.sh` scripts, which spawn `bash` in a temporary directory with the external tools stubbed. Every test should run in milliseconds so the full suite is never a burden to run frequently. See "Testing Policy" below for the full rules.
+Tests cover business logic and complexity only, and must run purely in-memory, must not hit the network, and must not depend on external services or on the machine they run on. The one exception is the shell decision-logic tests over the `host/*.sh` scripts and the commands the control plane builds for them, which spawn `bash` in a temporary directory with the external tools stubbed. Every test should run in milliseconds so the full suite is never a burden to run frequently. See "Testing Policy" below for the full rules.
 
 ### Testable business logic
 
@@ -72,7 +72,7 @@ if (isValidData(data)) {
 
 // Or use proper type narrowing
 if ('code' in error && error.code === 'ENOENT') {
-	// error.code is accessible here
+	// error.code is accessible now
 }
 ```
 
@@ -257,7 +257,7 @@ Thin integration layers that wire dependencies to the outside world. This includ
 Also outside the suite:
 
 - **The local system.** Whether a path is readable, what a file's mode bits are, which user or uid the suite runs as, whether `sudo` is passwordless — a test asserting the machine asserts the machine, passing or failing by where it runs. A one-off manual check during development to learn how the system behaves is fine; turning it into a permanent test is not.
-- **Third-party libraries and tools.** The suite never asserts what `bash`, `ssh`, `docker`, `nvidia-smi`, `hf`, or `id` does or prints, and never requires one of them to be installed. Where a decision this project makes passes through a tool, the tool is stubbed (see "In-memory tests only").
+- **Third-party libraries and tools.** The suite never asserts what `bash`, `ssh`, `docker`, `nvidia-smi`, `hf`, or `id` does or prints, and never requires one of them to be installed — the shell decision-logic tests are the one exception, and they need `bash` and coreutils on PATH. Where a decision this project makes passes through a tool, the tool is stubbed (see "In-memory tests only").
 - **Constants and prose.** A test asserting a constant's value only repeats the constant, and a test comparing `docs/*.md`, `README.md`, or a comment against the code only pins wording and fires on edits that change no behavior. State a fact once, where it lives, and let review catch drift.
 
 ### Shell scripts fail fast at runtime, and that is not a test
@@ -300,7 +300,7 @@ export function createParseConfiguration(environment: Record<string, string | un
 // Orchestration - receives pre-configured leaf via dependencies
 export function runAnalysis(dependencies: { parseConfiguration: () => Configuration }): void {
 	const configuration = dependencies.parseConfiguration()
-	// ... logic ...
+	// ...
 }
 ```
 
@@ -308,7 +308,7 @@ export function runAnalysis(dependencies: { parseConfiguration: () => Configurat
 
 Tests must run purely in-memory. Do not make network requests, touch the filesystem (including temporary directories), spawn subprocesses, or depend on external services. Use fakes for every external dependency (network clients, timers, storage, randomness, subprocesses). Nothing in the suite is skipped, disabled, or made conditional on the account or machine it runs on: a test that cannot run wherever the suite runs is out of scope rather than conditionally skipped. The goal is fast iteration: every test should run in milliseconds.
 
-The one exception is the shell decision-logic tests, which spawn `bash` in a temporary directory the test removes, with `docker`, `nvidia-smi`, `hf`, and `id` stubbed, and assert the decisions the host side makes — what the `host/*.sh` scripts decide for the commands the control plane builds and runs them as, and what the control plane decides in building those commands and in reading back what the scripts print — whatever a given decision is about: the arguments an engine serve command carries, the predicate that calls an instance ready, the state a reload prefers, what host-bound input is refused or scrubbed before use, how a delivered-secrets load refuses, or how a failure's excerpt is cut. The exception covers that decision logic and stops there — no filesystem-permission, uid, or account assertions, and no pin on a constant or on prose. Neither the scripts nor the production code grow a seam, flag, or export whose only purpose is to let a test reach something it could not otherwise reach: the tests exercise the scripts as the control plane runs them.
+The one exception is the shell decision-logic tests, which spawn `bash` in a temporary directory the test removes — so `bash` and coreutils must be on PATH wherever the suite runs — and give each child shell an environment the test builds from a minimal base rather than inheriting the developer's, with the tools a decision reaches stubbed: `docker`, `nvidia-smi`, and `id`, plus `hf` where a path under test calls it, each put on a stub `PATH` or replaced by a shell function, and a `BASH_ENV` stub that keeps an instance's `/scratch` state record from being read. The tests assert the decisions the host side makes — what the `host/*.sh` scripts decide for the commands the control plane builds and runs them as, and what the control plane decides in building those commands and in reading back what the scripts print — whatever a given decision is about: the arguments an engine serve command carries, the predicate that calls an instance ready, the state a reload prefers, what host-bound input is refused or scrubbed before use, how a delivered-secrets load refuses, or how a failure's excerpt is cut. The exception covers that decision logic and stops there — no filesystem-permission, uid, or account assertions, and no pin on a constant or on prose. Neither the scripts nor the production code grow a seam, flag, or export whose only purpose is to let a test reach something it could not otherwise reach: the tests exercise the scripts as the control plane runs them.
 
 Integration against real external services is a separate concern handled outside the unit-test run, never in the test suite.
 
