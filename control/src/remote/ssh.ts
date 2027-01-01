@@ -93,7 +93,7 @@ function requireUsableDestinationField(field: "user" | "host", value: string): v
 	throw new SshDestinationError(`ssh destination ${field} ${JSON.stringify(value)} must be a non-empty value carrying no "@", whitespace, or control character`);
 }
 
-// The whole of what a destination token may hold is stated and refused here, where the token is composed: ssh parses an argument beginning with `-` as an option rather than as the host to reach, and splits `user@host` at the last `@`, so each half is checked on its own. The refusal is the transport's typed error because every caller folds that and rethrows anything else, and the provisioner ends a launch on it rather than probing a target no connection can use.
+// The whole of what a destination token may hold is stated and refused here, where the token is composed: ssh parses an argument beginning with `-` as an option rather than as the destination to reach, and splits `user@host` at the last `@`, so each half is checked on its own. The refusal is the transport's typed error because the callers that catch `SshError` and rethrow anything else fold it, which is what ends a probe window on the refusal instead of probing the target on.
 export function sshDestination(user: string, host: string): string {
 	requireUsableDestinationField("user", user);
 	requireUsableDestinationField("host", host);
@@ -112,7 +112,7 @@ export function resolveSshUser(reported: string | null, fallback: string): strin
 
 export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin): string[] {
 	return [
-		// No system ssh configuration takes part: an image's `/etc/ssh/ssh_config` can name its own known-hosts file, proxy command, login user, or host-key algorithms, and any of those would admit, refuse, or re-route an instance in the control plane's place, so `-F /dev/null` leaves the options below as the whole of what the connection asks for.
+		// No ssh configuration file takes part: `/etc/ssh/ssh_config` and the per-user `~/.ssh/config` can each name a known-hosts file, proxy command, login user, or host-key algorithms of their own, and any of those would admit, refuse, or re-route an instance in the control plane's place, so `-F /dev/null` leaves the options below as the whole of what the connection asks for.
 		"-F",
 		"/dev/null",
 		"-o",
@@ -306,8 +306,6 @@ export class SshCliTransport implements SshTransport {
 	}
 
 	async connect(target: SshTarget): Promise<void> {
-		if (target.host.length === 0) throw new Error("ssh target host is required");
-		if (target.user.length === 0) throw new Error("ssh target user is required");
 		if (target.privateKeyPath.length === 0) {
 			throw new Error("ssh private key path is required");
 		}
@@ -315,7 +313,7 @@ export class SshCliTransport implements SshTransport {
 		if (target.hostKeyAlias.length === 0) {
 			throw new Error("ssh host key alias is required");
 		}
-		// A target whose destination token is unusable is refused when it is accepted rather than at the first exec, where ssh would read it as a host the caller never named; the value is discarded because each exec builds the destination from the target again, and this refusal is the transport's typed error because the provisioner ends a launch on it instead of probing on.
+		// The destination is refused here, when the target is accepted, rather than at the first exec, and the token is discarded because each exec builds the destination from the target again.
 		sshDestination(target.user, target.host);
 		this.target = target;
 		this.closed = false;

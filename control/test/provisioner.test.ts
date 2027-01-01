@@ -28,7 +28,7 @@ import {
 import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { FakeFileAccess } from "./fakes.ts";
-import { SshError, SshHostKeyPinError, sshDestination } from "../src/remote/ssh.ts";
+import { SshDestinationError, SshError, SshHostKeyPinError, sshDestination } from "../src/remote/ssh.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type {
 	ExecOptions,
@@ -94,8 +94,12 @@ class FakeSsh implements SshTransport {
 	statusQueue: ExecResult[] = [];
 	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
 
-	// The real transport refuses a destination ssh would read as something other than the host the caller named, so the fake refuses it the same way instead of standing in for a connection ssh never makes.
+	// A destination the transport refuses outright, scripted so a test can put the refusal in a later connect than the first.
+	destinationRefusal: SshDestinationError | null = null;
+
+	// The real transport refuses a destination ssh would read as something other than the destination the caller named, so the fake refuses it the same way instead of standing in for a connection ssh never makes.
 	async connect(target: SshTarget): Promise<void> {
+		if (this.destinationRefusal !== null) throw this.destinationRefusal;
 		sshDestination(target.user, target.host);
 		this.connectCalls += 1;
 		this.targets.push(target);
@@ -1523,6 +1527,30 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(lastError).not.toContain("SSH unreachable");
 		expect(ssh.execCalls).toEqual([]);
 		expect(massed.restartCalls).toEqual([]);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	// The window after the restart ends the launch on a refused destination too: a refusal there is not a payload delivery fault, and a record that changed the destination inside the window must not reach the delivery with an unpinned target.
+	test("ends the launch on a refused ssh target in the window after the restart", async () => {
+		massed.instance = massedInstance();
+		ssh.trueThrows = true;
+		const provisioner = makeProvisioner();
+		massed.restart = async (uuids: string[]) => {
+			massed.restartCalls.push(uuids);
+			ssh.destinationRefusal = new SshDestinationError(
+				'ssh destination "root@-oProxyCommand=/bin/true" would be read as an option',
+			);
+		};
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		expect(lastError).toContain("SSH target refused");
+		expect(lastError).toContain("read as an option");
+		expect(lastError).not.toContain("host delivery failed");
+		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		expect(ssh.pushes).toEqual([]);
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 

@@ -33,8 +33,8 @@ export async function submitJob(
 	);
 	if (staged.kind === "over-cap") return { kind: "over-cap", message: staged.description };
 	if (staged.kind === "failed") {
-		// The caller learns only that its inputs could not be stored, while the filesystem's own reason stays in the log line, because that reason names the directory the control plane keeps its media in.
-		ctx.logger.warn("staged input write failed", { error: staged.detail });
+		// The caller learns only that its inputs could not be stored, while the `detail` reason stays in the log line, because that reason names the inputs directory the control plane keeps its media in.
+		ctx.logger.warn("staging the request inputs failed", { error: staged.detail });
 		return { kind: "stage-failed", message: staged.description };
 	}
 	const job = ctx.queue.enqueue(buildJob(staged.inputs));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createTar } from "../src/tar.ts";
+import { TarError, createTar } from "../src/tar.ts";
 
 interface ParsedEntry {
 	name: string;
@@ -44,6 +44,15 @@ function parseTar(archive: Uint8Array): ParsedEntry[] {
 	return entries;
 }
 
+function thrownBy(run: () => unknown): unknown {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	throw new Error("expected the call to throw");
+}
+
 describe("createTar", () => {
 	test("records each entry's name, mode, and bytes", () => {
 		const archive = createTar([
@@ -82,6 +91,14 @@ describe("createTar", () => {
 		expect(() => createTar([{ name: "host/../a.sh", bytes: new Uint8Array(), mode: 0o755 }])).toThrow(
 			/unusable segment/,
 		);
+	});
+
+	// A value that does not fit its field is a bug in the caller of the encoder rather than a member name it cannot key, so it throws outside `TarError` and the fold that reports a member name as an archiving fault rethrows it instead.
+	test("reports an internal field invariant outside the class a caller folds as a refusal of its data", () => {
+		const failure = thrownBy(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode: 0o100755 }]));
+
+		expect(failure instanceof Error).toBe(true);
+		expect(failure instanceof TarError).toBe(false);
 	});
 
 	test("refuses a mode carrying bits above permission bits", () => {

@@ -143,7 +143,7 @@ function archivedModes(archive: Uint8Array): Map<string, number> {
 
 describe("host payload build", () => {
 	test("fails the delivery as an archive fault for a bootstrap script the encoder cannot key", async () => {
-		for (const bootstrapScript of ["/host/bootstrap.sh", "host/./bootstrap.sh", "host/../bootstrap.sh"]) {
+		for (const bootstrapScript of ["/host/bootstrap.sh", "host/./bootstrap.sh", "host/../bootstrap.sh", "host//bootstrap.sh"]) {
 			const ssh = new RecordingSsh();
 
 			const failure = await deliveryFailure(makeDelivery(ssh, hostFiles(), { bootstrapScript }));
@@ -153,6 +153,19 @@ describe("host payload build", () => {
 			expect(failure.message).toContain("the host payload could not be archived");
 			expect(ssh.calls).toEqual([]);
 		}
+	});
+
+	// The archive keys every member under the directory the script sits in, so a script spelled without that directory names an entry the archive never holds: the refusal says which entry the delivery requires instead of claiming the source lacks a script it plainly has.
+	test("refuses a bootstrap script whose own directory the archive does not key it under", async () => {
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, hostFiles(), { bootstrapScript: "bootstrap.sh" }));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no entry the archive keys as bootstrap.sh`);
+		expect(failure.message).not.toContain("could not be archived");
+		expect(ssh.calls).toEqual([]);
 	});
 
 	// Every member of the payload is keyed the same way, so a file whose name no ustar header can hold fails the delivery too instead of escaping the encoder unclassified.
@@ -419,7 +432,9 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no ${BOOTSTRAP_SCRIPT}`);
+		expect(failure.message).toContain(
+			`the host payload source ${HOST_SOURCE_DIR} holds no entry the archive keys as ${BOOTSTRAP_SCRIPT}`,
+		);
 		expect(ssh.calls).toEqual([]);
 	});
 });

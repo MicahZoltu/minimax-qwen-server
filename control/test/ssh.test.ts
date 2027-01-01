@@ -4,6 +4,7 @@ import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
 	MAX_STDERR_EXCERPT_CHARS,
 	SshCliTransport,
+	SshDestinationError,
 	SshError,
 	appendRetainedStderr,
 	hostScriptCommand,
@@ -73,7 +74,7 @@ describe("SshCliTransport.exec", () => {
 		const argv = runner.spec(0).argv;
 		expect(argv[0]).toBe("ssh");
 		expect(argv).toContain("-T");
-		// No system ssh configuration takes part, so nothing an image's `/etc/ssh/ssh_config` names — a known-hosts file, a proxy command, a login user, or host-key algorithms — can admit, refuse, or re-route an instance in the control plane's place.
+		// No ssh configuration file takes part, so nothing `/etc/ssh/ssh_config` or the per-user `~/.ssh/config` names — a known-hosts file, a proxy command, a login user, or host-key algorithms — can admit, refuse, or re-route an instance in the control plane's place.
 		const configurationFileAt = argv.indexOf("-F");
 		expect(configurationFileAt).toBeGreaterThan(-1);
 		expect(argv[configurationFileAt + 1]).toBe("/dev/null");
@@ -209,6 +210,25 @@ describe("SshCliTransport.exec", () => {
 
 		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(failure.message).toContain("read as an option");
+		expect(runner.specs).toEqual([]);
+	});
+
+	// An empty host or login user names no destination any more than one carrying `@` does, and it is refused with the token's own typed error rather than a plain one, so the provisioner's fold classifies it instead of letting an unclassified error escape the tick.
+	test("refuses a connect target with an empty host or login user as a destination refusal", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+
+		for (const target of [{ ...TARGET, host: "" }, { ...TARGET, user: "" }]) {
+			const failure = await ssh.connect(target).then(
+				() => new Error("expected the connect to refuse the target"),
+				(error: unknown) => error,
+			);
+
+			if (!(failure instanceof SshDestinationError)) {
+				throw new Error(`expected an SshDestinationError, got ${String(failure)}`);
+			}
+			expect(failure.message).toContain("must be a non-empty value");
+		}
 		expect(runner.specs).toEqual([]);
 	});
 

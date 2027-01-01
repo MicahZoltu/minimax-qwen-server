@@ -317,6 +317,10 @@ type SshPollOutcome =
 	| { kind: "unreachable"; reason: string }
 	| { kind: "refused"; reason: string };
 
+function unreachableSshPollOutcome(outcome: never): never {
+	throw new Error(`unhandled ssh poll outcome: ${String(outcome)}`);
+}
+
 // The host treats the quadruple as a path under its models root, so an invalid stored link fails here rather than reaching the host with a partial value; launchRefusal refuses the same link before a launch calls this.
 // The provisioner owns the host layout, so the loras/ destination is composed here from the link's file name rather than by the settings parser.
 function loraDownloadValue(loraUrl: string | null): string {
@@ -952,20 +956,8 @@ export class InstanceProvisioner implements Provisioner {
 					return this.terminateAndFail(neverBootedReason(second.error ?? first.error));
 				}
 			}
-			const ssh = await this.pollSshOnce(stamp);
-			if (ssh.kind === "superseded") return this.currentRecord();
-			// A target the transport refuses is no host that failed to answer, so no restart can make it answer and the launch ends on the refusal instead of on an unreachable host.
-			if (ssh.kind === "refused") return this.terminateAndFail(`SSH target refused: ${ssh.reason}`);
-			if (ssh.kind === "unreachable") {
-				const settledBeforeRestart = this.supersededRecord(stamp);
-				if (settledBeforeRestart !== null) return settledBeforeRestart;
-				await this.restartOnce();
-				const retried = await this.pollSshOnce(stamp);
-				if (retried.kind === "superseded") return this.currentRecord();
-				if (retried.kind === "unreachable") {
-					return this.terminateAndFail(`SSH unreachable: ${retried.reason}`);
-				}
-			}
+			const sshSettled = await this.awaitSshReachable(stamp);
+			if (sshSettled !== null) return sshSettled;
 			const delivered = await this.deliverHostPayload(stamp);
 			if (delivered !== null) return delivered;
 			try {
@@ -1165,6 +1157,34 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
+	// The boot chain probes SSH in two windows — the first, and one after a Massed restart — and both of them settle here, so an outcome added to the type reaches neither window unhandled: a reached instance returns null and the chain goes on to its payload delivery, and every other outcome returns the record the launch settled on.
+	private async awaitSshReachable(stamp: RecordStamp): Promise<InstanceRecord | null> {
+		let outcome = await this.pollSshOnce(stamp);
+		if (outcome.kind === "unreachable") {
+			const settledBeforeRestart = this.supersededRecord(stamp);
+			if (settledBeforeRestart !== null) return settledBeforeRestart;
+			await this.restartOnce();
+			outcome = await this.pollSshOnce(stamp);
+		}
+		return this.settleSshPoll(outcome);
+	}
+
+	// The exhaustive switch makes an outcome added to the type a compile error here rather than a window the chain falls through as though the target had answered.
+	private async settleSshPoll(outcome: SshPollOutcome): Promise<InstanceRecord | null> {
+		switch (outcome.kind) {
+			case "reachable":
+				return null;
+			case "superseded":
+				return this.currentRecord();
+			case "refused":
+				return this.terminateAndFail(`SSH target refused: ${outcome.reason}`);
+			case "unreachable":
+				return this.terminateAndFail(`SSH unreachable: ${outcome.reason}`);
+			default:
+				return unreachableSshPollOutcome(outcome);
+		}
+	}
+
 	private async pollSshOnce(stamp: RecordStamp): Promise<SshPollOutcome> {
 		const deadline = this.clock() + this.constants.provision.sshTimeoutSec * 1000;
 		let warned = false;
@@ -1174,7 +1194,7 @@ export class InstanceProvisioner implements Provisioner {
 			try {
 				failure = await this.probeSsh();
 			} catch (error) {
-				// A destination the transport refuses is not a probe that failed, so the window ends on it instead of spending its whole timeout probing a target no connection can use.
+				// The window ends on the refusal rather than spending its whole timeout probing a target no connection can use.
 				if (isSshDestinationError(error)) return { kind: "refused", reason: error.message };
 				throw error;
 			}
@@ -1192,7 +1212,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not; it carries no credential, so it is the one connection allowed to record the instance's host key.
-	// A target the transport refuses outright leaves this as the transport's typed error, because no later probe of the same target can answer and the caller ends the launch on it.
+	// A destination the transport refuses is rethrown rather than answered as a probe failure, which is deliberate: the window that polls this ends the launch on it.
 	private async probeSsh(): Promise<string | null> {
 		try {
 			const target = this.sshTarget();

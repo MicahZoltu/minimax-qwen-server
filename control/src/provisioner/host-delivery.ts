@@ -144,7 +144,7 @@ async function collectEntries(
 	return entries;
 }
 
-// The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts and then finds no bootstrap script in.
+// The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no entry the archive keys as the bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts and then finds the script the launch command execs missing from.
 // A source that is not there is the listing's own errno rather than a separate existence probe, which cannot tell an absent source from one this process may not list.
 // The archive records 0755 for every host script and 0644 for the rest of the payload.
 // Every host script is invoked through bash, so a lost mode cannot break a boot.
@@ -158,7 +158,7 @@ async function buildHostPayload(
 		throw new SshError(`the host payload source ${hostDir} holds no files`);
 	}
 	if (!entries.some((entry) => entry.name === bootstrapScript)) {
-		throw new SshError(`the host payload source ${hostDir} holds no ${bootstrapScript}`);
+		throw new SshError(`the host payload source ${hostDir} holds no entry the archive keys as ${bootstrapScript}`);
 	}
 	return archivePayload(entries);
 }

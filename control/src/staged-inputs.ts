@@ -30,7 +30,7 @@ export class StagedInputError extends Error {
 	}
 }
 
-// A staging failure answers the caller with a fixed `description` and keeps the filesystem's own reason in `detail`, which only the log line that reports the failure reads, because that reason names where the control plane keeps its media.
+// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: either the filesystem's own error, which names where the control plane keeps its media, or this module's refusal of a reference it will not write.
 export type StagingResult =
 	| { kind: "staged"; inputs: StagedInputRecord[] }
 	| { kind: "over-cap"; description: string }
@@ -225,7 +225,8 @@ function stagedInputTotalBytes(
 	return total;
 }
 
-const STAGING_FAILED = "the server could not store the uploaded input";
+// The routes compose this description after their own prefix, so it names only what the refusal leaves behind, and a submission carrying several inputs reads no differently from one carrying a single input.
+const STAGING_FAILED = "nothing was stored";
 
 export async function stageInputs(
 	files: StagedInputFiles,
