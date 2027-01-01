@@ -1734,8 +1734,8 @@ describe("host delivered secrets", () => {
 		privilegedOverride?: string;
 	}
 
-	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them: the probe override is how a case puts the document out of this account's reach.
-	// No case in this block denies an existing document by its mode for any account, so a regression from [ -r ] to [ -e ] or [ -s ] in the probe would pass the suite.
+	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them: the probe override is how a case makes the document unreadable to this account.
+	// A regression from `[ -r ]` to `[ -e ]` or `[ -s ]` in the probe would pass the suite.
 	function readSecrets(sourceFile: string, { unreadableByAccount = false, privilegedOverride = "" }: SecretsOptions = {}): SecretsRun {
 		const probeOverride = unreadableByAccount ? "delivered_secrets_readable() { return 1; }" : "";
 		const script = `
@@ -1767,7 +1767,7 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		return result.stdout === "readable";
 	}
 
-	// This case leaves the readability probe and the filesystem to answer rather than forcing an answer, so the document is read in place the way a host reads one this account can.
+	// The document is read in place the way a host reads one this account can.
 	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
@@ -1785,7 +1785,7 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		}
 	});
 
-	// The probe's real reading rather than a forced answer, so the readability check a host meets stays exercised here; a path the filesystem does not hold is denied to every account, root included, so a probe that answered readable for everything fails this case whatever account runs the suite.
+	// A path the filesystem does not hold is denied to every account, root included, so a probe that answered readable for everything fails this case whatever account runs the suite.
 	// A document the filesystem denies by its mode is a limit of the coverage rather than something this case reaches.
 	test("reads a delivered document and denies a path the filesystem does not hold", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
