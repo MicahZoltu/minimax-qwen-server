@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { join } from "node:path";
 
 // The model adapters persist collected output bytes through node:fs/promises; this in-memory stand-in keeps the end-to-end run off the filesystem.
 let writeFailure: Error | null = null;
@@ -91,10 +92,16 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	// A deployment with a Hugging Face token stored is the one a launch command must keep the credential out of, so the fixture stores one.
 	secrets.write("hfToken", "hf-secret");
 	// The probe recorded this instance's host key under its uuid, which is what lets the payload and the secrets document cross the channel.
+	const paths = makePaths("/control-e2e-test");
 	const files = new FakeFileAccess();
 	files.files.set(
 		makeConstants().ssh.knownHostsPath,
 		new TextEncoder().encode("instance-uuid-1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpin\n"),
+	);
+	// A launch delivers the payload the instance boots, so the payload source carries the bootstrap script a launch ships.
+	files.files.set(
+		join(paths.host, "bootstrap.sh"),
+		new TextEncoder().encode("#!/usr/bin/env bash\n"),
 	);
 	const settingsStore = new DbSettingsStore(
 		store,
@@ -118,7 +125,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		settingsStore,
 		secrets,
 		constants,
-		paths: makePaths("/control-e2e-test"),
+		paths,
 		webDir: WEB_DIR,
 		files,
 		logs: createLogBuffer(),

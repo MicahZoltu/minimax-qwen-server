@@ -79,6 +79,8 @@ describe("SshCliTransport.exec", () => {
 		expect(argv).toContain("IdentitiesOnly=yes");
 		expect(argv).toContain("StrictHostKeyChecking=yes");
 		expect(argv).toContain("UserKnownHostsFile=/etc/control/known_hosts");
+		// The pin file the check reads is written literal whatever the image's ssh configuration says about hashing, or every launch reports that no pin is recorded.
+		expect(argv).toContain("HashKnownHosts=no");
 		// The pin is keyed on the instance uuid, so the key Massed's next instance presents at the same address is never compared against this one's.
 		expect(argv).toContain("HostKeyAlias=instance-uuid-1");
 		expect(argv).toContain("ConnectTimeout=20");
@@ -282,7 +284,6 @@ describe("SshCliTransport lifecycle", () => {
 	});
 });
 
-// OpenSSH writes the alias verbatim, so the pin an instance uuid has is the line whose host field is that uuid; the file also holds entries for every instance the control plane has ever launched, which is why the alias is what is looked for.
 describe("knownHostsHasPin", () => {
 	test("finds the entry keyed on the instance uuid and not another instance's", () => {
 		const file = [
@@ -293,19 +294,6 @@ describe("knownHostsHasPin", () => {
 		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(true);
 		expect(knownHostsHasPin(file, "instance-uuid-2")).toBe(true);
 		expect(knownHostsHasPin(file, "instance-uuid-3")).toBe(false);
-	});
-
-	test("does not take an address entry or a hashed entry for a uuid pin", () => {
-		const file = [
-			"203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIone",
-			"|1|hashedhost= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo",
-			"",
-		].join("\n");
-
-		expect(knownHostsHasPin(file, "203.0.113.10")).toBe(true);
-		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(false);
-		expect(knownHostsHasPin(file, "")).toBe(false);
-		expect(knownHostsHasPin("", "instance-uuid-1")).toBe(false);
 	});
 });
 

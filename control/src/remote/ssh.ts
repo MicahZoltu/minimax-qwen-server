@@ -65,7 +65,7 @@ export function isSshHostKeyPinError(error: unknown): error is SshHostKeyPinErro
 	return error instanceof SshHostKeyPinError;
 }
 
-// OpenSSH writes the alias verbatim because the connection sets HostKeyAlias to it, so the pin an instance uuid has is the line whose host field is that uuid; ssh reports a pin it could not record only as a warning and still exits zero, so the entry itself is what answers whether the pin exists.
+// The pin an instance uuid has is the line whose host field is that uuid: every connection sets HostKeyAlias to the alias, and the HashKnownHosts=no the connection passes is what keeps that entry literal, because an ssh configuration that hashes known-host entries writes a |1|salt|hash line this check cannot match. ssh reports a pin it could not record only as a warning and still exits zero, so the entry itself is what answers whether the pin exists.
 export function knownHostsHasPin(knownHostsText: string, alias: string): boolean {
 	if (alias.length === 0) return false;
 	return knownHostsText.split("\n").some((line) => line.split(/\s+/)[0] === alias);
@@ -108,6 +108,9 @@ export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin)
 		`StrictHostKeyChecking=${pin.acceptNewHostKey ? "accept-new" : "yes"}`,
 		"-o",
 		`UserKnownHostsFile=${options.knownHostsPath}`,
+		// Debian's openssh-client ships an `/etc/ssh/ssh_config` that sets HashKnownHosts yes, which would write the pin as a hashed line knownHostsHasPin cannot match and every launch would answer that no pin is recorded, so the pin file is written literal on the connection's own argv rather than left to the image's ssh configuration.
+		"-o",
+		"HashKnownHosts=no",
 		"-o",
 		`HostKeyAlias=${pin.alias}`,
 	];

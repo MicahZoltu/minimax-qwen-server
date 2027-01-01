@@ -80,6 +80,22 @@ async function pushedSecretsDocument(secrets: HostSecrets): Promise<string> {
 	return new TextDecoder().decode(push.bytes ?? new Uint8Array());
 }
 
+// The payload archive is built before any credential crosses, so a delivery that cannot build it leaves nothing on the instance.
+async function deliveryFailure(delivery: HostDelivery): Promise<unknown> {
+	return delivery.deliver(INSTANCE, { hfToken: "hf_secret", telaApiKey: "engine-key" }).then(
+		() => new Error("expected the delivery to fail"),
+		(error: unknown) => error,
+	);
+}
+
+// A payload source that exists as a directory and holds no member is what a checkout with an unpopulated host directory looks like; the fake derives a directory from its members, so its existence is stated on its own here.
+function emptyHostSource(): FakeFileAccess {
+	const files = new FakeFileAccess();
+	files.exists = () => true;
+	pinHostKey(files, INSTANCE);
+	return files;
+}
+
 function probeAnswer(overrides: Record<string, string> = {}): string {
 	const fields: Record<string, string> = {
 		state: "present",
@@ -186,10 +202,12 @@ describe("host delivery", () => {
 	test("rebuilds the payload after a transient filesystem failure", async () => {
 		const files = hostFiles();
 		const readFile = files.readFile.bind(files);
-		let attempts = 0;
+		let failed = false;
 		files.readFile = async (path) => {
-			attempts += 1;
-			if (attempts === 1) throw Object.assign(new Error("disk hiccup"), { code: "EIO" });
+			if (!failed && path.startsWith(HOST_SOURCE_DIR)) {
+				failed = true;
+				throw Object.assign(new Error("disk hiccup"), { code: "EIO" });
+			}
 			return readFile(path);
 		};
 		const ssh = new RecordingSsh();
@@ -283,6 +301,78 @@ describe("host delivery", () => {
 		await expect(
 			makeDelivery(ssh, files).deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" }),
 		).rejects.toThrow(`no host key pin is recorded for instance ${INSTANCE}`);
+		expect(ssh.calls).toEqual([]);
+	});
+
+	// The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that cannot be built fails the delivery as a named fault of its own rather than shipping an archive that boots nothing.
+	// Each fault is named separately, because a source that is not there reads differently to an operator from one this process may not read.
+	test("fails the delivery naming a payload source that is not there and pushes nothing", async () => {
+		const files = new FakeFileAccess();
+		pinHostKey(files, INSTANCE);
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, files));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} does not exist`);
+		expect(ssh.calls).toEqual([]);
+	});
+
+	test("fails the delivery naming a payload source it may not list and pushes nothing", async () => {
+		const files = hostFiles();
+		files.listFiles = (root: string) => {
+			throw Object.assign(new Error(`EACCES: permission denied, scandir '${root}'`), { code: "EACCES" });
+		};
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, files));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} could not be listed`);
+		expect(failure.message).toContain("EACCES");
+		expect(ssh.calls).toEqual([]);
+	});
+
+	test("fails the delivery naming a payload file it may not read and pushes nothing", async () => {
+		const files = hostFiles();
+		const readFile = files.readFile.bind(files);
+		files.readFile = async (path: string) => {
+			if (path.startsWith(HOST_SOURCE_DIR)) {
+				throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: "EACCES" });
+			}
+			return readFile(path);
+		};
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, files));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("the host payload file host/bootstrap.sh could not be read");
+		expect(failure.message).toContain("EACCES");
+		expect(ssh.calls).toEqual([]);
+	});
+
+	test("fails the delivery naming a payload source that holds nothing and pushes nothing", async () => {
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, emptyHostSource()));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no files`);
+		expect(ssh.calls).toEqual([]);
+	});
+
+	// The instance's startup command execs this one member of the archive, so an archive without it boots nothing even though it holds the rest of the payload.
+	test("fails the delivery naming a payload source without the bootstrap script and pushes nothing", async () => {
+		const files = hostFiles();
+		files.files.delete(`${HOST_SOURCE_DIR}/bootstrap.sh`);
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, files));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no host/bootstrap.sh`);
 		expect(ssh.calls).toEqual([]);
 	});
 });

@@ -16,6 +16,10 @@ const SECRETS_FILE_NAME = "host-secrets.env";
 const PAYLOAD_ARCHIVE_NAME = "host-payload.tar.gz";
 const PUSH_TIMEOUT_MS = 60_000;
 const STATE_RECORD_TIMEOUT_MS = 30_000;
+// The member of the archive the instance's startup command execs, so an archive without it boots nothing.
+const BOOTSTRAP_MEMBER = "host/bootstrap.sh";
+// The instance extracts the archive into its payload directory, so every member is keyed under the directory its startup command execs the bootstrap script from.
+const PAYLOAD_ENTRY_PREFIX = "host";
 
 // Every credential the instance boots with: the Hugging Face token the model download authenticates with, and the engine API key the control plane presents over the tunnel and the engine is started with.
 export interface HostSecrets {
@@ -27,7 +31,7 @@ export interface HostSecrets {
 // The transport must already be connected to the instance the alias names, because both methods run `ssh.exec` directly and that throws `SshError` on a transport nothing connected.
 export interface HostDelivery {
 	// Pushes the secrets document and then the payload archive onto the instance `alias` names, at the paths the launch command told the instance to wait for; a second call delivers again, so a reboot or a control-plane restart that lost what it pushed is served without an operator action.
-	// Throws `SshError` when a push fails, and skips the archive when the secrets push fails, so a boot never finds an archive without the secrets document beside it.
+	// Throws `SshError` when the payload source cannot be built into an archive or a push fails, pushing nothing when the build fails, and skips the archive when the secrets push fails, so a boot never finds an archive without the secrets document beside it.
 	deliver(alias: string, secrets: HostSecrets): Promise<void>;
 	// Reads the state record the instance's startup command wrote: the one reading that answers before the payload is installed, and therefore the reading that tells the control plane whether the instance still holds what it was given.
 	// Answers null for an instance that holds no record at all, and throws `SshError` when the instance has no pinned host key, when the read fails, or when the record is there but cannot be read.
@@ -102,28 +106,59 @@ function renderHostSecretsDocument(secrets: HostSecrets): string {
 	return `${lines.join("\n")}\n`;
 }
 
+// The filesystem reports a source this process may not list or read only by throwing, and that errno would escape the fold the delivery path bounds and reports a failed delivery through, so both failures the payload build can meet are translated here into the transport's typed error, carrying the errno in the message so an operator can tell a source that is not there from one this process may not read. An exception outside the filesystem's own codes is a programming error and propagates.
+function payloadSourceFailure(message: string, error: unknown): never {
+	if (!isFileSystemError(error)) throw error;
+	throw new SshError(`${message}: ${describeFileSystemError(error)}`, { cause: error });
+}
+
+function listPayloadFiles(root: string, files: FileAccess): string[] {
+	try {
+		return files.listFiles(root);
+	} catch (error) {
+		payloadSourceFailure(`the host payload source ${root} could not be listed`, error);
+	}
+}
+
+async function readPayloadFile(files: FileAccess, path: string, name: string): Promise<Uint8Array> {
+	try {
+		return await files.readFile(path);
+	} catch (error) {
+		payloadSourceFailure(`the host payload file ${name} could not be read`, error);
+	}
+}
+
 async function collectEntries(
 	root: string,
 	prefix: string,
 	files: FileAccess,
 ): Promise<TarEntry[]> {
-	if (!files.exists(root)) return [];
 	const entries: TarEntry[] = [];
-	for (const file of files.listFiles(root)) {
+	for (const file of listPayloadFiles(root, files)) {
 		const name = `${prefix}/${relative(root, file).split(sep).join("/")}`;
 		entries.push({
 			name,
-			bytes: await files.readFile(file),
+			bytes: await readPayloadFile(files, file, name),
 			mode: name.endsWith(".sh") ? HOST_SCRIPT_MODE : PAYLOAD_FILE_MODE,
 		});
 	}
 	return entries;
 }
 
+// The instance extracts whatever archive it is handed over its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts into an empty directory.
 // The archive records 0755 for every host script and 0644 for the rest of the payload.
 // Every host script is invoked through bash, so a lost mode cannot break a boot.
 async function buildHostPayload(hostDir: string, files: FileAccess): Promise<Uint8Array> {
-	const entries = await collectEntries(hostDir, "host", files);
+	if (!files.exists(hostDir)) {
+		throw new SshError(`the host payload source ${hostDir} does not exist`);
+	}
+	const entries = await collectEntries(hostDir, PAYLOAD_ENTRY_PREFIX, files);
+	if (entries.length === 0) {
+		throw new SshError(`the host payload source ${hostDir} holds no files`);
+	}
+	if (!entries.some((entry) => entry.name === BOOTSTRAP_MEMBER)) {
+		throw new SshError(`the host payload source ${hostDir} holds no ${BOOTSTRAP_MEMBER}`);
+	}
 	return gzipSync(createTar(entries));
 }
 
@@ -205,9 +240,10 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 		deliver: async (alias, secrets) => {
 			// The pin is checked before the secrets document crosses, which is the first connection carrying a credential.
 			await requirePin(alias);
+			// The archive is built ahead of that push, so a payload source that cannot be built leaves no credential on an instance that will never serve.
+			const archive = await payload();
 			// The secrets document goes first and the archive last, because the startup command waits for the archive: a boot that starts on the archive finds the secrets beside it.
 			await push(secretsCommand, new TextEncoder().encode(renderHostSecretsDocument(secrets)), "secrets");
-			const archive = await payload();
 			await push(archiveCommand, archive, "payload archive");
 			options.logger.debug("host payload delivered", { archiveBytes: archive.byteLength, payloadDir: options.payloadDir });
 		},

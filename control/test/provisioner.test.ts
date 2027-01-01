@@ -20,11 +20,15 @@ import {
 } from "../src/provisioner/instance.ts";
 import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
-import { createHostDelivery, hostStateRecordPath } from "../src/provisioner/host-delivery.ts";
+import {
+	createHostDelivery,
+	hostStateRecordPath,
+	type HostDelivery,
+} from "../src/provisioner/host-delivery.ts";
 import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { FakeFileAccess } from "./fakes.ts";
-import { SshError } from "../src/remote/ssh.ts";
+import { SshError, SshHostKeyPinError } from "../src/remote/ssh.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type {
 	ExecOptions,
@@ -422,6 +426,8 @@ let constants: ControlConstants;
 let controlKeyRegistration: MutableControlKeyRegistrationState;
 let gate: TeardownGate;
 let hostPayloadFiles: FakeFileAccess;
+// A test that means an instance whose host delivery finds its pin missing hands the provisioner a delivery of its own, because the real one reads the same pin the state-record read just accepted.
+let hostDeliveryOverride: HostDelivery | null = null;
 
 // The delivery reads the payload it pushes out of the host directory, so a test hands it an in-memory host script rather than the repository's.
 const HOST_SOURCE_DIR = "/host-payload-source";
@@ -469,21 +475,23 @@ function makeProvisioner(
 		instanceName: "tela-control-test",
 		telaApiKeys,
 		hfTokenProvider: () => hfToken,
-		hostDelivery: createHostDelivery({
-			ssh,
-			files: hostPayloadFiles,
-			hostDir: HOST_SOURCE_DIR,
-			payloadDir: makeConstants().host.payloadDir,
-			stateRecordPath: hostStateRecordPath(),
-			knownHostsPath: KNOWN_HOSTS_PATH,
-			logger,
-			operatorLocalValues: () => ({
-				privateKeyPath: settings.ssh.privateKeyPath,
-				controlPath: null,
-				knownHostsPath: constants.ssh.knownHostsPath,
-				loginUser: "root",
+		hostDelivery:
+			hostDeliveryOverride ??
+			createHostDelivery({
+				ssh,
+				files: hostPayloadFiles,
+				hostDir: HOST_SOURCE_DIR,
+				payloadDir: makeConstants().host.payloadDir,
+				stateRecordPath: hostStateRecordPath(),
+				knownHostsPath: KNOWN_HOSTS_PATH,
+				logger,
+				operatorLocalValues: () => ({
+					privateKeyPath: settings.ssh.privateKeyPath,
+					controlPath: null,
+					knownHostsPath: constants.ssh.knownHostsPath,
+					loginUser: "root",
+				}),
 			}),
-		}),
 		controlKeyRegistration,
 	});
 }
@@ -525,6 +533,7 @@ beforeEach(() => {
 	gate = new TeardownGate();
 	hostPayloadFiles = hostFiles();
 	ssh.pinFile = hostPayloadFiles;
+	hostDeliveryOverride = null;
 });
 
 // The pin the probe recorded is a line in the known-hosts file, so a test that means an instance launched before pins were recorded removes that line.
@@ -2867,6 +2876,32 @@ describe("InstanceProvisioner host delivery reconcile", () => {
 			"no host key pin is recorded for instance uuid-1; host teardown could not run: exit 255",
 		);
 		expect(record?.terminatedAt).not.toBeNull();
+	});
+
+	// The push path reads the same pin the state-record read does, so a pin that is gone when the push runs is no push that a later tick could land: the instance is abandoned for that reason on the first sight of it, instead of spending the three-delivery bound and reporting the instance as the fault.
+	test("abandons an instance whose pin the push finds missing without spending the delivery bound", async () => {
+		db.upsertInstance(seededRecord({ status: "ready" }));
+		hostDeliveryOverride = {
+			deliver: async () => {
+				throw new SshHostKeyPinError("no host key pin is recorded for instance uuid-1");
+			},
+			readStateRecord: async () => ({
+				phase: "awaiting-payload",
+				ready: false,
+				step: "awaiting-payload",
+				error: null,
+				archivePresent: false,
+				secretsPresent: false,
+			}),
+		};
+		const provisioner = makeProvisioner();
+
+		const outcome = await provisioner.reconcileHostDelivery();
+
+		expect(outcome).toEqual({
+			kind: "abandoned",
+			reason: "no host key pin is recorded for instance uuid-1",
+		});
 	});
 
 	// ssh reports a host key it could not save only as a warning and exits zero, so a push over an instance whose pin was never recorded names the real fault instead of the host-key refusal ssh would answer with.

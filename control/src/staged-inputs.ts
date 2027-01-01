@@ -41,6 +41,7 @@ export type StagedInputFileResult = { kind: "ok" } | { kind: "failed"; descripti
 
 // The staged-input lifecycle performs only these file operations, so the module states the port it needs instead of borrowing the web layer's file access.
 export interface StagedInputFiles {
+	exists(path: string): boolean;
 	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
 	removeTree(path: string): Promise<StagedInputFileResult>;
 	listFiles(root: string): string[];
@@ -339,12 +340,15 @@ export async function pruneUnreferencedStagedInputs(
 		}
 	}
 	const candidates = new Set<string>();
-	for (const file of files.listFiles(inputsRoot)) {
-		const rel = relative(root, resolve(file));
-		// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
-		if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
-		const path = stagedInputPath(inputsRoot, rel);
-		if (path !== null) candidates.add(path);
+	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as the errno of the read rather than as an empty directory, so the root is checked before it is listed.
+	if (files.exists(inputsRoot)) {
+		for (const file of files.listFiles(inputsRoot)) {
+			const rel = relative(root, resolve(file));
+			// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
+			if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
+			const path = stagedInputPath(inputsRoot, rel);
+			if (path !== null) candidates.add(path);
+		}
 	}
 	let result: StagedInputDiscard = { kind: "discarded" };
 	for (const candidate of candidates) {

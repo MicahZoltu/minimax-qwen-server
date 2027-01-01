@@ -1059,6 +1059,14 @@ export class InstanceProvisioner implements Provisioner {
 		try {
 			await this.hostDelivery.deliver(uuid, this.hostSecrets());
 		} catch (error) {
+			// A pin the instance never had is not a push that might land on the next tick, so the instance is abandoned here for the reason the read path abandons it, instead of spending the re-delivery bound and reporting the instance as the fault.
+			if (isSshHostKeyPinError(error)) {
+				this.log.warn("the instance has no pinned host key; abandoning it", {
+					uuid,
+					error: error.message,
+				});
+				return { kind: "abandoned", reason: error.message };
+			}
 			if (!isSshError(error)) throw error;
 			this.hostDeliveryAttempts = { uuid, attempts: attempts + 1, failure: error.message };
 			if (attempts + 1 >= MAX_HOST_DELIVERY_ATTEMPTS) {

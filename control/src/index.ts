@@ -297,7 +297,7 @@ function createFileAccess(): FileAccess {
 			const file = Bun.file(path);
 			return { stream: file.stream(), size: file.size };
 		},
-		listFiles: (root) => (existsSync(root) ? collectFiles(root) : []),
+		listFiles: (root) => collectFiles(root),
 		fileSize: (path) => statSync(path, { throwIfNoEntry: false })?.size ?? null,
 		// The filesystem reports a failed write or removal only by throwing, so this boundary turns both into the same typed result the callers classify.
 		writeFile: async (path, bytes) => {
