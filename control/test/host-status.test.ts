@@ -26,6 +26,18 @@ describe("parseHostState", () => {
 		expect(state.error).toBe("image pull failed: unauthorized");
 	});
 
+	// The status document's step reaches the control plane log and its error becomes lastError, which every signed-in member reads, so both are bounded the way the state record's own text is.
+	test("caps the step and the error the status document reports", () => {
+		const long = "s".repeat(400);
+		const state = parseHostState(
+			JSON.stringify({ host: { phase: "failed", bootstrap_step: long, error: long } }),
+		);
+		expect(state.step?.length).toBe(303);
+		expect(state.error?.length).toBe(303);
+		expect(state.step?.endsWith("...")).toBe(true);
+		expect(state.error?.endsWith("...")).toBe(true);
+	});
+
 	test("reports no bootstrap step when the host status omits or mistypes it", () => {
 		expect(parseHostState("{}").step).toBeNull();
 		expect(parseHostState(JSON.stringify({ host: { bootstrap_step: 7 } })).step).toBeNull();
