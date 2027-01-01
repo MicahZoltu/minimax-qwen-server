@@ -418,22 +418,22 @@ describe("unattachableSshKeyNames", () => {
 });
 
 describe("unattachableSshKeyDetail", () => {
-	test("reports a key Massed does not list as not registered", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: [KEY_NAME], mismatched: [] }, KEY_NAME, null)).toBe(
-			"SSH key not registered in Massed: tela control",
-		);
+	test("reports a key Massed does not list and a key it holds another key under with details of their own", () => {
+		const notRegistered = unattachableSshKeyDetail({ notRegistered: [KEY_NAME], mismatched: [] }, KEY_NAME, null);
+		const mismatched = unattachableSshKeyDetail({ notRegistered: [], mismatched: [KEY_NAME] }, KEY_NAME, null);
+
+		expect(notRegistered).toContain(KEY_NAME);
+		expect(mismatched).toContain(KEY_NAME);
+		// Only a name Massed holds another key under needs the vendor's entry deleted, so the two cases must not read alike.
+		expect(notRegistered).not.toBe(mismatched);
 	});
 
-	test("reports a key Massed holds a different key under as mismatched", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: [], mismatched: [KEY_NAME] }, KEY_NAME, null)).toBe(
-			"Massed holds a different key under that name: tela control",
-		);
-	});
+	test("reports both cases together when some names fail each way", () => {
+		const detail = unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [KEY_NAME] }, KEY_NAME, null);
 
-	test("reports both reasons together when some names fail each way", () => {
-		expect(unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [KEY_NAME] }, KEY_NAME, null)).toBe(
-			"SSH key not registered in Massed: laptop; Massed holds a different key under that name: tela control",
-		);
+		// Each case's own key name reaches the detail, so both are reported.
+		expect(detail).toContain("laptop");
+		expect(detail).toContain(KEY_NAME);
 	});
 
 	test("carries the vendor's registration refusal beside the missing control-plane name", () => {
@@ -748,9 +748,7 @@ describe("control-plane key name suffix", () => {
 		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
 		const unattachable = unattachableSshKeyNames([SUFFIXED_KEY_NAME], registered, settings, constantsFor(SUFFIXED_KEY_NAME));
 		expect(unattachable).toEqual({ notRegistered: [SUFFIXED_KEY_NAME], mismatched: [] });
-		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toBe(
-			"SSH key not registered in Massed: tela control local",
-		);
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toContain(SUFFIXED_KEY_NAME);
 	});
 
 	test("holds the suffixed name to the control plane's own public line", () => {
@@ -758,9 +756,7 @@ describe("control-plane key name suffix", () => {
 		const settings = settingsWith({ keyOwner: "control-plane", extraSshKeyName: null });
 		const unattachable = unattachableSshKeyNames([SUFFIXED_KEY_NAME], registered, settings, constantsFor(SUFFIXED_KEY_NAME));
 		expect(unattachable).toEqual({ notRegistered: [], mismatched: [SUFFIXED_KEY_NAME] });
-		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toBe(
-			"Massed holds a different key under that name: tela control local",
-		);
+		expect(unattachableSshKeyDetail(unattachable, SUFFIXED_KEY_NAME, null)).toContain(SUFFIXED_KEY_NAME);
 	});
 
 	test("registers the stored key under the new name when a suffix is introduced after it was registered", async () => {

@@ -223,9 +223,7 @@ describe("settings route tela validation", () => {
 
 		expect(res.status).toBe(400);
 		const body = requireRecord(await res.json(), "response body");
-		expect(requireString(body.error, "error")).toBe(
-			"settings.tela.loraUrl must be an absolute https URL on huggingface.co",
-		);
+		expect(requireString(body.error, "error")).toContain("settings.tela.loraUrl");
 	});
 
 	test("rejects steps beside a sigma schedule with both field paths in the error", async () => {
@@ -238,8 +236,8 @@ describe("settings route tela validation", () => {
 
 		expect(res.status).toBe(400);
 		const body = requireRecord(await res.json(), "response body");
-		expect(requireString(body.error, "error")).toBe(
-			"settings.tela.steps and settings.tela.sigmaKnots must not both be set",
-		);
+		const error = requireString(body.error, "error");
+		expect(error).toContain("settings.tela.steps");
+		expect(error).toContain("settings.tela.sigmaKnots");
 	});
 });

@@ -698,22 +698,17 @@ describe("IdleWatchdog teardown", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
 		activity.global = base;
-		provisioner.reconcileOutcome = {
-			kind: "abandoned",
-			reason: "the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
-		};
+		// The reconcile's reason is the test's own here, so the case shows the tick keeping it on the decision and on the row; how many deliveries the bound allows is the reconcile's own case.
+		const abandonedReason = "the payload never landed in three attempts";
+		provisioner.reconcileOutcome = { kind: "abandoned", reason: abandonedReason };
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
 		const decision = await watchdog.runOnce(base + MINUTE);
 
 		expect(decision.action).toBe("teardown");
-		expect(decision.reason).toBe(
-			"the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
-		);
-		expect(provisioner.failureCalls).toEqual([
-			"the instance holds neither the payload archive nor the secrets document after 3 deliveries: the pushes landed and the instance installed nothing",
-		]);
+		expect(decision.reason).toBe(abandonedReason);
+		expect(provisioner.failureCalls).toEqual([abandonedReason]);
 		expect(provisioner.terminateCalls).toEqual([]);
 	});
 

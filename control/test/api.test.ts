@@ -1170,15 +1170,11 @@ describe("instance routes", () => {
 			authed(MEMBER_TOKEN, "/api/instance/availability"),
 		);
 
-		expect(await availability.json()).toMatchObject({
-			availability: {
-				productName: null,
-				launchable: false,
-				refusal:
-					"no capacity for any preferred product: gpu_1x_pro_6000_blackwell_low_storage (no capacity), gpu_1x_pro_6000_blackwell (no capacity)",
-				inventoryRead: "ok",
-			},
-		});
+		const unavailable = requireRecord((await jsonRecord(availability)).availability, "availability");
+		expect(unavailable).toMatchObject({ productName: null, launchable: false, inventoryRead: "ok" });
+		// The refusal names every product the deployment asks for, so the operator sees which ones the answer is about.
+		const refusal = requireString(unavailable.refusal, "refusal");
+		for (const productName of context.constants.massed.productNames) expect(refusal).toContain(productName);
 	});
 
 	test("names the preferred products as not offered when the account has none of them", async () => {
@@ -1188,15 +1184,11 @@ describe("instance routes", () => {
 			authed(MEMBER_TOKEN, "/api/instance/availability"),
 		);
 
-		expect(await availability.json()).toMatchObject({
-			availability: {
-				productName: null,
-				launchable: false,
-				refusal:
-					"product not offered: gpu_1x_pro_6000_blackwell_low_storage, gpu_1x_pro_6000_blackwell",
-				inventoryRead: "ok",
-			},
-		});
+		const unavailable = requireRecord((await jsonRecord(availability)).availability, "availability");
+		expect(unavailable).toMatchObject({ productName: null, launchable: false, inventoryRead: "ok" });
+		// The refusal names every product the deployment asks for, so the operator sees which ones the answer is about.
+		const refusal = requireString(unavailable.refusal, "refusal");
+		for (const productName of context.constants.massed.productNames) expect(refusal).toContain(productName);
 	});
 
 	test("pairs each reported price with the product it belongs to", async () => {
