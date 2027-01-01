@@ -937,8 +937,10 @@ describe("video submission", () => {
 		);
 		expect(res.status).toBe(500);
 		expectCors(res);
-		expect(harness.files.removedTrees).toHaveLength(1);
-		expect(requireString(harness.files.removedTrees[0], "removed tree").startsWith(`${INPUTS_ROOT}/`)).toBe(true);
+		expect(harness.files.removedTrees).toHaveLength(2);
+		for (const removed of harness.files.removedTrees) {
+			expect(requireString(removed, "removed tree").startsWith(`${INPUTS_ROOT}/`)).toBe(true);
+		}
 		expect(harness.files.files.size).toBe(0);
 		expect(store.listJobs()).toHaveLength(0);
 	});

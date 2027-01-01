@@ -94,11 +94,10 @@ describe("createTar", () => {
 	});
 
 	// A mode that is not permission bits is a bug in the caller of the encoder rather than a member name it cannot key, so it throws outside `TarError` and the fold that reports a member name as an archiving fault rethrows it instead.
-	test("refuses a mode carrying bits above permission bits", () => {
+	test("throws outside TarError for a mode that is not permission bits", () => {
 		for (const mode of [0o100755, -1, 1.5]) {
 			const failure = thrownBy(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode }]));
 
-			expect(failure instanceof Error).toBe(true);
 			expect(failure instanceof TarError).toBe(false);
 			if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
 			expect(failure.message).toContain("permission bits");

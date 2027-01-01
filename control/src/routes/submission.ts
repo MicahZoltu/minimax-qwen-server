@@ -33,7 +33,7 @@ export async function submitJob(
 	);
 	if (staged.kind === "over-cap") return { kind: "over-cap", message: staged.description };
 	if (staged.kind === "failed") {
-		// The caller learns only the description staged-inputs chose, while the `detail` reason stays in the log line: it carries the filesystem's own error, which names the inputs directory the control plane keeps its media in, the module's own refusal, or a rollback that could not remove the files already staged.
+		// The caller learns only the description staged-inputs chose, while the `detail` reason stays in the log line.
 		ctx.logger.warn("staging the request inputs failed", { error: staged.detail });
 		return { kind: "stage-failed", message: staged.description };
 	}

@@ -581,6 +581,8 @@ export class FakeFileAccess implements FileAccess {
 	readonly removedTrees: string[] = [];
 	writeFailure: string | null = null;
 	writesUntilFailure: number | null = null;
+	// The real leaf opens the file before the bytes go down, so a write that fails can leave a partial file at the path; the number of bytes of the failed write that land before the failure is reported.
+	partialWriteBytes: number | null = null;
 	removeFailure: string | null = null;
 	private writes = 0;
 
@@ -629,6 +631,7 @@ export class FakeFileAccess implements FileAccess {
 			this.writeFailure !== null &&
 			(this.writesUntilFailure === null || this.writes > this.writesUntilFailure)
 		) {
+			if (this.partialWriteBytes !== null) this.files.set(path, bytes.subarray(0, this.partialWriteBytes));
 			return { kind: "failed", description: this.writeFailure };
 		}
 		this.files.set(path, bytes);

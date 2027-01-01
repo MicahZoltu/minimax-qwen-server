@@ -275,11 +275,35 @@ describe("staging and releasing files", () => {
 		);
 
 		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
-		expect(result.description).not.toBe("nothing was stored");
+		expect(result.description).toBe("the files already staged could not be removed");
 		expect(result.description).not.toContain("device busy");
 		expect(result.detail).toContain(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
 		expect(result.detail).toContain("device busy");
 		expect(files.files.size).toBe(1);
+	});
+
+	// A write that fails after the file is open leaves a partial file under the inputs root, so the draft whose write failed is part of the rollback and the caller is still told nothing was stored.
+	test("removes the partial file a failed write left behind, not only the drafts staged before it", async () => {
+		const files = new FakeFileAccess();
+		files.writeFailure = `ENOSPC: no space left on device, write '${INPUTS_ROOT}/ref'`;
+		files.writesUntilFailure = 1;
+		files.partialWriteBytes = 1;
+		const result = await stageInputs(
+			files,
+			INPUTS_ROOT,
+			OWNER_ID,
+			[
+				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
+				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2, 3]) },
+			],
+			[],
+		);
+
+		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
+		expect(result.description).toBe("nothing was stored");
+		expect(result.detail).toBe(`ENOSPC: no space left on device, write '${INPUTS_ROOT}/ref'`);
+		expect(files.removedTrees).toHaveLength(2);
+		expect(files.files.size).toBe(0);
 	});
 
 	test("releases the files and clears the references that named them together", async () => {

@@ -255,19 +255,21 @@ export async function stageInputs(
 			const discard = await removeStagedFiles(files, inputsRoot, staged);
 			return stagingFailure("staged input reference is outside the inputs directory", discard);
 		}
-		const written = await files.writeFile(path, draft.bytes);
-		if (written.kind === "failed") {
-			const discard = await removeStagedFiles(files, inputsRoot, staged);
-			return stagingFailure(written.description, discard);
-		}
-		staged.push({
+		const record: StagedInputRecord = {
 			index: draft.index,
 			position: draft.position,
 			ref,
 			mime: draft.mime,
 			target: draft.target,
 			ownerUserId,
-		});
+		};
+		const written = await files.writeFile(path, draft.bytes);
+		if (written.kind === "failed") {
+			// The leaf opens the file before the bytes go down, so a failed write can leave a partial file under the inputs root that only the rollback removes.
+			const discard = await removeStagedFiles(files, inputsRoot, [...staged, record]);
+			return stagingFailure(written.description, discard);
+		}
+		staged.push(record);
 	}
 	return { kind: "staged", inputs: staged };
 }
@@ -286,8 +288,8 @@ async function removeStagedFiles(
 	return { kind: "discarded" };
 }
 
-// The rollback's own outcome belongs to the failure, so a staged file the rollback could not remove reaches the log line beside the reason staging failed instead of being discarded, and the refusal the caller reads does not claim nothing was stored.
-function stagingFailure(detail: string, discard: StagedInputDiscard): StagingResult {
+// The rollback's own outcome belongs to the failure, so a file the rollback could not remove reaches the log line beside the reason staging failed instead of being discarded.
+function stagingFailure(detail: string, discard: StagedInputDiscard): Extract<StagingResult, { kind: "failed" }> {
 	if (discard.kind === "discarded") return { kind: "failed", description: STAGING_FAILED, detail };
 	return {
 		kind: "failed",

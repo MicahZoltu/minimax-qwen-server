@@ -1157,7 +1157,7 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// The boot chain probes SSH in two windows — the first, and one after a Massed restart — and both of them settle here, where a null answer means the chain continues to payload delivery.
+	// The boot chain probes SSH in two windows — the first, and one after a Massed restart — and both of them settle here: null is this method's keep-going answer, and everything else is the settled record.
 	private async awaitSshReachable(stamp: RecordStamp): Promise<InstanceRecord | null> {
 		let outcome = await this.pollSshOnce(stamp);
 		if (outcome.kind === "unreachable") {
