@@ -27,7 +27,7 @@ Do not claim a script ran on hardware it did not run on.
 
 ## Testing and validation
 
-`AGENTS.md` "Testing Policy" is the rule for what the suite covers, and `AGENTS.md` "In-memory tests only" is the one exception for the shell decision-logic tests, including what they stub; a shell script's fail-fast check stays a runtime check in the script (`AGENTS.md` "Shell scripts fail fast at runtime, and that is not a test"), and the suite does not stand in for it.
+`AGENTS.md` "Testing Policy" is the rule for what the suite covers, and `AGENTS.md` "In-memory tests only" is the one exception for the shell decision-logic tests, including what they stub and stand in for; a shell script's fail-fast check stays a runtime check in the script (`AGENTS.md` "Shell scripts fail fast at runtime, and that is not a test"), and the suite does not stand in for it.
 
 Run before declaring work done:
 
