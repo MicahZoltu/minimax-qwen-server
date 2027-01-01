@@ -5,8 +5,8 @@ import {
 	createHostDelivery,
 	hostPayloadArchivePath,
 	hostSecretsPath,
-	renderHostSecretsDocument,
 	type HostDelivery,
+	type HostSecrets,
 } from "../src/provisioner/host-delivery.ts";
 import { isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
 import type { ExecOptions, ExecResult, SshTransport } from "../src/types.ts";
@@ -71,6 +71,15 @@ function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()): H
 	});
 }
 
+// The secrets document reaches the instance only on the secrets push, so these tests read back the bytes that push carries.
+async function pushedSecretsDocument(secrets: HostSecrets): Promise<string> {
+	const ssh = new RecordingSsh();
+	await makeDelivery(ssh).deliver(INSTANCE, secrets);
+	const push = ssh.calls[0];
+	if (push === undefined) throw new Error("expected the secrets document to be pushed");
+	return new TextDecoder().decode(push.bytes ?? new Uint8Array());
+}
+
 function probeAnswer(overrides: Record<string, string> = {}): string {
 	const fields: Record<string, string> = {
 		state: "present",
@@ -121,19 +130,16 @@ describe("host payload archive", () => {
 });
 
 describe("host secrets document", () => {
-	test("shell-quotes every value so a token with quotes or spaces stays one value", () => {
-		expect(renderHostSecretsDocument({ hfToken: "hf_it's here", telaApiKey: "engine-key" })).toBe(
+	test("shell-quotes every value so a token with quotes or spaces stays one value", async () => {
+		expect(await pushedSecretsDocument({ hfToken: "hf_it's here", telaApiKey: "engine-key" })).toBe(
 			"HF_TOKEN='hf_it'\\''s here'\nTELA_API_KEY='engine-key'\n",
 		);
 	});
 
-	test("omits the Hugging Face token when the deployment has none", () => {
-		expect(renderHostSecretsDocument({ hfToken: null, telaApiKey: "engine-key" })).toBe(
-			"TELA_API_KEY='engine-key'\n",
-		);
-		expect(renderHostSecretsDocument({ hfToken: "", telaApiKey: "engine-key" })).toBe(
-			"TELA_API_KEY='engine-key'\n",
-		);
+	test("omits the Hugging Face token when the deployment has none", async () => {
+		const expected = "TELA_API_KEY='engine-key'\n";
+		expect(await pushedSecretsDocument({ hfToken: null, telaApiKey: "engine-key" })).toBe(expected);
+		expect(await pushedSecretsDocument({ hfToken: "", telaApiKey: "engine-key" })).toBe(expected);
 	});
 });
 
@@ -158,7 +164,7 @@ describe("host delivery", () => {
 		}
 		expect(secrets.command).toContain("priv install -m 600 -o");
 		const document = new TextDecoder().decode(secrets.bytes ?? new Uint8Array());
-		expect(document).toBe(renderHostSecretsDocument({ hfToken: "hf_secret", telaApiKey: "engine-key" }));
+		expect(document).toBe("HF_TOKEN='hf_secret'\nTELA_API_KEY='engine-key'\n");
 		const archive = payload.bytes ?? new Uint8Array();
 		expect(archive[0]).toBe(0x1f);
 		expect(archive[1]).toBe(0x8b);

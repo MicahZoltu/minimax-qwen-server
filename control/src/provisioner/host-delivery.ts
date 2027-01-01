@@ -93,7 +93,7 @@ function hostStateProbeCommand(recordPath: string, secretsFile: string, archiveP
 }
 
 // The document is sourced by host/bootstrap.sh, so every value is shell-quoted: a token carrying a quote, a space, or a newline reaches the payload as one value instead of as shell syntax.
-export function renderHostSecretsDocument(secrets: HostSecrets): string {
+function renderHostSecretsDocument(secrets: HostSecrets): string {
 	const lines: string[] = [];
 	if (secrets.hfToken !== null && secrets.hfToken.length > 0) {
 		lines.push(`HF_TOKEN=${shellQuote(secrets.hfToken)}`);
