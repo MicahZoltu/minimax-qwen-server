@@ -317,7 +317,7 @@ type SshPollOutcome =
 	| { kind: "unreachable"; reason: string }
 	| { kind: "refused"; reason: string };
 
-function unreachableSshPollOutcome(outcome: never): never {
+function impossibleSshPollOutcome(outcome: never): never {
 	throw new Error(`unhandled ssh poll outcome: ${String(outcome)}`);
 }
 
@@ -1157,7 +1157,7 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// The boot chain probes SSH in two windows — the first, and one after a Massed restart — and both of them settle here, so an outcome added to the type reaches neither window unhandled: a reached instance returns null and the chain goes on to its payload delivery, and every other outcome returns the record the launch settled on.
+	// The boot chain probes SSH in two windows — the first, and one after a Massed restart — and both of them settle here, where a null answer means the chain continues to payload delivery.
 	private async awaitSshReachable(stamp: RecordStamp): Promise<InstanceRecord | null> {
 		let outcome = await this.pollSshOnce(stamp);
 		if (outcome.kind === "unreachable") {
@@ -1181,7 +1181,7 @@ export class InstanceProvisioner implements Provisioner {
 			case "unreachable":
 				return this.terminateAndFail(`SSH unreachable: ${outcome.reason}`);
 			default:
-				return unreachableSshPollOutcome(outcome);
+				return impossibleSshPollOutcome(outcome);
 		}
 	}
 
@@ -1212,7 +1212,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not; it carries no credential, so it is the one connection allowed to record the instance's host key.
-	// A destination the transport refuses is rethrown rather than answered as a probe failure, which is deliberate: the window that polls this ends the launch on it.
+	// A destination the transport refuses is rethrown rather than answered as a probe failure.
 	private async probeSsh(): Promise<string | null> {
 		try {
 			const target = this.sshTarget();

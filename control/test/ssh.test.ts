@@ -213,7 +213,7 @@ describe("SshCliTransport.exec", () => {
 		expect(runner.specs).toEqual([]);
 	});
 
-	// An empty host or login user names no destination any more than one carrying `@` does, and it is refused with the token's own typed error rather than a plain one, so the provisioner's fold classifies it instead of letting an unclassified error escape the tick.
+	// An empty host or login user names no destination any more than one carrying `@` does, and it is refused with the token's own typed error rather than a plain one, so the boot chain's probe fold settles the launch on the refusal instead of rethrowing an unclassified error out of the chain.
 	test("refuses a connect target with an empty host or login user as a destination refusal", async () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(options({ runner }));

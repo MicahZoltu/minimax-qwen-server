@@ -93,7 +93,7 @@ function requireUsableDestinationField(field: "user" | "host", value: string): v
 	throw new SshDestinationError(`ssh destination ${field} ${JSON.stringify(value)} must be a non-empty value carrying no "@", whitespace, or control character`);
 }
 
-// The whole of what a destination token may hold is stated and refused here, where the token is composed: ssh parses an argument beginning with `-` as an option rather than as the destination to reach, and splits `user@host` at the last `@`, so each half is checked on its own. The refusal is the transport's typed error because the callers that catch `SshError` and rethrow anything else fold it, which is what ends a probe window on the refusal instead of probing the target on.
+// The whole of what a destination token may hold is stated and refused here, where the token is composed: ssh parses an argument beginning with `-` as an option rather than as the destination to reach, and splits `user@host` at the last `@`, so each half is checked on its own. The refusal is the transport's typed error because the callers that catch `SshError` and rethrow anything else fold it.
 export function sshDestination(user: string, host: string): string {
 	requireUsableDestinationField("user", user);
 	requireUsableDestinationField("host", host);

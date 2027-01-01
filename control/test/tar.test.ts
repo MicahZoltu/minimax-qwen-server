@@ -93,22 +93,15 @@ describe("createTar", () => {
 		);
 	});
 
-	// A value that does not fit its field is a bug in the caller of the encoder rather than a member name it cannot key, so it throws outside `TarError` and the fold that reports a member name as an archiving fault rethrows it instead.
-	test("reports an internal field invariant outside the class a caller folds as a refusal of its data", () => {
-		const failure = thrownBy(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode: 0o100755 }]));
-
-		expect(failure instanceof Error).toBe(true);
-		expect(failure instanceof TarError).toBe(false);
-	});
-
+	// A mode that is not permission bits is a bug in the caller of the encoder rather than a member name it cannot key, so it throws outside `TarError` and the fold that reports a member name as an archiving fault rethrows it instead.
 	test("refuses a mode carrying bits above permission bits", () => {
-		expect(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode: 0o100755 }])).toThrow(
-			/permission bits/,
-		);
-		for (const mode of [-1, 1.5]) {
-			expect(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode }])).toThrow(
-				/permission bits/,
-			);
+		for (const mode of [0o100755, -1, 1.5]) {
+			const failure = thrownBy(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode }]));
+
+			expect(failure instanceof Error).toBe(true);
+			expect(failure instanceof TarError).toBe(false);
+			if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
+			expect(failure.message).toContain("permission bits");
 		}
 	});
 });

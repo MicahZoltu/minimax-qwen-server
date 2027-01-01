@@ -14,7 +14,7 @@ export interface TarEntry {
 
 const encoder = new TextEncoder();
 
-// A member the encoder cannot key is a refusal of what the caller handed it rather than a fault inside the encoder, so a caller that has to report it as its own named failure can tell it from a programming error, which this encoder reports as a plain `Error` and a fold over this class therefore rethrows.
+// `TarError` is the encoder's refusal of a member it cannot key, and anything else the encoder throws is a plain `Error` a fold over `TarError` rethrows.
 export class TarError extends Error {
 	constructor(message: string) {
 		super(message);

@@ -97,7 +97,7 @@ class FakeSsh implements SshTransport {
 	// A destination the transport refuses outright, scripted so a test can put the refusal in a later connect than the first.
 	destinationRefusal: SshDestinationError | null = null;
 
-	// The real transport refuses a destination ssh would read as something other than the destination the caller named, so the fake refuses it the same way instead of standing in for a connection ssh never makes.
+	// The real transport refuses a destination ssh would read as something other than the host the caller named, so the fake refuses it the same way instead of standing in for a connection ssh never makes.
 	async connect(target: SshTarget): Promise<void> {
 		if (this.destinationRefusal !== null) throw this.destinationRefusal;
 		sshDestination(target.user, target.host);
@@ -1530,7 +1530,7 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 
-	// The window after the restart ends the launch on a refused destination too: a refusal there is not a payload delivery fault, and a record that changed the destination inside the window must not reach the delivery with an unpinned target.
+	// The window after the restart ends the launch on a refused destination too, and the refusal is not a payload delivery fault.
 	test("ends the launch on a refused ssh target in the window after the restart", async () => {
 		massed.instance = massedInstance();
 		ssh.trueThrows = true;

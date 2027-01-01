@@ -257,6 +257,31 @@ describe("staging and releasing files", () => {
 		expect(files.files.size).toBe(0);
 	});
 
+	// A rollback that cannot remove what it already wrote leaves those files under the inputs root, so the refusal names that instead of telling the caller nothing was stored, and the rollback's own failure rides the detail the log line reads.
+	test("reports a rollback that could not remove the files it already wrote", async () => {
+		const files = new FakeFileAccess();
+		files.writeFailure = `EACCES: permission denied, open '${INPUTS_ROOT}/ref'`;
+		files.writesUntilFailure = 1;
+		files.removeFailure = "device busy";
+		const result = await stageInputs(
+			files,
+			INPUTS_ROOT,
+			OWNER_ID,
+			[
+				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
+				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2]) },
+			],
+			[],
+		);
+
+		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
+		expect(result.description).not.toBe("nothing was stored");
+		expect(result.description).not.toContain("device busy");
+		expect(result.detail).toContain(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
+		expect(result.detail).toContain("device busy");
+		expect(files.files.size).toBe(1);
+	});
+
 	test("releases the files and clears the references that named them together", async () => {
 		const files = new FakeFileAccess();
 		const staged = [record("ref-a"), record("ref-b", { index: 1, target: "refs" })];

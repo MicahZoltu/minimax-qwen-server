@@ -30,7 +30,7 @@ export class StagedInputError extends Error {
 	}
 }
 
-// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: either the filesystem's own error, which names where the control plane keeps its media, or this module's refusal of a reference it will not write.
+// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: the filesystem's own error, which names where the control plane keeps its media, this module's refusal of a reference it will not write, or the rollback's own failure to remove the files already staged.
 export type StagingResult =
 	| { kind: "staged"; inputs: StagedInputRecord[] }
 	| { kind: "over-cap"; description: string }
@@ -225,8 +225,10 @@ function stagedInputTotalBytes(
 	return total;
 }
 
-// The routes compose this description after their own prefix, so it names only what the refusal leaves behind, and a submission carrying several inputs reads no differently from one carrying a single input.
+// The routes compose these descriptions after their own prefix, so each names only what the refusal leaves behind, and a submission carrying several inputs reads no differently from one carrying a single input.
 const STAGING_FAILED = "nothing was stored";
+// A rollback that failed leaves the files already staged under the inputs root, so the caller is not told nothing was stored.
+const STAGING_CLEANUP_FAILED = "the files already staged could not be removed";
 
 export async function stageInputs(
 	files: StagedInputFiles,
@@ -250,17 +252,13 @@ export async function stageInputs(
 		const ref = newId();
 		const path = stagedInputPath(inputsRoot, ref);
 		if (path === null) {
-			await removeStagedFiles(files, inputsRoot, staged);
-			return {
-				kind: "failed",
-				description: STAGING_FAILED,
-				detail: "staged input reference is outside the inputs directory",
-			};
+			const discard = await removeStagedFiles(files, inputsRoot, staged);
+			return stagingFailure("staged input reference is outside the inputs directory", discard);
 		}
 		const written = await files.writeFile(path, draft.bytes);
 		if (written.kind === "failed") {
-			await removeStagedFiles(files, inputsRoot, staged);
-			return { kind: "failed", description: STAGING_FAILED, detail: written.description };
+			const discard = await removeStagedFiles(files, inputsRoot, staged);
+			return stagingFailure(written.description, discard);
 		}
 		staged.push({
 			index: draft.index,
@@ -286,6 +284,16 @@ async function removeStagedFiles(
 		if (removed.kind === "failed") return { kind: "failed", description: removed.description };
 	}
 	return { kind: "discarded" };
+}
+
+// The rollback's own outcome belongs to the failure, so a staged file the rollback could not remove reaches the log line beside the reason staging failed instead of being discarded, and the refusal the caller reads does not claim nothing was stored.
+function stagingFailure(detail: string, discard: StagedInputDiscard): StagingResult {
+	if (discard.kind === "discarded") return { kind: "failed", description: STAGING_FAILED, detail };
+	return {
+		kind: "failed",
+		description: STAGING_CLEANUP_FAILED,
+		detail: `${detail}; removing the staged files failed: ${discard.description}`,
+	};
 }
 
 // The one staged-input lifecycle rule: a job keeps its staged inputs until it is permanently finished or the client deleted it.
