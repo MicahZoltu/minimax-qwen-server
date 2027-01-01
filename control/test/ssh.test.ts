@@ -73,6 +73,10 @@ describe("SshCliTransport.exec", () => {
 		const argv = runner.spec(0).argv;
 		expect(argv[0]).toBe("ssh");
 		expect(argv).toContain("-T");
+		// No system ssh configuration takes part, so nothing an image's `/etc/ssh/ssh_config` names — a known-hosts file, a proxy command, a login user, or host-key algorithms — can admit, refuse, or re-route an instance in the control plane's place.
+		const configurationFileAt = argv.indexOf("-F");
+		expect(configurationFileAt).toBeGreaterThan(-1);
+		expect(argv[configurationFileAt + 1]).toBe("/dev/null");
 		expect(argv).toContain("BatchMode=yes");
 		expect(argv).toContain("PasswordAuthentication=no");
 		expect(argv).toContain("KbdInteractiveAuthentication=no");
@@ -205,6 +209,38 @@ describe("SshCliTransport.exec", () => {
 
 		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(failure.message).toContain("read as an option");
+		expect(runner.specs).toEqual([]);
+	});
+
+	// ssh splits the destination at its last `@`, so an address carrying one would re-point the login user at a host the caller never named, and the probe the transport lets record a host key would pin that host under this instance's uuid.
+	test("refuses a connect target whose address carries an at sign", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+
+		const failure = await ssh.connect({ ...TARGET, host: "evil@203.0.113.10" }).then(
+			() => new Error("expected the connect to refuse the target"),
+			(error: unknown) => error,
+		);
+
+		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("host");
+		expect(failure.message).toContain("evil@203.0.113.10");
+		expect(runner.specs).toEqual([]);
+	});
+
+	// A value carrying whitespace or a control character splits the argv token it lands in, so a login user carrying one is refused with the field and the value named.
+	test("refuses a connect target whose login user carries a control character", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+
+		const failure = await ssh.connect({ ...TARGET, user: "root\n-oProxyCommand=/bin/true" }).then(
+			() => new Error("expected the connect to refuse the target"),
+			(error: unknown) => error,
+		);
+
+		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("user");
+		expect(failure.message).toContain("\\n");
 		expect(runner.specs).toEqual([]);
 	});
 });

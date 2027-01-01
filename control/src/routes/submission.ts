@@ -1,6 +1,5 @@
 import type { AppContext } from "../context.ts";
 import { checkRetainedOutputs } from "../outputs/retention.ts";
-import { redactText } from "../redaction.ts";
 import { stageInputs, type StagedInputRecord } from "../staged-inputs.ts";
 import type { StagedInputDraft } from "../tela-request.ts";
 import type { Job, NewJob } from "../types.ts";
@@ -34,10 +33,9 @@ export async function submitJob(
 	);
 	if (staged.kind === "over-cap") return { kind: "over-cap", message: staged.description };
 	if (staged.kind === "failed") {
-		// The filesystem's own reason reaches the caller's error message, so a submission the server could not stage says why instead of only that it failed.
-		const message = redactText(staged.description);
-		ctx.logger.warn("staged input write failed", { error: staged.description });
-		return { kind: "stage-failed", message };
+		// The caller learns only that its inputs could not be stored, while the filesystem's own reason stays in the log line, because that reason names the directory the control plane keeps its media in.
+		ctx.logger.warn("staged input write failed", { error: staged.detail });
+		return { kind: "stage-failed", message: staged.description };
 	}
 	const job = ctx.queue.enqueue(buildJob(staged.inputs));
 	ctx.watchdog.touch(ownerUserId, "submit");

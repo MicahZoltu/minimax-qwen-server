@@ -607,7 +607,7 @@ export class FakeFileAccess implements FileAccess {
 		return { stream: new Blob([bytes]).stream(), size: bytes.byteLength };
 	}
 
-	// The real leaf lists through `readdirSync`, which reports a root it cannot open as an errno error while an empty directory lists as nothing: an absent root throws here the way it throws there, so a caller's `exists` guard is what keeps a missing directory from failing it.
+	// The real leaf lists through `readdirSync`, which reports a root it cannot open as an errno error while an empty directory lists as nothing: a root this fake holds nothing under throws the same errno here, so a caller branches on the listing's own error rather than on a probe of its own.
 	listFiles(root: string): string[] {
 		if (!this.exists(root)) throw missingError("scandir", root);
 		const out: string[] = [];

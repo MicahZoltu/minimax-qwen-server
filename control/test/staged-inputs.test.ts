@@ -234,9 +234,10 @@ describe("staging and releasing files", () => {
 		}
 	});
 
-	test("removes what it already wrote when a later write fails", async () => {
+	// The filesystem's own reason names the directory the control plane keeps its inputs in, so the caller's message is fixed and the reason rides alongside for the log line that reports the failure.
+	test("removes what it already wrote when a later write fails and keeps the filesystem's reason out of the caller's message", async () => {
 		const files = new FakeFileAccess();
-		files.writeFailure = "disk full";
+		files.writeFailure = `EACCES: permission denied, open '${INPUTS_ROOT}/ref'`;
 		files.writesUntilFailure = 1;
 		const result = await stageInputs(
 			files,
@@ -249,7 +250,10 @@ describe("staging and releasing files", () => {
 			[],
 		);
 
-		expect(result).toEqual({ kind: "failed", description: "disk full" });
+		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
+		expect(result.description).not.toContain(INPUTS_ROOT);
+		expect(result.description).not.toContain("EACCES");
+		expect(result.detail).toBe(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
 		expect(files.files.size).toBe(0);
 	});
 

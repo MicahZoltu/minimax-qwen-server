@@ -19,7 +19,7 @@ const HOST_SOURCE_DIR = "/host-source/host";
 const STATE_RECORD_PATH = "/scratch/state/host.env";
 const KNOWN_HOSTS_PATH = "/data/known_hosts";
 const INSTANCE = "instance-uuid-1";
-// The payload entry a launch's startup command hands the instance, read from the constant the launch command is built from so a rename shows up here as a failed delivery.
+// The payload entry a launch's startup command execs, read from the constant the launch command is built from so a rename shows up here as a failed delivery.
 // The archive keys its members under the directory this script sits in.
 const BOOTSTRAP_SCRIPT = controlConstants.host.bootstrapScript;
 
@@ -141,20 +141,33 @@ function archivedModes(archive: Uint8Array): Map<string, number> {
 	return modes;
 }
 
-// The archive member the delivery requires is the bootstrap script's own path under the payload directory, so a path that cannot name one is refused where the option is accepted rather than as a tar exception nothing above the delivery folds.
-describe("host delivery options", () => {
-	test("refuses a bootstrap script that cannot name an archive member", () => {
-		for (const bootstrapScript of [
-			"bootstrap.sh",
-			"/host/bootstrap.sh",
-			"host//bootstrap.sh",
-			"host/./bootstrap.sh",
-			"host/../bootstrap.sh",
-		]) {
-			expect(() => makeDelivery(new RecordingSsh(), hostFiles(), { bootstrapScript })).toThrow(
-				/bootstrap script/,
-			);
+describe("host payload build", () => {
+	test("fails the delivery as an archive fault for a bootstrap script the encoder cannot key", async () => {
+		for (const bootstrapScript of ["/host/bootstrap.sh", "host/./bootstrap.sh", "host/../bootstrap.sh"]) {
+			const ssh = new RecordingSsh();
+
+			const failure = await deliveryFailure(makeDelivery(ssh, hostFiles(), { bootstrapScript }));
+
+			if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+			expect(isSshHostKeyPinError(failure)).toBe(false);
+			expect(failure.message).toContain("the host payload could not be archived");
+			expect(ssh.calls).toEqual([]);
 		}
+	});
+
+	// Every member of the payload is keyed the same way, so a file whose name no ustar header can hold fails the delivery too instead of escaping the encoder unclassified.
+	test("fails the delivery as an archive fault for a payload file whose name is too long", async () => {
+		const files = hostFiles();
+		files.files.set(`${HOST_SOURCE_DIR}/${"a".repeat(120)}.png`, new TextEncoder().encode("x"));
+		const ssh = new RecordingSsh();
+
+		const failure = await deliveryFailure(makeDelivery(ssh, files));
+
+		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.message).toContain("the host payload could not be archived");
+		expect(failure.message).toContain("tar entry name is too long");
+		expect(ssh.calls).toEqual([]);
 	});
 });
 

@@ -47,7 +47,7 @@ async function capture(promise: Promise<unknown>): Promise<MassedApiError> {
 	throw new Error("expected the promise to reject");
 }
 
-// The client folds a decode failure into a non-retryable invalid response, so the decoders are read through their own error type here rather than as a bare message.
+// A decode the test expects to fail must fail with the decoder's own `MassedDecodeError` rather than with any other throw, so the test can assert the type as well as the message.
 function decodeFailure(value: unknown): MassedDecodeError {
 	try {
 		decodeRunningInstances(value);
@@ -223,12 +223,12 @@ describe("MassedClient instances", () => {
 		expect(padded).toBe(" Ubuntu ");
 	});
 
-	// The address is the other half of the `user@host` destination token, which ssh splits at its last `@`, so an address carrying one would re-point the login user.
-	test("rejects an instance address that would re-point the destination token", () => {
-		for (const ip of ["x@203.0.113.10", "203.0.113.10 ", "203.0.113.10\nssh-ed25519 AAAA"]) {
+	// The address is the other half of the `user@host` destination token, which ssh splits at its last `@`, so an address carrying one would re-point the login user; an empty address names no host, and it reaches the destination as it arrives rather than trimmed the way the login user is, so padding around it is no more usable.
+	test("rejects an instance address that would re-point or split the destination token", () => {
+		for (const ip of ["", "x@203.0.113.10", "203.0.113.10 ", " 203.0.113.10", "203.0.113.10\nssh-ed25519 AAAA"]) {
 			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-ip"), ip }] });
 			expect(failure).toBeInstanceOf(MassedDecodeError);
-			expect(failure.message).toMatch(/\.ip must not carry "@", whitespace, or a control character/);
+			expect(failure.message).toMatch(/\.ip must not be empty or carry "@", whitespace, or a control character/);
 		}
 	});
 

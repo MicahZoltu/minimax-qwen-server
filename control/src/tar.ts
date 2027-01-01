@@ -14,6 +14,14 @@ export interface TarEntry {
 
 const encoder = new TextEncoder();
 
+// A member the encoder cannot key is a refusal of what the caller handed it rather than a fault inside the encoder, so a caller that has to report it as its own named failure can tell it from a programming error.
+export class TarError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = new.target.name;
+	}
+}
+
 function paddedLength(size: number): number {
 	const remainder = size % BLOCK_SIZE;
 	return remainder === 0 ? size : size + (BLOCK_SIZE - remainder);
@@ -26,27 +34,27 @@ function writeText(header: Uint8Array, offset: number, text: string): void {
 // Tar numbers are octal and NUL-terminated; a value that does not fit its field is a bug in the caller rather than something to truncate.
 function writeOctalField(header: Uint8Array, offset: number, width: number, value: number): void {
 	if (!Number.isInteger(value) || value < 0) {
-		throw new Error(`tar field value is not a non-negative integer: ${value}`);
+		throw new TarError(`tar field value is not a non-negative integer: ${value}`);
 	}
 	const digits = value.toString(8);
-	if (digits.length > width - 1) throw new Error(`tar field overflow: ${value}`);
+	if (digits.length > width - 1) throw new TarError(`tar field overflow: ${value}`);
 	writeText(header, offset, digits.padStart(width - 1, "0"));
 	header[offset + width - 1] = 0;
 }
 
 function validateMode(mode: number): void {
 	if (!Number.isInteger(mode) || mode < 0 || mode > MODE_BITS) {
-		throw new Error(`tar entry mode is not permission bits: ${mode}`);
+		throw new TarError(`tar entry mode is not permission bits: ${mode}`);
 	}
 }
 
 function splitName(name: string): { prefix: string; name: string } {
 	if (name.length === 0 || name.startsWith("/")) {
-		throw new Error(`tar entry name is not relative: ${name}`);
+		throw new TarError(`tar entry name is not relative: ${name}`);
 	}
 	for (const segment of name.split("/")) {
 		if (segment.length === 0 || segment === "." || segment === "..") {
-			throw new Error(`tar entry name has an unusable segment: ${name}`);
+			throw new TarError(`tar entry name has an unusable segment: ${name}`);
 		}
 	}
 	if (encoder.encode(name).byteLength <= NAME_MAX) return { prefix: "", name };
@@ -58,7 +66,7 @@ function splitName(name: string): { prefix: string; name: string } {
 			return { prefix, name: rest };
 		}
 	}
-	throw new Error(`tar entry name is too long: ${name}`);
+	throw new TarError(`tar entry name is too long: ${name}`);
 }
 
 function headerFor(entry: TarEntry): Uint8Array {

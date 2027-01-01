@@ -28,6 +28,7 @@ import {
 import {
 	type SshHostKeyPinError,
 	hostScriptCommand,
+	isSshDestinationError,
 	isSshError,
 	isSshHostKeyPinError,
 	resolveSshUser,
@@ -309,11 +310,12 @@ interface BootPoll {
 	error: string | null;
 }
 
-// The outcome of one SSH probe window; an unreachable window carries the last probe's reason, so the record names what kept SSH from answering instead of only that it did not.
+// The outcome of one SSH probe window; an unreachable window carries the last probe's reason, so the record names what kept SSH from answering instead of only that it did not, and a refused window carries the transport's refusal of the destination itself, which no further probe can change.
 type SshPollOutcome =
 	| { kind: "reachable" }
 	| { kind: "superseded" }
-	| { kind: "unreachable"; reason: string };
+	| { kind: "unreachable"; reason: string }
+	| { kind: "refused"; reason: string };
 
 // The host treats the quadruple as a path under its models root, so an invalid stored link fails here rather than reaching the host with a partial value; launchRefusal refuses the same link before a launch calls this.
 // The provisioner owns the host layout, so the loras/ destination is composed here from the link's file name rather than by the settings parser.
@@ -952,6 +954,8 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			const ssh = await this.pollSshOnce(stamp);
 			if (ssh.kind === "superseded") return this.currentRecord();
+			// A target the transport refuses is no host that failed to answer, so no restart can make it answer and the launch ends on the refusal instead of on an unreachable host.
+			if (ssh.kind === "refused") return this.terminateAndFail(`SSH target refused: ${ssh.reason}`);
 			if (ssh.kind === "unreachable") {
 				const settledBeforeRestart = this.supersededRecord(stamp);
 				if (settledBeforeRestart !== null) return settledBeforeRestart;
@@ -1166,7 +1170,14 @@ export class InstanceProvisioner implements Provisioner {
 		let warned = false;
 		for (;;) {
 			if (this.supersededRecord(stamp) !== null) return { kind: "superseded" };
-			const failure = await this.probeSsh();
+			let failure: string | null;
+			try {
+				failure = await this.probeSsh();
+			} catch (error) {
+				// A destination the transport refuses is not a probe that failed, so the window ends on it instead of spending its whole timeout probing a target no connection can use.
+				if (isSshDestinationError(error)) return { kind: "refused", reason: error.message };
+				throw error;
+			}
 			if (this.supersededRecord(stamp) !== null) return { kind: "superseded" };
 			if (failure === null) return { kind: "reachable" };
 			this.log.debug("ssh probe failed", { error: failure });
@@ -1181,6 +1192,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	// A probe that answered is null, so a caller branches on one value: either SSH worked or the returned reason says why it did not; it carries no credential, so it is the one connection allowed to record the instance's host key.
+	// A target the transport refuses outright leaves this as the transport's typed error, because no later probe of the same target can answer and the caller ends the launch on it.
 	private async probeSsh(): Promise<string | null> {
 		try {
 			const target = this.sshTarget();
@@ -1192,6 +1204,7 @@ export class InstanceProvisioner implements Provisioner {
 			if (result.code === 0) return null;
 			return sshProbeReason(result, this.operatorLocalValues(target));
 		} catch (error) {
+			if (isSshDestinationError(error)) throw error;
 			if (!isSshError(error) && !(error instanceof ProvisionError)) throw error;
 			return errorMessage(error);
 		}

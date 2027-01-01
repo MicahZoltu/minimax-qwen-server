@@ -65,6 +65,13 @@ export function isSshHostKeyPinError(error: unknown): error is SshHostKeyPinErro
 	return error instanceof SshHostKeyPinError;
 }
 
+// A destination the transport refuses outright is not a host that failed to answer: no connection to that target can ever be made, so the caller that owns the instance ends the launch on the refusal instead of spending its whole probe window on it.
+export class SshDestinationError extends SshError {}
+
+export function isSshDestinationError(error: unknown): error is SshDestinationError {
+	return error instanceof SshDestinationError;
+}
+
 // The pin an instance uuid has is the line whose host field is that uuid: every connection sets HostKeyAlias to the alias, and the HashKnownHosts=no the connection passes is what keeps that entry literal, because an ssh configuration that hashes known-host entries writes a |1|salt|hash line this check cannot match. ssh reports a pin it could not record only as a warning and still exits zero, so the entry itself is what answers whether the pin exists.
 export function knownHostsHasPin(knownHostsText: string, alias: string): boolean {
 	if (alias.length === 0) return false;
@@ -80,10 +87,20 @@ export function hostScriptCommand(path: string, args: readonly string[] = []): s
 	return ["bash", shellQuote(path), ...args.map((arg) => shellQuote(arg))].join(" ");
 }
 
-// ssh parses any argument beginning with `-` as an option, so a destination whose login user begins with one would be read as another flag instead of the host to reach; the refusal is the transport's typed error because every caller folds that and rethrows anything else.
+// The token ssh reads is one argument split at its last `@`, so a half carrying `@`, whitespace, or a control character would reach a login user or a host the transport was never asked for; the value is quoted with JSON.stringify so a control character names itself in the message instead of reaching the log raw.
+function requireUsableDestinationField(field: "user" | "host", value: string): void {
+	if (value.length > 0 && !/[@\s\u0000-\u001f\u007f-\u009f]/.test(value)) return;
+	throw new SshDestinationError(`ssh destination ${field} ${JSON.stringify(value)} must be a non-empty value carrying no "@", whitespace, or control character`);
+}
+
+// The whole of what a destination token may hold is stated and refused here, where the token is composed: ssh parses an argument beginning with `-` as an option rather than as the host to reach, and splits `user@host` at the last `@`, so each half is checked on its own. The refusal is the transport's typed error because every caller folds that and rethrows anything else, and the provisioner ends a launch on it rather than probing a target no connection can use.
 export function sshDestination(user: string, host: string): string {
+	requireUsableDestinationField("user", user);
+	requireUsableDestinationField("host", host);
 	const destination = `${user}@${host}`;
-	if (destination.startsWith("-")) throw new SshError("ssh destination would be read as an option");
+	if (destination.startsWith("-")) {
+		throw new SshDestinationError(`ssh destination ${JSON.stringify(destination)} would be read as an option`);
+	}
 	return destination;
 }
 
@@ -95,6 +112,9 @@ export function resolveSshUser(reported: string | null, fallback: string): strin
 
 export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin): string[] {
 	return [
+		// No system ssh configuration takes part: an image's `/etc/ssh/ssh_config` can name its own known-hosts file, proxy command, login user, or host-key algorithms, and any of those would admit, refuse, or re-route an instance in the control plane's place, so `-F /dev/null` leaves the options below as the whole of what the connection asks for.
+		"-F",
+		"/dev/null",
 		"-o",
 		"BatchMode=yes",
 		"-o",
@@ -295,7 +315,7 @@ export class SshCliTransport implements SshTransport {
 		if (target.hostKeyAlias.length === 0) {
 			throw new Error("ssh host key alias is required");
 		}
-		// Every precondition of a usable target is refused here rather than at the first exec, so a successful connect means the destination the transport builds is one ssh reads as the host to reach.
+		// A target whose destination token is unusable is refused when it is accepted rather than at the first exec, where ssh would read it as a host the caller never named; the value is discarded because each exec builds the destination from the target again, and this refusal is the transport's typed error because the provisioner ends a launch on it instead of probing on.
 		sshDestination(target.user, target.host);
 		this.target = target;
 		this.closed = false;

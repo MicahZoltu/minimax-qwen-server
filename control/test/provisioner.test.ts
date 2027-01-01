@@ -28,7 +28,7 @@ import {
 import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
 import { FakeFileAccess } from "./fakes.ts";
-import { SshError, SshHostKeyPinError } from "../src/remote/ssh.ts";
+import { SshError, SshHostKeyPinError, sshDestination } from "../src/remote/ssh.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type {
 	ExecOptions,
@@ -94,7 +94,9 @@ class FakeSsh implements SshTransport {
 	statusQueue: ExecResult[] = [];
 	lastStatus: ExecResult = { code: 1, stdout: "", stderr: "no status" };
 
+	// The real transport refuses a destination ssh would read as something other than the host the caller named, so the fake refuses it the same way instead of standing in for a connection ssh never makes.
 	async connect(target: SshTarget): Promise<void> {
+		sshDestination(target.user, target.host);
 		this.connectCalls += 1;
 		this.targets.push(target);
 	}
@@ -1504,6 +1506,23 @@ describe("InstanceProvisioner failure modes", () => {
 		expect(record.status).toBe("error");
 		expect(record.lastError).toContain("SSH unreachable");
 		expect(massed.restartCalls).toEqual([["uuid-1"]]);
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+	});
+
+	// An address ssh would split at its own `@` reaches a host this launch never chose, so the target is refused outright: the launch ends on that refusal with no probe run and no restart, instead of the target reading as an unreachable host the window keeps probing.
+	test("ends the launch on a refused ssh target instead of probing it as unreachable", async () => {
+		massed.instance = massedInstance({ ip: "evil@203.0.113.10" });
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		const lastError = record.lastError ?? "";
+		expect(lastError).toContain("SSH target refused");
+		expect(lastError).toContain("evil@203.0.113.10");
+		expect(lastError).not.toContain("SSH unreachable");
+		expect(ssh.execCalls).toEqual([]);
+		expect(massed.restartCalls).toEqual([]);
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 	});
 

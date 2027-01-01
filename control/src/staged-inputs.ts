@@ -30,10 +30,11 @@ export class StagedInputError extends Error {
 	}
 }
 
+// A staging failure answers the caller with a fixed `description` and keeps the filesystem's own reason in `detail`, which only the log line that reports the failure reads, because that reason names where the control plane keeps its media.
 export type StagingResult =
 	| { kind: "staged"; inputs: StagedInputRecord[] }
 	| { kind: "over-cap"; description: string }
-	| { kind: "failed"; description: string };
+	| { kind: "failed"; description: string; detail: string };
 
 export type StagedInputDiscard = { kind: "discarded" } | { kind: "failed"; description: string };
 
@@ -43,7 +44,7 @@ export type StagedInputFileResult = { kind: "ok" } | { kind: "failed"; descripti
 export interface StagedInputFiles {
 	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
 	removeTree(path: string): Promise<StagedInputFileResult>;
-	// The leaf throws the platform's errno when the root is absent or cannot be listed, never answering an empty listing, so a caller that tolerates an absent root branches on that errno from the listing itself and does not probe with `exists` first, because `exists` folds every stat failure — a permission fault on the root included — into false.
+	// The leaf throws the platform's errno when the root is absent or cannot be listed, never answering an empty listing, so a caller that tolerates an absent root branches on that errno from the listing itself.
 	listFiles(root: string): string[];
 	fileSize(path: string): number | null;
 }
@@ -224,6 +225,8 @@ function stagedInputTotalBytes(
 	return total;
 }
 
+const STAGING_FAILED = "the server could not store the uploaded input";
+
 export async function stageInputs(
 	files: StagedInputFiles,
 	inputsRoot: string,
@@ -247,12 +250,16 @@ export async function stageInputs(
 		const path = stagedInputPath(inputsRoot, ref);
 		if (path === null) {
 			await removeStagedFiles(files, inputsRoot, staged);
-			return { kind: "failed", description: "staged input reference is outside the inputs directory" };
+			return {
+				kind: "failed",
+				description: STAGING_FAILED,
+				detail: "staged input reference is outside the inputs directory",
+			};
 		}
 		const written = await files.writeFile(path, draft.bytes);
 		if (written.kind === "failed") {
 			await removeStagedFiles(files, inputsRoot, staged);
-			return { kind: "failed", description: written.description };
+			return { kind: "failed", description: STAGING_FAILED, detail: written.description };
 		}
 		staged.push({
 			index: draft.index,
@@ -339,27 +346,25 @@ export async function pruneUnreferencedStagedInputs(
 			if (path !== null) keep.add(path);
 		}
 	}
-	const candidates = new Set<string>();
 	// A deployment that has staged nothing has no inputs directory yet, which the listing reports as an absent root rather than as an empty directory; any other errno is a root this process may not list, and the prune reports that as a failure instead of ending the boot that called it.
-	let listingFailure: StagedInputDiscard | null = null;
+	let listing: string[] = [];
+	let listingFailure: string | null = null;
 	try {
-		for (const file of files.listFiles(inputsRoot)) {
-			const rel = relative(root, resolve(file));
-			// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
-			if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
-			const path = stagedInputPath(inputsRoot, rel);
-			if (path !== null) candidates.add(path);
-		}
+		listing = files.listFiles(inputsRoot);
 	} catch (error) {
 		if (!isFileSystemError(error)) throw error;
-		if (error.code !== "ENOENT") {
-			listingFailure = {
-				kind: "failed",
-				description: `the staged inputs directory ${inputsRoot} could not be listed: ${describeFileSystemError(error)}`,
-			};
-		}
+		if (error.code !== "ENOENT") listingFailure = `the staged inputs directory ${inputsRoot} could not be listed: ${describeFileSystemError(error)}`;
 	}
-	let result: StagedInputDiscard = listingFailure ?? { kind: "discarded" };
+	const candidates = new Set<string>();
+	for (const file of listing) {
+		const rel = relative(root, resolve(file));
+		// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
+		if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
+		const path = stagedInputPath(inputsRoot, rel);
+		if (path !== null) candidates.add(path);
+	}
+	let result: StagedInputDiscard = { kind: "discarded" };
+	if (listingFailure !== null) result = { kind: "failed", description: listingFailure };
 	for (const candidate of candidates) {
 		if (keep.has(candidate)) continue;
 		const removed = await files.removeTree(candidate);

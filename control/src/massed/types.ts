@@ -343,9 +343,9 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	}
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
-	// The address is the other half of the `user@host` destination token and ssh splits that token at its last `@`, so an address carrying one would re-point the login user.
-	if (isString(ip) && (ip.includes("@") || hasWhitespaceOrControlCharacter(ip))) {
-		throw invalidPayload(`${where}.ip must not carry "@", whitespace, or a control character`);
+	// The address is the other half of the `user@host` destination token, so an empty address names no host at all and an address carrying `@` would re-point the login user ssh splits that token at; unlike the login user, whose resolution trims before the destination is composed, the address reaches the destination as it arrives, so padding the vendor sends around it is refused here rather than normalized away.
+	if (isString(ip) && (ip.length === 0 || ip.includes("@") || hasWhitespaceOrControlCharacter(ip))) {
+		throw invalidPayload(`${where}.ip must not be empty or carry "@", whitespace, or a control character`);
 	}
 	if (!isString(status)) throw invalidPayload(`${where}.status must be a string`);
 	if (!isBoolean(osBooted) && !isFiniteNumber(osBooted)) {

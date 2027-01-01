@@ -6,7 +6,7 @@ import { describeFileSystemError, isFileSystemError } from "../models/support.ts
 import type { OperatorLocalValues } from "../redaction.ts";
 import { SshError, SshHostKeyPinError, knownHostsHasPin, shellQuote, stderrExcerpt } from "../remote/ssh.ts";
 import type { FileAccess } from "../router.ts";
-import { createTar, type TarEntry } from "../tar.ts";
+import { TarError, createTar, type TarEntry } from "../tar.ts";
 import type { ExecResult, SshTransport } from "../types.ts";
 
 const HOST_SCRIPT_MODE = 0o755;
@@ -160,7 +160,17 @@ async function buildHostPayload(
 	if (!entries.some((entry) => entry.name === bootstrapScript)) {
 		throw new SshError(`the host payload source ${hostDir} holds no ${bootstrapScript}`);
 	}
-	return gzipSync(createTar(entries));
+	return archivePayload(entries);
+}
+
+// The tar encoder is the one statement of what a member name may hold — relative, no empty, `.`, or `..` segment, and short enough for a ustar header — and it reports a member it cannot key by throwing a `TarError` that nothing above the delivery folds, so the refusal is translated here, where every member of the archive is keyed, into the transport's typed error; an exception outside that class is a programming error and propagates.
+function archivePayload(entries: readonly TarEntry[]): Uint8Array {
+	try {
+		return gzipSync(createTar(entries));
+	} catch (error) {
+		if (!(error instanceof TarError)) throw error;
+		throw new SshError(`the host payload could not be archived: ${error.message}`, { cause: error });
+	}
 }
 
 // ssh carries the file bytes on stdin, so no credential enters the remote command line, the instance's process list, or anything Massed echoes back; the temp file and the rename that follows it keep a half-written file from ever appearing under the final name.
@@ -199,17 +209,7 @@ function sshExitFailure(step: string, result: ExecResult, operatorLocalValues: O
 	return new SshError(`host ${step} exit ${result.code}${detail}`);
 }
 
-// The archive member the delivery requires is the bootstrap script's own path under the payload directory, and the tar encoder refuses a member that is absolute or carries an empty, `.`, or `..` segment with a plain Error that nothing above the delivery folds, so a path that cannot name a member is refused here rather than escaping as an unclassified exception.
-function assertBootstrapMember(bootstrapScript: string): void {
-	const segments = bootstrapScript.split("/");
-	const hasUnusableSegment = segments.some((segment) => segment === "" || segment === "." || segment === "..");
-	if (bootstrapScript.startsWith("/") || hasUnusableSegment || segments.length < 2) {
-		throw new Error(`host payload bootstrap script must be a relative path inside a directory: ${bootstrapScript}`);
-	}
-}
-
 export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
-	assertBootstrapMember(options.bootstrapScript);
 	const archivePath = hostPayloadArchivePath(options.payloadDir);
 	const secretsFile = hostSecretsPath(options.payloadDir);
 	const secretsCommand = secretsPushCommand(options.payloadDir, secretsFile);
