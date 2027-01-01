@@ -146,6 +146,15 @@ describe("parseHostStateRecord", () => {
 		expect(parsed?.error?.endsWith("...")).toBe(true);
 	});
 
+	// The step becomes the abandon reason the watchdog settles the record with and an unreadable line becomes a log line on every tick, so the record's own text is bounded wherever the parser turns it into a message.
+	test("caps the step and the unreadable line that reach a message", () => {
+		const long = "s".repeat(400);
+		const parsed = parseHostStateRecord(record({ phase: "failed", step: long }));
+		expect(parsed?.step.length).toBe(303);
+		expect(parsed?.step.endsWith("...")).toBe(true);
+		expect(() => parseHostStateRecord(long)).toThrow(/unreadable line: s{300}\.\.\.$/);
+	});
+
 	// A phase or line the probe never prints is a defect in the probe or a record the host wrote in a vocabulary this build does not read, so it fails the read instead of being taken for a state the reconcile acts on.
 	test("fails a read whose phase it does not know or whose lines it cannot bind", () => {
 		expect(() => parseHostStateRecord(record({ phase: "draining-somewhere" }))).toThrow(HostStatusError);

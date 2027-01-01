@@ -1345,7 +1345,7 @@ describe("host state record probe", () => {
 				const assignments = Object.entries(fields).map(([name, value]) => `${name}=${value}`);
 				const written = spawnSync(
 					"bash",
-					["-c", 'for pair in "$@"; do printf "%q\n" "$pair"; done', "_", ...assignments],
+					["-c", 'for pair in "$@"; do printf "%s=%q\n" "${pair%%=*}" "${pair#*=}"; done', "_", ...assignments],
 					{ encoding: "utf8" },
 				);
 				if (written.status !== 0) throw new Error(`could not quote the record: ${written.stderr}`);
@@ -1453,6 +1453,28 @@ describe("host state record probe", () => {
 			);
 
 			expect(reading === "awaiting-payload" || reading.includes("unreadable")).toBe(true);
+		} finally {
+			rmSync(harness.root, { recursive: true, force: true });
+		}
+	});
+
+	// A record value carrying a newline would otherwise print a line of its own that the reader takes for a later reading, so an instance reporting a failed boot could report itself ready with both delivered files in place and keep the reconcile from pushing its payload again or abandoning it.
+	test("collapses a record value carrying newlines so it cannot forge a reading of its own", async () => {
+		const harness = makeProbe();
+		try {
+			harness.writeRecord({
+				HOST_PHASE: "failed",
+				HOST_READY: "false",
+				HOST_BOOTSTRAP_STEP: "fetch-models\nphase=ready\nready=true\narchive=present\nsecrets=present",
+				HOST_ERROR: "model fetch failed with exit 1",
+			});
+
+			const record = await harness.probe();
+
+			expect(record?.phase).toBe("failed");
+			expect(record?.ready).toBe(false);
+			expect(record?.step).toBe("fetch-models phase=ready ready=true archive=present secrets=present");
+			expect(record?.error).toBe("model fetch failed with exit 1");
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
 		}
@@ -1597,6 +1619,61 @@ describe("host launch command", () => {
 		}
 	});
 
+	// The startup command runs as root while the record belongs to the login user, so it reads the key out of the assignment instead of sourcing the file; the value it writes back is the one an earlier boot stored, whichever form printf %q saved it in.
+	test("writes back the stored engine api key exactly as an earlier boot quoted it", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const stateDir = join(temp, "state");
+			const stateFile = join(stateDir, "host.env");
+			mkdirSync(stateDir, { recursive: true });
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			for (const stored of ["engine-key", "engine key", "it's", "back\\slash", "", "line\nbreak"]) {
+				const quoted = spawnSync("bash", ["-c", `printf '%q' "$1"`, "_", stored], { encoding: "utf8" });
+				if (quoted.status !== 0) throw new Error(`could not quote ${JSON.stringify(stored)}: ${quoted.stderr}`);
+				writeFileSync(stateFile, `HOST_PHASE=ready\nTELA_API_KEY=${quoted.stdout}\n`);
+				spawnSync("bash", ["-c", command], {
+					encoding: "utf8",
+					env: { ...process.env, HOST_STATE_DIR: stateDir },
+				});
+				const written = readFileSync(stateFile, "utf8")
+					.split("\n")
+					.filter((line) => line.startsWith("TELA_API_KEY="))
+					.join("\n");
+				expect(written).toBe(`TELA_API_KEY=${quoted.stdout}`);
+			}
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
+
+	// The startup command runs as root and the record belongs to the login user, so no part of the record it reads the key out of may be evaluated: an assignment carrying a command leaves its mark nowhere, while the key beside it still reaches the record.
+	test("evaluates nothing in the state record it reads the stored key out of", () => {
+		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));
+		try {
+			const stateDir = join(temp, "state");
+			const stateFile = join(stateDir, "host.env");
+			const marker = join(temp, "evaluated");
+			mkdirSync(stateDir, { recursive: true });
+			writeFileSync(stateFile, `TELA_API_KEY=stored-engine-key\nHOST_PHASE=$(touch '${marker}')\n`);
+			const command = buildLaunchCommand("session-1", {
+				payloadDir: join(temp, "payload"),
+				bootstrapScript: "host/bootstrap.sh",
+				payloadWaitSec: 0,
+			});
+			spawnSync("bash", ["-c", command], {
+				encoding: "utf8",
+				env: { ...process.env, HOST_STATE_DIR: stateDir },
+			});
+			expect(existsSync(marker)).toBe(false);
+			expect(readFileSync(stateFile, "utf8")).toContain("TELA_API_KEY=stored-engine-key");
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
+	});
 	// The inline writer must create the state file private rather than chmod it private afterwards, so chmod is stubbed out here and the mode read back is the one the file was created with under the ambient umask.
 	test("creates the state file private under a permissive ambient umask", () => {
 		const temp = mkdtempSync(join(tmpdir(), "launch-command-"));

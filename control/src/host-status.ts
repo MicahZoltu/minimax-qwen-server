@@ -54,11 +54,15 @@ export interface HostStateRecord {
 	secretsPresent: boolean;
 }
 
-// The record's error text reaches lastError, which every signed-in member reads, so it is bounded here the way the ssh, guard, and tunnel excerpts are.
-const MAX_RECORD_ERROR_CHARS = 300;
+// Every piece of the record's own text reaches lastError, which every signed-in member reads, or a line the watchdog logs on every tick, so each one is bounded here the way the ssh, guard, and tunnel excerpts are.
+const MAX_RECORD_TEXT_CHARS = 300;
 
 function isHostPhase(value: string | undefined): value is HostPhase {
 	return HOST_PHASES.some((phase) => phase === value);
+}
+
+function boundedRecordText(text: string): string {
+	return text.length > MAX_RECORD_TEXT_CHARS ? `${text.slice(0, MAX_RECORD_TEXT_CHARS)}...` : text;
 }
 
 // The probe prints the fields the reconcile reads off the state record one per line, so this reader never sees the record itself, which carries the engine API key; a line the probe did not print is a defect in the probe rather than a state to report, so it fails the read, while an instance that holds no record at all answers null because the reconcile can still push one to it.
@@ -67,7 +71,9 @@ export function parseHostStateRecord(text: string): HostStateRecord | null {
 	for (const line of text.split("\n")) {
 		if (line.length === 0) continue;
 		const separator = line.indexOf("=");
-		if (separator <= 0) throw new HostStatusError(`host state record probe printed an unreadable line: ${line}`);
+		if (separator <= 0) {
+			throw new HostStatusError(`host state record probe printed an unreadable line: ${boundedRecordText(line)}`);
+		}
 		fields.set(line.slice(0, separator), line.slice(separator + 1));
 	}
 	const state = fields.get("state");
@@ -77,23 +83,22 @@ export function parseHostStateRecord(text: string): HostStateRecord | null {
 		throw new HostStatusError("the instance's state record is unreadable");
 	}
 	if (state !== "present") {
-		throw new HostStatusError(`host state record probe reported state ${state ?? "nothing"}`);
+		throw new HostStatusError(`host state record probe reported state ${boundedRecordText(state ?? "nothing")}`);
 	}
 	const phase = fields.get("phase");
 	if (!isHostPhase(phase)) {
-		throw new HostStatusError(`host state record carries phase ${phase ?? "nothing"}`);
+		throw new HostStatusError(`host state record carries phase ${boundedRecordText(phase ?? "nothing")}`);
 	}
 	const ready = fields.get("ready");
 	if (ready !== "true" && ready !== "false") {
-		throw new HostStatusError(`host state record carries ready ${ready ?? "nothing"}`);
+		throw new HostStatusError(`host state record carries ready ${boundedRecordText(ready ?? "nothing")}`);
 	}
-	const error = fields.get("error") ?? "";
-	const bounded = error.length > MAX_RECORD_ERROR_CHARS ? `${error.slice(0, MAX_RECORD_ERROR_CHARS)}...` : error;
+	const error = boundedRecordText(fields.get("error") ?? "");
 	return {
 		phase,
 		ready: ready === "true",
-		step: fields.get("step") ?? "",
-		error: bounded.length > 0 ? bounded : null,
+		step: boundedRecordText(fields.get("step") ?? ""),
+		error: error.length > 0 ? error : null,
 		archivePresent: presenceField(fields, "archive"),
 		secretsPresent: presenceField(fields, "secrets"),
 	};
@@ -103,7 +108,7 @@ function presenceField(fields: Map<string, string>, name: string): boolean {
 	const value = fields.get(name);
 	if (value === "present") return true;
 	if (value === "missing") return false;
-	throw new HostStatusError(`host state record probe reported ${name} ${value ?? "nothing"}`);
+	throw new HostStatusError(`host state record probe reported ${name} ${boundedRecordText(value ?? "nothing")}`);
 }
 
 // The one reader of the status.sh document: the provisioner, admission, and the status view parse the host's wire format here, so no reader can drift about what the host reported.

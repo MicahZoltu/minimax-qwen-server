@@ -67,6 +67,7 @@ const PRIVILEGED_RUNNER = 'priv() { if [ "$(id -u)" -eq 0 ]; then "$@"; elif com
 
 // The state record carries the engine API key, so the probe sources it on the instance and prints only the fields the reconcile reads: the phase, the ready flag, the step, the error, and whether the two delivered files are still there. A record that is not there at all answers so, and one that is there but cannot be sourced is reported as unreadable instead of absent, because an unreadable record the control plane can still repair must not be pushed to as though the instance held nothing.
 // The startup command writes that record as root before any host script exists, while this probe runs as the instance's login user, so a record this account cannot read is copied out by the privileged runner — the same way the payload reads a secrets document this account cannot — and removed once read.
+// Every value the record contributes is collapsed onto one line, because the reader fills its fields one printed line at a time and a later line wins: a value carrying a newline would otherwise print a line of its own and override the reading the reconcile decides on.
 function hostStateProbeCommand(recordPath: string, secretsFile: string, archivePath: string): string {
 	const script = [
 		"set +eu",
@@ -82,10 +83,11 @@ function hostStateProbeCommand(recordPath: string, secretsFile: string, archiveP
 		'if ! . "$readable" >/dev/null 2>&1; then if [ -n "$copy" ]; then rm -f "$copy"; fi; printf "state=unreadable\\n"; exit 0; fi',
 		'if [ -n "$copy" ]; then rm -f "$copy"; fi',
 		'printf "state=present\\n"',
-		'printf "phase=%s\\n" "${HOST_PHASE:-}"',
-		'printf "ready=%s\\n" "${HOST_READY:-}"',
-		'printf "step=%s\\n" "${HOST_BOOTSTRAP_STEP:-}"',
-		'printf "error=%s\\n" "$(printf "%s" "${HOST_ERROR:-}" | tr "\\n" " ")"',
+		'oneline() { printf "%s" "${1:-}" | tr "\\n" " "; }',
+		'printf "phase=%s\\n" "$(oneline "${HOST_PHASE:-}")"',
+		'printf "ready=%s\\n" "$(oneline "${HOST_READY:-}")"',
+		'printf "step=%s\\n" "$(oneline "${HOST_BOOTSTRAP_STEP:-}")"',
+		'printf "error=%s\\n" "$(oneline "${HOST_ERROR:-}")"',
 	].join("; ");
 	return `bash -c ${shellQuote(script)}`;
 }
