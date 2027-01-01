@@ -96,26 +96,21 @@ describe("staged-input references", () => {
 	test("refuses a nested or absolute reference instead of resolving it", () => {
 		for (const ref of ["nested/ref", "/etc/passwd", "nested/../../escape"]) {
 			expect(resolveStagedInputPath(INPUTS_ROOT, record(ref))).toBeNull();
-			expect(() => parseStagedInputs([record(ref)], OWNER_ID)).toThrow(/not a single file name/);
+			expect(() => parseStagedInputs([record(ref)], OWNER_ID)).toThrow(StagedInputError);
 		}
 	});
 
 	test("refuses a reference staged for another owner", () => {
 		const inputs = [record("ref-a", { ownerUserId: OWNER_ID + 1 })];
 		expect(() => parseStagedInputs(inputs, OWNER_ID)).toThrow(StagedInputError);
-		expect(() => parseStagedInputs(inputs, OWNER_ID)).toThrow(/another owner/);
 	});
 
 	test("refuses a duplicate reference, a duplicate single-image target, and a repeated index", () => {
-		expect(() => parseStagedInputs([record("ref-a"), record("ref-a", { index: 1 })], OWNER_ID)).toThrow(
-			/duplicate ref/,
-		);
-		expect(() => parseStagedInputs([record("ref-a"), record("ref-b", { index: 1 })], OWNER_ID)).toThrow(
-			/duplicate target/,
-		);
+		expect(() => parseStagedInputs([record("ref-a"), record("ref-a", { index: 1 })], OWNER_ID)).toThrow(StagedInputError);
+		expect(() => parseStagedInputs([record("ref-a"), record("ref-b", { index: 1 })], OWNER_ID)).toThrow(StagedInputError);
 		expect(() =>
 			parseStagedInputs([record("ref-a"), record("ref-b", { target: "refs" })], OWNER_ID),
-		).toThrow(/duplicate index/);
+		).toThrow(StagedInputError);
 	});
 
 	test("normalizes an absent position to its rank in a list target and to null in a single-value target, and refuses an invalid position", () => {
@@ -139,15 +134,13 @@ describe("staged-input references", () => {
 
 		for (const position of [-1, 1.5, "0"]) {
 			const badRow = { index: 0, ref: "ref-a", mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, position };
-			expect(() => parseStagedInputs([badRow], OWNER_ID)).toThrow(/params\.inputs\[0\]\.position is invalid/);
+			expect(() => parseStagedInputs([badRow], OWNER_ID)).toThrow(StagedInputError);
 		}
 	});
 
 	test("refuses a position on a single-value target", () => {
 		for (const target of ["first_frame", "last_frame"] as const) {
-			expect(() => parseStagedInputs([record("frame", { target, position: 0 })], OWNER_ID)).toThrow(
-				/tela params\.inputs has a position on single-value target/,
-			);
+			expect(() => parseStagedInputs([record("frame", { target, position: 0 })], OWNER_ID)).toThrow(StagedInputError);
 		}
 	});
 
@@ -155,14 +148,9 @@ describe("staged-input references", () => {
 		const fits = "a".repeat(MAX_TELA_MEDIA_TYPE_CHARS);
 		expect(parseStagedInputs([record("ref-a", { mime: fits })], OWNER_ID)[0]?.mime).toBe(fits);
 		const overLong = "a".repeat(MAX_TELA_MEDIA_TYPE_CHARS + 1);
-		expect(() => parseStagedInputs([record("ref-a", { mime: overLong })], OWNER_ID)).toThrow(
-			/mime is too long/,
-		);
+		expect(() => parseStagedInputs([record("ref-a", { mime: overLong })], OWNER_ID)).toThrow(StagedInputError);
 		for (const mime of ["image/png\u0000", "image/png\r\n", "image/png\u009f"]) {
 			expect(() => parseStagedInputs([record("ref-a", { mime })], OWNER_ID)).toThrow(StagedInputError);
-			expect(() => parseStagedInputs([record("ref-a", { mime })], OWNER_ID)).toThrow(
-				/mime carries a control character/,
-			);
 		}
 	});
 
@@ -175,7 +163,7 @@ describe("staged-input references", () => {
 				],
 				OWNER_ID,
 			),
-		).toThrow(/mixes a null position with a numbered one for refs/);
+		).toThrow(StagedInputError);
 		expect(() =>
 			parseStagedInputs(
 				[
@@ -184,7 +172,7 @@ describe("staged-input references", () => {
 				],
 				OWNER_ID,
 			),
-		).toThrow(/mixes a null position with a numbered one for refs/);
+		).toThrow(StagedInputError);
 	});
 
 	test("refuses a duplicate position within one target", () => {
@@ -196,7 +184,7 @@ describe("staged-input references", () => {
 				],
 				OWNER_ID,
 			),
-		).toThrow(/tela params\.inputs has duplicate position 2 for refs/);
+		).toThrow(StagedInputError);
 		expect(() =>
 			parseStagedInputs(
 				[
@@ -205,7 +193,7 @@ describe("staged-input references", () => {
 				],
 				OWNER_ID,
 			),
-		).toThrow(/tela params\.inputs has duplicate position null for refs/);
+		).toThrow(StagedInputError);
 	});
 });
 

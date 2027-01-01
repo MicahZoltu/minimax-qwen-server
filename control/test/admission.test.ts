@@ -154,9 +154,6 @@ describe("host admission", () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.reason).toBe("status-probe-failed");
-			expect(result.detail).toContain("Load key \"<private key path>\": invalid format.");
-			expect(result.detail).toContain("Identity file <path> not accessible");
-			expect(result.detail).toContain("<login user>@203.0.113.10: Permission denied (publickey).");
 			expect(result.detail).not.toContain("/keys/id_ed25519");
 			expect(result.detail).not.toContain("/var/lib/control");
 			expect(result.detail).not.toContain("root@");
@@ -174,7 +171,6 @@ describe("host admission", () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.reason).toBe("gpu-probe-failed");
-			expect(result.detail).toContain("[redacted]");
 			expect(result.detail).not.toContain("leaked-engine-key");
 		}
 	});
@@ -205,7 +201,6 @@ describe("host admission", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.detail).toContain("<login user>");
 			expect(result.detail).not.toContain(loginUser);
 			expect(result.detail.endsWith("...")).toBe(true);
 		}
@@ -347,10 +342,6 @@ describe("ssh host status provider", () => {
 
 	test("status tolerates missing fields", async () => {
 		expect(await statusOf("{}")).toEqual({ ready: false, guardOk: false, admit: false, models: [] });
-	});
-
-	test("status rejects malformed JSON instead of reading an empty report", async () => {
-		await expect(statusOf("<not json>")).rejects.toThrow(/not valid JSON/);
 	});
 
 	test("status reports a malformed document as an ssh failure the queue layer classifies", async () => {

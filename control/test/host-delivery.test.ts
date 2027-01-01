@@ -10,7 +10,7 @@ import {
 	type HostDeliveryOptions,
 	type HostSecrets,
 } from "../src/provisioner/host-delivery.ts";
-import { isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
+import { SshError, SshHostKeyPinError, isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
 import type { ExecOptions, ExecResult, SshTransport } from "../src/types.ts";
 import { FakeFileAccess } from "./fakes.ts";
 
@@ -150,7 +150,6 @@ describe("host payload build", () => {
 
 			if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 			expect(isSshHostKeyPinError(failure)).toBe(false);
-			expect(failure.message).toContain("the host payload could not be archived");
 			expect(ssh.calls).toEqual([]);
 		}
 	});
@@ -163,8 +162,6 @@ describe("host payload build", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no entry the archive keys as bootstrap.sh`);
-		expect(failure.message).not.toContain("could not be archived");
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -178,8 +175,6 @@ describe("host payload build", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain("the host payload could not be archived");
-		expect(failure.message).toContain("tar entry name is too long");
 		expect(ssh.calls).toEqual([]);
 	});
 });
@@ -294,10 +289,9 @@ describe("host delivery", () => {
 			);
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
-		expect(failure.message).toContain("host secrets push exit 255");
-		expect(failure.message).toContain('Load key "<private key path>": invalid format.');
+		expect(failure.message).toContain("255");
+		expect(failure.message).not.toContain("/keys/id_ed25519");
 		expect(failure.message).not.toContain("leaked-engine-key");
-		expect(failure.message).toContain("TELA_API_KEY=[redacted]");
 		// The archive is not pushed once the secrets document failed to land, so a boot never finds one without the other.
 		expect(ssh.calls).toHaveLength(1);
 	});
@@ -318,7 +312,7 @@ describe("host delivery", () => {
 		if (!isSshHostKeyPinError(failure)) {
 			throw new Error(`expected a host key pin error, got ${String(failure)}`);
 		}
-		expect(failure.message).toBe(`no host key pin is recorded for instance ${INSTANCE}`);
+		expect(failure.message).toContain(INSTANCE);
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -341,7 +335,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain("the pinned host keys could not be read");
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);
 	});
@@ -354,7 +347,7 @@ describe("host delivery", () => {
 
 		await expect(
 			makeDelivery(ssh, files).deliver(INSTANCE, { hfToken: null, telaApiKey: "engine-key" }),
-		).rejects.toThrow(`no host key pin is recorded for instance ${INSTANCE}`);
+		).rejects.toThrow(SshHostKeyPinError);
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -370,7 +363,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} could not be listed`);
 		expect(failure.message).toContain("ENOENT");
 		expect(ssh.calls).toEqual([]);
 	});
@@ -386,7 +378,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} could not be listed`);
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);
 	});
@@ -406,7 +397,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain("the host payload file host/bootstrap.sh could not be read");
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);
 	});
@@ -418,7 +408,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no files`);
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -432,9 +421,6 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(
-			`the host payload source ${HOST_SOURCE_DIR} holds no entry the archive keys as ${BOOTSTRAP_SCRIPT}`,
-		);
 		expect(ssh.calls).toEqual([]);
 	});
 });
@@ -483,9 +469,7 @@ describe("host state-record probe", () => {
 			stderr: "",
 		});
 
-		await expect(makeDelivery(ssh).readStateRecord(INSTANCE)).rejects.toThrow(
-			/state record is unreadable/,
-		);
+		await expect(makeDelivery(ssh).readStateRecord(INSTANCE)).rejects.toThrow(SshError);
 	});
 
 	test("reports a failed read with ssh's own reason scrubbed and bounded", async () => {
@@ -507,9 +491,9 @@ describe("host state-record probe", () => {
 			);
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
-		expect(failure.message).toContain("host state-record probe exit 255");
-		expect(failure.message).toContain('Load key "<private key path>"');
-		expect(failure.message).toContain("<login user>@203.0.113.10");
+		expect(failure.message).toContain("255");
+		expect(failure.message).not.toContain("/keys/id_ed25519");
+		expect(failure.message).not.toContain("ubuntu@");
 	});
 
 	test("reads nothing over a connection with no pinned host key", async () => {

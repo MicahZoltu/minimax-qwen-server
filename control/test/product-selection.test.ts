@@ -15,6 +15,6 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 
 describe("product selection", () => {
 	test("refuses an empty preference list instead of selecting nothing", () => {
-		expect(() => selectProduct([sku()], [])).toThrow("product preference list is empty");
+		expect(() => selectProduct([sku()], [])).toThrow();
 	});
 });

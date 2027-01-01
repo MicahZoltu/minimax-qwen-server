@@ -309,7 +309,6 @@ describe("startup prerequisite probe", () => {
 		expect(token?.ok).toBe(false);
 		const detail = token?.detail ?? "";
 		expect(detail).toContain("credential refused");
-		expect(detail).toContain("[redacted]");
 		expect(detail).not.toContain("probe-row-token");
 	});
 

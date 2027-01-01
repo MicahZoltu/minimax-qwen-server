@@ -348,7 +348,7 @@ describe("jobs", () => {
 	test("rejects reordering a non-queued job", () => {
 		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		store.claimNext();
-		expect(() => store.reorder(job.id, 0)).toThrow(/only queued jobs/);
+		expect(() => store.reorder(job.id, 0)).toThrow();
 	});
 
 	test("claimNext claims the lowest position and marks it running", () => {

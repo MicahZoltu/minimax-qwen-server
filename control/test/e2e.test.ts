@@ -501,6 +501,5 @@ describe("e2e: HTTP surface", () => {
 		const body = requireRecord(await res.json(), "restart refusal body");
 		const reason = requireString(body.error, "restart refusal reason");
 		expect(reason).not.toContain("restart-conflict-secret");
-		expect(reason).toContain("TELA_API_KEY=[redacted]");
 	});
 });

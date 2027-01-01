@@ -66,11 +66,6 @@ export TELA_STEPS="${TELA_STEPS:-}"
 export TELA_SHIFT="${TELA_SHIFT:-}"
 export TELA_CFG="${TELA_CFG:-}"
 
-# The single place the delivered secrets document's readability is decided, so load_delivered_secrets reads the document in place only on this answer and takes the privileged copy path for anything it denies; control/test/host-env.test.ts replaces this answer to reach that branch.
-delivered_secrets_readable() {
-	[ -r "$1" ]
-}
-
 # The control plane is a client to this instance, so it pushes the secrets document over the SSH channel it opens outward rather than serving it on a route the instance would have to reach back to.
 # The document is the shell assignment file the control plane wrote, and it is sourced the way host/state.sh's own file is; every way it can be missing or unreadable ends in a non-zero return with the reason in SECRETS_FAILURE, so the caller's fail names it.
 load_delivered_secrets() {
@@ -85,7 +80,7 @@ load_delivered_secrets() {
 	fi
 	# The control plane pushes the document as the account it SSHes in as, which is not always the login user this payload runs as, so the privileged runner reads a document this account cannot.
 	readable_path="$source_file"
-	if ! delivered_secrets_readable "$source_file"; then
+	if [ ! -r "$source_file" ]; then
 		readable_path="$(mktemp)" || {
 			SECRETS_FAILURE="could not create a temporary file to read ${source_file}"
 			return 1

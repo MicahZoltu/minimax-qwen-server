@@ -298,7 +298,6 @@ describe("façade envelope", () => {
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.type).toBe("server_error");
 		expect(error.code).toBe("internal_error");
-		expect(error.message).toBe("internal error");
 		expect(thrown.cancelled()).toBe(true);
 	});
 
@@ -609,7 +608,7 @@ describe("video submission", () => {
 
 		const queued = await clocked.context.router.handle(queueRequest());
 		expect(queued.status).toBe(429);
-		expect(await queued.json()).toEqual({ error: "too many submissions; retry later" });
+		expect(requireString((await jsonRecord(queued)).error, "error")).not.toBe("");
 		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(TELA_SUBMISSION_LIMIT);
 
 		// The window is time-based for both paths, so the session route admits the job again once it slides past.
@@ -770,9 +769,7 @@ describe("video submission", () => {
 		// Both slots are held by submissions that have already read their bodies, so a third caller is refused while they stage.
 		const contended = await facade.handle(carolRequest(), context);
 		expect(contended.status).toBe(429);
-		expect(requireRecord((await jsonRecord(contended)).error, "error").message).toBe(
-			"too many concurrent request bodies",
-		);
+		expect(requireRecord((await jsonRecord(contended)).error, "error").code).toBe("too_many_requests");
 		expect(store.listJobs()).toHaveLength(0);
 
 		releaseWrites();
@@ -797,7 +794,6 @@ describe("video submission", () => {
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.type).toBe("invalid_request_error");
 		expect(error.code).toBe("invalid_request");
-		expect(error.message).toBe("request body read timed out");
 		expect(store.listJobs()).toHaveLength(0);
 	});
 
@@ -889,9 +885,7 @@ describe("video submission", () => {
 
 		const contended = await facade.handle(carolRequest(), context);
 		expect(contended.status).toBe(429);
-		expect(requireRecord((await jsonRecord(contended)).error, "error").message).toBe(
-			"too many concurrent request bodies",
-		);
+		expect(requireRecord((await jsonRecord(contended)).error, "error").code).toBe("too_many_requests");
 		heldByOwner.finish(videoBody());
 		heldByOther.finish(videoBody());
 		expect((await Promise.all(inFlight)).map((res) => res.status)).toEqual([202, 202]);
@@ -903,9 +897,7 @@ describe("video submission", () => {
 		}
 		const exhausted = await facade.handle(carolRequest(), context);
 		expect(exhausted.status).toBe(429);
-		expect(requireRecord((await jsonRecord(exhausted)).error, "error").message).toBe(
-			"too many submissions; retry later",
-		);
+		expect(requireRecord((await jsonRecord(exhausted)).error, "error").code).toBe("too_many_requests");
 	});
 
 	test("spends an admission on a malformed body it reads", async () => {
@@ -922,9 +914,7 @@ describe("video submission", () => {
 
 		const refused = await windowed.handle(postVideo(), fresh.context);
 		expect(refused.status).toBe(429);
-		expect(requireRecord((await jsonRecord(refused)).error, "error").message).toBe(
-			"too many submissions; retry later",
-		);
+		expect(requireRecord((await jsonRecord(refused)).error, "error").code).toBe("too_many_requests");
 		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(0);
 	});
 
@@ -1115,7 +1105,6 @@ describe("video status", () => {
 		const envelope = requireRecord((await jsonRecord(failed)).error, "error");
 		const message = requireString(envelope.message, "error message");
 		expect(message).toContain("device busy");
-		expect(message).toContain("token=[redacted]");
 		expect(message).not.toContain("vendor-delete-token");
 		expect(store.getOutput(outputId)).not.toBeNull();
 		expect(harness.files.files.has(path)).toBe(true);

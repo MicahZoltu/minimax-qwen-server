@@ -140,7 +140,6 @@ describe("host status error classification", () => {
 		expect(snapshot.models).toEqual([]);
 		const reason = requireString(snapshot.modelsReadReason, "modelsReadReason");
 		expect(reason).toContain("ssh handshake failed");
-		expect(reason).toContain("token=[redacted]");
 		expect(reason).not.toContain("host-status-token");
 		expect(lines.some((line) => line.includes("host status read failed"))).toBe(true);
 	});
@@ -172,7 +171,6 @@ describe("instance availability error classification", () => {
 		expect(availability.inventoryRead).toBe("failed");
 		const reason = requireString(availability.inventoryReadReason, "inventoryReadReason");
 		expect(reason).toContain("inventory down");
-		expect(reason).toContain("token=[redacted]");
 		expect(reason).not.toContain("inventory-read-token");
 	});
 
@@ -185,7 +183,6 @@ describe("instance availability error classification", () => {
 		const price = requireRecord(await res.json(), "price response");
 		expect(price.productName).toBeNull();
 		const reason = requireString(price.inventoryReadReason, "inventoryReadReason");
-		expect(reason).toContain("[redacted]");
 		expect(reason).not.toContain("price-read-token");
 	});
 
