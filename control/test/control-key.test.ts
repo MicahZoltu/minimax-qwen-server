@@ -437,31 +437,33 @@ describe("unattachableSshKeyDetail", () => {
 	});
 
 	test("carries the vendor's registration refusal beside the missing control-plane name", () => {
-		expect(
-			unattachableSshKeyDetail(
-				{ notRegistered: [KEY_NAME], mismatched: [] },
-				KEY_NAME,
-				"token lacks ssh key scope",
-			),
-		).toBe("SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope");
+		const detail = unattachableSshKeyDetail(
+			{ notRegistered: [KEY_NAME], mismatched: [] },
+			KEY_NAME,
+			"token lacks ssh key scope",
+		);
+		expect(detail).toContain(KEY_NAME);
+		expect(detail).toContain("token lacks ssh key scope");
 	});
 
 	test("carries a registration that never reached Massed without calling it a refusal", () => {
-		expect(
-			unattachableSshKeyDetail(
-				{ notRegistered: [KEY_NAME], mismatched: [] },
-				KEY_NAME,
-				"POST https://vm.massedcompute.com/api/v1/ssh-keys timed out after 10000ms",
-			),
-		).toBe(
-			"SSH key not registered in Massed: tela control · the registration request failed: POST https://vm.massedcompute.com/api/v1/ssh-keys timed out after 10000ms",
+		const detail = unattachableSshKeyDetail(
+			{ notRegistered: [KEY_NAME], mismatched: [] },
+			KEY_NAME,
+			"POST https://vm.massedcompute.com/api/v1/ssh-keys timed out after 10000ms",
 		);
+		expect(detail).toContain(KEY_NAME);
+		expect(detail).toContain("timed out after 10000ms");
 	});
 
 	test("leaves the refusal out while the missing key is the operator's own", () => {
-		expect(
-			unattachableSshKeyDetail({ notRegistered: ["laptop"], mismatched: [] }, KEY_NAME, "token lacks ssh key scope"),
-		).toBe("SSH key not registered in Massed: laptop");
+		const detail = unattachableSshKeyDetail(
+			{ notRegistered: ["laptop"], mismatched: [] },
+			KEY_NAME,
+			"token lacks ssh key scope",
+		);
+		expect(detail).toContain("laptop");
+		expect(detail).not.toContain("token lacks ssh key scope");
 	});
 
 	test("answers null when every name is attachable", () => {

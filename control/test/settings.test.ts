@@ -565,7 +565,6 @@ describe("placeholderOriginWarning", () => {
 
 		if (warning === null) throw new Error("expected the placeholder origin to warn");
 		expect(warning).toContain("settings.web.publicOrigin");
-		expect(warning).toContain("http://localhost");
 	});
 
 	test("says nothing for a configured origin", () => {

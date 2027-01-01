@@ -355,7 +355,7 @@ describe("host engine serve arguments", () => {
 	});
 });
 
-// up.sh runs start_tela at the bottom of the file, so the function body is extracted and run with stubs that record docker calls without touching a container.
+// up.sh runs start_tela at the bottom of the file, so the function body is extracted and run with the payload's own docker functions — docker_cmd, remove_container, and assert_running — overridden to record the calls instead of reaching a container.
 function upFunction(name: string): string {
 	const out: string[] = [];
 	let capturing = false;
@@ -926,7 +926,7 @@ describe("host model fetch", () => {
 	});
 });
 
-// The start and pull paths keep their scrubbed detail on the instance's stderr, because their failure text becomes HOST_ERROR and therefore lastError, which every signed-in member reads; a stub up.sh and a stub docker runner stand in for the tools those paths call.
+// The start and pull paths keep their scrubbed detail on the instance's stderr, because their failure text becomes HOST_ERROR and therefore lastError, which every signed-in member reads; the harness writes a stand-in host/up.sh into a temporary HOST_ROOT and overrides the payload's docker_cmd, so neither tool those paths call ever runs.
 function makeSecretFailureHarness(): {
 	root: string;
 	run(

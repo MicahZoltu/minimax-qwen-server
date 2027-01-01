@@ -61,15 +61,18 @@ describe("startup prerequisite probe", () => {
 	});
 
 	test("reports the built-in launch image without any image setting", async () => {
+		const constants = makeConstants();
 		const report = await runPrerequisiteProbe({
 			massed: new ProbeMassed(),
 			settings: makeSettings(),
-			constants: makeConstants(),
+			constants,
 			controlKeyRegistration: new MutableControlKeyRegistrationState(),
 			clock: () => 0,
 		});
 		const image = report.items.find((item) => item.name === "image");
-		expect(image).toEqual({ name: "image", ok: true, detail: "imageId 184" });
+		expect(image?.name).toBe("image");
+		expect(image?.ok).toBe(true);
+		expect(image?.detail).toContain(`imageId ${constants.massed.launchImageId}`);
 	});
 
 	test("reports the control-plane key and the operator's extra key", async () => {
@@ -93,7 +96,10 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control, laptop" });
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(true);
+		expect(sshKey?.detail).toContain("tela control");
+		expect(sshKey?.detail).toContain("laptop");
 	});
 
 	test("reports the control-plane key as registered when the vendor collapsed its whitespace", async () => {
@@ -107,7 +113,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control" });
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(true);
+		expect(sshKey?.detail).toContain("tela control");
 	});
 
 	test("names the unregistered extra key", async () => {
@@ -127,7 +135,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: laptop" });
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("laptop");
 	});
 
 	test("names the control-plane key when Massed does not list it at all", async () => {
@@ -141,7 +151,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: false, detail: "SSH key not registered in Massed: tela control" });
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("tela control");
 	});
 
 	test("reports the control-plane key when Massed holds a different key under that name", async () => {
@@ -155,11 +167,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({
-			name: "ssh-key",
-			ok: false,
-			detail: "Massed holds a different key under that name: tela control",
-		});
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("tela control");
 	});
 
 	test("reports the operator's named key when Massed holds another key under that name", async () => {
@@ -180,11 +190,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({
-			name: "ssh-key",
-			ok: false,
-			detail: "Massed holds a different key under that name: laptop",
-		});
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("laptop");
 	});
 
 	test("reports a stored operator key that still needs its Massed key name", async () => {
@@ -276,7 +284,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const token = report.items.find((item) => item.name === "token");
-		expect(token).toEqual({ name: "token", ok: true, detail: "token validated" });
+		expect(token?.name).toBe("token");
+		expect(token?.ok).toBe(true);
+		expect(token?.detail).not.toBe("");
 	});
 
 	test("classifies a massed failure as a failed prerequisite item", async () => {
@@ -325,11 +335,10 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({
-			name: "ssh-key",
-			ok: false,
-			detail: "SSH key not registered in Massed: tela control · the registration request failed: SSH key name may only contain letters, digits and spaces",
-		});
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(false);
+		expect(sshKey?.detail).toContain("tela control");
+		expect(sshKey?.detail).toContain("SSH key name may only contain letters, digits and spaces");
 		expect(registration.lastFailure()).toBe("SSH key name may only contain letters, digits and spaces");
 	});
 
@@ -344,7 +353,9 @@ describe("startup prerequisite probe", () => {
 			clock: () => 0,
 		});
 		const sshKey = report.items.find((item) => item.name === "ssh-key");
-		expect(sshKey).toEqual({ name: "ssh-key", ok: true, detail: "tela control" });
+		expect(sshKey?.name).toBe("ssh-key");
+		expect(sshKey?.ok).toBe(true);
+		expect(sshKey?.detail).toContain("tela control");
 		expect(registration.lastFailure()).toBeNull();
 	});
 

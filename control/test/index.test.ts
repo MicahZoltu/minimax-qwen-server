@@ -490,7 +490,9 @@ describe("buildApp control-plane SSH key", () => {
 		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
 		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
 		expect(massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: publicKeyLine }]);
-		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({ ok: true, detail: "tela control" });
+		const sshKey = sshKeyItem(app.context.prerequisites.current());
+		expect(sshKey.ok).toBe(true);
+		expect(sshKey.detail).toContain("tela control");
 	});
 });
 

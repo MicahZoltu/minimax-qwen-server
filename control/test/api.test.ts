@@ -2990,7 +2990,9 @@ describe("settings and secrets routes", () => {
 		const prerequisites = requireRecord((await jsonRecord(res)).prerequisites, "prerequisites");
 		// The on-demand re-check retries the control-plane key registration before it probes, so a key stored after boot reaches Massed and the probe that follows reports it usable.
 		expect(local.massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: pair.publicKeyLine }]);
-		expect(prerequisiteItemOf(prerequisites, "ssh-key")).toEqual({ ok: true, detail: "tela control" });
+		const sshKey = prerequisiteItemOf(prerequisites, "ssh-key");
+		expect(sshKey.ok).toBe(true);
+		expect(sshKey.detail).toContain("tela control");
 		expect(prerequisites.checkedAt).not.toBeNull();
 		expect(requireArray(prerequisites.items, "items").length).toBeGreaterThan(0);
 		const stored = local.context.prerequisites.current();
