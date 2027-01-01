@@ -1727,7 +1727,6 @@ describe("host delivered secrets", () => {
 		failure: string;
 		telaApiKey: string;
 		hfToken: string;
-		stderr: string;
 	}
 
 	interface SecretsOptions {
@@ -1735,7 +1734,8 @@ describe("host delivered secrets", () => {
 		privilegedOverride?: string;
 	}
 
-	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them: the probe override is how a case makes the document unreadable by this account, because no file mode makes a document unreadable for a root account.
+	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them: the probe override is how a case puts the document out of this account's reach.
+	// No case in this block denies an existing document by its mode for any account, so a regression from [ -r ] to [ -e ] or [ -s ] in the probe would pass the suite.
 	function readSecrets(sourceFile: string, { unreadableByAccount = false, privilegedOverride = "" }: SecretsOptions = {}): SecretsRun {
 		const probeOverride = unreadableByAccount ? "delivered_secrets_readable() { return 1; }" : "";
 		const script = `
@@ -1751,7 +1751,7 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 `;
 		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, sourceFile], { encoding: "utf8" });
 		const [status = "", failure = "", telaApiKey = "", hfToken = ""] = result.stdout.split("|");
-		return { status, failure, telaApiKey, hfToken, stderr: result.stderr };
+		return { status, failure, telaApiKey, hfToken };
 	}
 
 	// The real probe rather than a forced answer: load_delivered_secrets turns away a source path that holds nothing before the probe runs, so the probe's own reading of a path is taken through this helper.
@@ -1767,7 +1767,7 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		return result.stdout === "readable";
 	}
 
-	// This case leaves the readability probe alone and lets the file's own mode answer, so the check a real host meets stays exercised and not only the forced answer.
+	// This case leaves the readability probe and the filesystem to answer rather than forcing an answer, so the document is read in place the way a host reads one this account can.
 	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
@@ -1785,8 +1785,9 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		}
 	});
 
-	// The probe's negative answer is exercised here without forcing it: a path the filesystem does not hold is unreadable to every account, root included, so a probe that answered readable for everything fails this case whatever account runs the suite.
-	test("answers from the filesystem, reading a delivered document and denying a path that does not exist", () => {
+	// The probe's real reading rather than a forced answer, so the readability check a host meets stays exercised here; a path the filesystem does not hold is denied to every account, root included, so a probe that answered readable for everything fails this case whatever account runs the suite.
+	// A document the filesystem denies by its mode is a limit of the coverage rather than something this case reaches.
+	test("reads a delivered document and denies a path the filesystem does not hold", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
 			const document = join(root, "host-secrets.env");
@@ -1817,14 +1818,14 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		}
 	});
 
-	// The control plane pushes the document as the account it SSHes in as, which is not always the login user the payload runs as, so the document is read through the privileged runner when this account cannot.
-	test("reads through the privileged runner a document this account cannot read", () => {
+	// The control plane pushes the document as the account it SSHes in as, which is not always the login user the payload runs as, so the document is read through the privileged runner when the probe denies this account.
+	test("reads through the privileged runner a document the probe denies this account", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
 			const document = join(root, "host-secrets.env");
 			writeFileSync(document, "TELA_API_KEY='engine-key-on-disk'\n");
 
-			// The stub stands in for the privileged runner that copies the document out of a file this account cannot read, and it carries a key the file on disk does not, so the key read back is the copy's.
+			// The stub stands in for the privileged runner that copies out a document the probe denies this account, and it carries a key the file on disk does not, so the key read back is the copy's.
 			const read = readSecrets(document, { unreadableByAccount: true, privilegedOverride: "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key-through-runner'\"; }" });
 
 			expect(read.status).toBe("0");
@@ -1834,6 +1835,7 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 		}
 	});
 
+	// The probe denies the document here rather than the file's mode, so the case holds whatever account runs the suite.
 	test("reports a document neither this account nor the privileged runner can read", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
@@ -1880,6 +1882,7 @@ if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreada
 	});
 
 	// The copy carries the credential, so its removal never rests on the lines after the copy running: a payload that ends right there still leaves no document in the temp directory.
+	// The probe denies the document here rather than the file's mode, so the case holds whatever account runs the suite.
 	test("removes the copy it made when the boot ends before the removal", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {

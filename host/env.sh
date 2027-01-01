@@ -74,7 +74,7 @@ delivered_secrets_readable() {
 # The control plane is a client to this instance, so it pushes the secrets document over the SSH channel it opens outward rather than serving it on a route the instance would have to reach back to.
 # The document is the shell assignment file the control plane wrote, and it is sourced the way host/state.sh's own file is; every way it can be missing or unreadable ends in a non-zero return with the reason in SECRETS_FAILURE, so the caller's fail names it.
 load_delivered_secrets() {
-	local source_file="${HOST_SECRETS_FILE:-}" readable status=0
+	local source_file="${HOST_SECRETS_FILE:-}" readable_path status=0
 	if [ -z "$source_file" ]; then
 		SECRETS_FAILURE="HOST_SECRETS_FILE is not set"
 		return 1
@@ -84,24 +84,24 @@ load_delivered_secrets() {
 		return 1
 	fi
 	# The control plane pushes the document as the account it SSHes in as, which is not always the login user this payload runs as, so the privileged runner reads a document this account cannot.
-	readable="$source_file"
+	readable_path="$source_file"
 	if ! delivered_secrets_readable "$source_file"; then
-		readable="$(mktemp)" || {
+		readable_path="$(mktemp)" || {
 			SECRETS_FAILURE="could not create a temporary file to read ${source_file}"
 			return 1
 		}
 		# The copy carries the credential, so its removal is trapped the moment the copy exists rather than resting on the lines below running: a payload that ends between the copy and the removal would otherwise leave the document in the temp directory.
 		# The EXIT trap outlives this function's locals, so the path it removes is the global SECRETS_COPY, and the trap replaces any the sourcing script set.
-		SECRETS_COPY="$readable"
+		SECRETS_COPY="$readable_path"
 		trap 'rm -f "${SECRETS_COPY:-}"' EXIT
-		if ! privileged cat "$source_file" >"$readable" 2>/dev/null; then
+		if ! privileged cat "$source_file" >"$readable_path" 2>/dev/null; then
 			SECRETS_FAILURE="the delivered secrets document at ${source_file} is not readable"
 			return 1
 		fi
 	fi
-	. "$readable" || status=$?
-	if [ "$readable" != "$source_file" ]; then
-		rm -f "$readable"
+	. "$readable_path" || status=$?
+	if [ "$readable_path" != "$source_file" ]; then
+		rm -f "$readable_path"
 		SECRETS_COPY=""
 	fi
 	if [ "$status" -ne 0 ]; then
