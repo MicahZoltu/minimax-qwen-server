@@ -49,6 +49,11 @@ type ServeArgsEnv = {
 	cfg: string;
 };
 
+// The --lora argument the engine is served with: the models root and the placement mode are host/env.sh values the way the checkpoint and body cap below are, while the destination and the strength come from the link.
+function loraArg(destPath: string, strength: string): string {
+	return `${hostEnvValue("TELA_MODELS")}/${destPath}:${strength}:${hostEnvValue("TELA_LORA_MODE")}`;
+}
+
 // The serve-argument child and the environment it binds are built here once; the two readers below differ only in what they make of the result.
 function runServeArgs(overrides: Partial<ServeArgsEnv> = {}): { status: number | null; stdout: string; stderr: string } {
 	const env = childEnvironment({
@@ -92,7 +97,7 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 		]);
 	});
 
@@ -228,9 +233,9 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 			"--lora",
-			"/models/loras/pika_h3_flex_ref2va_v1_bf16.safetensors:1:fold",
+			loraArg("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", "1"),
 			"--sampler",
 			"lcm",
 			"--knots",
@@ -253,9 +258,9 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 			"--lora",
-			"/models/loras/pika_h3_flex_ref2va_v1_bf16.safetensors:1:fold",
+			loraArg("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", "1"),
 		]);
 	});
 
@@ -276,9 +281,9 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 			"--lora",
-			"/models/loras/style.safetensors:1:fold",
+			loraArg("loras/style.safetensors", "1"),
 			"--sampler",
 			"euler",
 			"--steps",
@@ -305,9 +310,9 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 			"--lora",
-			"/models/loras/style.safetensors:1:fold",
+			loraArg("loras/style.safetensors", "1"),
 			"--sampler",
 			"euler",
 			"--steps",
@@ -350,7 +355,7 @@ describe("host engine serve arguments", () => {
 			"--max-body-mb",
 			hostEnvValue("TELA_MAX_BODY_MB"),
 			"--spark",
-			"on",
+			hostEnvValue("TELA_SPARK"),
 		]);
 	});
 });
