@@ -44,6 +44,7 @@ export interface StagedInputFiles {
 	exists(path: string): boolean;
 	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
 	removeTree(path: string): Promise<StagedInputFileResult>;
+	// The leaf throws when the root is absent or this process may not list it rather than answering an empty listing, so the prune checks the root before it lists it.
 	listFiles(root: string): string[];
 	fileSize(path: string): number | null;
 }

@@ -4,6 +4,7 @@ import type { SshTarget, SshTunnels, TunnelHandle, TunnelName, TunnelSpec } from
 import {
 	appendRetainedStderr,
 	isPipeReadError,
+	sshDestination,
 	sshSecurityArgs,
 	stderrExcerpt,
 	type Sleep,
@@ -123,7 +124,7 @@ export class TunnelManager {
 	}
 
 	private destination(): string {
-		return `${this.target.user}@${this.target.host}`;
+		return sshDestination(this.target.user, this.target.host);
 	}
 
 	private operatorLocalValues(): OperatorLocalValues {

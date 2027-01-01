@@ -482,6 +482,7 @@ function makeProvisioner(
 				files: hostPayloadFiles,
 				hostDir: HOST_SOURCE_DIR,
 				payloadDir: makeConstants().host.payloadDir,
+				bootstrapScript: makeConstants().host.bootstrapScript,
 				stateRecordPath: hostStateRecordPath(),
 				knownHostsPath: KNOWN_HOSTS_PATH,
 				logger,
@@ -2878,8 +2879,8 @@ describe("InstanceProvisioner host delivery reconcile", () => {
 		expect(record?.terminatedAt).not.toBeNull();
 	});
 
-	// The push path reads the same pin the state-record read does, so a pin that is gone when the push runs is no push that a later tick could land: the instance is abandoned for that reason on the first sight of it, instead of spending the three-delivery bound and reporting the instance as the fault.
-	test("abandons an instance whose pin the push finds missing without spending the delivery bound", async () => {
+	// The push path reads the same pin the state-record read does, so a pin that is gone when the push runs is no push a later tick could land: the instance is abandoned for that reason on the first sight of it, instead of spending the re-delivery bound and reporting the instance as the fault.
+	test("abandons an instance whose pin the push finds missing without spending the re-delivery bound", async () => {
 		db.upsertInstance(seededRecord({ status: "ready" }));
 		hostDeliveryOverride = {
 			deliver: async () => {

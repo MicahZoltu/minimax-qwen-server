@@ -1325,6 +1325,7 @@ describe("host state record probe", () => {
 			files,
 			hostDir: join(root, "no-host-source"),
 			payloadDir,
+			bootstrapScript: controlConstants.host.bootstrapScript,
 			stateRecordPath: recordPath,
 			knownHostsPath: "/data/known_hosts",
 			logger: new Logger("error", () => {}, null),

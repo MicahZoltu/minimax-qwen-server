@@ -569,8 +569,8 @@ export const immediateSleep = (_ms: number): Promise<void> =>
 export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() => {});
 
 // The errno shape the platform reports for a path that is not in the map, so a branch on the read's own code is exercised the way the real leaf reports it.
-function missingFileError(path: string): Error & { code: string } {
-	return Object.assign(new Error(`ENOENT: no such file or directory, open '${path}'`), { code: "ENOENT" });
+function missingError(operation: string, path: string): Error & { code: string } {
+	return Object.assign(new Error(`ENOENT: no such file or directory, ${operation} '${path}'`), { code: "ENOENT" });
 }
 
 export class FakeFileAccess implements FileAccess {
@@ -597,7 +597,7 @@ export class FakeFileAccess implements FileAccess {
 	async readFile(path: string): Promise<Uint8Array> {
 		this.readFileCalls.push(path);
 		const bytes = this.files.get(path);
-		if (bytes === undefined) throw missingFileError(path);
+		if (bytes === undefined) throw missingError("open", path);
 		return bytes;
 	}
 
@@ -607,7 +607,9 @@ export class FakeFileAccess implements FileAccess {
 		return { stream: new Blob([bytes]).stream(), size: bytes.byteLength };
 	}
 
+	// The real leaf lists through `readdirSync`, which reports a root it cannot open as an errno error while an empty directory lists as nothing: an absent root throws here the way it throws there, so a caller's `exists` guard is what keeps a missing directory from failing it.
 	listFiles(root: string): string[] {
+		if (!this.exists(root)) throw missingError("scandir", root);
 		const out: string[] = [];
 		for (const path of [...this.files.keys(), ...this.sizes.keys()]) {
 			if (path === root || path.startsWith(`${root}/`)) out.push(path);

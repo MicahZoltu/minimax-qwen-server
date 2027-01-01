@@ -324,6 +324,16 @@ describe("staging and releasing files", () => {
 		expect(saved).toEqual([{ jobId: "job-released", params: { request: { prompt: "x" } } }]);
 	});
 
+	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as the errno of the read rather than as an empty directory, so the prune checks the root instead of listing it.
+	test("prunes nothing when the inputs directory is not there yet", async () => {
+		const files = new FakeFileAccess();
+
+		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
+
+		expect(result).toEqual({ kind: "discarded" });
+		expect(files.removedTrees).toEqual([]);
+	});
+
 	test("leaves a nested entry alone instead of removing the directory that holds it", async () => {
 		const files = new FakeFileAccess();
 		files.files.set(`${INPUTS_ROOT}/nested/file`, new Uint8Array([1]));

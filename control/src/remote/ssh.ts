@@ -80,6 +80,13 @@ export function hostScriptCommand(path: string, args: readonly string[] = []): s
 	return ["bash", shellQuote(path), ...args.map((arg) => shellQuote(arg))].join(" ");
 }
 
+// ssh parses any argument beginning with `-` as an option, so a destination whose login user begins with one would be read as another flag instead of the host to reach.
+export function sshDestination(user: string, host: string): string {
+	const destination = `${user}@${host}`;
+	if (destination.startsWith("-")) throw new Error("ssh destination would be read as an option");
+	return destination;
+}
+
 // Massed reports the login user per instance image, and an Ubuntu image refuses root, so a record that carries a user uses it and the configured user is only the fallback for a record whose user is unknown; a blank value counts as unknown.
 export function resolveSshUser(reported: string | null, fallback: string): string {
 	const trimmed = reported?.trim() ?? "";
@@ -108,6 +115,9 @@ export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin)
 		`StrictHostKeyChecking=${pin.acceptNewHostKey ? "accept-new" : "yes"}`,
 		"-o",
 		`UserKnownHostsFile=${options.knownHostsPath}`,
+		// An `/etc/ssh/ssh_config` that names a global known-hosts file would let a key the operator never pinned for this instance admit or refuse it in the control plane's place, so the only known-hosts file a connection reads is the pin file above.
+		"-o",
+		"GlobalKnownHostsFile=/dev/null",
 		// Debian's openssh-client ships an `/etc/ssh/ssh_config` that sets HashKnownHosts yes, which would write the pin as a hashed line knownHostsHasPin cannot match and every launch would answer that no pin is recorded, so the pin file is written literal on the connection's own argv rather than left to the image's ssh configuration.
 		"-o",
 		"HashKnownHosts=no",
@@ -299,7 +309,7 @@ export class SshCliTransport implements SshTransport {
 	}
 
 	private destination(target: SshTarget): string {
-		return `${target.user}@${target.host}`;
+		return sshDestination(target.user, target.host);
 	}
 
 	private execArgv(command: string, opts?: SshExecOptions): string[] {

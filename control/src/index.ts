@@ -433,6 +433,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 				files,
 				hostDir: paths.host,
 				payloadDir: constants.host.payloadDir,
+				bootstrapScript: constants.host.bootstrapScript,
 				stateRecordPath: hostStateRecordPath(),
 				knownHostsPath: constants.ssh.knownHostsPath,
 				logger,

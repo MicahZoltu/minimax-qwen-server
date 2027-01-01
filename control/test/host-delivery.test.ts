@@ -17,6 +17,8 @@ const HOST_SOURCE_DIR = "/host-source/host";
 const STATE_RECORD_PATH = "/scratch/state/host.env";
 const KNOWN_HOSTS_PATH = "/data/known_hosts";
 const INSTANCE = "instance-uuid-1";
+// The payload entry the instance's startup command execs, which the archive is keyed under.
+const BOOTSTRAP_SCRIPT = "host/bootstrap.sh";
 
 class RecordingSsh implements SshTransport {
 	readonly calls: Array<{ command: string; bytes: Uint8Array | null; acceptNewHostKey: boolean | undefined }> = [];
@@ -59,6 +61,7 @@ function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()): H
 		files,
 		hostDir: HOST_SOURCE_DIR,
 		payloadDir: PAYLOAD_DIR,
+		bootstrapScript: BOOTSTRAP_SCRIPT,
 		stateRecordPath: STATE_RECORD_PATH,
 		knownHostsPath: KNOWN_HOSTS_PATH,
 		logger: new Logger("error", () => {}, null),
@@ -305,7 +308,8 @@ describe("host delivery", () => {
 	});
 
 	// The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that cannot be built fails the delivery as a named fault of its own rather than shipping an archive that boots nothing.
-	// Each fault is named separately, because a source that is not there reads differently to an operator from one this process may not read.
+	// Each fault is named separately and carries the filesystem's own errno where it reported one, because a source that is not there reads differently to an operator from one this process may not list, and both differ from a source that holds nothing.
+	// None of them is a host key pin fault, so the provisioner reports each as a failed delivery to tear the instance down for rather than abandoning the instance for a pin it never recorded.
 	test("fails the delivery naming a payload source that is not there and pushes nothing", async () => {
 		const files = new FakeFileAccess();
 		pinHostKey(files, INSTANCE);
@@ -315,7 +319,8 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(isSshHostKeyPinError(failure)).toBe(false);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} does not exist`);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} could not be listed`);
+		expect(failure.message).toContain("ENOENT");
 		expect(ssh.calls).toEqual([]);
 	});
 
@@ -329,6 +334,7 @@ describe("host delivery", () => {
 		const failure = await deliveryFailure(makeDelivery(ssh, files));
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
 		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} could not be listed`);
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);
@@ -348,6 +354,7 @@ describe("host delivery", () => {
 		const failure = await deliveryFailure(makeDelivery(ssh, files));
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
 		expect(failure.message).toContain("the host payload file host/bootstrap.sh could not be read");
 		expect(failure.message).toContain("EACCES");
 		expect(ssh.calls).toEqual([]);
@@ -359,6 +366,7 @@ describe("host delivery", () => {
 		const failure = await deliveryFailure(makeDelivery(ssh, emptyHostSource()));
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
 		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no files`);
 		expect(ssh.calls).toEqual([]);
 	});
@@ -372,7 +380,8 @@ describe("host delivery", () => {
 		const failure = await deliveryFailure(makeDelivery(ssh, files));
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
-		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no host/bootstrap.sh`);
+		expect(isSshHostKeyPinError(failure)).toBe(false);
+		expect(failure.message).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no ${BOOTSTRAP_SCRIPT}`);
 		expect(ssh.calls).toEqual([]);
 	});
 });

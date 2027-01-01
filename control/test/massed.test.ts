@@ -200,6 +200,29 @@ describe("MassedClient instances", () => {
 		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
 	});
 
+	// The login user becomes part of the one ssh destination token, where a leading `-` is read as an option rather than as part of the host to reach.
+	test("rejects a login user ssh would read as an option or split out of the destination token", () => {
+		for (const username of ["-oProxyCommand=/bin/true", "ubuntu user", "ubuntu\n203.0.113.10 ssh-ed25519 AAAA", "ubuntu\u0000"]) {
+			expect(() => decodeRunningInstances({ runningInstances: [{ ...defaultInstance("bad-user"), username }] })).toThrow(
+				/\.username must not start with "-" or carry whitespace or a control character/,
+			);
+		}
+		// A vendor value that is no option and carries no whitespace still decodes.
+		expect(decodeRunningInstances({ runningInstances: [{ ...defaultInstance("ubuntu"), username: "Ubuntu" }] })[0]?.username).toBe("Ubuntu");
+	});
+
+	// The uuid is the host field of the instance's pin in the known-hosts file, so a value carrying a newline would write a line the pin check cannot match.
+	test("rejects an instance uuid that would write no usable known-hosts line", () => {
+		for (const uuid of ["instance-uuid-1\n203.0.113.10 ssh-ed25519 AAAA", "instance uuid", "instance-uuid-1\t"]) {
+			expect(() => decodeRunningInstances({ runningInstances: [defaultInstance(uuid)] })).toThrow(
+				/\.uuid must not carry whitespace or a control character/,
+			);
+		}
+		expect(decodeRunningInstances({ runningInstances: [defaultInstance("46a1168c-1126-4d67-a04c-190a763a5fae")] })[0]?.uuid).toBe(
+			"46a1168c-1126-4d67-a04c-190a763a5fae",
+		);
+	});
+
 	test("tolerates a startup command without retaining it on the domain instance", async () => {
 		mock.always("GET", "/instance", {
 			body: {

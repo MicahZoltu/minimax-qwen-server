@@ -336,7 +336,11 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	const active = value.active;
 	validateInstanceCommandStartup(value.command_startup, where);
 	validateInstancePassword(value.password, where);
+	// The uuid keys the instance's host-key pin, which is the known-hosts line whose host field is the uuid, so a value carrying whitespace or a control character would write a line no pin check can match.
 	if (!isString(uuid)) throw invalidPayload(`${where}.uuid must be a string`);
+	if (hasWhitespaceOrControlCharacter(uuid)) {
+		throw invalidPayload(`${where}.uuid must not carry whitespace or a control character`);
+	}
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
 	if (!isString(status)) throw invalidPayload(`${where}.status must be a string`);
@@ -365,10 +369,19 @@ function validateInstanceCommandStartup(value: unknown, where: string): void {
 	if (!isString(value)) throw invalidPayload(`${where}.command_startup must be a string or null`);
 }
 
+// A value carrying whitespace or a control character reaches neither an ssh command line nor a known-hosts file as one token: whitespace ends the field and a newline starts a line of its own.
+function hasWhitespaceOrControlCharacter(value: string): boolean {
+	return /[\s\u0000-\u001f\u007f-\u009f]/.test(value);
+}
+
 // The API reports the login user of the instance image, which an Ubuntu image sets to a non-root account; a response that omits it leaves the login user unknown so the record still decodes and the caller falls back to the configured user.
+// The login user becomes part of the one ssh destination token this deployment reaches the instance with, where a leading `-` is read as an option, so that shape is refused here rather than discovered as an ssh refusal the launch cannot tell from a network fault.
 function decodeInstanceUsername(value: unknown, where: string): string | null {
 	if (value === undefined || value === null) return null;
 	if (!isString(value)) throw invalidPayload(`${where}.username must be a string or null`);
+	if (value.startsWith("-") || hasWhitespaceOrControlCharacter(value)) {
+		throw invalidPayload(`${where}.username must not start with "-" or carry whitespace or a control character`);
+	}
 	return value;
 }
 

@@ -1,4 +1,4 @@
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { isHostStatusError, parseHostStateRecord, type HostStateRecord } from "../host-status.ts";
 import type { Logger } from "../logger.ts";
@@ -16,10 +16,6 @@ const SECRETS_FILE_NAME = "host-secrets.env";
 const PAYLOAD_ARCHIVE_NAME = "host-payload.tar.gz";
 const PUSH_TIMEOUT_MS = 60_000;
 const STATE_RECORD_TIMEOUT_MS = 30_000;
-// The member of the archive the instance's startup command execs, so an archive without it boots nothing.
-const BOOTSTRAP_MEMBER = "host/bootstrap.sh";
-// The instance extracts the archive into its payload directory, so every member is keyed under the directory its startup command execs the bootstrap script from.
-const PAYLOAD_ENTRY_PREFIX = "host";
 
 // Every credential the instance boots with: the Hugging Face token the model download authenticates with, and the engine API key the control plane presents over the tunnel and the engine is started with.
 export interface HostSecrets {
@@ -43,6 +39,8 @@ export interface HostDeliveryOptions {
 	files: FileAccess;
 	hostDir: string;
 	payloadDir: string;
+	// The payload entry the instance's startup command execs, taken from the constant the launch command reads, so the member an archive must hold and the script the instance runs cannot drift apart; the instance extracts the archive into the payload directory, so every member is keyed under the directory this script sits in.
+	bootstrapScript: string;
 	stateRecordPath: string;
 	// The known-hosts file the ssh transport pins instance host keys in, read here rather than through the transport because the transport cannot tell a pin it failed to record from one it recorded: ssh reports the first only as a warning and still exits zero.
 	knownHostsPath: string;
@@ -106,7 +104,7 @@ function renderHostSecretsDocument(secrets: HostSecrets): string {
 	return `${lines.join("\n")}\n`;
 }
 
-// The filesystem reports a source this process may not list or read only by throwing, and that errno would escape the fold the delivery path bounds and reports a failed delivery through, so both failures the payload build can meet are translated here into the transport's typed error, carrying the errno in the message so an operator can tell a source that is not there from one this process may not read. An exception outside the filesystem's own codes is a programming error and propagates.
+// The filesystem reports a source this process may not list or read only by throwing, and that errno would escape the fold the delivery path bounds and reports a failed delivery through, so both failures the payload build can meet are translated here into the transport's typed error, carrying the errno in the message so an operator can tell a source that is not there from one this process may not read. The guard accepts any `Error` carrying a string `code`, not only the errno codes a syscall reports, so a failure shaped like one is translated the same way; an exception of any other shape is a programming error and propagates.
 function payloadSourceFailure(message: string, error: unknown): never {
 	if (!isFileSystemError(error)) throw error;
 	throw new SshError(`${message}: ${describeFileSystemError(error)}`, { cause: error });
@@ -145,19 +143,21 @@ async function collectEntries(
 	return entries;
 }
 
-// The instance extracts whatever archive it is handed over its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts into an empty directory.
+// The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts and then finds no bootstrap script in.
+// A source that is not there is the errno of the listing rather than a separate existence probe: `FileAccess.exists` is `existsSync`, which folds every stat failure — a permission fault on the source's parent included — into false, and the listing's own code names which of the two it was.
 // The archive records 0755 for every host script and 0644 for the rest of the payload.
 // Every host script is invoked through bash, so a lost mode cannot break a boot.
-async function buildHostPayload(hostDir: string, files: FileAccess): Promise<Uint8Array> {
-	if (!files.exists(hostDir)) {
-		throw new SshError(`the host payload source ${hostDir} does not exist`);
-	}
-	const entries = await collectEntries(hostDir, PAYLOAD_ENTRY_PREFIX, files);
+async function buildHostPayload(
+	hostDir: string,
+	files: FileAccess,
+	bootstrapScript: string,
+): Promise<Uint8Array> {
+	const entries = await collectEntries(hostDir, dirname(bootstrapScript), files);
 	if (entries.length === 0) {
 		throw new SshError(`the host payload source ${hostDir} holds no files`);
 	}
-	if (!entries.some((entry) => entry.name === BOOTSTRAP_MEMBER)) {
-		throw new SshError(`the host payload source ${hostDir} holds no ${BOOTSTRAP_MEMBER}`);
+	if (!entries.some((entry) => entry.name === bootstrapScript)) {
+		throw new SshError(`the host payload source ${hostDir} holds no ${bootstrapScript}`);
 	}
 	return gzipSync(createTar(entries));
 }
@@ -223,7 +223,7 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 	let cached: Promise<Uint8Array> | null = null;
 	const payload = (): Promise<Uint8Array> => {
 		if (cached !== null) return cached;
-		const build = buildHostPayload(options.hostDir, options.files);
+		const build = buildHostPayload(options.hostDir, options.files, options.bootstrapScript);
 		cached = build;
 		// A rejected build is dropped from the memo, so one transient filesystem error does not leave every later delivery answering from the same failure.
 		build.catch(() => {
@@ -240,7 +240,7 @@ export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
 		deliver: async (alias, secrets) => {
 			// The pin is checked before the secrets document crosses, which is the first connection carrying a credential.
 			await requirePin(alias);
-			// The archive is built ahead of that push, so a payload source that cannot be built leaves no credential on an instance that will never serve.
+			// The archive is built before the secrets push and pushed after it, so a payload source that cannot be built leaves no credential on an instance that will never serve.
 			const archive = await payload();
 			// The secrets document goes first and the archive last, because the startup command waits for the archive: a boot that starts on the archive finds the secrets beside it.
 			await push(secretsCommand, new TextEncoder().encode(renderHostSecretsDocument(secrets)), "secrets");

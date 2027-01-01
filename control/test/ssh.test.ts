@@ -79,6 +79,8 @@ describe("SshCliTransport.exec", () => {
 		expect(argv).toContain("IdentitiesOnly=yes");
 		expect(argv).toContain("StrictHostKeyChecking=yes");
 		expect(argv).toContain("UserKnownHostsFile=/etc/control/known_hosts");
+		// An ambient global known-hosts file holds keys the operator never pinned for this instance, which would admit or refuse one in the control plane's place, so the connection reads none.
+		expect(argv).toContain("GlobalKnownHostsFile=/dev/null");
 		// The pin file the check reads is written literal whatever the image's ssh configuration says about hashing, or every launch reports that no pin is recorded.
 		expect(argv).toContain("HashKnownHosts=no");
 		// The pin is keyed on the instance uuid, so the key Massed's next instance presents at the same address is never compared against this one's.
@@ -187,6 +189,16 @@ describe("SshCliTransport.exec", () => {
 			/host key alias/,
 		);
 	});
+
+	// The destination is one argv token, so a login user beginning with `-` would be read by ssh as another option rather than as the host to reach, and no command runs.
+	test("refuses a destination ssh would read as an option", async () => {
+		const runner = new ScriptedRunner();
+		const ssh = new SshCliTransport(options({ runner }));
+		await ssh.connect({ ...TARGET, user: "-oProxyCommand=/bin/true" });
+
+		await expect(ssh.exec("hostname")).rejects.toThrow(/read as an option/);
+		expect(runner.specs).toEqual([]);
+	});
 });
 
 describe("resolveSshUser", () => {
@@ -294,6 +306,20 @@ describe("knownHostsHasPin", () => {
 		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(true);
 		expect(knownHostsHasPin(file, "instance-uuid-2")).toBe(true);
 		expect(knownHostsHasPin(file, "instance-uuid-3")).toBe(false);
+	});
+
+	// The file holds an entry for every instance the deployment has launched, and an ssh client that hashed the entries it wrote writes a line whose host field is a hash rather than an address: neither an address entry nor a hashed one may stand in for the alias being checked, and no absent file or empty alias may match.
+	test("does not take an address entry or a hashed entry for a uuid pin", () => {
+		const file = [
+			"203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIone",
+			"|1|hashedhost= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo",
+			"",
+		].join("\n");
+
+		expect(knownHostsHasPin(file, "203.0.113.10")).toBe(true);
+		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(false);
+		expect(knownHostsHasPin(file, "")).toBe(false);
+		expect(knownHostsHasPin("", "instance-uuid-1")).toBe(false);
 	});
 });
 

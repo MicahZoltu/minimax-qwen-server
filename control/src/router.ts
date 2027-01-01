@@ -37,6 +37,7 @@ export interface FileAccess {
 	exists(path: string): boolean;
 	readFile(path: string): Promise<Uint8Array>;
 	streamFile(path: string): FileStream;
+	// The leaf reports an absent or unlistable root as an errno exception rather than as an empty listing, so a caller that reads a missing directory as an empty one checks `exists` before it lists.
 	listFiles(root: string): string[];
 	fileSize(path: string): number | null;
 	writeFile(path: string, bytes: Uint8Array): Promise<FileResult>;
