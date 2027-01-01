@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
+import { controlConstants } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import {
 	createHostDelivery,
 	hostPayloadArchivePath,
 	hostSecretsPath,
 	type HostDelivery,
+	type HostDeliveryOptions,
 	type HostSecrets,
 } from "../src/provisioner/host-delivery.ts";
 import { isSshError, isSshHostKeyPinError } from "../src/remote/ssh.ts";
@@ -17,8 +19,9 @@ const HOST_SOURCE_DIR = "/host-source/host";
 const STATE_RECORD_PATH = "/scratch/state/host.env";
 const KNOWN_HOSTS_PATH = "/data/known_hosts";
 const INSTANCE = "instance-uuid-1";
-// The payload entry the instance's startup command execs, which the archive is keyed under.
-const BOOTSTRAP_SCRIPT = "host/bootstrap.sh";
+// The payload entry a launch's startup command hands the instance, read from the constant the launch command is built from so a rename shows up here as a failed delivery.
+// The archive keys its members under the directory this script sits in.
+const BOOTSTRAP_SCRIPT = controlConstants.host.bootstrapScript;
 
 class RecordingSsh implements SshTransport {
 	readonly calls: Array<{ command: string; bytes: Uint8Array | null; acceptNewHostKey: boolean | undefined }> = [];
@@ -55,7 +58,11 @@ function pinHostKey(files: FakeFileAccess, alias: string): void {
 	);
 }
 
-function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()): HostDelivery {
+function makeDelivery(
+	ssh: RecordingSsh,
+	files: FakeFileAccess = hostFiles(),
+	overrides: Partial<HostDeliveryOptions> = {},
+): HostDelivery {
 	return createHostDelivery({
 		ssh,
 		files,
@@ -71,6 +78,7 @@ function makeDelivery(ssh: RecordingSsh, files: FakeFileAccess = hostFiles()): H
 			knownHostsPath: KNOWN_HOSTS_PATH,
 			loginUser: "ubuntu",
 		}),
+		...overrides,
 	});
 }
 
@@ -132,6 +140,23 @@ function archivedModes(archive: Uint8Array): Map<string, number> {
 	}
 	return modes;
 }
+
+// The archive member the delivery requires is the bootstrap script's own path under the payload directory, so a path that cannot name one is refused where the option is accepted rather than as a tar exception nothing above the delivery folds.
+describe("host delivery options", () => {
+	test("refuses a bootstrap script that cannot name an archive member", () => {
+		for (const bootstrapScript of [
+			"bootstrap.sh",
+			"/host/bootstrap.sh",
+			"host//bootstrap.sh",
+			"host/./bootstrap.sh",
+			"host/../bootstrap.sh",
+		]) {
+			expect(() => makeDelivery(new RecordingSsh(), hostFiles(), { bootstrapScript })).toThrow(
+				/bootstrap script/,
+			);
+		}
+	});
+});
 
 describe("host payload archive", () => {
 	test("records every host script as executable and the rest of the payload as a file", async () => {

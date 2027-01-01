@@ -481,8 +481,8 @@ function makeProvisioner(
 				ssh,
 				files: hostPayloadFiles,
 				hostDir: HOST_SOURCE_DIR,
-				payloadDir: makeConstants().host.payloadDir,
-				bootstrapScript: makeConstants().host.bootstrapScript,
+				payloadDir: constants.host.payloadDir,
+				bootstrapScript: constants.host.bootstrapScript,
 				stateRecordPath: hostStateRecordPath(),
 				knownHostsPath: KNOWN_HOSTS_PATH,
 				logger,
@@ -2578,6 +2578,25 @@ describe("InstanceProvisioner host delivery", () => {
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 		expect(tunnels.opened).toEqual([]);
 		expect(ssh.execCalls.some((command) => command.includes("status.sh"))).toBe(false);
+	});
+
+	// A launch counts as delivered only when the payload reached the instance, so a payload source that cannot be built fails the launch as a fault of its own: nothing is pushed, the record settles in error, and the instance is torn down.
+	// The emptied source is the directory a checkout with an unpopulated host directory leaves, which the fake derives from its members, so its existence is stated here.
+	test("settles the record in error and pushes nothing when the payload source cannot be built", async () => {
+		massed.instance = massedInstance();
+		hostPayloadFiles.files.delete(join(HOST_SOURCE_DIR, "bootstrap.sh"));
+		hostPayloadFiles.exists = () => true;
+		const provisioner = makeProvisioner();
+
+		const record = await provisioner.ensureInstance();
+
+		expect(record.status).toBe("error");
+		expect(record.lastError).toContain("host delivery failed");
+		expect(record.lastError).toContain(`the host payload source ${HOST_SOURCE_DIR} holds no files`);
+		expect(record.terminatedAt).not.toBeNull();
+		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
+		expect(ssh.pushes).toEqual([]);
+		expect(tunnels.opened).toEqual([]);
 	});
 
 	test("delivers again when a restart re-runs the startup command", async () => {

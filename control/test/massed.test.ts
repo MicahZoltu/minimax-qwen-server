@@ -7,6 +7,7 @@ import {
 	MassedApiError,
 	MassedBillingError,
 	MassedConflictError,
+	MassedDecodeError,
 	MassedNotFoundError,
 	MassedPermissionError,
 	MassedRateLimitError,
@@ -44,6 +45,17 @@ async function capture(promise: Promise<unknown>): Promise<MassedApiError> {
 		throw err;
 	}
 	throw new Error("expected the promise to reject");
+}
+
+// The client folds a decode failure into a non-retryable invalid response, so the decoders are read through their own error type here rather than as a bare message.
+function decodeFailure(value: unknown): MassedDecodeError {
+	try {
+		decodeRunningInstances(value);
+	} catch (error) {
+		if (error instanceof MassedDecodeError) return error;
+		throw error;
+	}
+	throw new Error("expected the decode to reject");
 }
 
 async function transportMessageOf(promise: Promise<unknown>): Promise<string> {
@@ -200,27 +212,35 @@ describe("MassedClient instances", () => {
 		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
 	});
 
-	// The login user becomes part of the one ssh destination token, where a leading `-` is read as an option rather than as part of the host to reach.
-	test("rejects a login user ssh would read as an option or split out of the destination token", () => {
+	// The login user becomes part of the one ssh destination token, where a leading `-` is read as an option rather than as part of the host to reach and whitespace or a control character splits the token, and the check applies to the value the destination is composed from, which the login-user resolution trims.
+	test("rejects a login user that would begin or split the destination token, and decodes a padded one", () => {
 		for (const username of ["-oProxyCommand=/bin/true", "ubuntu user", "ubuntu\n203.0.113.10 ssh-ed25519 AAAA", "ubuntu\u0000"]) {
-			expect(() => decodeRunningInstances({ runningInstances: [{ ...defaultInstance("bad-user"), username }] })).toThrow(
-				/\.username must not start with "-" or carry whitespace or a control character/,
-			);
+			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-user"), username }] });
+			expect(failure).toBeInstanceOf(MassedDecodeError);
+			expect(failure.message).toMatch(/\.username must not start with "-" or carry whitespace or a control character/);
 		}
-		// A vendor value that is no option and carries no whitespace still decodes.
-		expect(decodeRunningInstances({ runningInstances: [{ ...defaultInstance("ubuntu"), username: "Ubuntu" }] })[0]?.username).toBe("Ubuntu");
+		const padded = decodeRunningInstances({ runningInstances: [{ ...defaultInstance("ubuntu"), username: " Ubuntu " }] })[0]?.username;
+		expect(padded).toBe(" Ubuntu ");
+	});
+
+	// The address is the other half of the `user@host` destination token, which ssh splits at its last `@`, so an address carrying one would re-point the login user.
+	test("rejects an instance address that would re-point the destination token", () => {
+		for (const ip of ["x@203.0.113.10", "203.0.113.10 ", "203.0.113.10\nssh-ed25519 AAAA"]) {
+			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-ip"), ip }] });
+			expect(failure).toBeInstanceOf(MassedDecodeError);
+			expect(failure.message).toMatch(/\.ip must not carry "@", whitespace, or a control character/);
+		}
 	});
 
 	// The uuid is the host field of the instance's pin in the known-hosts file, so a value carrying a newline would write a line the pin check cannot match.
 	test("rejects an instance uuid that would write no usable known-hosts line", () => {
 		for (const uuid of ["instance-uuid-1\n203.0.113.10 ssh-ed25519 AAAA", "instance uuid", "instance-uuid-1\t"]) {
-			expect(() => decodeRunningInstances({ runningInstances: [defaultInstance(uuid)] })).toThrow(
-				/\.uuid must not carry whitespace or a control character/,
-			);
+			const failure = decodeFailure({ runningInstances: [defaultInstance(uuid)] });
+			expect(failure).toBeInstanceOf(MassedDecodeError);
+			expect(failure.message).toMatch(/\.uuid must not carry whitespace or a control character/);
 		}
-		expect(decodeRunningInstances({ runningInstances: [defaultInstance("46a1168c-1126-4d67-a04c-190a763a5fae")] })[0]?.uuid).toBe(
-			"46a1168c-1126-4d67-a04c-190a763a5fae",
-		);
+		const uuid = "46a1168c-1126-4d67-a04c-190a763a5fae";
+		expect(decodeRunningInstances({ runningInstances: [defaultInstance(uuid)] })[0]?.uuid).toBe(uuid);
 	});
 
 	test("tolerates a startup command without retaining it on the domain instance", async () => {

@@ -343,6 +343,10 @@ function decodeInstance(value: unknown, where: string): MassedInstanceWire {
 	}
 	if (!isString(name)) throw invalidPayload(`${where}.name must be a string`);
 	if (ip !== null && !isString(ip)) throw invalidPayload(`${where}.ip must be a string or null`);
+	// The address is the other half of the `user@host` destination token and ssh splits that token at its last `@`, so an address carrying one would re-point the login user.
+	if (isString(ip) && (ip.includes("@") || hasWhitespaceOrControlCharacter(ip))) {
+		throw invalidPayload(`${where}.ip must not carry "@", whitespace, or a control character`);
+	}
 	if (!isString(status)) throw invalidPayload(`${where}.status must be a string`);
 	if (!isBoolean(osBooted) && !isFiniteNumber(osBooted)) {
 		throw invalidPayload(`${where}.os_booted must be a boolean or number`);
@@ -369,17 +373,19 @@ function validateInstanceCommandStartup(value: unknown, where: string): void {
 	if (!isString(value)) throw invalidPayload(`${where}.command_startup must be a string or null`);
 }
 
-// A value carrying whitespace or a control character reaches neither an ssh command line nor a known-hosts file as one token: whitespace ends the field and a newline starts a line of its own.
+// A value carrying whitespace or a control character splits the token it lands in: whitespace ends the field on an ssh command line, and a newline starts a line of its own in the known-hosts file.
 function hasWhitespaceOrControlCharacter(value: string): boolean {
 	return /[\s\u0000-\u001f\u007f-\u009f]/.test(value);
 }
 
 // The API reports the login user of the instance image, which an Ubuntu image sets to a non-root account; a response that omits it leaves the login user unknown so the record still decodes and the caller falls back to the configured user.
-// The login user becomes part of the one ssh destination token this deployment reaches the instance with, where a leading `-` is read as an option, so that shape is refused here rather than discovered as an ssh refusal the launch cannot tell from a network fault.
+// The login user becomes part of the one ssh destination token this deployment reaches the instance with, where a leading `-` is read as an option, so the shape is refused both here and where that token is built: the destination's refusal arrives as an ssh fault, while this one names the vendor field.
+// The check runs on the value the destination token is composed from, which the login-user resolution trims, so padding the vendor sends around an otherwise usable user is not a decode failure that would take the whole account's listing down with it.
 function decodeInstanceUsername(value: unknown, where: string): string | null {
 	if (value === undefined || value === null) return null;
 	if (!isString(value)) throw invalidPayload(`${where}.username must be a string or null`);
-	if (value.startsWith("-") || hasWhitespaceOrControlCharacter(value)) {
+	const composed = value.trim();
+	if (composed.startsWith("-") || hasWhitespaceOrControlCharacter(composed)) {
 		throw invalidPayload(`${where}.username must not start with "-" or carry whitespace or a control character`);
 	}
 	return value;

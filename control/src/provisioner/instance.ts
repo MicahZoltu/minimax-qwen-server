@@ -26,7 +26,7 @@ import {
 	isMassedError,
 } from "../massed/types.ts";
 import {
-	SshHostKeyPinError,
+	type SshHostKeyPinError,
 	hostScriptCommand,
 	isSshError,
 	isSshHostKeyPinError,
@@ -1043,7 +1043,7 @@ export class InstanceProvisioner implements Provisioner {
 		return { kind: "abandoned", reason: `the instance reported phase ${state.phase}` };
 	}
 
-	// No later tick records a pin an instance does not have, so the state-record read and the push both abandon it here with the pin fault as the reason rather than retrying a connection that cannot be verified; the next launch probes and records a pin.
+	// No later tick records a pin an instance does not have, so the state-record read and the push both abandon the instance here with the pin fault as the reason: retrying instead would spend the re-delivery bound and report the instance as the fault, where the next launch probes and records a pin.
 	private abandonUnpinnedInstance(uuid: string, error: SshHostKeyPinError): HostDeliveryReconcile {
 		this.log.warn("the instance has no pinned host key; abandoning it", { uuid, error: error.message });
 		return { kind: "abandoned", reason: error.message };

@@ -80,10 +80,10 @@ export function hostScriptCommand(path: string, args: readonly string[] = []): s
 	return ["bash", shellQuote(path), ...args.map((arg) => shellQuote(arg))].join(" ");
 }
 
-// ssh parses any argument beginning with `-` as an option, so a destination whose login user begins with one would be read as another flag instead of the host to reach.
+// ssh parses any argument beginning with `-` as an option, so a destination whose login user begins with one would be read as another flag instead of the host to reach; the refusal is the transport's typed error because every caller folds that and rethrows anything else.
 export function sshDestination(user: string, host: string): string {
 	const destination = `${user}@${host}`;
-	if (destination.startsWith("-")) throw new Error("ssh destination would be read as an option");
+	if (destination.startsWith("-")) throw new SshError("ssh destination would be read as an option");
 	return destination;
 }
 
@@ -115,12 +115,15 @@ export function sshSecurityArgs(options: SshSecurityOptions, pin: SshHostKeyPin)
 		`StrictHostKeyChecking=${pin.acceptNewHostKey ? "accept-new" : "yes"}`,
 		"-o",
 		`UserKnownHostsFile=${options.knownHostsPath}`,
-		// An `/etc/ssh/ssh_config` that names a global known-hosts file would let a key the operator never pinned for this instance admit or refuse it in the control plane's place, so the only known-hosts file a connection reads is the pin file above.
+		// An `/etc/ssh/ssh_config` that names a global known-hosts file would let a key the operator never pinned for this instance admit or refuse it in the control plane's place, so the only known-hosts file a connection reads is the one named above.
 		"-o",
 		"GlobalKnownHostsFile=/dev/null",
-		// Debian's openssh-client ships an `/etc/ssh/ssh_config` that sets HashKnownHosts yes, which would write the pin as a hashed line knownHostsHasPin cannot match and every launch would answer that no pin is recorded, so the pin file is written literal on the connection's own argv rather than left to the image's ssh configuration.
+		// Debian's openssh-client ships an `/etc/ssh/ssh_config` that sets HashKnownHosts yes, which would write the pin as a hashed line knownHostsHasPin cannot match and every launch would answer that no pin is recorded, so the known-hosts file is written literal on the connection's own argv rather than left to the image's ssh configuration.
 		"-o",
 		"HashKnownHosts=no",
+		// An OpenSSH client from 8.5 on updates the known-hosts file from the keys a server offers, which would write keys the control plane never pinned beside the pin it did record, so the connection refuses the update on its own argv.
+		"-o",
+		"UpdateHostKeys=no",
 		"-o",
 		`HostKeyAlias=${pin.alias}`,
 	];
@@ -292,6 +295,8 @@ export class SshCliTransport implements SshTransport {
 		if (target.hostKeyAlias.length === 0) {
 			throw new Error("ssh host key alias is required");
 		}
+		// Every precondition of a usable target is refused here rather than at the first exec, so a successful connect means the destination the transport builds is one ssh reads as the host to reach.
+		sshDestination(target.user, target.host);
 		this.target = target;
 		this.closed = false;
 		this.consecutiveFailures = 0;

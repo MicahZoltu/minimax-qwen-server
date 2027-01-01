@@ -10,7 +10,7 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, type ControlConstants } from "../src/constants.ts";
+import { CONTROL_KEY_MARKER_KV_KEY, controlConstants, type ControlConstants } from "../src/constants.ts";
 import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
@@ -130,7 +130,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 		},
 		host: {
 			payloadDir: "/opt/tela-control",
-			bootstrapScript: "host/bootstrap.sh",
+			bootstrapScript: controlConstants.host.bootstrapScript,
 			upScript: "host/up.sh",
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
@@ -568,7 +568,7 @@ export const immediateSleep = (_ms: number): Promise<void> =>
 // A never-settling delay lets a caller observe an abort before the delay elapses without a real timer.
 export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() => {});
 
-// The errno shape the platform reports for a path that is not in the map, so a branch on the read's own code is exercised the way the real leaf reports it.
+// The errno shape the platform reports for a path that is not in the map, so a branch on the caller side of a read or a listing is exercised the way the real leaf reports it.
 function missingError(operation: string, path: string): Error & { code: string } {
 	return Object.assign(new Error(`ENOENT: no such file or directory, ${operation} '${path}'`), { code: "ENOENT" });
 }

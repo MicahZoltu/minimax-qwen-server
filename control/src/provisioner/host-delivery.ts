@@ -39,7 +39,8 @@ export interface HostDeliveryOptions {
 	files: FileAccess;
 	hostDir: string;
 	payloadDir: string;
-	// The payload entry the instance's startup command execs, taken from the constant the launch command reads, so the member an archive must hold and the script the instance runs cannot drift apart; the instance extracts the archive into the payload directory, so every member is keyed under the directory this script sits in.
+	// The payload entry the instance's startup command execs, taken from the constant the launch command reads, so the member an archive must hold and the script the instance runs cannot drift apart.
+	// The instance extracts the archive into the payload directory, so every member is keyed under the directory this script sits in.
 	bootstrapScript: string;
 	stateRecordPath: string;
 	// The known-hosts file the ssh transport pins instance host keys in, read here rather than through the transport because the transport cannot tell a pin it failed to record from one it recorded: ssh reports the first only as a warning and still exits zero.
@@ -94,7 +95,7 @@ function hostStateProbeCommand(recordPath: string, secretsFile: string, archiveP
 	return `bash -c ${shellQuote(script)}`;
 }
 
-// The document is sourced by host/bootstrap.sh, so every value is shell-quoted: a token carrying a quote, a space, or a newline reaches the payload as one value instead of as shell syntax.
+// The document is sourced by the payload's bootstrap script, so every value is shell-quoted: a token carrying a quote, a space, or a newline reaches the payload as one value instead of as shell syntax.
 function renderHostSecretsDocument(secrets: HostSecrets): string {
 	const lines: string[] = [];
 	if (secrets.hfToken !== null && secrets.hfToken.length > 0) {
@@ -144,7 +145,7 @@ async function collectEntries(
 }
 
 // The instance extracts whatever archive it is handed into its payload directory and counts it as delivered, so a source that is not there, holds nothing, or yields no bootstrap script fails the delivery as a named fault of its own instead of shipping an archive the instance extracts and then finds no bootstrap script in.
-// A source that is not there is the errno of the listing rather than a separate existence probe: `FileAccess.exists` is `existsSync`, which folds every stat failure — a permission fault on the source's parent included — into false, and the listing's own code names which of the two it was.
+// A source that is not there is the listing's own errno rather than a separate existence probe, which cannot tell an absent source from one this process may not list.
 // The archive records 0755 for every host script and 0644 for the rest of the payload.
 // Every host script is invoked through bash, so a lost mode cannot break a boot.
 async function buildHostPayload(
@@ -198,7 +199,17 @@ function sshExitFailure(step: string, result: ExecResult, operatorLocalValues: O
 	return new SshError(`host ${step} exit ${result.code}${detail}`);
 }
 
+// The archive member the delivery requires is the bootstrap script's own path under the payload directory, and the tar encoder refuses a member that is absolute or carries an empty, `.`, or `..` segment with a plain Error that nothing above the delivery folds, so a path that cannot name a member is refused here rather than escaping as an unclassified exception.
+function assertBootstrapMember(bootstrapScript: string): void {
+	const segments = bootstrapScript.split("/");
+	const hasUnusableSegment = segments.some((segment) => segment === "" || segment === "." || segment === "..");
+	if (bootstrapScript.startsWith("/") || hasUnusableSegment || segments.length < 2) {
+		throw new Error(`host payload bootstrap script must be a relative path inside a directory: ${bootstrapScript}`);
+	}
+}
+
 export function createHostDelivery(options: HostDeliveryOptions): HostDelivery {
+	assertBootstrapMember(options.bootstrapScript);
 	const archivePath = hostPayloadArchivePath(options.payloadDir);
 	const secretsFile = hostSecretsPath(options.payloadDir);
 	const secretsCommand = secretsPushCommand(options.payloadDir, secretsFile);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import type { ExecResult, SshTarget } from "../src/types.ts";
 import {
 	MAX_STDERR_EXCERPT_CHARS,
@@ -81,8 +82,10 @@ describe("SshCliTransport.exec", () => {
 		expect(argv).toContain("UserKnownHostsFile=/etc/control/known_hosts");
 		// An ambient global known-hosts file holds keys the operator never pinned for this instance, which would admit or refuse one in the control plane's place, so the connection reads none.
 		expect(argv).toContain("GlobalKnownHostsFile=/dev/null");
-		// The pin file the check reads is written literal whatever the image's ssh configuration says about hashing, or every launch reports that no pin is recorded.
+		// The known-hosts file the check reads is written literal whatever the image's ssh configuration says about hashing, or every launch reports that no pin is recorded.
 		expect(argv).toContain("HashKnownHosts=no");
+		// A client that updates the known-hosts file from the keys a server offers would write keys the control plane never pinned beside the pin it recorded.
+		expect(argv).toContain("UpdateHostKeys=no");
 		// The pin is keyed on the instance uuid, so the key Massed's next instance presents at the same address is never compared against this one's.
 		expect(argv).toContain("HostKeyAlias=instance-uuid-1");
 		expect(argv).toContain("ConnectTimeout=20");
@@ -190,13 +193,18 @@ describe("SshCliTransport.exec", () => {
 		);
 	});
 
-	// The destination is one argv token, so a login user beginning with `-` would be read by ssh as another option rather than as the host to reach, and no command runs.
-	test("refuses a destination ssh would read as an option", async () => {
+	// The destination is one argv token, so a login user beginning with `-` would be read by ssh as another option rather than as the host to reach: the target is refused when it is accepted, so a successful connect always means a usable destination, and no command runs.
+	test("refuses a connect target ssh would read as an option", async () => {
 		const runner = new ScriptedRunner();
 		const ssh = new SshCliTransport(options({ runner }));
-		await ssh.connect({ ...TARGET, user: "-oProxyCommand=/bin/true" });
 
-		await expect(ssh.exec("hostname")).rejects.toThrow(/read as an option/);
+		const failure = await ssh.connect({ ...TARGET, user: "-oProxyCommand=/bin/true" }).then(
+			() => new Error("expected the connect to refuse the target"),
+			(error: unknown) => error,
+		);
+
+		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		expect(failure.message).toContain("read as an option");
 		expect(runner.specs).toEqual([]);
 	});
 });
@@ -296,6 +304,13 @@ describe("SshCliTransport lifecycle", () => {
 	});
 });
 
+// ssh hashes a known-hosts entry as the HMAC of the host name under a random salt, so the alias's own hashed pin is written here the way a client that hashed it would have written it.
+function hashedHostEntry(host: string): string {
+	const salt = new Uint8Array(20).fill(0x5a);
+	const hash = createHmac("sha1", salt).update(host).digest();
+	return `|1|${Buffer.from(salt).toString("base64")}|${hash.toString("base64")}`;
+}
+
 describe("knownHostsHasPin", () => {
 	test("finds the entry keyed on the instance uuid and not another instance's", () => {
 		const file = [
@@ -308,15 +323,18 @@ describe("knownHostsHasPin", () => {
 		expect(knownHostsHasPin(file, "instance-uuid-3")).toBe(false);
 	});
 
-	// The file holds an entry for every instance the deployment has launched, and an ssh client that hashed the entries it wrote writes a line whose host field is a hash rather than an address: neither an address entry nor a hashed one may stand in for the alias being checked, and no absent file or empty alias may match.
+	// The file holds an entry for every instance the deployment has launched, and an ssh client that hashed the entries it wrote writes the HMAC of the host name under a salt rather than the name itself: a hashed pin of the alias answers for nothing the check looks up, which is why the connection passes HashKnownHosts=no.
 	test("does not take an address entry or a hashed entry for a uuid pin", () => {
+		const hashedAlias = hashedHostEntry("instance-uuid-1");
 		const file = [
 			"203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIone",
-			"|1|hashedhost= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo",
+			`${hashedAlias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItwo`,
 			"",
 		].join("\n");
 
+		// Each entry answers for the text its own host field holds, so the address answers for the address and the hashed line only for its own hash, never for the alias.
 		expect(knownHostsHasPin(file, "203.0.113.10")).toBe(true);
+		expect(knownHostsHasPin(file, hashedAlias)).toBe(true);
 		expect(knownHostsHasPin(file, "instance-uuid-1")).toBe(false);
 		expect(knownHostsHasPin(file, "")).toBe(false);
 		expect(knownHostsHasPin("", "instance-uuid-1")).toBe(false);

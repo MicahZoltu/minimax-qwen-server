@@ -324,14 +324,27 @@ describe("staging and releasing files", () => {
 		expect(saved).toEqual([{ jobId: "job-released", params: { request: { prompt: "x" } } }]);
 	});
 
-	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as the errno of the read rather than as an empty directory, so the prune checks the root instead of listing it.
+	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as its own errno rather than as an empty directory, so the prune reads that errno as nothing staged.
 	test("prunes nothing when the inputs directory is not there yet", async () => {
 		const files = new FakeFileAccess();
 
 		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
 
 		expect(result).toEqual({ kind: "discarded" });
-		expect(files.removedTrees).toEqual([]);
+	});
+
+	// A root this process may not list is not a deployment that has staged nothing: the listing's errno is what tells the two apart, and the prune reports that one as a failure instead of throwing it into the boot that called it.
+	test("reports a root it may not list as a failed prune", async () => {
+		const files = new FakeFileAccess();
+		files.listFiles = (root: string) => {
+			throw Object.assign(new Error(`EACCES: permission denied, scandir '${root}'`), { code: "EACCES" });
+		};
+
+		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
+
+		if (result.kind !== "failed") throw new Error(`expected a failed prune, got ${result.kind}`);
+		expect(result.description).toContain(`the staged inputs directory ${INPUTS_ROOT} could not be listed`);
+		expect(result.description).toContain("EACCES");
 	});
 
 	test("leaves a nested entry alone instead of removing the directory that holds it", async () => {

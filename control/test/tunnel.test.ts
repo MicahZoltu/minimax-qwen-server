@@ -190,6 +190,15 @@ describe("TunnelManager.start", () => {
 		expect(spawner.argvFor("-L").at(-1)).toBe("Ubuntu@127.0.0.1");
 	});
 
+	// The destination is one argv token on every ssh the manager spawns, so a login user beginning with `-` is refused before any of them runs and no master or forward is left behind.
+	test("refuses a login user ssh would read as an option and spawns nothing", async () => {
+		const spawner = new FakeSpawner();
+		const tunnels = manager(spawner, { ...TARGET, user: "-oProxyCommand=/bin/true" });
+
+		await expect(tunnels.start("tela")).rejects.toThrow(/read as an option/);
+		expect(spawner.spawns).toEqual([]);
+	});
+
 	test("is idempotent for an already-open tunnel", async () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner);

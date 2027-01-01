@@ -1,7 +1,7 @@
 import { join, relative, resolve, sep } from "node:path";
 import { MAX_STAGED_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS } from "./constants.ts";
 import { newId } from "./ids.ts";
-import { isRecord } from "./models/support.ts";
+import { describeFileSystemError, isFileSystemError, isRecord } from "./models/support.ts";
 import { confinePath } from "./path-guard.ts";
 import {
 	STAGED_INPUT_TARGETS,
@@ -41,10 +41,9 @@ export type StagedInputFileResult = { kind: "ok" } | { kind: "failed"; descripti
 
 // The staged-input lifecycle performs only these file operations, so the module states the port it needs instead of borrowing the web layer's file access.
 export interface StagedInputFiles {
-	exists(path: string): boolean;
 	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
 	removeTree(path: string): Promise<StagedInputFileResult>;
-	// The leaf throws when the root is absent or this process may not list it rather than answering an empty listing, so the prune checks the root before it lists it.
+	// The leaf throws the platform's errno when the root is absent or cannot be listed, never answering an empty listing, so a caller that tolerates an absent root branches on that errno from the listing itself and does not probe with `exists` first, because `exists` folds every stat failure — a permission fault on the root included — into false.
 	listFiles(root: string): string[];
 	fileSize(path: string): number | null;
 }
@@ -341,8 +340,9 @@ export async function pruneUnreferencedStagedInputs(
 		}
 	}
 	const candidates = new Set<string>();
-	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as the errno of the read rather than as an empty directory, so the root is checked before it is listed.
-	if (files.exists(inputsRoot)) {
+	// A deployment that has staged nothing has no inputs directory yet, which the listing reports as an absent root rather than as an empty directory; any other errno is a root this process may not list, and the prune reports that as a failure instead of ending the boot that called it.
+	let listingFailure: StagedInputDiscard | null = null;
+	try {
 		for (const file of files.listFiles(inputsRoot)) {
 			const rel = relative(root, resolve(file));
 			// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
@@ -350,8 +350,16 @@ export async function pruneUnreferencedStagedInputs(
 			const path = stagedInputPath(inputsRoot, rel);
 			if (path !== null) candidates.add(path);
 		}
+	} catch (error) {
+		if (!isFileSystemError(error)) throw error;
+		if (error.code !== "ENOENT") {
+			listingFailure = {
+				kind: "failed",
+				description: `the staged inputs directory ${inputsRoot} could not be listed: ${describeFileSystemError(error)}`,
+			};
+		}
 	}
-	let result: StagedInputDiscard = { kind: "discarded" };
+	let result: StagedInputDiscard = listingFailure ?? { kind: "discarded" };
 	for (const candidate of candidates) {
 		if (keep.has(candidate)) continue;
 		const removed = await files.removeTree(candidate);
