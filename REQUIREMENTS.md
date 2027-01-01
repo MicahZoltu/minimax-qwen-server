@@ -16,3 +16,8 @@
 - R8: Administrative capabilities must remain available, including creating users and a restart control kept for troubleshooting rather than everyday use.
 - R10: Several independent failures reported at once must be clearly separated as distinct errors the user can tell apart.
 - R11: A developer running a second control plane against the same Massed account must be able to give it its own SSH key identity, leaving the default deployment unaffected.
+
+## Engineering
+
+- R12: Automated tests cover business logic and complexity only — not the behaviour of the local system, third-party libraries and tools, or the values of constants and prose. Shell scripts that fail fast at runtime with a clear error message are runtime checks, not automated tests.
+- R13: Commit messages carry no attribution trailers.
