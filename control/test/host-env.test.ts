@@ -1729,14 +1729,19 @@ describe("host delivered secrets", () => {
 		stderr: string;
 	}
 
-	// The privileged runner is stubbed where a case needs one: this account can read the file it created, so the copy the runner makes is only reachable when the test says this account cannot read the document.
-	function readSecrets(sourceFile: string, privilegedOverride = ""): SecretsRun {
+	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them; forcing the probe is how a case makes the document unreadable by this account, which the file's mode cannot say under root.
+	function readSecrets(
+		sourceFile: string,
+		{ unreadableByAccount = false, privilegedOverride = "" }: { unreadableByAccount?: boolean; privilegedOverride?: string } = {},
+	): SecretsRun {
+		const probeOverride = unreadableByAccount ? "delivered_secrets_readable() { return 1; }" : "";
 		const script = `
 set -euo pipefail
 source "$1/host/env.sh"
 HOST_SECRETS_FILE="$2"
 SECRETS_FAILURE=""
 status=0
+${probeOverride}
 ${privilegedOverride}
 load_delivered_secrets || status=$?
 printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TOKEN:-}"
@@ -1746,6 +1751,7 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 		return { status, failure, telaApiKey, hfToken, stderr: result.stderr };
 	}
 
+	// This case leaves the readability probe alone and lets the file's own mode answer, so the check a real host meets stays exercised and not only the forced answer.
 	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
@@ -1786,14 +1792,16 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {
 			const document = join(root, "host-secrets.env");
-			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
-			chmodSync(document, 0o000);
+			writeFileSync(document, "TELA_API_KEY='engine-key-on-disk'\n");
 
-			// The stub stands in for the privileged runner that copies the document out of a file this account cannot read.
-			const read = readSecrets(document, "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key'\"; }");
+			// The stub stands in for the privileged runner that copies the document out of a file this account cannot read, and it carries a key the file on disk does not, so the key read back is the copy's.
+			const read = readSecrets(document, {
+				unreadableByAccount: true,
+				privilegedOverride: "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key-through-runner'\"; }",
+			});
 
 			expect(read.status).toBe("0");
-			expect(read.telaApiKey).toBe("engine-key");
+			expect(read.telaApiKey).toBe("engine-key-through-runner");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -1804,9 +1812,8 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 		try {
 			const document = join(root, "host-secrets.env");
 			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
-			chmodSync(document, 0o000);
 
-			const read = readSecrets(document, "privileged() { return 1; }");
+			const read = readSecrets(document, { unreadableByAccount: true, privilegedOverride: "privileged() { return 1; }" });
 
 			expect(read.status).toBe("1");
 			expect(read.failure).toBe(`the delivered secrets document at ${document} is not readable`);
@@ -1852,12 +1859,12 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 			const document = join(root, "host-secrets.env");
 			const copy = join(root, "copy.env");
 			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
-			chmodSync(document, 0o000);
 			const script = `
 set -euo pipefail
 source "$1/host/env.sh"
 HOST_SECRETS_FILE="$2"
 SECRETS_FAILURE=""
+delivered_secrets_readable() { return 1; }
 mktemp() { printf '%s' "$COPY_PATH"; }
 privileged() { printf "TELA_API_KEY='engine-key'\\nexit 1\\n"; }
 load_delivered_secrets
