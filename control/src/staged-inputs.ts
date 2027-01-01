@@ -30,7 +30,7 @@ export class StagedInputError extends Error {
 	}
 }
 
-// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: the filesystem's own error, which names where the control plane keeps its media, this module's refusal of a reference it will not write, or the rollback's own failure to remove the files already staged.
+// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: the filesystem's own error, which names where the control plane keeps its media, this module's refusal of a reference it will not write, or the rollback's own failure to remove something this request may have left under the inputs root.
 export type StagingResult =
 	| { kind: "staged"; inputs: StagedInputRecord[] }
 	| { kind: "over-cap"; description: string }
@@ -227,8 +227,8 @@ function stagedInputTotalBytes(
 
 // The routes compose these descriptions after their own prefix, so each names only what the refusal leaves behind, and a submission carrying several inputs reads no differently from one carrying a single input.
 const STAGING_FAILED = "nothing was stored";
-// A rollback that failed leaves the files already staged under the inputs root, so the caller is not told nothing was stored.
-const STAGING_CLEANUP_FAILED = "the files already staged could not be removed";
+// A rollback that failed leaves it unsettled whether anything this request wrote is still under the inputs root, so the caller is not told nothing was stored.
+const STAGING_CLEANUP_FAILED = "something this request may have left under the inputs root could not be removed";
 
 export async function stageInputs(
 	files: StagedInputFiles,

@@ -275,7 +275,7 @@ describe("staging and releasing files", () => {
 		);
 
 		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
-		expect(result.description).toBe("the files already staged could not be removed");
+		expect(result.description).toBe("something this request may have left under the inputs root could not be removed");
 		expect(result.description).not.toContain("device busy");
 		expect(result.detail).toContain(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
 		expect(result.detail).toContain("device busy");

@@ -105,8 +105,8 @@ Carrying no credential is not what allows a connection to record a key: the stat
 
 The pin is recorded on first use: the probe's first connection records whatever key answers the instance address, so the pin authenticates every later connection to that instance rather than the first; every connection passes `-F /dev/null`, `HashKnownHosts=no`, `UpdateHostKeys=no`, and `HostKeyAlias` on its own argv, and the pin depends on one effect of each: `-F /dev/null` leaves those options the whole of what the connection asks for, `HashKnownHosts=no` writes the entry literal rather than hashed, `UpdateHostKeys=no` keeps a key a server offers in addition from being written beside the pin the control plane recorded, and `HostKeyAlias`, set to the instance uuid, makes the host field that uuid.
 A pin that no longer matches the instance is cleared by deleting that instance uuid's line from `/data/known_hosts`: the deletion leaves a live `ready` instance holding no pin, and the next launch on that record answers `409` and launches nothing while that record stays live.
-The pinless instance is terminated by hand, or else abandoned by a watchdog tick whose state-record read meets the pin fault, and which one ends it decides how the record settles: terminating it by hand settles it `terminated`, while the watchdog tears it down in `error` with the pin fault kept as its error and a termination time set.
-Neither settlement refuses the next launch, so the launch made after either one is the one that probes and pins that address afresh.
+The pinless instance is terminated by hand, or else abandoned by a watchdog tick whose state-record read meets the pin fault, and how the instance ends decides how the record settles: a hand termination settles it `terminated`, while the watchdog's teardown settles it `error` with the pin fault kept as its error and a termination time set.
+Neither settlement blocks the next launch, so the launch made after either one is the one that probes and pins that address afresh.
 The file sits in the Swarm-prefixed volume `control_control-data`, so the deletion runs on the Swarm host, and `<instance-uuid>` is the `uuid` field of `GET /api/instance`, which the Overview shows as its UUID row:
 
 ```bash
@@ -118,7 +118,7 @@ The trailing space in the `sed` pattern is what matches the host field followed 
 `sed -i` rewrites the file by rename, so a pin a launch running at that moment records can be lost, and that launch fails unpinned until it is relaunched.
 The control plane has no message of its own for a pin that does not match, so what reaches the operator is SSH's own host-key refusal carried as an excerpt, as `SSH unreachable: ssh probe exit <code>: <excerpt>` on a launch or `host state-record probe exit <code>: <excerpt>` on a watchdog tick.
 
-The control plane abandons an instance it holds as `ready` with no pin for its uuid: the watchdog tick's state-record read meets the pin fault and reports the instance as abandoned, so it is torn down with that reason on the record instead of being pushed to again.
+The control plane never pushes to an instance it holds as `ready` with no pin for its uuid: the watchdog tick abandons it instead.
 
 The secrets document at `/opt/tela-control/host-secrets.env` goes first and the payload archive at `/opt/tela-control/host-payload.tar.gz` last, each on the connection's standard input rather than on a command line, so no credential reaches the instance's process list or the startup command Massed echoes back.
 Each push lands through a temporary file renamed into place, so the boot never reads a half-written file, and the startup command waits on both the archive and the secrets document, so a boot that starts on the archive finds the secrets beside it.
