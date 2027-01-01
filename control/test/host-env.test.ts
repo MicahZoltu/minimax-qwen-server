@@ -1453,6 +1453,7 @@ describe("host state record probe", () => {
 				(error: unknown) => (error instanceof Error ? error.message : "the read failed"),
 			);
 
+			// Root reads the record whatever its mode, so where the suite runs as root the chmod above changes nothing and this assertion passes on the readable branch; the unreadable branch the case is named for is a limit of the coverage on that account rather than something the case reaches.
 			expect(reading === "awaiting-payload" || reading.includes("unreadable")).toBe(true);
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
@@ -1729,11 +1730,13 @@ describe("host delivered secrets", () => {
 		stderr: string;
 	}
 
-	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them; forcing the probe is how a case makes the document unreadable by this account, which the file's mode cannot say under root.
-	function readSecrets(
-		sourceFile: string,
-		{ unreadableByAccount = false, privilegedOverride = "" }: { unreadableByAccount?: boolean; privilegedOverride?: string } = {},
-	): SecretsRun {
+	interface SecretsOptions {
+		unreadableByAccount?: boolean;
+		privilegedOverride?: string;
+	}
+
+	// The readability probe and the privileged runner are both shell functions, so a case forces the answer it needs by redefining them: the probe override is how a case makes the document unreadable by this account, because no file mode makes a document unreadable for a root account.
+	function readSecrets(sourceFile: string, { unreadableByAccount = false, privilegedOverride = "" }: SecretsOptions = {}): SecretsRun {
 		const probeOverride = unreadableByAccount ? "delivered_secrets_readable() { return 1; }" : "";
 		const script = `
 set -euo pipefail
@@ -1751,6 +1754,19 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 		return { status, failure, telaApiKey, hfToken, stderr: result.stderr };
 	}
 
+	// The real probe rather than a forced answer: load_delivered_secrets turns away a source path that holds nothing before the probe runs, so the probe's own reading of a path is taken through this helper.
+	function deliveredSecretsReadable(path: string): boolean {
+		const script = `
+set -euo pipefail
+source "$1/host/env.sh"
+if delivered_secrets_readable "$2"; then printf 'readable'; else printf 'unreadable'; fi
+`;
+		const result = spawnSync("bash", ["-c", script, "_", REPO_ROOT, path], { encoding: "utf8" });
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+		return result.stdout === "readable";
+	}
+
 	// This case leaves the readability probe alone and lets the file's own mode answer, so the check a real host meets stays exercised and not only the forced answer.
 	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
@@ -1764,6 +1780,20 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 			expect(read.failure).toBe("");
 			expect(read.telaApiKey).toBe("engine-key");
 			expect(read.hfToken).toBe("hf_delivered");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	// The probe's negative answer is exercised here without forcing it: a path the filesystem does not hold is unreadable to every account, root included, so a probe that answered readable for everything fails this case whatever account runs the suite.
+	test("answers from the filesystem, reading a delivered document and denying a path that does not exist", () => {
+		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
+		try {
+			const document = join(root, "host-secrets.env");
+			writeFileSync(document, "TELA_API_KEY='engine-key'\n");
+
+			expect(deliveredSecretsReadable(document)).toBe(true);
+			expect(deliveredSecretsReadable(join(root, "never-delivered.env"))).toBe(false);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -1795,10 +1825,7 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 			writeFileSync(document, "TELA_API_KEY='engine-key-on-disk'\n");
 
 			// The stub stands in for the privileged runner that copies the document out of a file this account cannot read, and it carries a key the file on disk does not, so the key read back is the copy's.
-			const read = readSecrets(document, {
-				unreadableByAccount: true,
-				privilegedOverride: "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key-through-runner'\"; }",
-			});
+			const read = readSecrets(document, { unreadableByAccount: true, privilegedOverride: "privileged() { printf \"%s\\\\n\" \"TELA_API_KEY='engine-key-through-runner'\"; }" });
 
 			expect(read.status).toBe("0");
 			expect(read.telaApiKey).toBe("engine-key-through-runner");

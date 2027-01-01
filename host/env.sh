@@ -66,7 +66,7 @@ export TELA_STEPS="${TELA_STEPS:-}"
 export TELA_SHIFT="${TELA_SHIFT:-}"
 export TELA_CFG="${TELA_CFG:-}"
 
-# Whether the account this payload runs as can read the delivered secrets document at the path given; the file's mode decides, except for root, which reads a file whatever its mode, so this probe is a function of its own that a test replaces to reach the branch a non-root account takes.
+# The single place the delivered secrets document's readability is decided, so load_delivered_secrets reads the document in place only on this answer and takes the privileged copy path for anything it denies; control/test/host-env.test.ts replaces this answer to reach that branch.
 delivered_secrets_readable() {
 	[ -r "$1" ]
 }
