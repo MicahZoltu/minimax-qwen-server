@@ -295,6 +295,7 @@ describe("host delivery", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(failure.message).toContain("255");
+		expect(failure.message).toContain("invalid format");
 		expect(failure.message).not.toContain("/keys/id_ed25519");
 		expect(failure.message).not.toContain("leaked-engine-key");
 		// The archive is not pushed once the secrets document failed to land, so a boot never finds one without the other.
@@ -479,14 +480,12 @@ describe("host state-record probe", () => {
 
 	test("reports a failed read with ssh's own reason scrubbed and bounded", async () => {
 		const ssh = new RecordingSsh();
-		ssh.results.push({
-			code: 255,
-			stdout: "",
-			stderr: [
-				'Load key "/keys/id_ed25519": invalid format.',
-				"ubuntu@203.0.113.10: Permission denied (publickey).",
-			].join("\n"),
-		});
+		const stderr = [
+			'Load key "/keys/id_ed25519": invalid format.',
+			"ubuntu@203.0.113.10: Permission denied (publickey).",
+			"x".repeat(2000),
+		].join("\n");
+		ssh.results.push({ code: 255, stdout: "", stderr });
 
 		const failure = await makeDelivery(ssh)
 			.readStateRecord(INSTANCE)
@@ -497,8 +496,10 @@ describe("host state-record probe", () => {
 
 		if (!isSshError(failure)) throw new Error(`expected an SshError, got ${String(failure)}`);
 		expect(failure.message).toContain("255");
+		expect(failure.message).toContain("Permission denied (publickey)");
 		expect(failure.message).not.toContain("/keys/id_ed25519");
 		expect(failure.message).not.toContain("ubuntu@");
+		expect(failure.message.length).toBeLessThan(stderr.length);
 	});
 
 	test("reads nothing over a connection with no pinned host key", async () => {
@@ -506,9 +507,7 @@ describe("host state-record probe", () => {
 		files.files.delete(KNOWN_HOSTS_PATH);
 		const ssh = new RecordingSsh();
 
-		await expect(makeDelivery(ssh, files).readStateRecord(INSTANCE)).rejects.toThrow(
-			`no host key pin is recorded for instance ${INSTANCE}`,
-		);
+		await expect(makeDelivery(ssh, files).readStateRecord(INSTANCE)).rejects.toThrow(SshHostKeyPinError);
 		expect(ssh.calls).toEqual([]);
 	});
 });

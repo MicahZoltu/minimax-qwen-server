@@ -795,6 +795,7 @@ describe("MassedClient transport failures", () => {
 
 		const message = await transportMessageOf(client.inventory());
 
+		expect(message).toContain("ECONNREFUSED 203.0.113.9:443");
 		expect(message).not.toContain("transport-failure-secret");
 	});
 
@@ -809,6 +810,7 @@ describe("MassedClient transport failures", () => {
 
 		const message = await transportMessageOf(client.inventory());
 
+		expect(message).toContain("massed.test");
 		expect(message).not.toContain("timeout-secret");
 	});
 
@@ -872,6 +874,7 @@ describe("BillingClient", () => {
 		};
 		const billing = makeBilling();
 		const reason = unavailableReasonOf(await billing.balance());
+		expect(reason).toContain("billing read failed for");
 		expect(reason).not.toContain("sk-live-9f2c");
 		expect(reason).not.toContain("abc123");
 	});
@@ -910,6 +913,7 @@ describe("BillingClient", () => {
 
 		const reason = unavailableReasonOf(await billing.balance());
 
+		expect(reason).toContain("ECONNREFUSED 203.0.113.9:443");
 		expect(reason).not.toContain("balance-transport-secret");
 	});
 

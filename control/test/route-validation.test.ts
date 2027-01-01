@@ -183,6 +183,7 @@ describe("instance availability error classification", () => {
 		const price = requireRecord(await res.json(), "price response");
 		expect(price.productName).toBeNull();
 		const reason = requireString(price.inventoryReadReason, "inventoryReadReason");
+		expect(reason).toContain("inventory down");
 		expect(reason).not.toContain("price-read-token");
 	});
 

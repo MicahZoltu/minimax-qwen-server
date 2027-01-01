@@ -2275,6 +2275,7 @@ describe("InstanceProvisioner failure modes", () => {
 
 		const record = await provisioner.ensureInstance();
 
+		expect(record.launchWarning).toContain("quota warning");
 		expect(record.launchWarning).not.toContain("launch-secret");
 	});
 

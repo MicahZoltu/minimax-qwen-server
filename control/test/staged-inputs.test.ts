@@ -106,11 +106,8 @@ describe("staged-input references", () => {
 	});
 
 	test("refuses a duplicate reference, a duplicate single-image target, and a repeated index", () => {
-		// Each probe breaks one rule only: the repeated reference carries a different target, so the duplicate-target check cannot be what refuses it.
-		expect(() => parseStagedInputs([record("ref-a"), record("ref-a", { index: 1, target: "last_frame" })], OWNER_ID)).toThrow(
-			StagedInputError,
-		);
-		// The duplicate-target refusal has no probe that reaches it alone: two rows on one single-value target also collide in the duplicate-position check.
+		// The repeated reference carries a different target, so only the duplicate-ref rule can refuse it; the duplicate-target refusal has no probe that reaches it alone, because two rows on one single-value target also collide in the duplicate-position check.
+		expect(() => parseStagedInputs([record("ref-a"), record("ref-a", { index: 1, target: "last_frame" })], OWNER_ID)).toThrow(StagedInputError);
 		expect(() => parseStagedInputs([record("ref-a"), record("ref-b", { index: 1 })], OWNER_ID)).toThrow(StagedInputError);
 		expect(() =>
 			parseStagedInputs([record("ref-a"), record("ref-b", { target: "refs" })], OWNER_ID),

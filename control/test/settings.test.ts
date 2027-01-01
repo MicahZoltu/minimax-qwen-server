@@ -27,6 +27,7 @@ const SSH_PRIVATE_KEY = [
 const PUBLIC_ORIGIN_FIELD = /settings\.web\.publicOrigin/;
 const EXAMPLE_LORA_LINK =
 	"https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors";
+
 class FlakyKvStore implements SettingsKvStore {
 	private readonly values = new Map<string, string>();
 	failWrites = false;

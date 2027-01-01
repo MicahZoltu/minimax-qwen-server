@@ -35,6 +35,9 @@ describe("secretValueProblem", () => {
 
 	test("rejects a key with no key material between its header and footer", () => {
 		const empty = "-----BEGIN OPENSSH PRIVATE KEY-----\n-----END OPENSSH PRIVATE KEY-----";
+		// The same header and footer with one line between them is accepted, so what refuses the empty value is the missing material and not the header or footer.
+		const withMaterial = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----";
+		expect(secretValueProblem("sshPrivateKey", withMaterial)).toBeNull();
 		expect(secretValueProblem("sshPrivateKey", empty)).not.toBeNull();
 	});
 

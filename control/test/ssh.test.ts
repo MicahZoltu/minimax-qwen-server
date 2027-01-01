@@ -204,7 +204,9 @@ describe("SshCliTransport.exec", () => {
 			(error: unknown) => error,
 		);
 
-		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		if (!(failure instanceof SshDestinationError)) {
+			throw new Error(`expected an SshDestinationError, got ${String(failure)}`);
+		}
 		expect(runner.specs).toEqual([]);
 	});
 
@@ -236,7 +238,9 @@ describe("SshCliTransport.exec", () => {
 			(error: unknown) => error,
 		);
 
-		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		if (!(failure instanceof SshDestinationError)) {
+			throw new Error(`expected an SshDestinationError, got ${String(failure)}`);
+		}
 		expect(failure.message).toContain("host");
 		expect(failure.message).toContain("evil@203.0.113.10");
 		expect(runner.specs).toEqual([]);
@@ -252,7 +256,9 @@ describe("SshCliTransport.exec", () => {
 			(error: unknown) => error,
 		);
 
-		if (!(failure instanceof SshError)) throw new Error(`expected an SshError, got ${String(failure)}`);
+		if (!(failure instanceof SshDestinationError)) {
+			throw new Error(`expected an SshDestinationError, got ${String(failure)}`);
+		}
 		expect(failure.message).toContain("user");
 		expect(failure.message).toContain("\\n");
 		expect(runner.specs).toEqual([]);

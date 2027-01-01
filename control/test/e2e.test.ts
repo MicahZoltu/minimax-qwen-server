@@ -500,6 +500,7 @@ describe("e2e: HTTP surface", () => {
 		expect(res.status).toBe(409);
 		const body = requireRecord(await res.json(), "restart refusal body");
 		const reason = requireString(body.error, "restart refusal reason");
+		expect(reason).toContain("ECONNREFUSED 203.0.113.9:443");
 		expect(reason).not.toContain("restart-conflict-secret");
 	});
 });

@@ -97,7 +97,6 @@ describe("createTar", () => {
 			const failure = thrownBy(() => createTar([{ name: "host/a.sh", bytes: new Uint8Array(), mode }]));
 
 			expect(failure instanceof TarError).toBe(false);
-			if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
 		}
 	});
 });

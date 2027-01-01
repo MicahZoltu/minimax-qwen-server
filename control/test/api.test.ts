@@ -74,11 +74,13 @@ function jsonSend(token: string, method: string, path: string, body: unknown): R
 	});
 }
 
-// A refusal answers with a status and a single error message; the wording is not the contract, so a case asserts the shape and that the message is there.
+// A refusal answers with a status and a single non-empty error message; the wording is not the contract, so the helper asserts the shape and that the message is there, and a case reads the message only when it carries a token the case is about.
 async function errorBodyOf(res: Response): Promise<string> {
 	const body = await jsonRecord(res);
 	expect(Object.keys(body)).toEqual(["error"]);
-	return requireString(body.error, "error");
+	const message = requireString(body.error, "error");
+	expect(message).not.toBe("");
+	return message;
 }
 
 // The requeue route delegates to the dispatcher, so these tests install a real one; its admission refuses to start work, which keeps a requeued job queued for the assertion.
@@ -193,7 +195,7 @@ describe("auth gating and csrf", () => {
 	test("rejects unauthenticated requests", async () => {
 		const res = await context.router.handle(request("/api/status"));
 		expect(res.status).toBe(401);
-		expect(await errorBodyOf(res)).not.toBe("");
+		await errorBodyOf(res);
 	});
 
 	test("allows authenticated requests", async () => {
@@ -419,14 +421,14 @@ describe("user management", () => {
 			jsonPost(ADMIN_TOKEN, "/api/users", { username: "erin", password: "short", isAdmin: false }),
 		);
 		expect(shortCreate.status).toBe(400);
-		expect(await errorBodyOf(shortCreate)).not.toBe("");
+		await errorBodyOf(shortCreate);
 		expect(store.getUserByUsername("erin")).toBeNull();
 
 		const shortReset = await context.router.handle(
 			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "short" }),
 		);
 		expect(shortReset.status).toBe(400);
-		expect(await errorBodyOf(shortReset)).not.toBe("");
+		await errorBodyOf(shortReset);
 
 		const reset = await context.router.handle(
 			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "member-new-password" }),
@@ -869,7 +871,7 @@ describe("instance routes", () => {
 				}),
 			);
 			expect(launched.status).toBe(409);
-			expect(await errorBodyOf(launched)).not.toBe("");
+			await errorBodyOf(launched);
 		}
 		expect(harness.provisioner.ensureCalls).toBe(0);
 	});
@@ -889,7 +891,7 @@ describe("instance routes", () => {
 		);
 
 		expect(launched.status).toBe(409);
-		expect(await errorBodyOf(launched)).not.toBe("");
+		await errorBodyOf(launched);
 		expect(harness.provisioner.ensureCalls).toBe(0);
 		// A launch refused on the state the inventory read left behind starts nothing, so it must not reset the idle clock the way an admitted launch does.
 		expect(harness.watchdog.touches).toEqual([]);
@@ -976,7 +978,7 @@ describe("instance routes", () => {
 		);
 
 		expect(launched.status).toBe(400);
-		expect(await errorBodyOf(launched)).not.toBe("");
+		await errorBodyOf(launched);
 	});
 
 	test("refuses a launch regionName over the length cap", async () => {
@@ -989,7 +991,7 @@ describe("instance routes", () => {
 		);
 
 		expect(launched.status).toBe(400);
-		expect(await errorBodyOf(launched)).not.toBe("");
+		await errorBodyOf(launched);
 		expect(harness.provisioner.ensureCalls).toBe(0);
 	});
 
@@ -1075,7 +1077,7 @@ describe("instance routes", () => {
 			}),
 		);
 		expect(refused.status).toBe(403);
-		expect(await errorBodyOf(refused)).not.toBe("");
+		await errorBodyOf(refused);
 	});
 
 	test("reports availability and balance", async () => {
@@ -1242,7 +1244,7 @@ describe("instance routes", () => {
 		);
 
 		expect(terminated.status).toBe(409);
-		expect(await errorBodyOf(terminated)).not.toBe("");
+		await errorBodyOf(terminated);
 		expect(harness.watchdog.teardownCalls).toEqual([]);
 		expect(harness.provisioner.terminateCalls).toEqual([]);
 		expect(harness.tunnels.closed).toBe(0);
@@ -1264,7 +1266,7 @@ describe("instance routes", () => {
 		);
 
 		expect(settledError.status).toBe(409);
-		expect(await errorBodyOf(settledError)).not.toBe("");
+		await errorBodyOf(settledError);
 		expect(harness.watchdog.teardownCalls).toEqual([]);
 		expect(harness.provisioner.terminateCalls).toEqual([]);
 		expect(harness.tunnels.closed).toBe(0);
@@ -1345,7 +1347,7 @@ describe("instance routes", () => {
 		);
 
 		expect(res.status).toBe(409);
-		expect(await errorBodyOf(res)).not.toBe("");
+		await errorBodyOf(res);
 		expect(harness.tunnels.closed).toBe(0);
 		expect(harness.provisioner.terminateCalls).toHaveLength(0);
 		expect(harness.watchdog.touches).toEqual([]);
@@ -1534,7 +1536,7 @@ describe("queue routes", () => {
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
 		);
 		expect(released.status).toBe(409);
-		expect(await errorBodyOf(released)).not.toBe("");
+		await errorBodyOf(released);
 		expect(harness.files.files.has(staged)).toBe(false);
 		expect(store.getJob(id)?.params.inputs).toBeUndefined();
 		expect(store.getJob(id)?.status).toBe("failed");
@@ -1552,7 +1554,7 @@ describe("queue routes", () => {
 		);
 
 		expect(res.status).toBe(409);
-		expect(await errorBodyOf(res)).not.toBe("");
+		await errorBodyOf(res);
 		expect(store.getJob(id)?.status).toBe("cancelled");
 		expect(store.getJob(id)?.deletedAt).toBeNull();
 	});
@@ -2189,7 +2191,7 @@ describe("output routes", () => {
 		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
 
 		expect(res.status).toBe(500);
-		expect(await errorBodyOf(res)).not.toBe("");
+		await errorBodyOf(res);
 	});
 
 	test("serves collected bytes only to the output owner or an admin", async () => {
@@ -3031,10 +3033,11 @@ describe("settings and secrets routes", () => {
 			}),
 		);
 		expect(primed.status).toBe(200);
-		expect(prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key")).toEqual({
-			ok: false,
-			detail: "SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope",
-		});
+		// The row refuses, names the key the control plane registers, and carries the vendor's own refusal; the sentence the report composes around those parts is not the contract.
+		const refused = prerequisiteItemOf((await jsonRecord(primed)).prerequisites, "ssh-key");
+		expect(refused.ok).toBe(false);
+		expect(refused.detail).toContain("tela control");
+		expect(refused.detail).toContain("token lacks ssh key scope");
 		local.massed.createSshKeyError = null;
 
 		// The vendor key listing the probe needs is held, so the read after the save can only report the new settings by waiting for the probe the save started.
@@ -3252,10 +3255,9 @@ describe("settings and secrets routes", () => {
 		await logged.context.probeSettled();
 		const report = logged.context.prerequisites.current();
 		if (report === null) throw new Error("expected a stored prerequisite report");
-		expect(prerequisiteItemOf(report, "ssh-key")).toEqual({
-			ok: false,
-			detail: "SSH key not registered in Massed: tela control",
-		});
+		const unregistered = prerequisiteItemOf(report, "ssh-key");
+		expect(unregistered.ok).toBe(false);
+		expect(unregistered.detail).toContain("tela control");
 		expect(lines.some((entry) => entry.includes("control-plane SSH key registration failed unexpectedly"))).toBe(true);
 	});
 
@@ -3273,10 +3275,10 @@ describe("settings and secrets routes", () => {
 		await waitFor(() => local.context.prerequisites.current() !== null);
 		const stored = local.context.prerequisites.current();
 		if (stored === null) throw new Error("expected a stored prerequisite report");
-		expect(prerequisiteItemOf(stored, "ssh-key")).toEqual({
-			ok: false,
-			detail: "SSH key not registered in Massed: tela control · the registration request failed: token lacks ssh key scope",
-		});
+		const refusedStored = prerequisiteItemOf(stored, "ssh-key");
+		expect(refusedStored.ok).toBe(false);
+		expect(refusedStored.detail).toContain("tela control");
+		expect(refusedStored.detail).toContain("token lacks ssh key scope");
 		expect(secrets.read("sshPrivateKey")).toBe(pair.privateKeyPem);
 	});
 
@@ -3306,7 +3308,7 @@ describe("forced password change", () => {
 
 		const blocked = await context.router.handle(authed("forced-token", "/api/status"));
 		expect(blocked.status).toBe(403);
-		expect(await errorBodyOf(blocked)).not.toBe("");
+		await errorBodyOf(blocked);
 
 		const session = await context.router.handle(authed("forced-token", "/api/auth/session"));
 		expect(session.status).toBe(200);

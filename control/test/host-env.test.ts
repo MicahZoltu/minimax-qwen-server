@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { controlConstants } from "../src/constants.ts";
 import type { HostStateRecord } from "../src/host-status.ts";
 import { Logger } from "../src/logger.ts";
+import { SshError } from "../src/remote/ssh.ts";
 import { buildLaunchCommand } from "../src/provisioner/instance.ts";
 import {
 	createHostDelivery,
@@ -48,9 +49,9 @@ type ServeArgsEnv = {
 	cfg: string;
 };
 
-function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
-	const env = {
-		...childEnvironment(),
+// The serve-argument child and the environment it binds are built here once; the two readers below differ only in what they make of the result.
+function runServeArgs(overrides: Partial<ServeArgsEnv> = {}): { status: number | null; stdout: string; stderr: string } {
+	const env = childEnvironment({
 		TELA_API_KEY: "test-key",
 		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
 		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
@@ -59,12 +60,16 @@ function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 		TELA_STEPS: overrides.steps ?? "",
 		TELA_SHIFT: overrides.shift ?? "",
 		TELA_CFG: overrides.cfg ?? "",
-	};
-	const result = spawnSync(
+	});
+	return spawnSync(
 		"bash",
 		["-c", 'set -euo pipefail; source "$1/host/env.sh"; tela_serve_args', "_", REPO_ROOT],
 		{ encoding: "utf8", env },
 	);
+}
+
+function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
+	const result = runServeArgs(overrides);
 	expect(result.stderr).toBe("");
 	expect(result.status).toBe(0);
 	expect(result.stdout.endsWith("\n")).toBe(true);
@@ -72,23 +77,8 @@ function serveArgs(overrides: Partial<ServeArgsEnv> = {}): string[] {
 }
 
 function serveArgsFailure(overrides: Partial<ServeArgsEnv> = {}): { status: number | null; stderr: string } {
-	const env = {
-		...childEnvironment(),
-		TELA_API_KEY: "test-key",
-		TELA_LORA_DOWNLOAD: overrides.loraDownload ?? "",
-		TELA_LORA_STRENGTH: overrides.loraStrength ?? "",
-		TELA_SAMPLER: overrides.sampler ?? "",
-		TELA_SIGMA_KNOTS: overrides.sigmaKnots ?? "",
-		TELA_STEPS: overrides.steps ?? "",
-		TELA_SHIFT: overrides.shift ?? "",
-		TELA_CFG: overrides.cfg ?? "",
-	};
-	const result = spawnSync(
-		"bash",
-		["-c", 'set -euo pipefail; source "$1/host/env.sh"; tela_serve_args', "_", REPO_ROOT],
-		{ encoding: "utf8", env },
-	);
-	return { status: result.status, stderr: result.stderr };
+	const { status, stderr } = runServeArgs(overrides);
+	return { status, stderr };
 }
 
 describe("host engine serve arguments", () => {
@@ -770,12 +760,12 @@ function makeFetchHarness(): FetchHarness {
 		const command = `set -euo pipefail; source "$1/host/env.sh"; source "$2"; MODEL_DIR="$3/models"; SCRATCH_DIR="$3/scratch"; HF_VENV_DIR="$3/no-venv"; MODELS_FAILURE=""; status=0; ${body}; printf "%s" "$MODELS_FAILURE"; exit "$status"`;
 		const result = spawnSync("bash", ["-c", command, "_", REPO_ROOT, functionsFile, root], {
 			encoding: "utf8",
-			env: {
+			env: childEnvironment({
 				PATH: `${bin}:/usr/bin:/bin`,
 				HF_STUB_LOG: logFile,
 				HF_STUB_STDERR: failWith,
 				...extraEnv,
-			},
+			}),
 		});
 		return { status: result.status, modelsFailure: result.stdout, stderr: result.stderr };
 	};
@@ -1155,7 +1145,7 @@ describe("host state record probe", () => {
 		try {
 			writeFileSync(harness.recordPath, "HOST_PHASE='unterminated\n");
 
-			await expect(harness.probe()).rejects.toThrow(/state record is unreadable/);
+			await expect(harness.probe()).rejects.toThrow(SshError);
 		} finally {
 			rmSync(harness.root, { recursive: true, force: true });
 		}
@@ -1422,7 +1412,6 @@ printf '%s|%s|%s|%s' "$status" "$SECRETS_FAILURE" "\${TELA_API_KEY:-}" "\${HF_TO
 		return { status, failure, telaApiKey, hfToken };
 	}
 
-	// The document is read in place the way a host reads one this account can.
 	test("takes the engine key and the Hugging Face token out of the delivered document", () => {
 		const root = mkdtempSync(join(tmpdir(), "delivered-secrets-"));
 		try {

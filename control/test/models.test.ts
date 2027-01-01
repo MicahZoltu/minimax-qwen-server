@@ -731,7 +731,7 @@ describe("tela adapter", () => {
 		// A poll for a handle the adapter no longer holds is a caller defect rather than a classified engine failure, so the rejection is a plain Error and not an AdapterError a caller would retry or report as the engine's.
 		const failure: unknown = await adapter.poll(handle).catch((caught: unknown) => caught);
 		expect(failure).toBeInstanceOf(Error);
-		expect(failure instanceof AdapterError).toBe(false);
+		expect(failure).not.toBeInstanceOf(AdapterError);
 	});
 });
 
@@ -892,11 +892,12 @@ describe("malformed tela responses", () => {
 			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).toContain("denied");
 		expect(error.message).not.toContain("topsecretvalue");
 	});
 
 	test("drops an engine refusal excerpt when the body exceeds the bounded read", async () => {
-		const body = "x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS * 100);
+		const body = `excerpt-${"x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS * 100)}`;
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);
 		const adapter = makeAdapter(fetchImpl);
 		const error: unknown = await adapter
@@ -904,7 +905,8 @@ describe("malformed tela responses", () => {
 			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(AdapterError);
 		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.message).not.toContain("x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS));
+		// A truncated excerpt would still carry the body's opening marker, so the marker's absence is what shows the excerpt was dropped rather than capped.
+		expect(error.message).not.toContain("excerpt-");
 	});
 
 	test("keeps a refusal classified from its status when the body read fails", async () => {

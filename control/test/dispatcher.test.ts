@@ -761,10 +761,12 @@ describe("dispatcher retry classification", () => {
 
 		const job = store.get(a);
 		expect(job?.status).toBe("failed");
+		expect(job?.error).toContain("upstream rejected");
 		expect(job?.error).not.toContain("job-secret");
 		const event = hub.events
 			.filter((entry): entry is Extract<SseEvent, { type: "job.updated" }> => entry.type === "job.updated")
 			.at(-1);
+		expect(event?.error).toContain("upstream rejected");
 		expect(event?.error).not.toContain("job-secret");
 	});
 
@@ -782,6 +784,7 @@ describe("dispatcher retry classification", () => {
 
 		const job = store.get(a);
 		expect(job?.status).toBe("queued");
+		expect(job?.error).toContain("upstream rejected");
 		expect(job?.error).not.toContain("job-secret");
 	});
 

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { HostStatusError, parseHostState, parseHostStateRecord } from "../src/host-status.ts";
 
+// Every value these readers take from the host is cut to the module's own bound and marked with three dots, so this is the length of a value at that bound.
+const BOUNDED_TEXT_LENGTH = 303;
+
 describe("parseHostState", () => {
 	test("reads phase, bootstrap step, ready, error, and models", () => {
 		const state = parseHostState(
@@ -32,8 +35,8 @@ describe("parseHostState", () => {
 		const state = parseHostState(
 			JSON.stringify({ host: { phase: "failed", bootstrap_step: long, error: long } }),
 		);
-		expect(state.step?.length).toBe(303);
-		expect(state.error?.length).toBe(303);
+		expect(state.step?.length).toBe(BOUNDED_TEXT_LENGTH);
+		expect(state.error?.length).toBe(BOUNDED_TEXT_LENGTH);
 		expect(state.step?.endsWith("...")).toBe(true);
 		expect(state.error?.endsWith("...")).toBe(true);
 	});
@@ -160,7 +163,7 @@ describe("parseHostStateRecord", () => {
 	test("caps the error text that reaches the record", () => {
 		const long = "e".repeat(400);
 		const parsed = parseHostStateRecord(record({ phase: "failed", error: long }));
-		expect(parsed?.error?.length).toBe(303);
+		expect(parsed?.error?.length).toBe(BOUNDED_TEXT_LENGTH);
 		expect(parsed?.error?.endsWith("...")).toBe(true);
 	});
 
@@ -168,12 +171,12 @@ describe("parseHostStateRecord", () => {
 	test("caps the step and the unreadable line that reach a message", () => {
 		const long = "s".repeat(400);
 		const parsed = parseHostStateRecord(record({ phase: "failed", step: long }));
-		expect(parsed?.step.length).toBe(303);
+		expect(parsed?.step.length).toBe(BOUNDED_TEXT_LENGTH);
 		expect(parsed?.step.endsWith("...")).toBe(true);
-		// An unreadable line reaches a log line on every tick, so the parser reports it bounded: the record's own text never reaches the message whole.
 		const reported = failureOf(() => parseHostStateRecord(long));
+		if (!(reported instanceof Error)) throw new Error(`expected an Error, got ${String(reported)}`);
 		expect(reported).toBeInstanceOf(HostStatusError);
-		expect(reported instanceof Error ? reported.message : "").not.toContain(long);
+		expect(reported.message).not.toContain(long);
 	});
 
 	// A phase or line the probe never prints is a defect in the probe or a record the host wrote in a vocabulary this build does not read, so it fails the read instead of being taken for a state the reconcile acts on.

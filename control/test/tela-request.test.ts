@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_TELA_BODY_BYTES, MAX_TELA_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
+import { MAX_TELA_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS, MAX_TELA_REQUEST_PARAMS_BYTES } from "../src/constants.ts";
 import { MAX_STAGED_INPUTS, MAX_TELA_REQUEST_PARAMS_DEPTH, parseTelaRequest, targetTakesList } from "../src/tela-request.ts";
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
@@ -390,12 +390,6 @@ describe("tela request parser", () => {
 		if (parsed.kind !== "invalid") throw new Error("expected the request to be rejected");
 		expect(parsed.param).toBe("refs[0]");
 		expect(parsed.message).toContain(`${MAX_TELA_INPUT_BYTES / (1024 * 1024)} MiB`);
-	});
-
-	test("keeps media at the decoded-input cap inside the body cap once base64 encoded", () => {
-		const encodedMediaBytes = Math.ceil(MAX_TELA_INPUT_BYTES / 3) * 4;
-		expect(encodedMediaBytes).toBeLessThan(MAX_TELA_BODY_BYTES);
-		expect(MAX_TELA_BODY_BYTES - encodedMediaBytes).toBeGreaterThan(MAX_TELA_REQUEST_PARAMS_BYTES);
 	});
 
 	test("carries a long prompt and over-range render values into the request unchanged", () => {

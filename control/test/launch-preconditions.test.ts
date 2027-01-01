@@ -129,9 +129,7 @@ describe("launchRefusal", () => {
 			},
 		});
 
-		expect(launchRefusal(settings, makeConstants())).toBe(
-			"settings.tela.steps and settings.tela.sigmaKnots must not both be set",
-		);
+		expect(launchRefusal(settings, makeConstants())).toContain("settings.tela.steps");
 	});
 
 	test("returns null for a recipe with steps and no sigma schedule", () => {

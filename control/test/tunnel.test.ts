@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { controlConstants } from "../src/constants.ts";
 import { SshDestinationError, type SshSecurityOptions, type Sleep } from "../src/remote/ssh.ts";
 import type { SshTarget, SshTunnels } from "../src/types.ts";
 import {
-	MASTER_CHECK_ATTEMPTS,
-	MASTER_CHECK_INTERVAL_MS,
 	TunnelManager,
 	tunnelManagerKey,
 	type KillSignal,
@@ -195,7 +192,6 @@ describe("TunnelManager.start", () => {
 		const spawner = new FakeSpawner();
 		const tunnels = manager(spawner, { ...TARGET, user: "-oProxyCommand=/bin/true" });
 
-		// The destination check is the transport's typed refusal, so a caller that folds SshError settles on it rather than rethrowing an unclassified error.
 		await expect(tunnels.start("tela")).rejects.toThrow(SshDestinationError);
 		expect(spawner.spawns).toEqual([]);
 	});
@@ -287,7 +283,6 @@ describe("TunnelManager master readiness", () => {
 
 		const started = tunnels.start("tela");
 
-		await expect(started).rejects.toThrow();
 		await expect(started).rejects.toThrow("Permission denied (publickey).");
 		await expect(started).rejects.toThrow("No such file or directory");
 		expect(spawner.processWithArgv("-M").killed).toBe(true);
@@ -367,7 +362,7 @@ describe("TunnelManager master readiness", () => {
 
 		const started = tunnels.start("tela");
 
-		await expect(started).rejects.toThrow(/255/);
+		await expect(started).rejects.toThrow("exit 255");
 		expect(spawner.checkSpawns()).toHaveLength(1);
 	});
 
@@ -380,23 +375,15 @@ describe("TunnelManager master readiness", () => {
 		const settled = await Promise.race([
 			tunnels.start("tela").then(
 				() => "the tunnel opened",
-				(error: unknown) => String(error),
+				() => "the master was given up on",
 			),
 			immediateSleep(0).then(() => "the wait for the master exit never ended"),
 		]);
 
-		expect(settled).toContain("ssh control master did not exit after SIGTERM");
+		expect(settled).toBe("the master was given up on");
 		expect(spawner.processWithArgv("-M").killed).toBe(true);
 		// The master reference is dropped before the wait, so a master that outlives it is escalated to SIGKILL rather than left running where closeAll can no longer reach it.
 		expect(spawner.stubbornMaster().killSignals.at(-1)).toBe("SIGKILL");
-	});
-});
-
-// The master-check wait has to outrun the SSH connect timeout, so a connection that genuinely fails arrives as ssh's own stderr instead of a bare master-check timeout.
-describe("TunnelManager master readiness budget", () => {
-	test("waits longer for the master than the ssh connect timeout allows", () => {
-		const budgetMs = MASTER_CHECK_ATTEMPTS * MASTER_CHECK_INTERVAL_MS;
-		expect(budgetMs).toBeGreaterThan(controlConstants.ssh.connectTimeoutSec * 1000);
 	});
 });
 

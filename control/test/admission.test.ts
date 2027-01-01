@@ -154,6 +154,7 @@ describe("host admission", () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
 			expect(result.reason).toBe("status-probe-failed");
+			expect(result.detail).toContain("203.0.113.10");
 			expect(result.detail).not.toContain("/keys/id_ed25519");
 			expect(result.detail).not.toContain("/var/lib/control");
 			expect(result.detail).not.toContain("root@");
