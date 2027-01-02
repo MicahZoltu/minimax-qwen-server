@@ -12,7 +12,6 @@ export interface Paths {
 	data: string;
 	secrets: string;
 	host: string;
-	dbPath: string;
 	runtimeConfigPath: string;
 	usersConfigPath: string;
 	telaApiKeyPath: string;
@@ -43,7 +42,6 @@ function resolvePaths(root: string): Paths {
 		data,
 		secrets,
 		host: join(root, "host"),
-		dbPath: join(data, "control.sqlite"),
 		runtimeConfigPath: join(data, "config", "runtime.json"),
 		usersConfigPath: join(secrets, "users.json"),
 		telaApiKeyPath: join(secrets, "tela_api_key"),
@@ -53,4 +51,17 @@ function resolvePaths(root: string): Paths {
 
 export function loadConfig(root: string): LoadedConfig {
 	return { paths: resolvePaths(root), runtime: defaultRuntimeSettings() };
+}
+
+export interface LegacyStoreBootState {
+	legacyStorePresent: boolean;
+	runtimeConfigPresent: boolean;
+	usersConfigPresent: boolean;
+}
+
+// A deployment that still holds the legacy SQLite store and none of the migrated configuration files must not start on freshly seeded defaults, because its accounts and settings would silently be left behind; the refusal names what was found and what the operator can do about it.
+export function legacyStoreBootRefusal(state: LegacyStoreBootState): string | null {
+	if (!state.legacyStorePresent) return null;
+	if (state.runtimeConfigPresent || state.usersConfigPresent) return null;
+	return "found the legacy SQLite store at /data/control.sqlite and no migrated configuration at /data/config/runtime.json or /secrets/users.json; refusing to start rather than becoming a fresh install with none of the legacy accounts and settings. Start the build that migrates the legacy store, or delete /data/control.sqlite to start a fresh deployment.";
 }

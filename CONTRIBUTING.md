@@ -14,7 +14,7 @@ A behavior change updates the code and `docs/deployment.md` together, and does n
 
 - **Indentation: tabs.** `.editorconfig` is authoritative: tabs, UTF-8, LF, final newline, no trailing whitespace.
 - **Bash:** every script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, except the sourced libraries under `host/`, which set no shell options because they must not change the caller's shell, and `status.sh` and `teardown.sh`, which use `set -uo pipefail` so a failing probe or teardown step does not abort the rest. Quote all expansions. Source paths relative to `BASH_SOURCE`, never assume the caller's cwd.
-- **TypeScript (Bun):** strict mode, no `any` unless unavoidable and justified. Prefer `bun:sqlite`, `Bun.spawn`, `Bun.serve`, and the standard library over new npm dependencies. If a dependency is truly needed, pin it.
+- **TypeScript (Bun):** strict mode, no `any` unless unavoidable and justified. Prefer `Bun.spawn`, `Bun.serve`, and the standard library over new npm dependencies. If a dependency is truly needed, pin it.
 - **Never commit secrets.** Secrets, generated certs, the password file, `data/`, `logs/`, `models/`, and `outputs/` are gitignored (including their `control/` counterparts, plus `*.crt`, `*.key`, `password.hash`, and `hf.env`).
 - **No real credentials, tokens, or hostnames in code or docs.** Use obvious placeholders such as `<owner>` and `<token>`.
 
@@ -40,7 +40,6 @@ for f in host/*.sh; do bash -n "$f"; done
 
 - Business logic is covered by tests that run without a GPU, Docker, or network.
 - Work state lives in memory and on the instance, never on the control plane's disk: restarting the control plane clears the jobs, the queue, the staged inputs, and the activity ring, and must never corrupt the configuration or the instance record.
-- Migrations are immutable once shipped; a new data change is a new numbered migration.
 - Timings are recorded as data, not inferred from log scraping where a structured value is available.
 
 ## Commits

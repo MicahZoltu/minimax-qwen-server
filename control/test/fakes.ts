@@ -80,7 +80,6 @@ export function makePaths(tmp: string): Paths {
 		data,
 		secrets,
 		host: join(CONTROL_DIR, "..", "host"),
-		dbPath: join(tmp, "control.sqlite"),
 		runtimeConfigPath: join(data, "config", "runtime.json"),
 		usersConfigPath: join(secrets, "users.json"),
 		telaApiKeyPath: join(secrets, "tela_api_key"),

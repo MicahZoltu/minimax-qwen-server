@@ -9,6 +9,7 @@ import {
 	LISTEN_HOST,
 	LISTEN_PORT,
 	hostScriptPath,
+	legacyStoreBootRefusal,
 	loadConfig,
 	resolveRoot,
 	type Paths,
@@ -25,6 +26,7 @@ import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts
 import { createContentProxy, type ContentProxy } from "./content-proxy.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { createInstanceRecordStore, type InstanceRecordStore } from "./instance-record.ts";
+import { createLegacyStoreReader, migrateLegacyConfiguration, removeLegacyStore } from "./legacy-migration.ts";
 import { createJobStore, type JobStore } from "./jobs.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
@@ -601,6 +603,37 @@ export async function main(): Promise<void> {
 	const config = loadConfig(resolveRoot());
 	const secrets = new FileSecretsStore(config.paths.secrets);
 	const configFiles = createConfigFileAccess();
+	// One-time migration off the legacy SQLite store (REQUIREMENTS.md R17): this call and control/src/legacy-migration.ts exist only for deployments upgrading from the legacy store and are meant to be deleted in one piece once every deployment has migrated.
+	try {
+		const outcome = migrateLegacyConfiguration({
+			dataDirectory: config.paths.data,
+			runtimeConfigPath: config.paths.runtimeConfigPath,
+			usersConfigPath: config.paths.usersConfigPath,
+			telaApiKeyPath: config.paths.telaApiKeyPath,
+			instancePath: config.paths.instancePath,
+			defaults: config.runtime,
+			files: configFiles,
+			exists: existsSync,
+			readLegacyStore: createLegacyStoreReader(),
+			removeLegacyStore,
+		});
+		if (outcome === "migrated") logger.info("legacy SQLite store migrated to configuration files");
+	} catch (error) {
+		if (!isPlainError(error)) throw error;
+		logger.error("legacy store migration failed", { error: error.message });
+		process.exitCode = 1;
+		return;
+	}
+	const bootRefusal = legacyStoreBootRefusal({
+		legacyStorePresent: existsSync(join(config.paths.data, "control.sqlite")),
+		runtimeConfigPresent: existsSync(config.paths.runtimeConfigPath),
+		usersConfigPresent: existsSync(config.paths.usersConfigPath),
+	});
+	if (bootRefusal !== null) {
+		logger.error("legacy store blocks boot", { error: bootRefusal });
+		process.exitCode = 1;
+		return;
+	}
 	let settingsStore: RuntimeSettingsStore;
 	let settings: Settings;
 	let accounts: AccountsStore;
