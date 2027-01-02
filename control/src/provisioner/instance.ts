@@ -193,10 +193,19 @@ export function buildLaunchCommand(sessionId: string, options: LaunchCommandOpti
 	return `${prefix} bash -lc ${shellQuote(inner)}`;
 }
 
+// The idle window the watchdog would terminate an instance at, which the view carries so the dashboard counts down to the moment the watchdog acts on instead of one of its own reading.
+export interface IdleWindow {
+	// Epoch milliseconds, or null while no instance is subject to the idle window.
+	deadlineMs: number | null;
+	// How long the window is, which the countdown measures its colour against.
+	timeoutMs: number;
+}
+
 export function toInstanceView(
 	record: InstanceRecord | null,
 	derived: "busy" | "idle" | null,
 	settledError: string | null,
+	idle: IdleWindow,
 ): InstanceView {
 	if (record === null) {
 		return {
@@ -210,6 +219,8 @@ export function toInstanceView(
 			launchedAt: null,
 			readyAt: null,
 			idleSince: null,
+			idleDeadline: null,
+			idleTimeoutMs: idle.timeoutMs,
 			terminatedAt: null,
 			launchWarning: null,
 			// A record the control plane tore down answers null from the provisioner, so the absent view carries the failure that settled it instead of the reason vanishing with the instance.
@@ -227,10 +238,18 @@ export function toInstanceView(
 		launchedAt: record.launchedAt,
 		readyAt: record.readyAt,
 		idleSince: record.idleSince,
+		idleDeadline: idleDeadlineText(idle.deadlineMs),
+		idleTimeoutMs: idle.timeoutMs,
 		terminatedAt: record.terminatedAt,
 		launchWarning: record.launchWarning,
 		lastError: record.lastError,
 	};
+}
+
+// A deadline the watchdog can report is a finite moment; anything else is no deadline at all rather than a date the page would render as an invalid time.
+function idleDeadlineText(deadlineMs: number | null): string | null {
+	if (deadlineMs === null || !Number.isFinite(deadlineMs)) return null;
+	return new Date(deadlineMs).toISOString();
 }
 
 interface Classified {

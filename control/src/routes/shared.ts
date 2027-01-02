@@ -2,6 +2,7 @@ import type { AccountsStore } from "../accounts.ts";
 import type { AuthUser } from "../auth.ts";
 import type { AppContext } from "../context.ts";
 import { outputsOfJob } from "../outputs.ts";
+import { toInstanceView } from "../provisioner/instance.ts";
 import { json, type RequestInfo } from "../router.ts";
 import { outputView } from "../sse.ts";
 import { createStagedInputDiscarder } from "../staged-inputs.ts";
@@ -9,6 +10,7 @@ import type {
 	ActivityKind,
 	CancelOutcome,
 	InstanceRecord,
+	InstanceView,
 	Job,
 	JobView,
 	Output,
@@ -164,6 +166,22 @@ export function deriveInstance(
 	const idleMs = now - Date.parse(record.idleSince);
 	if (!Number.isFinite(idleMs)) return null;
 	return idleMs >= reminderMinutes * 60_000 ? "idle" : null;
+}
+
+// The one builder of the instance view the REST routes answer: the derived state from the shared work the instance holds, the failure that settled a torn-down record, and the idle window the watchdog would terminate the instance at, so every reader of the view counts down to the deadline the watchdog acts on.
+export function instanceView(ctx: AppContext): InstanceView {
+	const record = ctx.provisioner.current();
+	const running = ctx.queue.list({ status: "running" }).length > 0;
+	const derived = deriveInstance(
+		record,
+		running,
+		ctx.now(),
+		ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
+	);
+	return toInstanceView(record, derived, ctx.provisioner.settledError(), {
+		deadlineMs: ctx.watchdog.idleDeadline(),
+		timeoutMs: ctx.constants.watchdog.idleMinutes * 60_000,
+	});
 }
 
 export function computeSpendCents(record: InstanceRecord | null, now: number): number | null {

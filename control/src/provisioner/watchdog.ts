@@ -127,6 +127,14 @@ export class IdleWatchdog implements Watchdog {
 		this.activity.record?.(userId, kind, detail);
 		const record = this.provisioner.current();
 		if (record !== null && record.idleSince !== null) this.provisioner.markIdle(null);
+		this.emitDeadline();
+	}
+
+	// The idle decision terminates a ready instance at the last activity plus the idle window, and this is that moment: a record the control plane is not serving has no idle window, so it has no deadline to report.
+	idleDeadline(): number | null {
+		const record = this.provisioner.current();
+		if (record === null || record.status !== "ready") return null;
+		return this.deadlineFor(record);
 	}
 
 	evaluate(now: number): WatchdogDecision {
@@ -177,7 +185,7 @@ export class IdleWatchdog implements Watchdog {
 		if (unemitted.length > 0) {
 			const threshold = Math.max(...unemitted);
 			for (const minutes of crossed) this.emitted.add(minutes);
-			const deadline = new Date(lastActivityAt + idleMinutes * 60_000).toISOString();
+			const deadline = new Date(this.deadlineFor(record)).toISOString();
 			const minutesRemaining = Math.max(0, idleMinutes - Math.floor(idleMs / 60_000));
 			this.hub.emit({ type: "watchdog.reminder", minutesRemaining, deadline });
 			return {
@@ -401,6 +409,18 @@ export class IdleWatchdog implements Watchdog {
 			if (attempt >= this.maxTeardownAttempts) return { kind: "failed", reason };
 			await this.sleep(this.backoff(attempt));
 		}
+	}
+
+	// The one reading of the moment the idle window runs out, shared by the reminder, the deadline the instance view reports, and the deadline an activity announces, so the countdown the dashboard shows and the deadline the watchdog acts on cannot drift apart.
+	private deadlineFor(record: InstanceRecord): number {
+		return this.lastActivityAt(record) + this.constants.watchdog.idleMinutes * 60_000;
+	}
+
+	// Activity moves the deadline the dashboard counts down to, so the stream carries the deadline the touch produced instead of leaving a running countdown to discover it on its next read.
+	private emitDeadline(): void {
+		const deadline = this.idleDeadline();
+		if (deadline === null) return;
+		this.hub.emit({ type: "instance.deadline", deadline: new Date(deadline).toISOString() });
 	}
 
 	private lastActivityAt(record: InstanceRecord): number {

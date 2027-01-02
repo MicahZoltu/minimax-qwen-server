@@ -13,6 +13,7 @@ function sku(overrides: Partial<GpuSku> = {}): GpuSku {
 		specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
+		serversAvailable: 1,
 		...overrides,
 	};
 }

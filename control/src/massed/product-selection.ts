@@ -36,6 +36,19 @@ export function selectProduct(inventory: readonly GpuSku[], productNames: readon
 	return { selected, trials, failure: failureFor(selected, trials) };
 }
 
+// The servers the vendor reports as available for what a launch would take: the preferred products it offers, summed from the counts it reported, and null when none of them reported a count, because a yes-or-no capacity verdict is not a number of servers to report as one.
+export function serversAvailable(selection: ProductSelection): number | null {
+	let total = 0;
+	let counted = false;
+	for (const trial of selection.trials) {
+		const sku = trial.sku;
+		if (sku === null || sku.serversAvailable === null) continue;
+		total += sku.serversAvailable;
+		counted = true;
+	}
+	return counted ? total : null;
+}
+
 function failureFor(selected: GpuSku | null, trials: readonly ProductTrial[]): ProductFailure | null {
 	if (selected !== null) return null;
 	return trials.some((trial) => trial.offered) ? "no-capacity" : "none-offered";

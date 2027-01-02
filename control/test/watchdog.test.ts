@@ -50,6 +50,13 @@ class FakeHub implements WatchdogEventSink {
 		}
 		return out;
 	}
+	deadlines(): string[] {
+		const out: string[] = [];
+		for (const event of this.events) {
+			if (event.type === "instance.deadline") out.push(event.deadline);
+		}
+		return out;
+	}
 }
 
 class FakeActivity implements ActivitySource {
@@ -371,6 +378,61 @@ describe("IdleWatchdog reminders", () => {
 		watchdog.touch(7, "instance-op", "terminate");
 
 		expect(activity.recorded).toEqual([{ userId: 7, kind: "instance-op", detail: "terminate" }]);
+	});
+});
+
+describe("IdleWatchdog deadline", () => {
+	test("reports the deadline the idle decision terminates at", () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		activity.global = base;
+		const watchdog = makeWatchdog();
+
+		expect(watchdog.idleDeadline()).toBe(base + 20 * MINUTE);
+		expect(watchdog.evaluate(base + 19 * MINUTE).action).not.toBe("teardown");
+
+		clock.now = base + 11 * MINUTE;
+		watchdog.touch(7, "ui");
+
+		// The deadline moved with the activity the idle decision reads, so the moment it names is the moment the decision tears down at.
+		expect(watchdog.idleDeadline()).toBe(base + 31 * MINUTE);
+		expect(watchdog.evaluate(base + 31 * MINUTE).action).toBe("teardown");
+	});
+
+	test("reads the idle window an adopted instance began at its boot", () => {
+		const launchedAt = new Date(clock.now - 3 * 60 * MINUTE).toISOString();
+		const adoptedAt = new Date(clock.now).toISOString();
+		provisioner.record = { ...readyRecord(adoptedAt), launchedAt };
+		// A restarted control plane holds an empty activity ring and has touched nothing yet, so the adoption the record carries is the last activity there is to read.
+		expect(activity.global).toBeNull();
+		const watchdog = makeWatchdog();
+
+		expect(watchdog.idleDeadline()).toBe(clock.now + 20 * MINUTE);
+	});
+
+	test("reports no deadline for an instance the idle window does not cover", () => {
+		expect(makeWatchdog().idleDeadline()).toBeNull();
+
+		provisioner.record = { ...readyRecord(new Date(clock.now).toISOString()), status: "booting" };
+
+		expect(makeWatchdog().idleDeadline()).toBeNull();
+	});
+
+	test("announces the deadline a touch moved to", () => {
+		const base = clock.now;
+		provisioner.record = readyRecord(new Date(base).toISOString());
+		const watchdog = makeWatchdog();
+
+		clock.now = base + 5 * MINUTE;
+		watchdog.touch(7, "ui");
+
+		expect(hub.deadlines()).toEqual([new Date(base + 25 * MINUTE).toISOString()]);
+
+		// A record the idle window does not cover has no deadline to announce.
+		provisioner.record = null;
+		watchdog.touch(7, "ui");
+
+		expect(hub.deadlines()).toHaveLength(1);
 	});
 });
 

@@ -243,6 +243,9 @@ class FakeMassed implements MassedClient {
 	}
 }
 
+// An absent instance is subject to no idle window: it has no idle deadline, and the window length the view carries with it is the deployment's.
+const NO_IDLE_WINDOW = { deadlineMs: null, timeoutMs: 20 * 60_000 };
+
 function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
 		name: "gpu_1x_pro_6000_blackwell",
@@ -250,6 +253,7 @@ function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 		specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
+		serversAvailable: 1,
 		...overrides,
 	};
 }
@@ -261,6 +265,7 @@ function pro6000LowStorage(overrides: Partial<GpuSku> = {}): GpuSku {
 		specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
 		regionsWithCapacityAvailable: ["any"],
 		capacityAvailable: true,
+		serversAvailable: 1,
 		...overrides,
 	};
 }
@@ -2979,7 +2984,7 @@ describe("InstanceProvisioner host delivery reconcile", () => {
 
 		expect(provisioner.current()).toBeNull();
 		expect(provisioner.settledError()).toBe(reason);
-		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError(), NO_IDLE_WINDOW);
 		expect(view.status).toBe("absent");
 		expect(view.lastError).toBe(reason);
 	});
@@ -3132,7 +3137,7 @@ describe("InstanceProvisioner failure kept after an error-driven teardown", () =
 
 		expect(massed.terminateCalls).toEqual([["uuid-1"]]);
 		expect(provisioner.current()).toBeNull();
-		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError(), NO_IDLE_WINDOW);
 		expect(view.status).toBe("absent");
 		expect(view.lastError).toBe(bootstrapError);
 	});
@@ -3158,7 +3163,7 @@ describe("InstanceProvisioner failure kept after an error-driven teardown", () =
 		expect(terminated?.status).toBe("terminated");
 		expect(terminated?.lastError).toBe(failure);
 		expect(provisioner.current()).toBeNull();
-		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError(), NO_IDLE_WINDOW);
 		expect(view.status).toBe("absent");
 		expect(view.lastError).toBe(failure);
 	});
@@ -3173,7 +3178,7 @@ describe("InstanceProvisioner failure kept after an error-driven teardown", () =
 
 		expect(provisioner.current()).toBeNull();
 		expect(provisioner.settledError()).toBeNull();
-		const view = toInstanceView(provisioner.current(), null, provisioner.settledError());
+		const view = toInstanceView(provisioner.current(), null, provisioner.settledError(), NO_IDLE_WINDOW);
 		expect(view.status).toBe("absent");
 		expect(view.lastError).toBeNull();
 	});

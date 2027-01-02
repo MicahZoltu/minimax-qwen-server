@@ -672,6 +672,22 @@ describe("instance routes", () => {
 		expect(await current.json()).toMatchObject({ status: "ready", uuid: "uuid-1" });
 	});
 
+	test("reports the deadline the idle watchdog would terminate the instance at", async () => {
+		const deadline = Date.now() + 900_000;
+		harness.watchdog.idleDeadlineValue = deadline;
+
+		const absent = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		expect(await absent.json()).toMatchObject({ idleDeadline: null });
+
+		harness.provisioner.record = makeInstanceRecord();
+
+		const current = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		expect(await current.json()).toMatchObject({
+			idleDeadline: new Date(deadline).toISOString(),
+			idleTimeoutMs: context.constants.watchdog.idleMinutes * 60_000,
+		});
+	});
+
 	test("answers a launch while the boot is still running", async () => {
 		let releaseBoot: () => void = () => {};
 		harness.provisioner.bootGate = new Promise<void>((resolve) => {
@@ -957,6 +973,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 				regionsWithCapacityAvailable: ["us-west", "eu-central"],
 				capacityAvailable: true,
+				serversAvailable: 4,
 			},
 		];
 
@@ -1027,6 +1044,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 				regionsWithCapacityAvailable: [],
 				capacityAvailable: false,
+				serversAvailable: 0,
 			},
 		];
 
@@ -1115,6 +1133,7 @@ describe("instance routes", () => {
 				priceCentsPerHour: 362,
 				refusal: null,
 				inventoryRead: "ok",
+				serversAvailable: 3,
 			},
 		});
 
@@ -1143,6 +1162,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 				regionsWithCapacityAvailable: ["us-west"],
 				capacityAvailable: false,
+				serversAvailable: 0,
 			},
 			{
 				name: "gpu_1x_pro_6000_blackwell_low_storage",
@@ -1150,6 +1170,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
 				regionsWithCapacityAvailable: ["eu-central"],
 				capacityAvailable: true,
+				serversAvailable: 6,
 			},
 		];
 
@@ -1172,6 +1193,54 @@ describe("instance routes", () => {
 		});
 	});
 
+	test("reports the servers available across the preferred products", async () => {
+		harness.massed.inventoryResult = [
+			{
+				name: "gpu_1x_pro_6000_blackwell_low_storage",
+				priceCentsPerHour: 219,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
+				regionsWithCapacityAvailable: ["eu-central"],
+				capacityAvailable: true,
+				serversAvailable: 2,
+			},
+			{
+				name: "gpu_1x_pro_6000_blackwell",
+				priceCentsPerHour: 362,
+				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
+				regionsWithCapacityAvailable: ["us-west"],
+				capacityAvailable: true,
+				serversAvailable: 5,
+			},
+		];
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+
+		expect(await availability.json()).toMatchObject({
+			availability: { serversAvailable: 7, inventoryRead: "ok" },
+		});
+	});
+
+	test("reports no server count when the inventory read fails", async () => {
+		harness.massed.inventory = async () => {
+			throw new MassedTransportError("inventory down");
+		};
+
+		const availability = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/instance/availability"),
+		);
+
+		// A read that failed names the failure and reports no count, so a vendor outage never arrives as a number of servers available.
+		expect(await availability.json()).toMatchObject({
+			availability: {
+				serversAvailable: null,
+				inventoryRead: "failed",
+				inventoryReadReason: "inventory down",
+			},
+		});
+	});
+
 	test("names every offered product as out of capacity when none has capacity", async () => {
 		harness.massed.inventoryResult = [
 			{
@@ -1180,6 +1249,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
 				regionsWithCapacityAvailable: [],
 				capacityAvailable: false,
+				serversAvailable: 0,
 			},
 			{
 				name: "gpu_1x_pro_6000_blackwell",
@@ -1187,6 +1257,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 				regionsWithCapacityAvailable: [],
 				capacityAvailable: false,
+				serversAvailable: 0,
 			},
 		];
 
@@ -1223,6 +1294,7 @@ describe("instance routes", () => {
 				specs: { vcpu: 16, ramGb: 180, localDiskGb: 350 },
 				regionsWithCapacityAvailable: ["eu-central"],
 				capacityAvailable: true,
+				serversAvailable: 6,
 			},
 		];
 		harness.provisioner.record = makeInstanceRecord();

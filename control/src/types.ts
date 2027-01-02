@@ -50,6 +50,8 @@ export interface GpuSku {
 	};
 	regionsWithCapacityAvailable: string[];
 	capacityAvailable: boolean;
+	// The servers the vendor reported as available for this product, or null when it answered only whether capacity is available: a yes-or-no verdict is not a count, so the availability reading sums these and never derives a number from one.
+	serversAvailable: number | null;
 }
 
 export interface MassedInstance {
@@ -165,6 +167,8 @@ export type TeardownOutcome =
 export interface Watchdog {
 	touch(userId: number, kind: ActivityKind, detail?: string): void;
 	evaluate(now: number): WatchdogDecision;
+	// The moment the idle decision would terminate the current instance, read from the same last activity it reads, or null while no instance is subject to the idle window.
+	idleDeadline(): number | null;
 	drainAndTeardown(reason: string, force?: boolean): Promise<TeardownOutcome>;
 	start(): void;
 	stop(): void;
@@ -277,6 +281,10 @@ export interface InstanceView {
 	launchedAt: string | null;
 	readyAt: string | null;
 	idleSince: string | null;
+	// The moment the idle watchdog would terminate this instance, or null while no instance is subject to the idle window; the dashboard counts down to this deadline rather than to one of its own.
+	idleDeadline: string | null;
+	// The length of that window, so the countdown reads its colour against the window the watchdog enforces.
+	idleTimeoutMs: number;
 	// A record the control plane tore down keeps its vendor id, so the view carries the termination time that tells a reader the instance behind that id is gone.
 	terminatedAt: string | null;
 	launchWarning: string | null;
@@ -523,6 +531,7 @@ export type SseEvent =
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }
+	| { type: "instance.deadline"; deadline: string }
 	| { type: "watchdog.reminder"; minutesRemaining: number; deadline: string };
 
 export interface WebRuntimeSettings {

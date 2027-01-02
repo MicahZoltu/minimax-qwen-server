@@ -142,6 +142,7 @@ function toGpuSku(entry: GpuInventoryEntryWire): GpuSku {
 		},
 		regionsWithCapacityAvailable: toRegionNames(entry.regions_with_capacity_available),
 		capacityAvailable: toCapacity(entry.capacity_available),
+		serversAvailable: toServersAvailable(entry.capacity_available),
 	};
 }
 
@@ -163,6 +164,11 @@ function toRegionNames(value: unknown): string[] {
 function toCapacity(value: number | boolean): boolean {
 	if (typeof value === "boolean") return value;
 	return value > 0;
+}
+
+// A yes-or-no answer names no number of servers, so it leaves the count unknown rather than standing in as one.
+function toServersAvailable(value: number | boolean): number | null {
+	return typeof value === "number" ? value : null;
 }
 
 function toInstance(wire: MassedInstanceWire): MassedInstance {

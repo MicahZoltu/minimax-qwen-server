@@ -1,29 +1,15 @@
 import type { AppContext } from "../context.ts";
 import { errorMessage } from "../logger.ts";
-import { productSelectionRefusal, selectProduct, type ProductSelection } from "../massed/product-selection.ts";
+import { productSelectionRefusal, selectProduct, serversAvailable, type ProductSelection } from "../massed/product-selection.ts";
 import { isMassedError } from "../massed/types.ts";
-import { ProvisionError, toInstanceView } from "../provisioner/instance.ts";
+import { ProvisionError } from "../provisioner/instance.ts";
 import { redactText } from "../redaction.ts";
 import { body, json, type Router } from "../router.ts";
-import type { InstanceRecord, InstanceView } from "../types.ts";
-import { badRequest, computeSpendCents, conflict, deriveInstance, errorResponse, touch } from "./shared.ts";
+import type { InstanceRecord } from "../types.ts";
+import { badRequest, computeSpendCents, conflict, errorResponse, instanceView, touch } from "./shared.ts";
 
 // A region name is a short vendor label, so an oversized request is refused before the inventory read rather than forwarded.
 const MAX_REGION_NAME_CHARS = 64;
-
-function derivedFor(ctx: AppContext): "busy" | "idle" | null {
-	const running = ctx.queue.list({ status: "running" }).length > 0;
-	return deriveInstance(
-		ctx.provisioner.current(),
-		running,
-		ctx.now(),
-		ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
-	);
-}
-
-function currentView(ctx: AppContext): InstanceView {
-	return toInstanceView(ctx.provisioner.current(), derivedFor(ctx), ctx.provisioner.settledError());
-}
 
 // A failed vendor read is a reported outcome rather than a failed request, so the selection it could not make and the redacted vendor reason ride together: the reason is what tells an operator a vendor outage apart from an account with no preferred product offered.
 type PreferredSelection =
@@ -115,7 +101,7 @@ function reportBootFailure(ctx: AppContext, operation: "launch" | "restart", boo
 }
 
 export function registerInstance(router: Router<AppContext>): void {
-	router.add("GET", "/api/instance", (_req, _params, ctx) => json(currentView(ctx)));
+	router.add("GET", "/api/instance", (_req, _params, ctx) => json(instanceView(ctx)));
 
 	router.add("GET", "/api/instance/availability", async (_req, _params, ctx) => {
 		const selection = await preferredSelection(ctx);
@@ -126,6 +112,8 @@ export function registerInstance(router: Router<AppContext>): void {
 				launchable: sku !== null,
 				regionsWithCapacityAvailable: sku?.regionsWithCapacityAvailable ?? [],
 				priceCentsPerHour: sku?.priceCentsPerHour ?? null,
+				// The servers the inventory reports for the products a launch would take, summed over the preferred products; a read that failed leaves the count unknown, so the page names the failure where the count sits instead of reading as no servers available.
+				serversAvailable: selection.kind === "selected" ? serversAvailable(selection.selection) : null,
 				// The refusal is the message the prerequisite probe and a failed launch report, so the screen names the reason no product is launchable instead of leaving an offered account and a busy one looking alike.
 				refusal: selection.kind === "selected" && sku === null ? productSelectionRefusal(selection.selection) : null,
 				// A failed read runs no selection, so it reports no refusal: naming the read here is what tells an operator a vendor outage apart from an account with no preferred product offered.
@@ -178,7 +166,7 @@ export function registerInstance(router: Router<AppContext>): void {
 			"launch",
 			ctx.provisioner.ensureInstance(region.kind === "named" ? { regionName: region.regionName } : undefined),
 		);
-		return json({ instance: currentView(ctx) }, 202);
+		return json({ instance: instanceView(ctx) }, 202);
 	});
 
 	router.add("POST", "/api/instance/restart", async (_req, _params, ctx, info) => {
@@ -186,7 +174,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		if (start.kind === "refused") return conflict(start.error.message);
 		touch(info, "instance-op", ctx.watchdog, "restart");
 		reportBootFailure(ctx, "restart", start.settled);
-		return json({ instance: currentView(ctx) }, 202);
+		return json({ instance: instanceView(ctx) }, 202);
 	});
 
 	router.add("POST", "/api/instance/terminate", async (_req, _params, ctx, info) => {

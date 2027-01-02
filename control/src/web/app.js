@@ -23,6 +23,12 @@ const SETTINGS_FIELD_IDS = ["setPublicOrigin", "setLoraUrl", "setLoraStrength", 
 
 const NO_EXTRA_SSH_KEY_LABEL = "attach no extra key";
 
+// The page carries both images of the pair so a browser that cannot draw the SVG still states the condition from the PNG, and both links resolve against the document URL's directory like every other file the page loads.
+const FAVICON_IMAGES = {
+	live: { svg: "images/diffusion-live.svg", png: "images/diffusion-live.png" },
+	off: { svg: "images/diffusion-off.svg", png: "images/diffusion-off.png" }
+};
+
 const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "secretsError", "sshKeysError", "usersError", "telaLinkError", "createUserError"];
 
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
@@ -395,6 +401,17 @@ function setConnection(connected) {
 	setClassName(node, "conn " + (connected ? "conn-on" : "conn-off"));
 }
 
+// A Massed instance is live while it is starting or running, which is the state the page pays for and serves from; an instance being torn down, one that ended, and a page that has read nothing yet all carry the off image.
+function liveInstanceStatus(status) {
+	return status === "launching" || status === "booting" || status === "ready";
+}
+
+function setFavicon(live) {
+	const images = live ? FAVICON_IMAGES.live : FAVICON_IMAGES.off;
+	$("faviconSvg").href = images.svg;
+	$("faviconPng").href = images.png;
+}
+
 // Ending a session drops everything the account that just left put on the page: the next account to sign in on this tab would otherwise see it, and would keep seeing it wherever its own first read fails.
 function clearSession() {
 	closePreview();
@@ -419,6 +436,8 @@ function clearSession() {
 	state.renderedFields = {};
 	state.runtime = null;
 	state.instance = null;
+	// The icon states an instance condition the previous account's read produced, so it returns to the off image with the rest of that account's answers.
+	setFavicon(false);
 	// With no record left to report, the Overview offers no instance action until the next account's own read answers.
 	applyInstanceActions();
 	state.queue = [];
@@ -671,9 +690,30 @@ function loadCost() {
 	});
 }
 
-function renderInstance(instance) {
+// The countdown counts to the deadline the server's idle watchdog would terminate the instance at, so it reads that deadline rather than a reading of its own, and its colour is how far into the idle window it has run: green above half the window, yellow from half down, red at a quarter and below.
+function countdownEntry(instance) {
+	const deadline = typeof instance.idleDeadline === "string" ? Date.parse(instance.idleDeadline) : Number.NaN;
+	const windowMs = typeof instance.idleTimeoutMs === "number" ? instance.idleTimeoutMs : Number.NaN;
+	if (!Number.isFinite(deadline) || !Number.isFinite(windowMs)) {
+		return { key: "countdown", label: "Terminates in", value: "\u2014", className: "muted" };
+	}
+	const remainingMs = Math.max(0, deadline - Date.now());
+	// The seconds round down, so the countdown never promises more time than the instance has left.
+	const totalSeconds = Math.floor(remainingMs / 1000);
+	const className = remainingMs > windowMs / 2 ? "ok" : remainingMs > windowMs / 4 ? "warn" : "bad";
+	return {
+		key: "countdown",
+		label: "Terminates in",
+		value: Math.floor(totalSeconds / 60) + ":" + String(totalSeconds % 60).padStart(2, "0"),
+		mono: true,
+		className: className
+	};
+}
+
+function instanceEntries(instance) {
 	const status = instance.status || "absent";
 	const entries = [{ key: "status", label: "Status", value: status, className: status === "ready" ? "ok" : status === "error" ? "bad" : "warn" }];
+	entries.push(countdownEntry(instance));
 	if (instance.derived) entries.push({ key: "derived", label: "Derived", value: instance.derived });
 	if (instance.uuid) entries.push({ key: "uuid", label: "UUID", value: instance.uuid, mono: true });
 	if (instance.ip) entries.push({ key: "ip", label: "IP", value: instance.ip, mono: true });
@@ -683,8 +723,19 @@ function renderInstance(instance) {
 	if (instance.launchedAt) entries.push({ key: "launched", label: "Launched", value: instance.launchedAt });
 	if (instance.launchWarning) entries.push({ key: "warning", label: "Warning", value: instance.launchWarning, className: "warn" });
 	if (instance.lastError) entries.push({ key: "lastError", label: "Last error", value: instance.lastError, className: "bad" });
-	renderFields($("instanceInfo"), entries);
+	return entries;
+}
+
+function renderInstance(instance) {
+	renderFields($("instanceInfo"), instanceEntries(instance));
+	setFavicon(liveInstanceStatus(instance.status));
 	applyInstanceActions();
+}
+
+// Between reads the countdown ticks from the answer already loaded, so the deadline it counts to stays the one the server reported and only the numbers inside the panel change.
+function tickInstanceCountdown() {
+	if (state.tab !== "dashboard" || state.instance === null) return;
+	renderFields($("instanceInfo"), instanceEntries(state.instance));
 }
 
 // The server acts only on an instance it holds an id for and the vendor only on one it has not torn down, so the buttons follow a live instance: a failure record carrying a termination time names an instance that is already gone, so it offers a fresh launch instead of offering restart and terminate for an instance the vendor no longer has.
@@ -743,12 +794,17 @@ function costEntries(availability, balance) {
 	return entries;
 }
 
-// A failed vendor inventory read carries no product refusal, so the screen names the read and the reason the vendor gave instead of showing an unexplained "unavailable".
+// The availability row is the number of servers the inventory reports for what a launch would take, summed over the preferred products: a read that failed names its failure where the count would sit instead of reading as no servers available, and a vendor that answered only whether capacity is available leaves the count unknown rather than standing in as one.
 function appendAvailabilityEntries(entries, availability) {
-	entries.push({ key: "capacity", label: "Capacity", value: availability.launchable ? "available" : "unavailable", className: availability.launchable ? "ok" : "bad" });
 	const readFailure = availability.inventoryRead === "failed" ? "vendor inventory read failed" + (availability.inventoryReadReason ? ": " + availability.inventoryReadReason : "") : "";
-	const refusal = availability.refusal || readFailure;
-	if (refusal) entries.push({ key: "refusal", label: "Refusal", value: refusal, className: "bad" });
+	if (readFailure) {
+		entries.push({ key: "capacity", label: "Servers available", value: readFailure, className: "bad" });
+	} else if (typeof availability.serversAvailable === "number") {
+		entries.push({ key: "capacity", label: "Servers available", value: availability.serversAvailable, className: availability.serversAvailable > 0 ? "ok" : "bad" });
+	} else {
+		entries.push({ key: "capacity", label: "Servers available", value: "not reported", className: "muted" });
+	}
+	if (!readFailure && availability.refusal) entries.push({ key: "refusal", label: "Refusal", value: availability.refusal, className: "bad" });
 	if (availability.productName) entries.push({ key: "product", label: "Product", value: availability.productName });
 	if (availability.regionsWithCapacityAvailable && availability.regionsWithCapacityAvailable.length) {
 		entries.push({ key: "regions", label: "Regions", value: availability.regionsWithCapacityAvailable.join(", ") });
@@ -1194,8 +1250,18 @@ function connectEvents() {
 	source.addEventListener("output.updated", function () {
 		if (state.tab === "outputs") readOutputsForEvents();
 	});
-	source.addEventListener("instance.status", function () {
+	source.addEventListener("instance.status", function (event) {
+		const data = eventData(event);
+		// The icon follows the instance on whatever view the operator is looking at, while the Overview's own fields re-read only when they are on screen.
+		setFavicon(liveInstanceStatus(data.status));
 		if (state.tab === "dashboard") readInstanceForEvents();
+	});
+	source.addEventListener("instance.deadline", function (event) {
+		const data = eventData(event);
+		if (state.instance === null) return;
+		// Activity on the shared instance resets the idle window the countdown measures, so the panel takes the deadline the event carries rather than counting down to one the activity already replaced.
+		if (typeof data.deadline === "string") state.instance.idleDeadline = data.deadline;
+		renderInstance(state.instance);
 	});
 	source.addEventListener("watchdog.reminder", function (event) {
 		const data = eventData(event);
@@ -1941,6 +2007,7 @@ function boot() {
 	wire();
 	selectTab("dashboard");
 	selectAdminSection("runtime");
+	setInterval(tickInstanceCountdown, 1000);
 	checkSession();
 }
 

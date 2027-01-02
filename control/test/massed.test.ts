@@ -97,6 +97,36 @@ describe("MassedClient inventory", () => {
 		});
 		expect(skus[0]?.regionsWithCapacityAvailable).toEqual(["any"]);
 		expect(skus[0]?.capacityAvailable).toBe(true);
+		expect(skus[0]?.serversAvailable).toBe(1);
+	});
+
+	test("keeps the server count the vendor reports apart from a yes-or-no capacity verdict", async () => {
+		mock.inventory = {
+			gpu_1x_pro_6000_blackwell: {
+				instance_type: {
+					name: "gpu_1x_pro_6000_blackwell",
+					price_cents_per_hour: 362,
+					specs: { vcpu_count: 16, memory_gib: 180, storage_gb: 750 },
+				},
+				capacity_available: true,
+			},
+			gpu_1x_pro_6000_blackwell_low_storage: {
+				instance_type: {
+					name: "gpu_1x_pro_6000_blackwell_low_storage",
+					price_cents_per_hour: 219,
+					specs: { vcpu_count: 16, memory_gib: 180, storage_gb: 350 },
+				},
+				capacity_available: 6,
+			},
+		};
+		mock.always("GET", "/gpu-inventory", { body: mock.inventory });
+		const client = makeClient();
+		const skus = await client.inventory();
+		const verdictOnly = skus.find((sku) => sku.name === "gpu_1x_pro_6000_blackwell");
+		const counted = skus.find((sku) => sku.name === "gpu_1x_pro_6000_blackwell_low_storage");
+		expect(verdictOnly?.capacityAvailable).toBe(true);
+		expect(verdictOnly?.serversAvailable).toBeNull();
+		expect(counted?.serversAvailable).toBe(6);
 	});
 
 	test("tolerates bare inventory and missing region/capacity fields", async () => {
@@ -115,6 +145,7 @@ describe("MassedClient inventory", () => {
 		const sku = (await client.inventory())[0];
 		expect(sku?.regionsWithCapacityAvailable).toEqual([]);
 		expect(sku?.capacityAvailable).toBe(false);
+		expect(sku?.serversAvailable).toBe(0);
 	});
 
 	test("maps an empty 2xx body to a typed MassedApiError", async () => {

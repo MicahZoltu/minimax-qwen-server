@@ -7,7 +7,9 @@ import { narrowOwnerFilter, parseOwnerFilter, requireUser, type OwnerFilter } fr
 function scopedEventView(ctx: AppContext, scope: OwnerFilter): SseEventView {
 	if (scope.kind === "all") return (event) => event;
 	return (event) => {
-		if (event.type === "instance.status" || event.type === "watchdog.reminder") return event;
+		if (event.type === "instance.status" || event.type === "instance.deadline" || event.type === "watchdog.reminder") {
+			return event;
+		}
 		if (scope.kind === "none") {
 			return event.type === "queue.updated" ? { ...event, jobs: [] } : null;
 		}

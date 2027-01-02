@@ -1,11 +1,10 @@
 import type { AppContext } from "../context.ts";
 import { errorMessage } from "../logger.ts";
-import { toInstanceView } from "../provisioner/instance.ts";
 import { isSshError } from "../remote/ssh.ts";
 import { redactText } from "../redaction.ts";
 import { json, requestUrl, type Router } from "../router.ts";
 import type { HostModelState, StatusSnapshot } from "../types.ts";
-import { computeSpendCents, deriveInstance } from "./shared.ts";
+import { computeSpendCents, instanceView } from "./shared.ts";
 
 // An empty model list means either that no read ran or that the read failed, so the failure carries its redacted reason for the snapshot while the full detail goes to the log.
 type ModelsRead =
@@ -58,15 +57,9 @@ export function registerStatus(router: Router<AppContext>): void {
 		const queued = ctx.queue.depth();
 		const runningJobs = ctx.queue.list({ status: "running" }).length;
 		const interruptedJobs = ctx.queue.list({ status: "interrupted" }).length;
-		const derived = deriveInstance(
-			record,
-			runningJobs > 0,
-			ctx.now(),
-			ctx.constants.watchdog.reminderMinutes[0] ?? ctx.constants.watchdog.idleMinutes,
-		);
 		const models: ModelsRead = skipsHostRead(req) ? { kind: "ok", models: [] } : await readModels(ctx);
 		const snapshot: StatusSnapshot = {
-			instance: toInstanceView(record, derived, ctx.provisioner.settledError()),
+			instance: instanceView(ctx),
 			models: models.kind === "ok" ? models.models : [],
 			modelsReadReason: models.kind === "failed" ? models.reason : null,
 			queueDepth: queued,

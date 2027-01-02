@@ -258,6 +258,7 @@ export class FakeMassed implements MassedClient {
 			specs: { vcpu: 16, ramGb: 180, localDiskGb: 750 },
 			regionsWithCapacityAvailable: ["any"],
 			capacityAvailable: true,
+			serversAvailable: 3,
 		},
 	];
 	validateTokenCalls = 0;
@@ -522,12 +523,17 @@ export class FakeWatchdog implements Watchdog {
 	stopped = false;
 	teardownCalls: Array<{ reason: string; force: boolean }> = [];
 	outcome: TeardownOutcome = { kind: "terminated" };
+	// The deadline the idle decision would terminate the current instance at, which the instance view reports as its countdown target.
+	idleDeadlineValue: number | null = null;
 	constructor(private readonly provisioner?: Provisioner) {}
 	touch(userId: number, kind: string, detail?: string): void {
 		this.touches.push({ userId, kind, detail });
 	}
 	evaluate(): WatchdogDecision {
 		return { action: "none", idleMs: 0, queueDepth: 0, reason: "" };
+	}
+	idleDeadline(): number | null {
+		return this.idleDeadlineValue;
 	}
 	async drainAndTeardown(reason: string, force = false): Promise<TeardownOutcome> {
 		this.teardownCalls.push({ reason, force });
