@@ -5,7 +5,7 @@
 /quality-tests
 /.orchestration
 
-# Runtime data directories live at the context root and under control/.
+# Local data, log, model, output, and secret directories sit at the context root and under control/.
 # They are anchored to those locations because a source directory is also named models (control/src/models), and an unanchored match would drop it from the build context.
 /data
 /models

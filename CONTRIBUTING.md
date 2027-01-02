@@ -40,6 +40,7 @@ for f in host/*.sh; do bash -n "$f"; done
 
 - Business logic is covered by tests that run without a GPU, Docker, or network.
 - Work state lives in memory and on the instance, never on the control plane's disk: restarting the control plane clears the jobs, the queue, the staged inputs, and the activity ring, and must never corrupt the configuration or the instance record.
+- A restart finds the instance the deployment had and adopts it: the instance record and the pinned instance host keys are the only means by which the restarted control plane names an instance, and it adopts one only when the instance's own host confirms it is ready.
 - Timings are recorded as data, not inferred from log scraping where a structured value is available.
 
 ## Commits
