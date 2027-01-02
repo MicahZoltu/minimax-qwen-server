@@ -18,7 +18,7 @@ import { CONTROL_SSH_KEY_SUFFIX_ENV, MAX_TELA_BODY_BYTES, controlConstants, type
 import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
-import { newId } from "./ids.ts";
+import { createInstanceRecordStore, type InstanceRecordStore } from "./instance-record.ts";
 import { createJobStore, type JobStore } from "./jobs.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
@@ -106,6 +106,7 @@ export interface AppDeps {
 	// Must be the same buffer the logger's retain sink writes into, because `GET /api/logs` serves only this buffer.
 	logs: LogBuffer;
 	store?: Store;
+	records?: InstanceRecordStore;
 	stagedInputs?: StagedInputBytes;
 	auth?: Auth;
 	sse?: SseHub;
@@ -326,8 +327,6 @@ function createFileAccess(): FileAccess {
 	};
 }
 
-const SESSION_ID_KV_KEY = "control.session-id";
-
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, constants, paths } = deps;
 	const logger = deps.logger;
@@ -337,6 +336,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const accounts =
 		deps.accounts ?? createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now: deps.now });
 	const store = deps.store ?? Store.open(paths.dbPath);
+	// The instance record is the one non-config file the control plane writes, and the file is how a restarted control plane finds the instance it launched.
+	const records =
+		deps.records ?? createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now: deps.now });
 	const stagedInputs = deps.stagedInputs ?? createStagedInputBytes();
 	const files = deps.files ?? createFileAccess();
 	const sessions = deps.sessions ?? createSessionStore({ now: deps.now });
@@ -375,9 +377,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
 	const queue = deps.queue ?? createJobStore({ now: deps.now });
-	const storedSessionId = store.getKv(SESSION_ID_KV_KEY);
-	const sessionId = storedSessionId !== null && storedSessionId.length > 0 ? storedSessionId : newId();
-	if (storedSessionId !== sessionId) store.setKv(SESSION_ID_KV_KEY, sessionId);
 	const telaApiKey =
 		deps.telaApiKey ??
 		createTelaApiKey({
@@ -393,7 +392,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		privateKeyPath: settingsStore.get().ssh.privateKeyPath,
 		controlPath: null,
 		knownHostsPath: constants.ssh.knownHostsPath,
-		loginUser: resolveSshUser(store.latestInstance()?.sshUser ?? null, constants.ssh.user),
+		loginUser: resolveSshUser(records.current()?.sshUser ?? null, constants.ssh.user),
 	});
 	const hostStatus = new SshHostStatusProvider({
 		transport: ssh,
@@ -427,7 +426,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const provisioner =
 		deps.provisioner ??
 		createProvisioner({
-			store,
+			records,
 			massed,
 			ssh,
 			tunnels,
@@ -440,7 +439,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			clock: deps.now,
 			sleep: defaultSleep,
 			random: Math.random,
-			sessionId,
 			telaApiKey,
 			hfTokenProvider: () => secrets.read("hfToken"),
 			hostDelivery: createHostDelivery({

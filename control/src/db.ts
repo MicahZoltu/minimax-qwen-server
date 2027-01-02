@@ -3,20 +3,12 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { MODEL_IDS, type ModelId } from "./model-identity.ts";
 import { migrate } from "./migrations.ts";
-import type { InstanceRecord, InstanceStatus, Output, OutputFilter, OutputState } from "./types.ts";
+import type { Output, OutputFilter, OutputState } from "./types.ts";
 
 type BindValue = string | number | bigint | boolean | null | Uint8Array;
 
 type Row = Record<string, unknown>;
 
-const INSTANCE_STATUSES: readonly InstanceStatus[] = [
-	"launching",
-	"booting",
-	"ready",
-	"tearing-down",
-	"terminated",
-	"error",
-];
 const OUTPUT_STATES: readonly OutputState[] = ["copying", "available", "lost"];
 
 function isRow(value: unknown): value is Row {
@@ -76,13 +68,6 @@ function requireNullableInteger(row: Row, table: string, column: string): number
 	return value;
 }
 
-function requireBooleanFlag(row: Row, table: string, column: string): boolean {
-	const value = row[column];
-	if (value === 1) return true;
-	if (value === 0) return false;
-	throw columnError(table, column, "0 or 1", value);
-}
-
 function isOneOf<const Values extends readonly string[]>(
 	value: unknown,
 	allowed: Values,
@@ -107,32 +92,6 @@ function requireEnum<const Values extends readonly string[]>(
 	return value;
 }
 
-function decodeInstance(value: unknown): InstanceRecord {
-	const row = requireRow(value, "instances");
-	return {
-		uuid: requireString(row, "instances", "uuid"),
-		name: requireString(row, "instances", "name"),
-		productName: requireString(row, "instances", "product_name"),
-		region: requireString(row, "instances", "region"),
-		imageId: requireInteger(row, "instances", "image_id"),
-		ip: requireNullableString(row, "instances", "ip"),
-		sshUser: requireNullableString(row, "instances", "ssh_user"),
-		status: requireEnum(row, "instances", "status", INSTANCE_STATUSES),
-		osBooted: requireBooleanFlag(row, "instances", "os_booted"),
-		active: requireBooleanFlag(row, "instances", "active"),
-		degraded: requireBooleanFlag(row, "instances", "degraded"),
-		priceCentsPerHour: requireNullableInteger(row, "instances", "price_cents_per_hour"),
-		launchWarning: requireNullableString(row, "instances", "launch_warning"),
-		launchedAt: requireNullableString(row, "instances", "launched_at"),
-		readyAt: requireNullableString(row, "instances", "ready_at"),
-		idleSince: requireNullableString(row, "instances", "idle_since"),
-		terminatedAt: requireNullableString(row, "instances", "terminated_at"),
-		lastError: requireNullableString(row, "instances", "last_error"),
-		createdAt: requireString(row, "instances", "created_at"),
-		updatedAt: requireString(row, "instances", "updated_at"),
-	};
-}
-
 function decodeOutput(value: unknown): Output {
 	const row = requireRow(value, "outputs");
 	return {
@@ -152,11 +111,6 @@ function decodeOutput(value: unknown): Output {
 function decodeOutputId(value: unknown): number {
 	const row = requireRow(value, "outputs");
 	return requireInteger(row, "outputs", "id");
-}
-
-function decodeKvValue(value: unknown): string {
-	const row = requireRow(value, "kv");
-	return requireString(row, "kv", "value");
 }
 
 export interface OutputInput {
@@ -192,76 +146,6 @@ export class Store {
 
 	close(): void {
 		this.db.close();
-	}
-
-	upsertInstance(record: InstanceRecord): void {
-		this.db
-			.query(
-				`INSERT INTO instances (uuid, name, product_name, region, image_id, ip, ssh_user, status, os_booted, active, degraded, price_cents_per_hour, launch_warning, launched_at, ready_at, idle_since, terminated_at, last_error, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(uuid) DO UPDATE SET
-				   name = excluded.name,
-				   product_name = excluded.product_name,
-				   region = excluded.region,
-				   image_id = excluded.image_id,
-				   ip = excluded.ip,
-				   ssh_user = excluded.ssh_user,
-				   status = excluded.status,
-				   os_booted = excluded.os_booted,
-				   active = excluded.active,
-				   degraded = excluded.degraded,
-				   price_cents_per_hour = excluded.price_cents_per_hour,
-				   launch_warning = excluded.launch_warning,
-				   launched_at = excluded.launched_at,
-				   ready_at = excluded.ready_at,
-				   idle_since = excluded.idle_since,
-				   terminated_at = excluded.terminated_at,
-				   last_error = excluded.last_error,
-				   updated_at = excluded.updated_at`,
-			)
-			.run(
-				record.uuid,
-				record.name,
-				record.productName,
-				record.region,
-				record.imageId,
-				record.ip,
-				record.sshUser,
-				record.status,
-				record.osBooted ? 1 : 0,
-				record.active ? 1 : 0,
-				record.degraded ? 1 : 0,
-				record.priceCentsPerHour,
-				record.launchWarning,
-				record.launchedAt,
-				record.readyAt,
-				record.idleSince,
-				record.terminatedAt,
-				record.lastError,
-				record.createdAt,
-				record.updatedAt,
-			);
-	}
-
-	getInstance(uuid: string): InstanceRecord | null {
-		const row = this.db.query("SELECT * FROM instances WHERE uuid = ?").get(uuid);
-		return row === null ? null : decodeInstance(row);
-	}
-
-	listInstances(): InstanceRecord[] {
-		const rows = this.db
-			.query("SELECT * FROM instances ORDER BY created_at DESC, uuid ASC")
-			.all();
-		return rows.map(decodeInstance);
-	}
-
-	latestInstance(): InstanceRecord | null {
-		const row = this.db
-			.query(
-				"SELECT * FROM instances ORDER BY updated_at DESC, created_at DESC, uuid DESC LIMIT 1",
-			)
-			.get();
-		return row === null ? null : decodeInstance(row);
 	}
 
 	upsertOutput(input: OutputInput): Output {
@@ -411,18 +295,5 @@ export class Store {
 		values.push(id);
 		this.db.query(`UPDATE outputs SET ${sets.join(", ")} WHERE id = ?`).run(...values);
 		return this.getOutput(id);
-	}
-
-	getKv(key: string): string | null {
-		const row = this.db.query("SELECT value FROM kv WHERE key = ?").get(key);
-		return row === null ? null : decodeKvValue(row);
-	}
-
-	setKv(key: string, value: string): void {
-		this.db
-			.query(
-				"INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-			)
-			.run(key, value);
 	}
 }

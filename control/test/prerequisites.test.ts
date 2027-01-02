@@ -26,9 +26,6 @@ class ProbeMassed implements MassedClient {
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
 	}
-	async listInstances(): Promise<MassedInstance[]> {
-		return [];
-	}
 	async getInstance(): Promise<MassedInstance | null> {
 		return null;
 	}

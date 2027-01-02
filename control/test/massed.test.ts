@@ -15,7 +15,7 @@ import {
 	MassedTransportError,
 	MassedUnavailableError,
 	MassedValidationError,
-	decodeRunningInstances,
+	decodeRunningInstance,
 	type MassedHttpConfig,
 } from "../src/massed/types.ts";
 import type { BillingBalance, MassedInstance } from "../src/types.ts";
@@ -48,9 +48,9 @@ async function capture(promise: Promise<unknown>): Promise<MassedApiError> {
 }
 
 // A decode the test expects to fail must fail with the decoder's own `MassedDecodeError` rather than with any other throw, so the test can assert the type as well as the message.
-function decodeFailure(value: unknown): MassedDecodeError {
+function decodeFailure(value: unknown, uuid: string): MassedDecodeError {
 	try {
-		decodeRunningInstances(value);
+		decodeRunningInstance(value, uuid);
 	} catch (error) {
 		if (error instanceof MassedDecodeError) return error;
 		throw error;
@@ -154,31 +154,30 @@ describe("MassedClient inventory", () => {
 });
 
 describe("MassedClient instances", () => {
-	test("maps listInstances and drops the password", async () => {
-		mock.instances = [defaultInstance("a"), defaultInstance("b")];
+	test("maps an instance read and drops the password", async () => {
+		mock.instances = [defaultInstance("a")];
 		const client = makeClient();
-		const instances = await client.listInstances();
-		expect(instances.map((instance) => instance.uuid)).toEqual(["a", "b"]);
-		const first = instances[0];
-		expect(first?.product).toEqual({ name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 });
-		expect(first?.osBooted).toBe(true);
-		expect(first?.active).toBe(true);
-		expect(first?.image).toBe("tela-runtime");
-		expect(Object.hasOwn(first ?? {}, "password")).toBe(false);
-		expect(first?.ip).toBe("203.0.113.10");
+		const instance = await client.getInstance("a");
+		expect(instance?.uuid).toBe("a");
+		expect(instance?.product).toEqual({ name: "gpu_1x_pro_6000_blackwell", priceHr: 3.62, finalPriceHr: 3.62 });
+		expect(instance?.osBooted).toBe(true);
+		expect(instance?.active).toBe(true);
+		expect(instance?.image).toBe("tela-runtime");
+		expect(Object.hasOwn(instance ?? {}, "password")).toBe(false);
+		expect(instance?.ip).toBe("203.0.113.10");
 	});
 
 	test("does not retain the login password on the decoded wire", () => {
-		const [wire] = decodeRunningInstances({ runningInstances: [defaultInstance("pw")] });
+		const wire = decodeRunningInstance({ runningInstances: [defaultInstance("pw")] }, "pw");
 		expect(Object.hasOwn(wire ?? {}, "password")).toBe(false);
 	});
 
 	test("rejects a login password that is neither a string, number, nor null", async () => {
-		mock.always("GET", "/instance", {
+		mock.always("GET", "/instance/:uuid", {
 			body: { runningInstances: [{ ...defaultInstance("bad-password"), password: { value: "x" } }] },
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
+		const err = await capture(client.getInstance("bad-password"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
@@ -194,7 +193,7 @@ describe("MassedClient instances", () => {
 			},
 		];
 		const client = makeClient();
-		const instance = (await client.listInstances())[0];
+		const instance = await client.getInstance("boot");
 		expect(instance?.ip).toBeNull();
 		expect(instance?.osBooted).toBe(false);
 		expect(instance?.active).toBe(false);
@@ -205,26 +204,26 @@ describe("MassedClient instances", () => {
 		const withUser = { ...defaultInstance("ubuntu"), username: "Ubuntu" };
 		const withoutUser: Record<string, unknown> = { ...defaultInstance("anonymous") };
 		delete withoutUser.username;
-		mock.always("GET", "/instance", { body: { runningInstances: [withUser, withoutUser] } });
+		mock.always("GET", "/instance/:uuid", { body: { runningInstances: [withUser, withoutUser] } });
 		const client = makeClient();
-		const instances = await client.listInstances();
-		expect(instances.map((instance) => instance.username)).toEqual(["Ubuntu", null]);
+		expect((await client.getInstance("ubuntu"))?.username).toBe("Ubuntu");
+		expect((await client.getInstance("anonymous"))?.username).toBeNull();
 	});
 
 	// The login user becomes part of the one ssh destination token, where a leading `-` is read as an option rather than as part of the host to reach and whitespace or a control character splits the token, and the check applies to the value the destination is composed from, which the login-user resolution trims.
 	test("rejects a login user that would begin or split the destination token, and decodes a padded one", () => {
 		for (const username of ["-oProxyCommand=/bin/true", "ubuntu user", "ubuntu\n203.0.113.10 ssh-ed25519 AAAA", "ubuntu\u0000"]) {
-			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-user"), username }] });
+			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-user"), username }] }, "bad-user");
 			expect(failure).toBeInstanceOf(MassedDecodeError);
 		}
-		const padded = decodeRunningInstances({ runningInstances: [{ ...defaultInstance("ubuntu"), username: " Ubuntu " }] })[0]?.username;
+		const padded = decodeRunningInstance({ runningInstances: [{ ...defaultInstance("ubuntu"), username: " Ubuntu " }] }, "ubuntu")?.username;
 		expect(padded).toBe(" Ubuntu ");
 	});
 
 	// The address is the other half of the `user@host` destination token, which ssh splits at its last `@`, so an address carrying one would re-point the login user; an empty address names no host, and it reaches the destination as it arrives rather than trimmed the way the login user is, so padding around it is no more usable.
 	test("rejects an instance address that would re-point or split the destination token", () => {
 		for (const ip of ["", "x@203.0.113.10", "203.0.113.10 ", " 203.0.113.10", "203.0.113.10\nssh-ed25519 AAAA"]) {
-			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-ip"), ip }] });
+			const failure = decodeFailure({ runningInstances: [{ ...defaultInstance("bad-ip"), ip }] }, "bad-ip");
 			expect(failure).toBeInstanceOf(MassedDecodeError);
 		}
 	});
@@ -232,15 +231,15 @@ describe("MassedClient instances", () => {
 	// The uuid is the host field of the instance's pin in the known-hosts file, so a value carrying a newline would write a line the pin check cannot match.
 	test("rejects an instance uuid that would write no usable known-hosts line", () => {
 		for (const uuid of ["instance-uuid-1\n203.0.113.10 ssh-ed25519 AAAA", "instance uuid", "instance-uuid-1\t"]) {
-			const failure = decodeFailure({ runningInstances: [defaultInstance(uuid)] });
+			const failure = decodeFailure({ runningInstances: [defaultInstance(uuid)] }, uuid);
 			expect(failure).toBeInstanceOf(MassedDecodeError);
 		}
 		const uuid = "46a1168c-1126-4d67-a04c-190a763a5fae";
-		expect(decodeRunningInstances({ runningInstances: [defaultInstance(uuid)] })[0]?.uuid).toBe(uuid);
+		expect(decodeRunningInstance({ runningInstances: [defaultInstance(uuid)] }, uuid)?.uuid).toBe(uuid);
 	});
 
 	test("tolerates a startup command without retaining it on the domain instance", async () => {
-		mock.always("GET", "/instance", {
+		mock.always("GET", "/instance/:uuid", {
 			body: {
 				runningInstances: [
 					{ ...defaultInstance("command"), command_startup: "bash -lc 'TELA_API_KEY=launch-secret'" },
@@ -249,17 +248,17 @@ describe("MassedClient instances", () => {
 			},
 		});
 		const client = makeClient();
-		const instances = await client.listInstances();
-		expect(instances.map((instance) => instance.uuid)).toEqual(["command", "no-command"]);
-		expect(instances.every((instance) => !Object.hasOwn(instance, "commandStartup"))).toBe(true);
+		const instances = [await client.getInstance("command"), await client.getInstance("no-command")];
+		expect(instances.map((instance) => instance?.uuid)).toEqual(["command", "no-command"]);
+		expect(instances.every((instance) => !Object.hasOwn(instance ?? {}, "commandStartup"))).toBe(true);
 	});
 
 	test("rejects a startup command that is neither a string nor null", async () => {
-		mock.always("GET", "/instance", {
+		mock.always("GET", "/instance/:uuid", {
 			body: { runningInstances: [{ ...defaultInstance("bad-command"), command_startup: 7 }] },
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
+		const err = await capture(client.getInstance("bad-command"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
@@ -302,18 +301,14 @@ describe("MassedClient instances", () => {
 
 	test("getInstance decodes the bare array body the list route accepts", async () => {
 		mock.always("GET", "/instance/:uuid", { body: [defaultInstance("bare")] });
-		mock.always("GET", "/instance", { body: [defaultInstance("bare")] });
 		const client = makeClient();
 		expect((await client.getInstance("bare"))?.uuid).toBe("bare");
-		expect((await client.listInstances()).map((instance) => instance.uuid)).toEqual(["bare"]);
 	});
 
 	test("reads a null runningInstances envelope as an instance that is not listed yet", async () => {
 		mock.always("GET", "/instance/:uuid", { body: { runningInstances: null } });
-		mock.always("GET", "/instance", { body: { runningInstances: null } });
 		const client = makeClient();
 		expect(await client.getInstance("missing")).toBeNull();
-		expect(await client.listInstances()).toEqual([]);
 	});
 
 	test("getInstance maps 404 to null", async () => {
@@ -327,14 +322,6 @@ describe("MassedClient instances", () => {
 		const client = makeClient({ maxAttempts: 1 });
 		const err = await capture(client.getInstance("abc"));
 		expect(err).toBeInstanceOf(MassedUnavailableError);
-	});
-
-	test("rejects a malformed instance list with a typed error", async () => {
-		mock.always("GET", "/instance", { body: { runningInstances: [{ uuid: 1 }] } });
-		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
-		expect(err).toBeInstanceOf(MassedApiError);
-		expect(err.code).toBe("invalid_response");
 	});
 
 	test("rejects a malformed wanted instance with a typed error", async () => {
@@ -363,34 +350,32 @@ describe("MassedClient instances", () => {
 
 	test("accepts a bare instance object carrying a string uuid", async () => {
 		mock.always("GET", "/instance/:uuid", { body: defaultInstance("bare-object") });
-		mock.always("GET", "/instance", { body: defaultInstance("bare-object") });
 		const client = makeClient();
 		expect((await client.getInstance("bare-object"))?.uuid).toBe("bare-object");
-		expect((await client.listInstances()).map((instance) => instance.uuid)).toEqual(["bare-object"]);
 	});
 
 	test("rejects an object carrying neither an envelope nor a string uuid", async () => {
-		mock.always("GET", "/instance", { body: { detail: "unexpected" } });
+		mock.always("GET", "/instance/:uuid", { body: { detail: "unexpected" } });
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
+		const err = await capture(client.getInstance("wanted"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
 
 	test("rejects a bare object whose uuid is not a string", async () => {
-		mock.always("GET", "/instance", { body: { uuid: 7 } });
+		mock.always("GET", "/instance/:uuid", { body: { uuid: 7 } });
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
+		const err = await capture(client.getInstance("wanted"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.code).toBe("invalid_response");
 	});
 
 	test("names a malformed bare instance at the instance label", async () => {
-		mock.always("GET", "/instance", {
+		mock.always("GET", "/instance/:uuid", {
 			body: { ...defaultInstance("broken"), status: 7 },
 		});
 		const client = makeClient({ maxAttempts: 1 });
-		const err = await capture(client.listInstances());
+		const err = await capture(client.getInstance("broken"));
 		expect(err).toBeInstanceOf(MassedApiError);
 		expect(err.message).toContain("instance.status");
 	});

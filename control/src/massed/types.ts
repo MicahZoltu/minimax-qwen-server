@@ -271,13 +271,7 @@ function decodeGpuRegions(
 	return regions;
 }
 
-export function decodeRunningInstances(body: unknown): MassedInstanceWire[] {
-	return runningInstanceCandidates(body).map((candidate) =>
-		decodeInstance(candidate.value, candidate.where),
-	);
-}
-
-// The single-instance route answers the same envelope the list route does, so the wanted instance is located by uuid before anything is decoded: a malformed entry the vendor listed beside it cannot fail the lookup of a well-formed wanted instance.
+// The single-instance route answers the envelope the vendor's list route does, so the wanted instance is located by uuid before anything is decoded: a malformed entry the vendor listed beside it cannot fail the lookup of a well-formed wanted instance.
 export function decodeRunningInstance(body: unknown, uuid: string): MassedInstanceWire | null {
 	const match = runningInstanceCandidates(body).find((candidate) => candidateUuid(candidate.value) === uuid);
 	if (match === undefined) return null;

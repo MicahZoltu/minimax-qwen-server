@@ -2,37 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/db.ts";
 import type { OutputInput } from "../src/db.ts";
 import { createIdGenerator, newId } from "../src/ids.ts";
-import type { InstanceRecord } from "../src/types.ts";
 
 let store: Store;
 let userId: number;
-
-function makeInstance(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
-	const now = new Date().toISOString();
-	return {
-		uuid: "uuid-1",
-		name: "tela-control-1",
-		productName: "pro-6000-1x",
-		region: "any",
-		imageId: 7,
-		ip: "203.0.113.10",
-		sshUser: "root",
-		status: "launching",
-		osBooted: false,
-		active: true,
-		degraded: false,
-		priceCentsPerHour: 362,
-		launchWarning: null,
-		launchedAt: now,
-		readyAt: null,
-		idleSince: null,
-		terminatedAt: null,
-		lastError: null,
-		createdAt: now,
-		updatedAt: now,
-		...overrides,
-	};
-}
 
 // Accounts live in their own store, so a job's owner is just an id here.
 const BOB_ID = 2;
@@ -44,37 +16,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	store.close();
-});
-
-describe("instances", () => {
-	test("upserts, reads, lists and finds the latest", () => {
-		store.upsertInstance(makeInstance({ updatedAt: "2026-01-01T00:00:00.000Z" }));
-		expect(store.getInstance("uuid-1")?.name).toBe("tela-control-1");
-		expect(store.getInstance("missing")).toBeNull();
-
-		store.upsertInstance(makeInstance({ uuid: "uuid-2", name: "tela-control-2", updatedAt: "2026-01-01T00:00:01.000Z" }));
-		expect(store.listInstances()).toHaveLength(2);
-
-		store.upsertInstance(makeInstance({ status: "ready", readyAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }));
-		const updated = store.getInstance("uuid-1");
-		expect(updated?.status).toBe("ready");
-		expect(updated?.readyAt).toBe("2026-01-02T00:00:00.000Z");
-		expect(store.listInstances()).toHaveLength(2);
-
-		expect(store.latestInstance()?.uuid).toBe("uuid-1");
-	});
-
-	test("round-trips booleans", () => {
-		store.upsertInstance(makeInstance({ degraded: true, osBooted: true, active: false }));
-		const record = store.getInstance("uuid-1");
-		expect(record?.degraded).toBe(true);
-		expect(record?.osBooted).toBe(true);
-		expect(record?.active).toBe(false);
-	});
-
-	test("returns null from latestInstance when empty", () => {
-		expect(store.latestInstance()).toBeNull();
-	});
 });
 
 describe("outputs", () => {
@@ -161,15 +102,6 @@ describe("outputs", () => {
 	});
 });
 
-describe("kv", () => {
-	test("stores and overwrites values", () => {
-		expect(store.getKv("cursor")).toBeNull();
-		store.setKv("cursor", "1");
-		store.setKv("cursor", "2");
-		expect(store.getKv("cursor")).toBe("2");
-	});
-});
-
 describe("newId", () => {
 	test("produces monotonic, sortable, unique ids", () => {
 		const ids: string[] = [];
@@ -210,11 +142,6 @@ describe("id generator", () => {
 
 describe("row decoding", () => {
 	test("decodes valid rows into fully typed domain records", () => {
-		store.upsertInstance(makeInstance({ status: "ready", degraded: true }));
-		const instance = store.getInstance("uuid-1");
-		expect(instance?.status).toBe("ready");
-		expect(instance?.degraded).toBe(true);
-
 		const output = store.upsertOutput({
 			jobId: "job-1",
 			ownerUserId: userId,

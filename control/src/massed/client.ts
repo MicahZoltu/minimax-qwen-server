@@ -11,7 +11,6 @@ import {
 	decodeGpuInventory,
 	decodeLaunchResponse,
 	decodeRunningInstance,
-	decodeRunningInstances,
 	decodeSshKeyRegistration,
 	decodeSshKeys,
 	decodeTokenValidation,
@@ -42,11 +41,6 @@ export class MassedHttpClient implements MassedClient {
 	async inventory(): Promise<GpuSku[]> {
 		const wire = await this.http.requestDecoded("GET", "/gpu-inventory", decodeGpuInventory);
 		return Object.values(wire).map(toGpuSku);
-	}
-
-	async listInstances(): Promise<MassedInstance[]> {
-		const wire = await this.http.requestDecoded("GET", "/instance", decodeRunningInstances);
-		return wire.map(toInstance);
 	}
 
 	async getInstance(uuid: string): Promise<MassedInstance | null> {

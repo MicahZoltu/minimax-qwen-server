@@ -87,17 +87,22 @@ export function makePaths(tmp: string): Paths {
 // The filesystem stand-in the configuration files are written through in memory, keyed by the path each file lives at.
 export interface MemoryConfigFiles extends ConfigFileAccess {
 	files: Map<string, string>;
+	// How many times a file was written through, which is how a test sees a writer that rewrote a file it had no reason to.
+	writes: number;
 }
 
 export function makeConfigFiles(): MemoryConfigFiles {
 	const files = new Map<string, string>();
-	return {
+	const access: MemoryConfigFiles = {
 		files,
+		writes: 0,
 		readText: (path) => files.get(path) ?? null,
 		writeTextAtomic: (path, contents) => {
+			access.writes += 1;
 			files.set(path, contents);
 		},
 	};
+	return access;
 }
 
 export function makeAccountsStore(
@@ -255,9 +260,6 @@ export class FakeMassed implements MassedClient {
 
 	async inventory(): Promise<GpuSku[]> {
 		return this.inventoryResult;
-	}
-	async listInstances(): Promise<MassedInstance[]> {
-		return [];
 	}
 	async getInstance(): Promise<MassedInstance | null> {
 		return null;

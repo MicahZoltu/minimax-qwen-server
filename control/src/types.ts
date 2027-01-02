@@ -81,7 +81,6 @@ export interface SshKey {
 
 export interface MassedClient {
 	inventory(): Promise<GpuSku[]>;
-	listInstances(): Promise<MassedInstance[]>;
 	getInstance(uuid: string): Promise<MassedInstance | null>;
 	launch(spec: LaunchSpec): Promise<{ uuid: string; warning?: string }>;
 	restart(uuids: string[]): Promise<void>;
