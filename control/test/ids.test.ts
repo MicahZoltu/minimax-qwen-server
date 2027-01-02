@@ -1,15 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createIdGenerator, newId } from "../src/ids.ts";
-
-describe("newId", () => {
-	test("produces monotonic, sortable, unique ids", () => {
-		const ids: string[] = [];
-		for (let i = 0; i < 100; i += 1) ids.push(newId());
-		expect(new Set(ids).size).toBe(100);
-		expect(ids[0]).toHaveLength(26);
-		expect(ids).toEqual([...ids].sort());
-	});
-});
+import { createIdGenerator } from "../src/ids.ts";
 
 describe("id generator", () => {
 	test("stays monotonic and unique with an injected clock, including a backwards clock", () => {

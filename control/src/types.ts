@@ -154,7 +154,7 @@ export type TeardownOutcome =
 			kind: "busy";
 			reason: "already-tearing-down" | "queued-work" | "work-admitted";
 			detail: string;
-	  }
+	}
 	| { kind: "drain-timeout"; detail: string };
 
 export interface Watchdog {
@@ -508,14 +508,14 @@ export type SseEvent =
 			startedAt: string | null;
 			finishedAt: string | null;
 			error: string | null;
-	  }
+	}
 	| {
 			type: "job.progress";
 			jobId: string;
 			current: number | null;
 			total: number | null;
 			step: string | null;
-	  }
+	}
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }

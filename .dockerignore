@@ -5,16 +5,14 @@
 /quality-tests
 /.orchestration
 
-# Local data, log, model, output, and secret directories sit at the context root and under control/.
+# Local data, log, model, and secret directories sit at the context root and under control/.
 # They are anchored to those locations because a source directory is also named models (control/src/models), and an unanchored match would drop it from the build context.
 /data
 /models
-/outputs
 /logs
 /secrets
 /control/data
 /control/models
-/control/outputs
 /control/logs
 /control/secrets
 

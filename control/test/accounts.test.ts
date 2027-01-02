@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { createAccountsStore, validateAccountsDocument, type AccountsStore } from "../src/accounts.ts";
 import { hashToken } from "../src/auth.ts";
 import type { MemoryConfigFiles } from "./fakes.ts";
-import { makeAccountsStore, makeConfigFiles } from "./fakes.ts";
+import { fixedNow, makeAccountsStore, makeConfigFiles } from "./fakes.ts";
 
 const PATH = "/control-test/secrets/users.json";
 
@@ -10,7 +10,7 @@ let files: MemoryConfigFiles;
 let accounts: AccountsStore;
 let aliceId: number;
 
-function open(files: MemoryConfigFiles, now: () => number = () => Date.now()): AccountsStore {
+function open(files: MemoryConfigFiles, now: () => number = fixedNow): AccountsStore {
 	return createAccountsStore({ path: PATH, files, now });
 }
 
@@ -39,7 +39,7 @@ describe("accounts", () => {
 		const bob = accounts.createUser({ username: "bob", passwordHash: "h" });
 		expect(bob.id).toBeGreaterThan(aliceId);
 
-		expect(accounts.deleteUser(bob.id)).toBe(true);
+		expect(accounts.disableUser(bob.id)).toBe(true);
 		const carol = accounts.createUser({ username: "carol", passwordHash: "h" });
 
 		expect(carol.id).toBe(bob.id + 1);
@@ -73,13 +73,13 @@ describe("accounts", () => {
 		expect(open(files).getUser(bob.id)?.isAdmin).toBe(true);
 	});
 
-	test("soft-deletes an account, keeping its id and revoking its Tela secret", () => {
-		expect(accounts.deleteUser(aliceId)).toBe(true);
+	test("disables an account, keeping its id and revoking its Tela secret", () => {
+		expect(accounts.disableUser(aliceId)).toBe(true);
 		const user = accounts.getUser(aliceId);
 		expect(user).not.toBeNull();
 		expect(user?.disabled).toBe(true);
 		expect(user?.telaSecretHash).toBeNull();
-		expect(accounts.deleteUser(999)).toBe(false);
+		expect(accounts.disableUser(999)).toBe(false);
 		expect(accounts.username(aliceId)).toBe("alice");
 		expect(accounts.username(999)).toBe("user-999");
 	});
@@ -120,7 +120,7 @@ describe("accounts", () => {
 
 		const nextHash = hashToken("secret-b");
 		expect(accounts.setTelaSecret(aliceId, nextHash)?.telaSecretHash).toBe(nextHash);
-		expect(accounts.deleteUser(aliceId)).toBe(true);
+		expect(accounts.disableUser(aliceId)).toBe(true);
 		expect(accounts.getUser(aliceId)?.telaSecretHash).toBeNull();
 		accounts.updateUser(aliceId, { disabled: false });
 		expect(accounts.findUserByTelaSecretHash(nextHash)).toBeNull();
@@ -147,13 +147,12 @@ describe("accounts document", () => {
 
 	test("stops with the fault named when a stored account is malformed", () => {
 		const broken = makeConfigFiles();
-		broken.files.set(
-			PATH,
-			JSON.stringify({ nextId: 2, users: [{ id: 1, username: "alice", passwordHash: 7 }] }),
-		);
+		const malformed = JSON.stringify({ nextId: 2, users: [{ id: 1, username: "alice", passwordHash: 7 }] });
+		broken.files.set(PATH, malformed);
 
 		expect(() => open(broken)).toThrow(/users\[0\]\.passwordHash/);
-		expect(broken.files.get(PATH)).not.toContain("nextId\":3");
+		// The boot refusal leaves the file exactly as it was rather than rewriting the account it could not read.
+		expect(broken.files.get(PATH)).toBe(malformed);
 	});
 
 	test("refuses a document whose next id would hand an id out twice", () => {

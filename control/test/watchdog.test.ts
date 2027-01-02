@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Logger } from "../src/logger.ts";
 import { MassedNotFoundError } from "../src/massed/types.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
-import type { ControlConstants } from "../src/constants.ts";
+import { controlConstants, type ControlConstants } from "../src/constants.ts";
 import {
 	IdleWatchdog,
 	TeardownGate,
@@ -242,7 +242,7 @@ function makeConstants(): ControlConstants {
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
 			telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
-			modelRepositories: ["ideogram-ai/Ideogram-4.6-dev-Comfy", "Comfy-Org/MiniMax-H3"],
+			modelRepositories: controlConstants.host.modelRepositories,
 		},
 	};
 }
@@ -260,7 +260,7 @@ function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 		provisioner,
 		constants,
 		gate: new TeardownGate(),
-		ssh: ssh ?? null,
+		ssh: ssh ?? new FakeTeardownSsh(),
 		logger: new Logger("error", () => {}, null),
 		clock: clock.clock,
 		sleep: clock.sleep,
@@ -683,7 +683,7 @@ describe("IdleWatchdog teardown", () => {
 			provisioner,
 			constants,
 			gate,
-			ssh: null,
+			ssh: new FakeTeardownSsh(),
 			logger: new Logger("error", () => {}, null),
 			clock: clock.clock,
 			sleep: clock.sleep,

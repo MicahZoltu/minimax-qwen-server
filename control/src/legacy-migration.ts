@@ -14,13 +14,13 @@ import { runtimeConfigDocumentText, validateRuntimeConfigDocument, type RuntimeC
 import { isEngineApiKey } from "./tela-api-key.ts";
 import type { RuntimeSettings, User } from "./types.ts";
 
-// One-time migration off the legacy SQLite store (REQUIREMENTS.md R17): on the first boot of a deployment whose volume still holds /data/control.sqlite and none of the migrated configuration files, it reads the legacy users, runtime settings, engine API key, SSH-key ownership claim, and ready instance record into the new configuration files, then deletes the legacy database with its -wal and -shm siblings.
-// CHECK BEFORE DELETING: this module exists only for deployments upgrading from the legacy store. Once every deployment has migrated, delete this whole file and the call to migrateLegacyConfiguration in index.ts.
+// One-time migration off the legacy SQLite store (REQUIREMENTS.md R17): on the first boot of a deployment whose volume still holds `/data/control.sqlite` and none of the migrated configuration files, it reads the legacy users, runtime settings, engine API key, SSH-key ownership claim, and ready instance record into the new configuration files, then deletes the legacy store with its `-wal` and `-shm` siblings.
+// This module exists only for deployments upgrading from the legacy store, so once every deployment has migrated, delete this whole file and the call to `migrateLegacyConfiguration` in `index.ts`.
 
 export interface LegacyStoreRows {
 	users: unknown[];
 	kv: unknown[];
-	latestInstance: unknown | null;
+	latestInstance: unknown;
 }
 
 export type ReadLegacyStore = (path: string) => LegacyStoreRows;
@@ -56,7 +56,7 @@ export function createLegacyStoreReader(): ReadLegacyStore {
 	};
 }
 
-// The legacy database's write-ahead log and shared-memory siblings are named after the database itself; the directory is flushed before and after the unlinks, so a power loss cannot make this deletion durable ahead of the new files written beside it — each of which was flushed with its own directory by the atomic writer that wrote it.
+// The legacy store's write-ahead log and shared-memory siblings are named after the store itself; the directory is flushed before and after the unlinks, so a power loss cannot make this deletion durable ahead of the new files written beside it — each of which was flushed with its own directory by the atomic writer that wrote it.
 export function removeLegacyStore(path: string): void {
 	const directory = dirname(path);
 	syncDirectory(directory);
@@ -221,7 +221,7 @@ export interface LegacyMigrationDeps {
 	removeLegacyStore: RemoveLegacyStore;
 }
 
-// A deployment that already holds the runtime settings and accounts documents is left alone, so a leftover legacy file is never re-run over newer configuration; every new file is written before the legacy store is removed, so a migration that fails part-way leaves the legacy database for the next boot.
+// A deployment that already holds the runtime settings and accounts documents is left alone, so a leftover legacy file is never re-run over newer configuration; every new file is written before the legacy store is removed, so a migration that fails part-way leaves the legacy store for the next boot.
 export function migrateLegacyConfiguration(deps: LegacyMigrationDeps): LegacyMigrationOutcome {
 	const legacyStoreFile = legacyStorePath(deps.dataDirectory);
 	if (!deps.exists(legacyStoreFile)) return "absent";

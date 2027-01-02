@@ -150,8 +150,13 @@ export function userView(user: User): Omit<User, "passwordHash" | "telaSecretHas
 	};
 }
 
+// The surface a route touches to reset the idle window the watchdog terminates on.
+export interface IdleWindowTouch {
+	touch(): void;
+}
+
 // Any authenticated request resets the idle window the watchdog terminates on, whatever the request was for, so the activity a signed-in caller makes needs only that caller to be signed in.
-export function touch(info: RequestInfo, watchdog: { touch(): void }): void {
+export function touch(info: RequestInfo, watchdog: IdleWindowTouch): void {
 	if (info.user !== null) watchdog.touch();
 }
 

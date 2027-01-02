@@ -27,8 +27,8 @@ import {
 	FakeProvisioner,
 	FakeTunnel,
 	FakeWatchdog,
+	fixedNow,
 	grantSession,
-	immediateSleep,
 	jsonRecord,
 	makeAccountsStore,
 	makeAppDeps,
@@ -38,6 +38,7 @@ import {
 	makePaths,
 	makeRuntimeSettingsStore,
 	makeSettings,
+	waitFor,
 	WEB_DIR,
 } from "./fakes.ts";
 
@@ -63,8 +64,8 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const sse = new SseHub();
 	const fetch = new FakeFetch();
 	const accounts = overrides.accounts ?? makeAccountsStore();
-	const sessions = createSessionStore({ now: () => Date.now() });
-	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
+	const sessions = createSessionStore({ now: fixedNow });
+	const loginAttempts = createLoginAttempts({ now: fixedNow });
 	const settings = makeSettings();
 	const deps: AppDeps = {
 		...makeAppDeps({ queue, settings, settingsStore: staticSettingsStore(settings) }),
@@ -81,20 +82,12 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 			accounts,
 			sessions,
 			loginAttempts,
-			now: () => Date.now(),
+			now: fixedNow,
 			config: { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 },
 		}),
 		...overrides,
 	};
 	return { deps, accounts, sessions, dispatcher, watchdog, tunnels, provisioner, sse };
-}
-
-async function waitFor(predicate: () => boolean, max = 200): Promise<void> {
-	for (let i = 0; i < max; i += 1) {
-		if (predicate()) return;
-		await immediateSleep(1);
-	}
-	throw new Error("condition not met");
 }
 
 // The status snapshot carries one prerequisite item per check, so a test names the row it reads instead of matching the whole report.

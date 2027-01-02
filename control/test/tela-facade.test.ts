@@ -23,6 +23,7 @@ import {
 import { MAX_STAGED_INPUTS } from "../src/tela-request.ts";
 import {
 	enqueueJob,
+	FakeSsh,
 	grantSession,
 	immediateSleep,
 	jsonRecord,
@@ -1201,7 +1202,7 @@ describe("watchdog activity", () => {
 			provisioner,
 			constants: makeConstants(),
 			gate: new TeardownGate(),
-			ssh: null,
+			ssh: new FakeSsh(),
 			logger: new Logger("error", () => {}, null),
 			clock: () => now,
 			sleep: immediateSleep,

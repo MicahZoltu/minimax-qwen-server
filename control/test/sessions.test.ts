@@ -16,11 +16,11 @@ describe("sessions", () => {
 	});
 
 	test("drops expired sessions and leaves live ones alone", () => {
-		const sessions = createSessionStore({ now: () => 1_000_000 });
+		const sessions = createSessionStore({ now: () => Date.parse("2026-01-01T00:00:00.000Z") });
 		sessions.create("hash-a", 1, "2030-01-01T00:00:00.000Z");
 		sessions.create("hash-old", 1, "2000-01-01T00:00:00.000Z");
 
-		expect(sessions.deleteExpired(Date.parse("2026-01-01T00:00:00.000Z"))).toBe(1);
+		expect(sessions.deleteExpired()).toBe(1);
 
 		expect(sessions.get("hash-old")).toBeNull();
 		expect(sessions.get("hash-a")).not.toBeNull();

@@ -37,6 +37,8 @@ import {
 	requireRecord,
 	requestUrl,
 	requireString,
+	waitFor,
+	type ContextOverrides,
 	type Harness,
 } from "./fakes.ts";
 
@@ -97,7 +99,7 @@ function useRealDispatcher(): void {
 			admit: async () => ({ ok: false, reason: "instance-down", detail: "the instance is not ready" }),
 		},
 		adapters: { get: () => undefined },
-		instance: { status: () => "absent", exclusive: () => false, ensureInstance: async () => makeReady() },
+		instance: { status: () => "absent", exclusive: () => false, ensureInstance: async () => makeInstanceRecord() },
 		hub: harness.sse,
 		presenter: { queue: () => [] },
 		logger: new Logger("error", () => {}, null),
@@ -137,12 +139,9 @@ function prerequisiteItemOf(
 	};
 }
 
-async function waitFor(predicate: () => boolean, max = 100): Promise<void> {
-	for (let i = 0; i < max; i += 1) {
-		if (predicate()) return;
-		await immediateSleep(1);
-	}
-	throw new Error("condition not met");
+// A second context over the accounts and sessions this case's harness already holds, so a case that needs its own settings, logger, or secret store names only what it overrides.
+function sharedContext(overrides: ContextOverrides): Harness {
+	return makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions, ...overrides });
 }
 
 interface StreamChunkReader {
@@ -550,10 +549,7 @@ describe("tela links", () => {
 	});
 
 	test("the minted link takes the scheme of the configured origin", async () => {
-		const plain = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
-			settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }),
-		});
+		const plain = sharedContext({ settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }) });
 		registerRoutes(plain.context.router);
 		const created = await plain.context.router.handle(
 			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
@@ -804,10 +800,7 @@ describe("instance routes", () => {
 
 	test("logs a detached launch rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
-			logger: new Logger("error", (line) => lines.push(line), null),
-		});
+		const local = sharedContext({ logger: new Logger("error", (line) => lines.push(line), null) });
 		registerRoutes(local.context.router);
 		local.provisioner.ensureInstance = async () => {
 			throw new TypeError("the instance record disappeared while provisioning");
@@ -831,10 +824,7 @@ describe("instance routes", () => {
 
 	test("logs a detached restart rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
-			logger: new Logger("warn", (line) => lines.push(line), null),
-		});
+		const local = sharedContext({ logger: new Logger("warn", (line) => lines.push(line), null) });
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		local.provisioner.startRestart = async () => {
@@ -1082,7 +1072,7 @@ describe("instance routes", () => {
 	});
 
 	test("accepts a restart immediately after a previous restart", async () => {
-		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions });
+		const local = sharedContext({});
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		const first = await local.context.router.handle(
@@ -2387,7 +2377,7 @@ describe("status", () => {
 				},
 			],
 		};
-		harness.provisioner.record = makeReady();
+		harness.provisioner.record = makeInstanceRecord();
 		context.prerequisites.set({
 			ok: false,
 			checkedAt: "2026-01-01T00:00:00.000Z",
@@ -2425,22 +2415,15 @@ describe("status", () => {
 	});
 
 	// The host status read is an SSH probe that can take its whole timeout against an instance that stopped answering, which is when the Restart and Terminate confirmations are reached, so their read leaves it out and answers with the counts alone.
-	test("answers the shared work counts without waiting on the host status probe", async () => {
-		harness.provisioner.record = makeReady();
+	test("answers the shared work counts without reading the host status", async () => {
+		harness.provisioner.record = makeInstanceRecord();
 		jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
 		const interrupted = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
 		jobs.setStatus(interrupted.id, "interrupted");
-		harness.hostStatus.status = () => new Promise<never>(() => {});
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const res = await Promise.race([
-			context.router.handle(authed(MEMBER_TOKEN, "/api/status?host=skip")),
-			new Promise<never>((_, reject) => {
-				timer = setTimeout(() => reject(new Error("the status read waited on the host status probe")), 250);
-			}),
-		]);
-		if (timer !== undefined) clearTimeout(timer);
+		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status?host=skip"));
 		const snapshot = await jsonRecord(res);
 		expect(res.status).toBe(200);
+		expect(harness.hostStatus.statusCalls).toBe(0);
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
 		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
 		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(1);
@@ -2448,31 +2431,6 @@ describe("status", () => {
 		expect(requireArray(snapshot.models, "models")).toHaveLength(0);
 	});
 });
-
-function makeReady(): InstanceRecord {
-	return {
-		uuid: "uuid-1",
-		name: "tela-control-test",
-		productName: "gpu_1x_pro_6000_blackwell",
-		region: "any",
-		imageId: 7,
-		ip: "203.0.113.10",
-		sshUser: "root",
-		status: "ready",
-		osBooted: true,
-		active: true,
-		degraded: false,
-		priceCentsPerHour: 362,
-		launchWarning: null,
-		launchedAt: "2026-01-01T00:00:00.000Z",
-		readyAt: "2026-01-01T00:05:00.000Z",
-		idleSince: null,
-		terminatedAt: null,
-		lastError: null,
-		createdAt: "2026-01-01T00:00:00.000Z",
-		updatedAt: "2026-01-01T00:05:00.000Z",
-	};
-}
 
 describe("sse events", () => {
 	test("opens a stream for authenticated users", async () => {
@@ -2696,7 +2654,7 @@ describe("settings and secrets routes", () => {
 	beforeEach(async () => {
 		secrets = new MemorySecretsStore();
 		settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
-		local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
+		local = sharedContext({ settingsStore, secrets });
 		registerRoutes(local.context.router);
 		const admin = await local.context.auth.createUser("settings-admin", "secret", true);
 		grantSession(local.sessions, admin.id, SETTINGS_ADMIN);
@@ -2817,8 +2775,7 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("reports a settings store write failure to the client with its redacted reason", async () => {
-		const failing = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
+		const failing = sharedContext({
 			settingsStore: {
 				get: () => makeSettings(),
 				runtime: () => defaultRuntimeSettings(),
@@ -2870,13 +2827,7 @@ describe("settings and secrets routes", () => {
 
 	test("tests a candidate secret before storing it and reports each failed check of its own", async () => {
 		const credentials = new FakeCredentialTester();
-		const tested = makeContext(jobs, {
-			accounts: harness.accounts,
-			sessions: harness.sessions,
-			settingsStore,
-			secrets,
-			credentials,
-		});
+		const tested = sharedContext({ settingsStore, secrets, credentials });
 		registerRoutes(tested.context.router);
 		credentials.failures = [
 			{ key: "token", check: "token", detail: "Massed rejected the token" },
@@ -2914,13 +2865,7 @@ describe("settings and secrets routes", () => {
 	test("stores the SSH private key without a vendor test, because a launch is what proves it", async () => {
 		const credentials = new FakeCredentialTester();
 		credentials.failures = [{ key: "token", check: "token", detail: "a candidate token the vendor refuses" }];
-		const tested = makeContext(jobs, {
-			accounts: harness.accounts,
-			sessions: harness.sessions,
-			settingsStore,
-			secrets,
-			credentials,
-		});
+		const tested = sharedContext({ settingsStore, secrets, credentials });
 		registerRoutes(tested.context.router);
 		const key = [
 			"-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -3015,7 +2960,7 @@ describe("settings and secrets routes", () => {
 		const regenerated = secrets.read("sshPrivateKey");
 		if (regenerated === null) throw new Error("expected the control plane to regenerate its key");
 		expect(regenerated).not.toBe(pair.privateKeyPem);
-		// The deleted marker belonged to the removed key, so the fresh key is recorded under its own line instead of claiming the old one.
+		// The deleted claim belonged to the removed key, so the fresh key is recorded under its own line instead of claiming the old one.
 		expect(settingsStore.controlKeyPublicLine()).toBe(publicKeyLineOf(regenerated));
 		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 
@@ -3323,8 +3268,7 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
+		const logged = sharedContext({
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3354,8 +3298,7 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
-
+		const logged = sharedContext({
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3476,7 +3419,7 @@ describe("control plane logs route", () => {
 		const logs = createLogBuffer();
 		const stdout: string[] = [];
 		const logger = new Logger("info", (line) => stdout.push(line), (line) => logs.record(line));
-		const wired = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
+		const wired = sharedContext({ logs, logger });
 		registerRoutes(wired.context.router);
 
 		wired.context.logger.warn("host push failed", { path: "/opt/tela-control", reason: "missing", token: "secret-token" });

@@ -5,11 +5,11 @@ import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
+import { outputOfJob } from "../outputs.ts";
 import { json, matchRoute, readTextLimited, requestUrl, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
 import { parseTelaRequest, type StagedInputDraft } from "../tela-request.ts";
 import type { Job, JobStatus, User } from "../types.ts";
-import { outputOfJob } from "../outputs.ts";
 import {
 	bearerToken,
 	cancelJob,

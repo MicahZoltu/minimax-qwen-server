@@ -249,9 +249,8 @@ describe("dispatcher state machine", () => {
 		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
-			{ discardStaged: async (job) => {
+			{ discardStaged: (job) => {
 				discarded.push(`${job.id}:${job.status}`);
-				return { kind: "discarded" as const };
 			} },
 		);
 		const completed = enqueue("tela");
@@ -539,7 +538,7 @@ describe("dispatcher resumability", () => {
 		expect(store.get(a)?.attempt).toBe(1);
 	});
 
-	test("skips an interrupted job the client deletes while an earlier job's cleanup awaits", async () => {
+	test("skips an interrupted job the client deletes while an earlier job's staged inputs are released", async () => {
 		const plan = new Map<string, JobStatus[]>();
 		const adapter = new ScriptedAdapter("tela", tracker, plan);
 		const a = enqueue("tela");
@@ -554,10 +553,9 @@ describe("dispatcher resumability", () => {
 			{ get: () => adapter },
 			{
 				config: { resumeInterrupted: true },
-				discardStaged: async (job) => {
-					// The delete of the later job lands while this cleanup awaits, which is the window the list of interrupted jobs is stale for.
+				discardStaged: (job) => {
+					// The delete of the later job lands while this job is reclaimed, which is the window the list of interrupted jobs is stale for.
 					if (job.id === a) store.markJobDeleted(b);
-					return { kind: "discarded" as const };
 				},
 			},
 		);
@@ -578,9 +576,8 @@ describe("dispatcher resumability", () => {
 			{ get: () => adapter },
 			{
 				config: { resumeInterrupted: true },
-				discardStaged: async (job) => {
+				discardStaged: (job) => {
 					discarded.push(job.id);
-					return { kind: "discarded" as const };
 				},
 			},
 		);

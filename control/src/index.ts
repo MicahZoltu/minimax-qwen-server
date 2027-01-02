@@ -10,7 +10,7 @@ import {
 	hostScriptPath,
 	legacyStoreBootRefusal,
 	legacyStorePath,
-	loadConfig,
+	resolveConfig,
 	resolveRoot,
 	type Paths,
 } from "./config.ts";
@@ -450,7 +450,7 @@ export async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
-	const config = loadConfig(resolveRoot());
+	const config = resolveConfig(resolveRoot());
 	const configFiles = createConfigFileAccess();
 	const secrets = new FileSecretsStore(config.paths.secrets, configFiles);
 	// One-time migration off the legacy SQLite store (REQUIREMENTS.md R17): this call and control/src/legacy-migration.ts exist only for deployments upgrading from the legacy store and are meant to be deleted in one piece once every deployment has migrated.

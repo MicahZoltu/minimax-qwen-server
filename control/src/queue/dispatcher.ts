@@ -1,8 +1,8 @@
 import { Logger, errorMessage } from "../logger.ts";
 import { AdapterError, isRetryableError } from "../models/support.ts";
+import { outputOfJob } from "../outputs.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
 import { redactText } from "../redaction.ts";
-import { outputOfJob } from "../outputs.ts";
 import { outputView } from "../sse.ts";
 import { isTerminalJobStatus } from "../types.ts";
 import type {

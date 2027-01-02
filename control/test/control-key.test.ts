@@ -229,7 +229,7 @@ describe("control-plane key ownership", () => {
 		).toBeNull();
 	});
 
-	test("does not claim a stored key against the cleared marker a deleted key leaves behind", async () => {
+	test("does not claim a stored key against the cleared claim a deleted key leaves behind", async () => {
 		const pair = await makeControlKeyPair();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "")).toBeNull();
 		expect(controlledPublicKeyLine(publicKeyLineOf(pair.privateKeyPem), "   ")).toBeNull();
@@ -765,16 +765,16 @@ describe("control-plane key name suffix", () => {
 		const claim = new FakeClaim();
 		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const stored = secrets.read("sshPrivateKey");
-		const marker = claim.controlKeyPublicLine();
-		if (marker === null) throw new Error("expected a recorded control-key public line");
+		const recorded = claim.controlKeyPublicLine();
+		if (recorded === null) throw new Error("expected a recorded control-key public line");
 
 		await ensureControlKey({ ...makeDeps(massed, secrets, claim), keyName: SUFFIXED_KEY_NAME });
 
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
-		expect(claim.controlKeyPublicLine()).toBe(marker);
+		expect(claim.controlKeyPublicLine()).toBe(recorded);
 		expect(massed.sshKeyCreations).toEqual([
-			{ name: KEY_NAME, publicKey: marker },
-			{ name: SUFFIXED_KEY_NAME, publicKey: marker },
+			{ name: KEY_NAME, publicKey: recorded },
+			{ name: SUFFIXED_KEY_NAME, publicKey: recorded },
 		]);
 	});
 });

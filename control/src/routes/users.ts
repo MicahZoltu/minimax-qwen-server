@@ -172,7 +172,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			if (!ctx.accounts.deleteUser(id)) return notFound("user not found");
+			if (!ctx.accounts.disableUser(id)) return notFound("user not found");
 			ctx.auth.deleteUserSessions(id);
 			return json({ ok: true });
 		},

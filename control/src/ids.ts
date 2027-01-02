@@ -1,4 +1,4 @@
-// The identifier source lives apart from the store so a module that only needs an opaque id does not pull the database in through its imports.
+// Ids are ULIDs: the clock leads and a counter breaks ties within one millisecond, so every id one generator mints is unique and sorts by creation time.
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 function encodeBase32(value: bigint, length: number): string {

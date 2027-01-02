@@ -43,7 +43,7 @@ RUN <<-EOF
 	rm -rf node_modules
 EOF
 
-# Writable runtime state lives on the two volumes, owned by the non-root user.
+# The two volumes hold the configuration and the instance record, owned by the non-root user; no work state is written to either.
 RUN mkdir -p /data /secrets \
 	&& chown -R bun:bun /data /secrets
 

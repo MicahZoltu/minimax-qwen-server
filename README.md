@@ -16,7 +16,7 @@ Users submit through a queue-backed `/tela` HTTP façade: every submission becom
 3. The engine reports the render `completed`; the job keeps the engine video id, and the control plane stores no media.
 4. You read `GET /tela/v1/videos/{id}` for status and `GET /tela/v1/videos/{id}/content`, which proxies the engine's content through the tunnel.
 
-The control plane keeps configuration alone: the jobs, the queue, and the output list live in its memory and the videos on the instance, so restarting it clears those lists and signs everyone out, while the instance it launched is found again from its record and adopted.
+The control plane keeps no work state: the jobs, the queue, and the output list live in its memory and the videos on the instance, so restarting it clears those lists and signs everyone out, while the instance it launched is found again from its record and adopted.
 
 Global concurrency is 1, so one job runs at a time and the rest wait in queue order; any user can reorder a queued job in the Queue view or with `PATCH /api/queue/{id}`.
 The instance's only public inbound port is SSH on 22, which the control plane uses for running its commands, for pushing the payload archive and the secrets document, and for forwarding the Tela port; the engine binds the instance's loopback only, and only the control plane terminates it.
@@ -24,7 +24,7 @@ Nothing on the instance survives it and there is no persistent volume, so every 
 
 ## Submitting a job
 
-A signed-in user mints, rotates, and revokes their own Tela link in the Tela link view, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret`, as the Admin view's Users table lists identity and role alone; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
+A signed-in user mints, rotates, and revokes their own Tela link in the Tela link view, or with `POST /api/users/me/tela-secret` and `DELETE /api/users/me/tela-secret`, while an admin mints, rotates, and revokes any user's link with `POST /api/users/{id}/tela-secret` and `DELETE /api/users/{id}/tela-secret` over the API, because the Admin view's Users table lists identity and role alone; `docs/deployment.md` "Tela links" gives the link form and the bearer secret the example below sends.
 
 ```bash
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'

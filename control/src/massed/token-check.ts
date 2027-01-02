@@ -88,28 +88,28 @@ interface PermissionCheck {
 async function checkPermission(
 	read: () => Promise<void>,
 	credential: string,
-	names: PermissionCheck,
+	permissionCheck: PermissionCheck,
 ): Promise<CredentialFailure | null> {
 	const result = await readCandidate(read, credential);
 	if (result.kind === "answered") return null;
 	if (result.kind === "permission-missing") {
 		return {
-			key: names.check,
-			check: names.check,
-			detail: withReason(`Massed refused the ${names.operation}: ${names.permission}`, result.reason),
+			key: permissionCheck.check,
+			check: permissionCheck.check,
+			detail: withReason(`Massed refused the ${permissionCheck.operation}: ${permissionCheck.permission}`, result.reason),
 		};
 	}
 	if (result.kind === "token-rejected") {
 		return {
-			key: names.check,
-			check: names.check,
-			detail: withReason(`Massed refused the ${names.operation}: it rejected the token`, result.reason),
+			key: permissionCheck.check,
+			check: permissionCheck.check,
+			detail: withReason(`Massed refused the ${permissionCheck.operation}: it rejected the token`, result.reason),
 		};
 	}
 	return {
-		key: names.check,
-		check: names.check,
-		detail: `Massed's ${names.operation} could not run: ${result.reason}`,
+		key: permissionCheck.check,
+		check: permissionCheck.check,
+		detail: `Massed's ${permissionCheck.operation} could not run: ${result.reason}`,
 	};
 }
 
@@ -123,15 +123,14 @@ async function readCandidate<Value>(read: () => Promise<Value>, credential: stri
 
 // This fold classifies exactly the vendor's own error classes, which is how Massed reports a token it does not recognise apart from one missing a permission; any other exception is a programming error and is rethrown rather than reported as a credential that failed its test.
 function candidateRefusal(error: unknown, credential: string): CandidateRefusal {
-	if (error instanceof MassedAuthError) return { kind: "token-rejected", reason: scrubbed(error.message, credential) };
-	if (error instanceof MassedPermissionError) return { kind: "permission-missing", reason: scrubbed(error.message, credential) };
-	if (isMassedError(error)) return { kind: "failed", reason: scrubbed(error.message, credential) };
+	if (error instanceof MassedAuthError) {
+		return { kind: "token-rejected", reason: scrubCredential(redactText(error.message), credential) };
+	}
+	if (error instanceof MassedPermissionError) {
+		return { kind: "permission-missing", reason: scrubCredential(redactText(error.message), credential) };
+	}
+	if (isMassedError(error)) return { kind: "failed", reason: scrubCredential(redactText(error.message), credential) };
 	throw error;
-}
-
-// The vendor's own text reaches the dashboard, and the credential it refused is never repeated in it.
-function scrubbed(text: string, credential: string): string {
-	return scrubCredential(redactText(text), credential);
 }
 
 function withReason(summary: string, reason: string | null): string {

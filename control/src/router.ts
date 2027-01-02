@@ -1,9 +1,8 @@
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import type { AuthUser } from "./auth.ts";
 import { discardBody, readBoundedBody, type BoundedReadOptions } from "./bounded-body.ts";
 import { parseJsonText } from "./json.ts";
 import { errorMessage } from "./logger.ts";
-import { confinePath } from "./path-guard.ts";
 import { redactText } from "./redaction.ts";
 import { tryParseUrl } from "./settings.ts";
 
@@ -194,9 +193,14 @@ export function requestUrl(url: string): URL {
 	return requestUrl("/");
 }
 
+// The web root itself is refused beside anything outside it, so an answer always names a file under the root rather than the directory the files are served from.
 export function resolveStaticPath(root: string, pathname: string): string | null {
 	const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-	return confinePath(root, join(root, rel));
+	const resolvedRoot = resolve(root);
+	const resolvedTarget = resolve(join(root, rel));
+	if (resolvedTarget === resolvedRoot) return null;
+	if (!resolvedTarget.startsWith(`${resolvedRoot}${sep}`)) return null;
+	return resolvedTarget;
 }
 
 export function sessionCookie(token: string, expiresAt: string, secure = true): string {

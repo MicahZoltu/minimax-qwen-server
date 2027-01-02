@@ -142,7 +142,7 @@ function recordFromDocument(document: InstanceRecordDocument, now: string): Inst
 
 interface LoadedRecord {
 	record: InstanceRecord;
-	// The text the record's own document serialises to, so a record written again without any of its six facts moving rewrites nothing.
+	// The text the record's own document serialises to, so a save that moves nothing the file carries rewrites nothing.
 	text: string;
 }
 
@@ -174,7 +174,7 @@ export function createInstanceRecordStore(options: InstanceRecordStoreOptions): 
 			if (next.uuid.length === 0) {
 				throw new ConfigurationError("the instance record file names an instance, so a record without a uuid cannot be written");
 			}
-			// The idle stamp and every vendor read write the record again without moving any of the six facts the file carries, so the file is written only when the launch record itself changed.
+			// The idle stamp and every vendor read write the record again without moving anything the file carries, so the file is written only when the launch record itself changed.
 			const text = instanceRecordDocumentText(documentOf(next));
 			if (text !== written) {
 				options.files.writeTextAtomic(options.path, text);

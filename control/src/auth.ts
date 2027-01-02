@@ -230,7 +230,7 @@ export class Auth {
 			return { error: "invalid" };
 		}
 		this.loginAttempts.clear(clientKey);
-		this.sessions.deleteExpired(now);
+		this.sessions.deleteExpired();
 		const token = randomBytes(TOKEN_BYTES).toString("hex");
 		const expiresAt = new Date(now + this.sessionHours() * 3_600_000).toISOString();
 		this.sessions.create(hashToken(token), user.id, expiresAt);

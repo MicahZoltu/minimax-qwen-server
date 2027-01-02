@@ -26,8 +26,13 @@ export interface HuggingFaceRepositoryCheck {
 	repository: string;
 }
 
+export interface HuggingFaceProbeOptions {
+	fetch: typeof fetch;
+	timeoutMs: number;
+}
+
 // The address and the deadline are closed over here, so these two reads are the only place a candidate token leaves the control plane, and it goes only to Hugging Face's own API.
-export function createHuggingFaceProbe(options: { fetch: typeof fetch; timeoutMs: number }): HuggingFaceProbe {
+export function createHuggingFaceProbe(options: HuggingFaceProbeOptions): HuggingFaceProbe {
 	return {
 		whoami: (token) => readHuggingFace(options, "whoami-v2", token),
 		// The arrow is async so an unusable repository name fails as a rejected read rather than as a synchronous throw from a method typed to return a promise.
@@ -120,7 +125,7 @@ function isTransportFailure(error: unknown): boolean {
 
 // The candidate credential rides this request, so the check stays on Hugging Face's own API and a redirect is reported instead of followed, which would carry the credential to whatever host the vendor pointed at.
 async function readHuggingFace(
-	options: { fetch: typeof fetch; timeoutMs: number },
+	options: HuggingFaceProbeOptions,
 	path: string,
 	token: string,
 ): Promise<VendorAnswer> {

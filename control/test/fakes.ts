@@ -77,6 +77,10 @@ import type {
 const CONTROL_DIR = join(import.meta.dir, "..");
 export const WEB_DIR = join(CONTROL_DIR, "src", "web");
 
+// The instant every in-memory helper stamps with, so a test asserting an expiry or a creation time reads a time it set rather than the wall clock.
+const FAKE_NOW_MS = Date.parse("2026-01-01T00:00:00.000Z");
+export const fixedNow = (): number => FAKE_NOW_MS;
+
 export function makePaths(tmp: string): Paths {
 	const data = join(tmp, "data");
 	const secrets = join(tmp, "secrets");
@@ -116,7 +120,7 @@ export function makeConfigFiles(): MemoryConfigFiles {
 
 export function makeAccountsStore(
 	files: ConfigFileAccess = makeConfigFiles(),
-	now: () => number = () => Date.now(),
+	now: () => number = fixedNow,
 ): AccountsStore {
 	return createAccountsStore({ path: makePaths("/control-test").usersConfigPath, files, now });
 }
@@ -405,6 +409,8 @@ export class FakeAdmission implements Admission {
 }
 
 export class FakeHostStatus implements HostStatusProvider {
+	// How many times a route asked the host for its status, which is how a test sees a read it means to skip.
+	statusCalls = 0;
 	report: HostStatusReport = {
 		ready: true,
 		guardOk: true,
@@ -426,6 +432,7 @@ export class FakeHostStatus implements HostStatusProvider {
 		return { ok: true, detail: "" };
 	}
 	async status(): Promise<HostStatusReport> {
+		this.statusCalls += 1;
 		if (this.statusFailure !== null) throw this.statusFailure;
 		return this.report;
 	}
@@ -640,6 +647,15 @@ export function defineFetch(
 export const immediateSleep = (_ms: number): Promise<void> =>
 	new Promise((resolve) => setImmediate(resolve));
 
+// A background chain the app started settles on a later turn, so a test waits for the condition it asserts rather than for a fixed number of turns.
+export async function waitFor(predicate: () => boolean, max = 200): Promise<void> {
+	for (let i = 0; i < max; i += 1) {
+		if (predicate()) return;
+		await immediateSleep(1);
+	}
+	throw new Error("condition not met");
+}
+
 // A never-settling delay lets a caller observe an abort before the delay elapses without a real timer.
 export const neverSleep = (_ms: number): Promise<void> => new Promise<void>(() => {});
 
@@ -720,10 +736,9 @@ export interface Harness {
 	stagedInputs: StagedInputBytes;
 }
 
-export function makeContext(
-	jobs: JobStore,
-	overrides: Partial<AppContextDeps> & { sessions?: SessionStore } = {},
-): Harness {
+export type ContextOverrides = Partial<AppContextDeps> & { sessions?: SessionStore };
+
+export function makeContext(jobs: JobStore, overrides: ContextOverrides = {}): Harness {
 	const massed = new FakeMassed();
 	const billing = new FakeBilling();
 	const credentials = new FakeCredentialTester();
@@ -753,8 +768,8 @@ export function makeContext(
 		});
 	const sse = new SseHubImpl();
 	const accounts = overrides.accounts ?? makeAccountsStore();
-	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
-	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
+	const sessions = overrides.sessions ?? createSessionStore({ now: fixedNow });
+	const loginAttempts = createLoginAttempts({ now: fixedNow });
 	// The context reads its settings through the store, so a test that changes one setting changes the store's own object.
 	const settings = overrides.settings ?? makeSettings();
 	const context = createContext({
@@ -773,7 +788,7 @@ export function makeContext(
 			accounts,
 			sessions,
 			loginAttempts,
-			now: () => Date.now(),
+			now: fixedNow,
 			config: { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 },
 		}),
 		sse,
@@ -794,7 +809,7 @@ export function makeContext(
 		prerequisites: new MutablePrerequisiteState(),
 		controlKeyRegistration: new MutableControlKeyRegistrationState(),
 		fetch: fetchImpl,
-		now: () => Date.now(),
+		now: fixedNow,
 		...overrides,
 	});
 	return {
@@ -835,8 +850,8 @@ export function makeAppDeps(overrides: Partial<AppDeps> = {}): AppDeps {
 	});
 	const settings = overrides.settings ?? makeSettings();
 	const accounts = overrides.accounts ?? makeAccountsStore();
-	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
-	const now = overrides.now ?? (() => Date.now());
+	const sessions = overrides.sessions ?? createSessionStore({ now: fixedNow });
+	const now = overrides.now ?? fixedNow;
 	const queue = overrides.queue ?? createJobStore({ now });
 	const provisioner = overrides.provisioner ?? new FakeProvisioner();
 	const fetch = overrides.fetch ?? new FakeFetch().fetch;
@@ -906,7 +921,7 @@ export function makeAppDeps(overrides: Partial<AppDeps> = {}): AppDeps {
 }
 
 export function grantSession(sessions: SessionStore, userId: number, token: string): void {
-	sessions.create(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
+	sessions.create(hashToken(token), userId, new Date(FAKE_NOW_MS + 3_600_000).toISOString());
 }
 
 export function enqueueJob(jobs: JobStore, ownerUserId: number, model: ModelId = "tela"): Job {

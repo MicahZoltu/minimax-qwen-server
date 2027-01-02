@@ -404,7 +404,7 @@ function setConnection(connected) {
 }
 
 // A Massed instance is live while it is starting or running, which is the state the page pays for and serves from; an instance being torn down, one that ended, and a page that has read nothing yet all carry the off image.
-function liveInstanceStatus(status) {
+function instanceIsLive(status) {
 	return status === "launching" || status === "booting" || status === "ready";
 }
 
@@ -736,7 +736,7 @@ function instanceEntries(instance) {
 
 function renderInstance(instance) {
 	renderFields($("instanceInfo"), instanceEntries(instance));
-	setFavicon(liveInstanceStatus(instance.status));
+	setFavicon(instanceIsLive(instance.status));
 	applyInstanceActions();
 }
 
@@ -779,8 +779,8 @@ function applyInstanceActions() {
 function costEntries(availability, balance) {
 	const entries = [];
 	if (!availability.ok) {
-		// A capacity read the page could not complete keeps its row and names the failure the way the balance read beside it does.
-		entries.push({ key: "capacity", label: "Capacity", value: availability.message, className: "bad" });
+		// A server-count read the page could not complete keeps its row and names the failure the way the balance read beside it does.
+		entries.push({ key: "capacity", label: "Servers available", value: availability.message, className: "bad" });
 	} else if (availability.data && availability.data.availability) {
 		appendAvailabilityEntries(entries, availability.data.availability);
 	}
@@ -1261,7 +1261,7 @@ function connectEvents() {
 	source.addEventListener("instance.status", function (event) {
 		const data = eventData(event);
 		// The icon follows the instance on whatever view the operator is looking at, while the Overview's own fields re-read only when they are on screen.
-		setFavicon(liveInstanceStatus(data.status));
+		setFavicon(instanceIsLive(data.status));
 		if (state.tab === "dashboard") readInstanceForEvents();
 	});
 	source.addEventListener("instance.deadline", function (event) {
@@ -1806,15 +1806,9 @@ function onExtraSshKeyChange() {
 	return saveSettings($("setExtraSshKeyName"), settingsPayload(state.runtime.web.publicOrigin, $("setExtraSshKeyName").value || null, state.runtime.tela), applySavedKey);
 }
 
-// The verdict beside the Re-check button says only that some checks failed, so every failing check gets a row of its own below it, labelled with the name the check carries: an operator who pressed Re-check in Admin reads which checks failed and why without leaving the view, and two unrelated failures are two rows rather than one run-on line.
-// The rows are keyed by check name, so a re-check rewrites only the rows whose text changed.
-function renderRecheckResult(prerequisites) {
-	const report = prerequisites || {};
-	$("recheckResult").textContent = report.ok ? "all ok" : "some checks failed";
-	const failures = (report.items || [])
-		.filter(function (item) { return Boolean(item) && item.ok === false; })
-		.map(function (item) { return { key: item.name, name: item.name, detail: item.detail || "" }; });
-	reconcileKeyed($("recheckFailures"), failures, function () {
+// One failing check is one row, named after the check and carrying the reason it failed, so two distinct failures never read as one run-on line; the rows are keyed by the identity the caller gives each one, so a retry rewrites only the rows whose text changed.
+function renderFailureRows(listNode, entries) {
+	reconcileKeyed(listNode, entries, function () {
 		const row = make("li", "check-failure");
 		row.appendChild(make("span", "check-failure-name"));
 		row.appendChild(make("span", "check-failure-detail"));
@@ -1823,6 +1817,16 @@ function renderRecheckResult(prerequisites) {
 		setText(nodes[0].children[0], entry.name);
 		setText(nodes[0].children[1], entry.detail);
 	});
+}
+
+// The verdict beside the Re-check button says only that some checks failed, so every failing check gets a row of its own below it, labelled with the name the check carries: an operator who pressed Re-check in Admin reads which checks failed and why without leaving the view.
+function renderRecheckResult(prerequisites) {
+	const report = prerequisites || {};
+	$("recheckResult").textContent = report.ok ? "all ok" : "some checks failed";
+	const failures = (report.items || [])
+		.filter(function (item) { return Boolean(item) && item.ok === false; })
+		.map(function (item) { return { key: item.name, name: item.name, detail: item.detail || "" }; });
+	renderFailureRows($("recheckFailures"), failures);
 }
 
 // A prerequisite re-check is an admin-only vendor round trip, so the Re-check button, the Admin Reload and the Overview Refresh share this one guarded entry point and a non-admin's call posts nothing; for an admin the result line and the failing checks listed below it report the outcome, and a refusal comes back to the caller, which writes it into the error line of the view that started the check.
@@ -1851,20 +1855,12 @@ function recheckPrerequisitesInSettings() {
 	});
 }
 
-// A save answers 400 with the checks its test failed, one row each, so a token that lacks a permission reads as that check rather than as one run-on line; the rows sit under the Secrets card and are keyed by the identity the server gives each failure — the check's group label and the repository it failed on — so two rows of one check stand apart and a retry rewrites only the rows whose text changed.
+// A save answers 400 with the checks its test failed, one row each, so a token that lacks a permission reads as that check rather than as one run-on line; the rows sit under the Secrets card and are keyed by the identity the server gives each failure — the check's group label and the repository it failed on — so two rows of one check stand apart.
 function renderSecretFailures(failures) {
 	const rows = (Array.isArray(failures) ? failures : [])
 		.filter(function (entry) { return Boolean(entry); })
 		.map(function (entry) { return { key: entry.key, name: entry.check, detail: entry.detail || "" }; });
-	reconcileKeyed($("secretFailures"), rows, function () {
-		const row = make("li", "check-failure");
-		row.appendChild(make("span", "check-failure-name"));
-		row.appendChild(make("span", "check-failure-detail"));
-		return [row];
-	}, function (nodes, entry) {
-		setText(nodes[0].children[0], entry.name);
-		setText(nodes[0].children[1], entry.detail);
-	});
+	renderFailureRows($("secretFailures"), rows);
 }
 
 // Every reading the page holds was derived from the credential that just changed, so the prerequisites, the instance, availability and cost, the account's SSH keys, and the Secrets rows are all re-read before they are shown again, and the Admin view's prerequisite verdict is repainted from the report that re-probe produced; each region keeps what it already shows while the read is in flight, so nothing on the page bounces.

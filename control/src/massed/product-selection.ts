@@ -15,7 +15,6 @@ export interface ProductSelection {
 	selected: GpuSku | null;
 	// One trial per preferred product, in preference order, so a refusal names every product that was tried.
 	trials: ProductTrial[];
-	// Why no product was selected, and null when one was.
 	failure: ProductFailure | null;
 }
 

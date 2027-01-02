@@ -54,16 +54,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // A configured value matches only where it stands as its own token, so a short common value inside a longer word or path survives while the positions a message carries it in still match.
 const TOKEN_CHAR_CLASS = "[A-Za-z0-9_./-]";
 
-// The engine API key is a configured value the control plane starts the engine with and presents on every engine request, so an engine or vendor message can echo it with no key naming it a secret; the deployment's own key is replaced wherever a caller that holds the key scrubs text.
 export const ENGINE_API_KEY_PLACEHOLDER = "<engine api key>";
 
+// The engine API key is a configured value the control plane starts the engine with and presents on every engine request, so an engine or vendor message can echo it with no key naming it a secret; the deployment's own key is replaced wherever a caller that holds the key scrubs text.
 export function scrubEngineApiKey(text: string, engineApiKey: string | null): string {
 	if (engineApiKey === null || engineApiKey.length === 0) return text;
 	const pattern = new RegExp(`(?<!${TOKEN_CHAR_CLASS})${escapeRegExpLiteral(engineApiKey)}(?!${TOKEN_CHAR_CLASS})`, "g");
 	return text.replace(pattern, ENGINE_API_KEY_PLACEHOLDER);
 }
 
-export const CREDENTIAL_PLACEHOLDER = "<credential>";
+const CREDENTIAL_PLACEHOLDER = "<credential>";
 
 // A candidate secret is put to the vendor that issues it before the control plane stores it, and that vendor can echo the credential it refused in a body with no key naming it a secret, so the candidate itself is replaced wherever a failure message quoting the vendor is built; every occurrence goes, because over-scrubbing a message is the safe direction.
 export function scrubCredential(text: string, credential: string): string {

@@ -2,8 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname } from "node:path";
 import { hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
-import { newId } from "../ids.ts";
 import { isHostStatusError, parseHostState, type HostStateRecord } from "../host-status.ts";
+import { newId } from "../ids.ts";
 import type { InstanceRecordStore } from "../instance-record.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
@@ -323,7 +323,7 @@ function bootDurationSeconds(record: InstanceRecord): number | null {
 	return Math.round((ready - launched) / 1000);
 }
 
-// The row snapshot a serialized body checks after every await: every write advances the revision, so a restart that rewrites the same booting status is still detected, while the watchdog's idle stamp writes without advancing it and leaves the snapshot current.
+// The record snapshot a serialized body checks after every await: every write advances the revision, so a restart that rewrites the same booting status is still detected, while the watchdog's idle stamp writes without advancing it and leaves the snapshot current.
 interface RecordStamp {
 	uuid: string;
 	status: InstanceStatus;
@@ -433,7 +433,7 @@ export class InstanceProvisioner implements Provisioner {
 		return this.settingsProvider !== null ? this.settingsProvider.get() : this.baseSettings;
 	}
 
-	// Boot recovery and a provisioning request both drive the one instance record, and every write spreads over whatever that record holds, so they run one at a time: the second starts from the row the first wrote instead of interleaving a second state machine over it. Terminate, restart, and idle marking write outside that queue, so a body re-checks its snapshot against the row after every await instead of writing over another writer's row.
+	// Boot recovery and a provisioning request both drive the one instance record, and every write spreads over whatever that record holds, so they run one at a time: the second starts from the record the first wrote instead of interleaving a second state machine over it. Terminate, restart, and idle marking write outside that queue, so a body re-checks its snapshot against the record after every await instead of writing over another writer's record.
 	// A body calling a serialized method would chain onto its own tail and wait forever for itself, so a reentrant call fails loudly instead of hanging; the call context tells a body's own nested call from an external caller that arrives while the body runs.
 	private serialized<T>(run: () => Promise<T>): Promise<T> {
 		if (this.serialContext.getStore() === true) {
@@ -454,7 +454,7 @@ export class InstanceProvisioner implements Provisioner {
 		return record.status === "terminated" ? null : record;
 	}
 
-	// A record the control plane tore down no longer names a live instance, so `current()` answers null for it; the failure that settled that row stays, so the instance view reads it here instead of the reason vanishing with the instance.
+	// A record the control plane tore down no longer names a live instance, so `current()` answers null for it; the failure that settled that record stays, so the instance view reads it here instead of the reason vanishing with the instance.
 	settledError(): string | null {
 		const record = this.record ?? this.records.current();
 		if (record === null || record.status !== "terminated") return null;
@@ -617,12 +617,12 @@ export class InstanceProvisioner implements Provisioner {
 			return await this.massed.getInstance(uuid);
 		} catch (error) {
 			if (!isMassedError(error)) throw error;
-			const cls = classifyMassedError(error);
-			throw new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error });
+			const classified = classifyMassedError(error);
+			throw new ProvisionError(classified.kind, classified.message, { retryable: classified.retryable, cause: error });
 		}
 	}
 
-	// The loop re-checks the row on every pass, so a record another writer settled stops polling instead of running out the registration grace.
+	// The loop re-checks the record on every pass, so a record another writer settled stops polling instead of running out the registration grace.
 	private async waitForFirstListing(uuid: string, stamp: RecordStamp): Promise<MassedInstance | null> {
 		const deadline = this.clock() + this.registrationGraceMs();
 		let logged = false;
@@ -648,7 +648,7 @@ export class InstanceProvisioner implements Provisioner {
 		};
 	}
 
-	// The one guard on a serialized body's snapshot: it re-reads the row after every await, and a row whose uuid, status, terminatedAt, or write revision moved belongs to the writer that settled it, which the body returns instead of writing over it, while an unrelated write such as an idle stamp leaves the snapshot current.
+	// The one guard on a serialized body's snapshot: it re-reads the record after every await, and a record whose uuid, status, terminatedAt, or write revision moved belongs to the writer that settled it, which the body returns instead of writing over it, while an unrelated write such as an idle stamp leaves the snapshot current.
 	private supersededRecord(stamp: RecordStamp): InstanceRecord | null {
 		const current = this.record ?? this.records.current();
 		if (current === null) return null;
@@ -660,7 +660,7 @@ export class InstanceProvisioner implements Provisioner {
 		return settled ? current : null;
 	}
 
-	// A serialized body starts from a row this provisioner holds, so a row missing after an await is a defect rather than a state to report.
+	// A serialized body starts from a record this provisioner holds, so a record missing after an await is a defect rather than a state to report.
 	private currentRecord(): InstanceRecord {
 		const record = this.record ?? this.records.current();
 		if (record === null) throw new ProvisionError("boot", "the instance record disappeared while provisioning");
@@ -675,7 +675,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	async startRestart(): Promise<RestartStart> {
-		// A restart holds the exclusive gate a teardown takes and reads the row only after acquiring it, so two restarts, or a restart and a teardown, cannot both pass their state checks against the same row and then act on it.
+		// A restart holds the exclusive gate a teardown takes and reads the record only after acquiring it, so two restarts, or a restart and a teardown, cannot both pass their state checks against the same record and then act on it.
 		if (!this.gate.acquire()) {
 			return { kind: "refused", error: new ProvisionError("conflict", "another instance operation is in progress; try again once it finishes") };
 		}
@@ -700,10 +700,10 @@ export class InstanceProvisioner implements Provisioner {
 				if (error instanceof MassedNotFoundError) {
 					return { kind: "refused", error: new ProvisionError("conflict", "the vendor instance no longer exists", { cause: error }) };
 				}
-				const cls = classifyMassedError(error);
-				return { kind: "refused", error: new ProvisionError(cls.kind, cls.message, { retryable: cls.retryable, cause: error }) };
+				const classified = classifyMassedError(error);
+				return { kind: "refused", error: new ProvisionError(classified.kind, classified.message, { retryable: classified.retryable, cause: error }) };
 			}
-			// The vendor restart awaits, so re-read the row before the booting write: a teardown that completed meanwhile, through a path that does not take the gate, has already persisted terminated, and a booting write over it would leave a record that is booting with a termination time.
+			// The vendor restart awaits, so re-read the record before the booting write: a teardown that completed meanwhile, through a path that does not take the gate, has already persisted terminated, and a booting write over it would leave a record that is booting with a termination time.
 			const latest = this.records.current();
 			if (
 				latest === null ||
@@ -734,7 +734,7 @@ export class InstanceProvisioner implements Provisioner {
 			return;
 		}
 		// A teardown that continues an error-driven one keeps the failure the record already carries, whether it starts from the record in error or from tearing-down where a watchdog retry or a refresh resumes a teardown that did not finish, so the record and the view still name that failure once the instance is gone, while a deliberate teardown of a live record clears an error the record no longer has.
-		// A record already settled terminated keeps the reason it settled with, because the launch abort path tears down an instance the vendor created after a termination settled the row, and the fresh termination time that teardown writes must not erase that reason.
+		// A record already settled terminated keeps the reason it settled with, because the launch abort path tears down an instance the vendor created after a termination settled the record, and the fresh termination time that teardown writes must not erase that reason.
 		if (record.status === "error" || record.status === "tearing-down" || record.status === "terminated") {
 			this.persist({ status: "tearing-down" });
 		} else {
@@ -855,12 +855,12 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			if (result === null) return this.currentRecord();
 
-			// A terminate that landed while the vendor create ran wrote a termination state over this launch's row, so the instance the vendor just created is torn down here instead of the booting write spreading over that row, which would leave a live instance carrying a termination time that no route can stop.
+			// A terminate that landed while the vendor create ran wrote a termination state over this launch's record, so the instance the vendor just created is torn down here instead of the booting write spreading over that record, which would leave a live instance carrying a termination time that no route can stop.
 			if (this.launchTerminated()) {
 				this.log.warn("instance launch abandoned: the record was terminated while the vendor instance was being created", {
 					uuid: result.uuid,
 				});
-				// The row already names the instance as terminated, so the uuid goes back on it with no termination time and the ordinary teardown runs: it terminates the vendor instance and writes a fresh termination time, while a teardown that fails leaves a tearing-down row that the terminate route and the watchdog retry.
+				// The record already names the instance as terminated, so the uuid goes back on it with no termination time and the ordinary teardown runs: it terminates the vendor instance and writes a fresh termination time, while a teardown that fails leaves a tearing-down record that the terminate route and the watchdog retry.
 				this.persist({ uuid: result.uuid, terminatedAt: null });
 				await this.terminate("the record was terminated while the instance was launching");
 				return this.currentRecord();
@@ -965,10 +965,10 @@ export class InstanceProvisioner implements Provisioner {
 				if (error instanceof MassedConflictError) {
 					throw new ProvisionError("conflict", errorMessage(error), { cause: error });
 				}
-				const cls = classifyMassedError(error);
-				if (!cls.retryable || attempt + 1 >= this.maxLaunchAttempts) {
-					throw new ProvisionError(cls.kind, cls.message, {
-						retryable: cls.retryable,
+				const classified = classifyMassedError(error);
+				if (!classified.retryable || attempt + 1 >= this.maxLaunchAttempts) {
+					throw new ProvisionError(classified.kind, classified.message, {
+						retryable: classified.retryable,
 						cause: error,
 					});
 				}
@@ -1197,7 +1197,7 @@ export class InstanceProvisioner implements Provisioner {
 				active: instance.active,
 				sshUser: this.retainedSshUser(instance.username),
 			});
-			// This body's own write advances the row revision, so the stamp moves with it and the next pass checks against the write it just made rather than its start snapshot.
+			// This body's own write advances the record revision, so the stamp moves with it and the next pass checks against the write it just made rather than its start snapshot.
 			Object.assign(stamp, this.stampOf(updated));
 			if (instance.osBooted && instance.active && instance.ip !== null) return { outcome: "booted", error: lastError };
 			if (this.clock() >= deadline) return { outcome: "timeout", error: lastError };
@@ -1409,7 +1409,7 @@ export class InstanceProvisioner implements Provisioner {
 		}
 	}
 
-	// The watchdog tears down a record nothing could finish through this, so the reason stays on the row the way a failed boot's does: terminate() alone clears an error a deliberate teardown no longer has.
+	// The watchdog tears down a record nothing could finish through this, so the reason stays on the record the way a failed boot's does: terminate() alone clears an error a deliberate teardown no longer has.
 	async terminateAndFail(reason: string): Promise<InstanceRecord> {
 		try {
 			await this.terminate(reason);
@@ -1515,7 +1515,7 @@ export class InstanceProvisioner implements Provisioner {
 	}
 
 	// Every lastError write reaches /api/instance and the UI, and a host or vendor message can echo a secret, so it is scrubbed once here instead of at each writer.
-	// Every write advances the row revision that supersedes an in-flight serialized body; the watchdog's idle stamp passes advancesRevision: false because it leaves the snapshot current.
+	// Every write advances the record revision that supersedes an in-flight serialized body; the watchdog's idle stamp passes advancesRevision: false because it leaves the snapshot current.
 	private persist(
 		patch: Partial<InstanceRecord>,
 		options: { advancesRevision?: boolean } = {},

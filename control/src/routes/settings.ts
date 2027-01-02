@@ -2,7 +2,7 @@ import { ConfigurationError } from "../config-files.ts";
 import type { AppContext } from "../context.ts";
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
-import { clearControlKeyMarker } from "../provisioner/control-key.ts";
+import { clearControlKeyClaim } from "../provisioner/control-key.ts";
 import { redactText } from "../redaction.ts";
 import { body, json, type Router } from "../router.ts";
 import { isSecretName, SECRET_NAMES, secretValueProblem } from "../secrets.ts";
@@ -161,7 +161,7 @@ export function registerSettings(router: Router<AppContext>): void {
 			if (!isSecretName(name)) return badRequest("unknown secret name");
 			ctx.secrets.remove(name);
 			// The claim records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone.
-			if (name === "sshPrivateKey") clearControlKeyMarker(ctx.settingsStore);
+			if (name === "sshPrivateKey") clearControlKeyClaim(ctx.settingsStore);
 			refreshPrerequisitesInBackground(ctx);
 			return json({ ok: true });
 		},

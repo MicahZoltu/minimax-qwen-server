@@ -33,8 +33,8 @@ export interface AccountsStore {
 	getUserByUsername(username: string): User | null;
 	listUsers(): User[];
 	updateUser(id: number, patch: UserPatch): User | null;
-	// An account is never removed from the document, so its id keeps naming it and nothing keyed to that id passes to another account.
-	deleteUser(id: number): boolean;
+	// Disables the account and drops its Tela secret; an account is never removed from the document, so its id keeps naming it and nothing keyed to that id passes to another account.
+	disableUser(id: number): boolean;
 	setTelaSecret(userId: number, secretHash: string): User | null;
 	clearTelaSecret(userId: number): boolean;
 	findUserByTelaSecretHash(secretHash: string): User | null;
@@ -198,11 +198,10 @@ export function createAccountsStore(options: AccountsStoreOptions): AccountsStor
 			const revokeTelaSecret = patch.disabled === true;
 			const next: User = {
 				...current,
-				passwordHash: patch.passwordHash !== undefined ? patch.passwordHash : current.passwordHash,
-				isAdmin: patch.isAdmin !== undefined ? patch.isAdmin : current.isAdmin,
-				disabled: patch.disabled !== undefined ? patch.disabled : current.disabled,
-				mustChangePassword:
-					patch.mustChangePassword !== undefined ? patch.mustChangePassword : current.mustChangePassword,
+				passwordHash: patch.passwordHash ?? current.passwordHash,
+				isAdmin: patch.isAdmin ?? current.isAdmin,
+				disabled: patch.disabled ?? current.disabled,
+				mustChangePassword: patch.mustChangePassword ?? current.mustChangePassword,
 				telaSecretHash: revokeTelaSecret ? null : current.telaSecretHash,
 				telaSecretCreatedAt: revokeTelaSecret ? null : current.telaSecretCreatedAt,
 				updatedAt: timestamp(),
@@ -210,7 +209,7 @@ export function createAccountsStore(options: AccountsStoreOptions): AccountsStor
 			replaceUser(next);
 			return { ...next };
 		},
-		deleteUser(id) {
+		disableUser(id) {
 			const current = findUser(id);
 			if (current === null) return false;
 			replaceUser({
@@ -251,6 +250,7 @@ export function createAccountsStore(options: AccountsStoreOptions): AccountsStor
 			const found = accounts.users.find((user) => !user.disabled && user.telaSecretHash === secretHash);
 			return found === undefined ? null : { ...found };
 		},
+		// A record whose owner id the accounts document does not hold still names that id, so a job or an output is never left without an owner.
 		username(id) {
 			return findUser(id)?.username ?? `user-${id}`;
 		},

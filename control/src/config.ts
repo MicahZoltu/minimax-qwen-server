@@ -21,7 +21,7 @@ export interface Paths {
 	instancePath: string;
 }
 
-export interface LoadedConfig {
+export interface ResolvedConfig {
 	paths: Paths;
 	runtime: RuntimeSettings;
 }
@@ -52,7 +52,8 @@ function resolvePaths(root: string): Paths {
 	};
 }
 
-export function loadConfig(root: string): LoadedConfig {
+// The deployment's fixed paths and the runtime settings defaults a migration falls back on: nothing is read from disk, so a file that cannot be read stops the boot where it is opened rather than here.
+export function resolveConfig(root: string): ResolvedConfig {
 	return { paths: resolvePaths(root), runtime: defaultRuntimeSettings() };
 }
 

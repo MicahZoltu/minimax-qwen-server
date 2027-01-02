@@ -4,13 +4,13 @@ import { Auth, hashToken, type AuthConfig } from "../src/auth.ts";
 import { createLoginAttempts, type LoginAttempts } from "../src/login-attempts.ts";
 import { Semaphore } from "../src/semaphore.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
-import { immediateSleep, makeAccountsStore } from "./fakes.ts";
+import { fixedNow, immediateSleep, makeAccountsStore } from "./fakes.ts";
 
 let accounts: AccountsStore;
 let sessions: SessionStore;
 let loginAttempts: LoginAttempts;
 
-function makeAuth(overrides: Partial<AuthConfig> = {}, now: () => number = () => Date.now()): Auth {
+function makeAuth(overrides: Partial<AuthConfig> = {}, now: () => number = fixedNow): Auth {
 	const config: AuthConfig = {
 		sessionHours: 1,
 		maxLoginAttempts: 5,
@@ -21,8 +21,8 @@ function makeAuth(overrides: Partial<AuthConfig> = {}, now: () => number = () =>
 
 beforeEach(() => {
 	accounts = makeAccountsStore();
-	sessions = createSessionStore({ now: () => Date.now() });
-	loginAttempts = createLoginAttempts({ now: () => Date.now() });
+	sessions = createSessionStore({ now: fixedNow });
+	loginAttempts = createLoginAttempts({ now: fixedNow });
 });
 
 describe("createUser", () => {

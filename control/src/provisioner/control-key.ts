@@ -34,7 +34,7 @@ export function publicKeyLineOf(privateKeyPem: string): string | null {
 	return requireEd25519PublicKeyLine(publicKey);
 }
 
-// The recorded public line is the control plane's own marker: a stored key whose derived public line matches it is the key this control plane generated, and any other stored key belongs to the operator. A blank line is the cleared marker a deleted stored key leaves behind and names no key, so it can never read as a claim even though two blank lines share one identity.
+// The recorded public line is the control plane's own claim: a stored key whose derived public line matches it is the key this control plane generated, and any other stored key belongs to the operator. A blank line is the cleared claim a deleted stored key leaves behind and names no key, so it can never be read as an ownership claim even though two blank lines share one identity.
 export function controlledPublicKeyLine(
 	derivedPublicKeyLine: string | null,
 	recordedPublicKeyLine: string | null,
@@ -186,7 +186,7 @@ export class MutableControlKeyRegistrationState implements ControlKeyRegistratio
 	}
 }
 
-// The ownership claim records the public line of the key the control plane generated, so deleting that key would leave a claim over a key that is gone; clearing it leaves no claim, which names no key.
+// The claim records the public line of the key the control plane generated, so deleting that key would leave a claim over a key that is gone; clearing it leaves no claim, which names no key.
 export interface ControlKeyClaim {
 	controlKeyPublicLine(): string | null;
 	setControlKeyPublicLine(line: string | null): void;
@@ -201,13 +201,13 @@ export interface ControlKeyDeps {
 	logger: Logger;
 }
 
-export function clearControlKeyMarker(claim: { setControlKeyPublicLine(line: string | null): void }): void {
+export function clearControlKeyClaim(claim: { setControlKeyPublicLine(line: string | null): void }): void {
 	claim.setControlKeyPublicLine(null);
 }
 
 // The control plane registers one key of its own under the control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a control-plane restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
 // A suffix introduced or changed after that key was registered re-registers the same stored key under the new name on the next boot or re-check, and the entry under the previous name stays in the Massed account: this build registers and lists SSH keys and never deletes one.
-// Nothing is regenerated: which key the control plane owns is the marker's question rather than the name's (`controlledPublicKeyLine`).
+// Nothing is regenerated: which key the control plane owns is the claim's question rather than the name's (`controlledPublicKeyLine`).
 // A vendor that refuses the entry under the new name records that refusal where any other registration failure goes, so the prerequisite row and the launch refusal show it instead of a launch that silently attaches no key.
 export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	const storedPem = deps.secrets.read("sshPrivateKey");

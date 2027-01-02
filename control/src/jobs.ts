@@ -205,7 +205,7 @@ export function createJobStore(options: { now: () => number }): JobStore {
 			return settled;
 		},
 
-		// A queued, interrupted, or running job is cancelled outright; the dispatcher owns an in-flight run and is asked to stop it before this writer is reached.
+		// A queued or interrupted job is cancelled outright, while a running one belongs to the dispatcher and is refused here: the dispatcher is asked to stop it before this writer is reached.
 		cancel(id: string): boolean {
 			const job = jobs.get(id);
 			if (job === undefined || job.status === "running") return false;

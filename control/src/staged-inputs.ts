@@ -62,14 +62,14 @@ export type StagingResult =
 	| { kind: "over-cap"; description: string };
 
 // The job store is the only record of which staged bytes a job references, so releasing the bytes also clears those references through this port.
-export type StagedInputParamsWriter = (jobId: string, params: Record<string, unknown>) => void;
+type StagedInputParamsWriter = (jobId: string, params: Record<string, unknown>) => void;
 
-export interface StagedInputJobStore {
+interface StagedInputJobStore {
 	updateJob(id: string, patch: { params: Record<string, unknown> }): void;
 }
 
 // The one place a job's released references are written, so a change to how params reaches the store reaches every caller.
-export function stagedInputParamsWriter(store: StagedInputJobStore): StagedInputParamsWriter {
+function stagedInputParamsWriter(store: StagedInputJobStore): StagedInputParamsWriter {
 	return (jobId, params) => store.updateJob(jobId, { params });
 }
 

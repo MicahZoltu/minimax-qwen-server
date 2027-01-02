@@ -30,9 +30,8 @@ export function registerQueue(router: Router<AppContext>): void {
 	router.add("GET", "/api/queue", (_req, _params, ctx, info) => {
 		const owner = narrowOwnerFilter(requireUser(info), { kind: "all" });
 		if (owner.kind === "none") return json({ jobs: [], items: [] });
-		const jobs = ctx.queue
-			.list(owner.kind === "owner" ? { ownerUserId: owner.ownerUserId } : {})
-			.map((job) => toJobView(ctx.accounts, job));
+		const filter = owner.kind === "owner" ? { ownerUserId: owner.ownerUserId } : {};
+		const jobs = ctx.queue.list(filter).map((job) => toJobView(ctx.accounts, job));
 		return json({ jobs, items: jobs });
 	});
 

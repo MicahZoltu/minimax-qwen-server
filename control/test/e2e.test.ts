@@ -56,7 +56,9 @@ import { MockTela } from "./mock-tela.ts";
 
 const MINUTE = 60_000;
 const MASSED_BASE_URL = "https://massed.test";
-const HOST_TEARDOWN_COMMAND = "if [ -f '/opt/tela-control/host/teardown.sh' ]; then bash '/opt/tela-control/host/teardown.sh'; fi";
+// The command the watchdog's host teardown runs on the instance, whose script sits in the payload directory the constants name.
+const TEARDOWN_SCRIPT = hostScriptPath(makeConstants().host.payloadDir, makeConstants().host.teardownScript);
+const HOST_TEARDOWN_COMMAND = `if [ -f '${TEARDOWN_SCRIPT}' ]; then bash '${TEARDOWN_SCRIPT}'; fi`;
 
 class FakeClock {
 	now: number;
@@ -111,7 +113,8 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		join(paths.host, "bootstrap.sh"),
 		new TextEncoder().encode("#!/usr/bin/env bash\n"),
 	);
-	const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
+	const configFiles = makeConfigFiles();
+	const settingsStore = makeRuntimeSettingsStore(configFiles, secrets);
 	settingsStore.update({ web: { publicOrigin: "https://control.example:8443" } });
 	const settings = settingsStore.get();
 	const constants = makeConstants({
@@ -126,7 +129,6 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		sleep: immediateSleep,
 	});
 	// The composition root the real main assembles, over the in-memory stand-ins for the vendor, the host, the filesystem, and the clock.
-	const configFiles = makeConfigFiles();
 	const telaApiKey = createTelaApiKey({ path: paths.telaApiKeyPath, files: configFiles, randomKey: () => "f".repeat(64) });
 	const records = createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now });
 	const accounts = createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now });

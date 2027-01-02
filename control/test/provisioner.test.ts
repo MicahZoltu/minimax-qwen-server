@@ -524,8 +524,8 @@ function makeProvisioner(
 	});
 }
 
-// The watchdog tick the running control plane drives, over the real provisioner; the host teardown is skipped unless a test passes the transport that carries it, because most of these tests are about what the tick decides and what the record keeps.
-function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport | null = null): IdleWatchdog {
+// The watchdog tick the running control plane drives, over the real provisioner; a test that is about the host teardown passes the transport that carries it, and every other one tears down over the fake host the provisioner already talks to.
+function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport = ssh): IdleWatchdog {
 	return new IdleWatchdog({
 		queue: jobs,
 		hub,
@@ -588,8 +588,6 @@ function recordHostKeyPin(): void {
 function removeHostKeyPin(): void {
 	hostPayloadFiles.files.delete(KNOWN_HOSTS_PATH);
 }
-
-
 
 describe("buildLaunchCommand", () => {
 	const baseOptions = {

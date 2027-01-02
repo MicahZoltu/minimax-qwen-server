@@ -103,7 +103,6 @@ describe("queue lifecycle", () => {
 		expect(store.claimNext()?.id).toBe(b);
 		expect(store.claimNext()).toBeNull();
 	});
-
 });
 
 describe("per-user tagging and filters", () => {

@@ -214,7 +214,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 		trustProxy: TRUST_PROXY,
 		logError: (message, error) =>
 			deps.logger.error(message, {
-				error: error instanceof Error ? error.message : String(error),
+				error: errorMessage(error),
 			}),
 	});
 	return context;

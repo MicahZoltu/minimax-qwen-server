@@ -23,7 +23,7 @@ export interface WatchdogEventSink {
 export interface WatchdogProvisioner {
 	current(): InstanceRecord | null;
 	terminate(reason: string): Promise<void>;
-	// Tears the instance down and keeps the reason on the row, for a record nothing could finish; the watchdog reads nothing back from it, so the port promises none.
+	// Tears the instance down and keeps the reason on the record, for a record nothing could finish; the watchdog reads nothing back from it, so the port promises none.
 	terminateAndFail(reason: string): Promise<unknown>;
 	markIdle(idleSince: string | null): void;
 	// Reports whether this process is driving the current record's launch or boot, which is what tells a record still making progress from one nothing advances.
@@ -38,7 +38,7 @@ export interface WatchdogDeps {
 	provisioner: WatchdogProvisioner;
 	constants: ControlConstants;
 	gate: ExclusiveGate;
-	ssh: SshTransport | null;
+	ssh: SshTransport;
 	logger: Logger;
 	clock: () => number;
 	sleep: Sleep;
@@ -81,7 +81,7 @@ export class IdleWatchdog implements Watchdog {
 	private readonly provisioner: WatchdogProvisioner;
 	private readonly constants: ControlConstants;
 	private readonly gate: ExclusiveGate;
-	private readonly ssh: SshTransport | null;
+	private readonly ssh: SshTransport;
 	private readonly log: Logger;
 	private readonly clock: () => number;
 	private readonly sleep: Sleep;
@@ -213,7 +213,7 @@ export class IdleWatchdog implements Watchdog {
 				reason: "retrying terminate",
 			};
 		}
-		// A launching or booting record nothing is driving can never become ready on its own, so the paid instance is torn down with the reason kept on the row rather than left billing in a state nothing advances.
+		// A launching or booting record nothing is driving can never become ready on its own, so the paid instance is torn down with the reason kept on the record rather than left billing in a state nothing advances.
 		if (record !== null && (record.status === "launching" || record.status === "booting") && !this.provisioner.bootInFlight()) {
 			const reason = `the instance was ${record.status} with nothing driving it`;
 			return this.teardownDecision(await this.teardown({ reason, force: false, recordFailure: true }), 0, reason);
@@ -290,7 +290,7 @@ export class IdleWatchdog implements Watchdog {
 		return this.teardown({ reason, force, recordFailure: false });
 	}
 
-	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the row the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes, and a host that cannot run it is terminated at the vendor anyway with that failure kept beside the reason the record settled with.
+	// A deliberate teardown clears an error the record no longer has, while one the watchdog ended because nothing could finish the record keeps the reason on the record the way a failed boot's does; the host teardown runs first either way so the containers stop before the vendor instance goes, and a host that cannot run it is terminated at the vendor anyway with that failure kept beside the reason the record settled with.
 	private async teardown(options: { reason: string; force: boolean; recordFailure: boolean }): Promise<TeardownOutcome> {
 		const { reason, force, recordFailure } = options;
 		if (!this.gate.acquire()) {
@@ -319,7 +319,7 @@ export class IdleWatchdog implements Watchdog {
 			}
 			let hostTeardownFailure: string | null = null;
 			const record = this.provisioner.current();
-			if (record !== null && record.ip !== null && this.ssh !== null) {
+			if (record !== null && record.ip !== null) {
 				const hostTeardown = await this.runHostTeardown(force);
 				if (hostTeardown.kind === "busy") {
 					return {
@@ -369,7 +369,6 @@ export class IdleWatchdog implements Watchdog {
 
 	private async runHostTeardown(force: boolean): Promise<HostTeardownOutcome> {
 		const ssh = this.ssh;
-		if (ssh === null) return { kind: "done" };
 		const script = hostScriptPath(
 			this.constants.host.payloadDir,
 			this.constants.host.teardownScript,
