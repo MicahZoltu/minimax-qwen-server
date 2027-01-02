@@ -6,6 +6,9 @@
 - R2: Mobile rendering is out of scope; the layout targets desktop browsers.
 - R3: Accessibility work is out of scope.
 - R9: The control plane must not need to be reachable from the Massed-hosted instances it launches. It launches an instance and is a client to that instance thereafter, so the whole control plane can run on a local machine with no public address.
+- R14: The control plane holds only configuration. Work state — jobs, queue, output list, activity — lives in memory and on the Massed instance that generated it, and is not persisted by the control plane. Generated videos are retained by the instance, are streamed to users by proxying to it, and become unavailable when it ends.
+- R15: Configuration is stored in human-readable files, not SQLite.
+- R16: A control plane that restarts must be able to find any Massed instance it had before the restart, so the instance can still be idled out or terminated. Fuller recovery of work state across a control-plane restart is not required, and the simplest design may accept its loss or the instance's termination.
 
 ## Experience
 
