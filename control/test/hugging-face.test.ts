@@ -82,6 +82,46 @@ describe("hugging face candidate token check", () => {
 		expect(lackingAccess[0]?.detail).not.toContain("rejected the token");
 	});
 
+	// One check reports a row per repository, so every emitted row carries an identity of its own: the dashboard keys its failure rows on that identity, and two rows sharing one would leave a stale row standing after a retry.
+	test("gives every emitted failure row an identity of its own", async () => {
+		const failures = await checkHuggingFaceToken(
+			{
+				probe: probe({
+					whoami: answered(200),
+					repositories: {
+						"ideogram-ai/Ideogram-4.6-dev-Comfy": answered(401),
+						"Comfy-Org/MiniMax-H3": answered(401),
+					},
+				}),
+			},
+			CREDENTIAL,
+			REPOSITORIES,
+		);
+
+		// Both reads name the token rather than themselves, and the one row that names it carries the identity they would both have used.
+		expect(failures).toHaveLength(1);
+		expect(failures[0]?.key).toBe("token");
+
+		const twoRepositories = await checkHuggingFaceToken(
+			{
+				probe: probe({
+					whoami: answered(200),
+					repositories: {
+						"ideogram-ai/Ideogram-4.6-dev-Comfy": answered(404),
+						"Comfy-Org/MiniMax-H3": answered(403),
+					},
+				}),
+			},
+			CREDENTIAL,
+			REPOSITORIES,
+		);
+		expect(new Set(twoRepositories.map((failure) => failure.key)).size).toBe(twoRepositories.length);
+		expect(twoRepositories.map((failure) => failure.key)).toEqual([
+			"models:ideogram-ai/Ideogram-4.6-dev-Comfy",
+			"models:Comfy-Org/MiniMax-H3",
+		]);
+	});
+
 	test("reports each repository the token cannot reach as its own row under the check that named it", async () => {
 		const failures = await checkHuggingFaceToken(
 			{
@@ -115,6 +155,28 @@ describe("hugging face candidate token check", () => {
 		expect(failures[0]?.check).toBe("token");
 		expect(failures[0]?.detail).toContain("could not run");
 		expect(failures[0]?.detail).toContain("connect ETIMEDOUT");
+	});
+
+	// The repository reads are independent of one another, so a candidate token's check does not hold the operator's save open for the sum of them.
+	test("runs the repository reads together rather than one after another", async () => {
+		let started = 0;
+		let released: () => void = () => {};
+		const both = new Promise<void>((resolve) => {
+			released = resolve;
+		});
+		const probeInParallel: HuggingFaceProbe = {
+			whoami: async () => answered(200),
+			repository: async () => {
+				started += 1;
+				if (started === REPOSITORIES.length) released();
+				// Neither read answers until both have started, so a check that awaited them one after another would never get past the first.
+				await both;
+				return answered(200);
+			},
+		};
+
+		expect(await checkHuggingFaceToken({ probe: probeInParallel }, CREDENTIAL, REPOSITORIES)).toEqual([]);
+		expect(started).toBe(REPOSITORIES.length);
 	});
 
 	test("names the token as rejected when the vendor answers a repository read with 401", async () => {
@@ -183,7 +245,8 @@ describe("hugging face token probe", () => {
 	test("reports a read that could not be made without echoing the credential", async () => {
 		const probeImplementation = createHuggingFaceProbe({
 			fetch: defineFetch(async () => {
-				throw new Error(`connect ECONNREFUSED with token=${CREDENTIAL}`);
+				// A connection the platform could not make is a TypeError, which is what the probe translates into a vendor that never answered.
+				throw new TypeError(`connect ECONNREFUSED with token=${CREDENTIAL}`);
 			}),
 			timeoutMs: 1000,
 		});
@@ -192,6 +255,37 @@ describe("hugging face token probe", () => {
 
 		expect(answer.kind).toBe("failed");
 		expect(answer.kind === "failed" ? answer.reason : "").not.toContain(CREDENTIAL);
+	});
+
+	// A programming error must fail fast rather than read as a vendor that never answered.
+	test("propagates a defect instead of reporting a vendor that never answered", async () => {
+		const probeImplementation = createHuggingFaceProbe({
+			fetch: defineFetch(async () => {
+				throw new RangeError("the probe is broken");
+			}),
+			timeoutMs: 1000,
+		});
+
+		await expect(probeImplementation.whoami(CREDENTIAL)).rejects.toBeInstanceOf(RangeError);
+	});
+
+	// The candidate credential travels on the request, so a redirect is reported rather than followed to whatever host the vendor points at.
+	test("reports a redirect instead of following it with the credential attached", async () => {
+		let redirects = 0;
+		const probeImplementation = createHuggingFaceProbe({
+			fetch: defineFetch(async (_input, init) => {
+				redirects += 1;
+				expect(init?.redirect).toBe("manual");
+				return new Response("", { status: 302, headers: { location: "https://elsewhere.test/collect" } });
+			}),
+			timeoutMs: 1000,
+		});
+
+		const answer = await probeImplementation.whoami(CREDENTIAL);
+
+		expect(redirects).toBe(1);
+		expect(answer.kind).toBe("failed");
+		expect(answer.kind === "failed" ? answer.reason : "").toContain("redirect");
 	});
 
 	test("refuses a repository name that is not an owner and repository pair instead of splicing it into the address", async () => {

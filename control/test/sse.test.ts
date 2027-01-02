@@ -14,6 +14,9 @@ function request(path: string, headers: Record<string, string> = {}): Request {
 	return new Request(`https://localhost${path}`, { headers });
 }
 
+// Every subscriber the hub serves is authorized by whoever authenticated the request, so the tests that are about delivery authorize theirs and the ones about an ended session withdraw it.
+const allow = (): boolean => true;
+
 function bodyOf(res: Response): ReadableStream<Uint8Array> {
 	if (res.body === null) throw new Error("expected a response body");
 	return res.body;
@@ -62,7 +65,7 @@ describe("SseHub", () => {
 	test("encodes id, event and data in each frame", async () => {
 		const hub = new SseHub();
 		const id = hub.emit(reminder(5));
-		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		const reader = bodyOf(hub.stream(request("/api/events"), { authorized: allow })).getReader();
 		try {
 			const parsed = frames(await readChunks(reader, 2));
 			expect(parsed).toHaveLength(1);
@@ -80,7 +83,7 @@ describe("SseHub", () => {
 		hub.emit(reminder(4));
 		for (const header of ["abc", "-1", "3.5"]) {
 			const reader = bodyOf(
-				hub.stream(request("/api/events", { "last-event-id": header })),
+				hub.stream(request("/api/events", { "last-event-id": header }), { authorized: allow }),
 			).getReader();
 			try {
 				const parsed = frames(await readChunks(reader, 3));
@@ -104,7 +107,7 @@ describe("SseHub", () => {
 		hub.emit(reminder(4));
 		hub.emit(reminder(3));
 
-		const res = hub.stream(request("/api/events", { "last-event-id": "1" }));
+		const res = hub.stream(request("/api/events", { "last-event-id": "1" }), { authorized: allow });
 		expect(res.headers.get("content-type")).toContain("text/event-stream");
 		const reader = bodyOf(res).getReader();
 		try {
@@ -123,7 +126,7 @@ describe("SseHub", () => {
 		for (let i = 1; i <= 5; i += 1) hub.emit(reminder(i));
 		expect(hub.bufferedCount).toBe(3);
 
-		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		const reader = bodyOf(hub.stream(request("/api/events"), { authorized: allow })).getReader();
 		try {
 			const parsed = frames(await readChunks(reader, 4));
 			expect(parsed.map((frame) => frame.id)).toEqual([3, 4, 5]);
@@ -134,7 +137,7 @@ describe("SseHub", () => {
 
 	test("broadcasts live events to open subscribers", async () => {
 		const hub = new SseHub();
-		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		const reader = bodyOf(hub.stream(request("/api/events"), { authorized: allow })).getReader();
 		try {
 			expect(await readChunks(reader, 1)).toContain(": connected");
 			expect(hub.subscriberCount).toBe(1);
@@ -155,7 +158,7 @@ describe("SseHub", () => {
 		hub.emit(reminder(5));
 		hub.emit({ type: "instance.status", status: "ready" });
 		const onlyStatus: SseEventView = (event) => (event.type === "watchdog.reminder" ? null : event);
-		const reader = bodyOf(hub.stream(request("/api/events"), onlyStatus)).getReader();
+		const reader = bodyOf(hub.stream(request("/api/events"), { view: onlyStatus, authorized: allow })).getReader();
 		try {
 			const replay = frames(await readChunks(reader, 2));
 			expect(replay.map((frame) => frame.event)).toEqual(["instance.status"]);
@@ -168,9 +171,39 @@ describe("SseHub", () => {
 		}
 	});
 
+	// Ending a session closes the event stream: a subscriber whose authorization has ended receives nothing more, and the hub closes its stream on the next write rather than leaving a page receiving the shared events under a cookie that no longer authenticates.
+	test("stops delivering to and closes a subscriber whose authorization ended", async () => {
+		const hub = new SseHub();
+		let authorized = true;
+		const reader = bodyOf(
+			hub.stream(request("/api/events"), { authorized: () => authorized }),
+		).getReader();
+		expect(await readChunks(reader, 1)).toContain(": connected");
+
+		authorized = false;
+		hub.emit(reminder(2));
+
+		expect(await reader.read()).toMatchObject({ done: true });
+		expect(hub.subscriberCount).toBe(0);
+	});
+
+	test("closes a subscriber whose authorization ended on the next heartbeat", async () => {
+		const hub = new SseHub(5);
+		let authorized = true;
+		const reader = bodyOf(
+			hub.stream(request("/api/events"), { authorized: () => authorized }),
+		).getReader();
+		expect(await readChunks(reader, 1)).toContain(": connected");
+
+		authorized = false;
+
+		expect(await reader.read()).toMatchObject({ done: true });
+		expect(hub.subscriberCount).toBe(0);
+	});
+
 	test("emits ping heartbeat frames", async () => {
 		const hub = new SseHub(5);
-		const reader = bodyOf(hub.stream(request("/api/events"))).getReader();
+		const reader = bodyOf(hub.stream(request("/api/events"), { authorized: allow })).getReader();
 		try {
 			expect(await readChunks(reader, 1)).toContain(": connected");
 			expect(await readChunks(reader, 1)).toContain(": ping");

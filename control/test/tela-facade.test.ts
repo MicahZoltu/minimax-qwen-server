@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { hashToken } from "../src/auth.ts";
 import type { AppContext } from "../src/context.ts";
-import { createActivityRing } from "../src/activity.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { listOutputs } from "../src/outputs.ts";
 import { Logger } from "../src/logger.ts";
@@ -11,7 +10,10 @@ import { createWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { createTelaFacade, isTelaPath, type TelaFacade } from "../src/routes/tela.ts";
+import { CONTENT_FIRST_BYTE_TIMEOUT_MS, createContentProxy } from "../src/content-proxy.ts";
 import {
+	MAX_CONCURRENT_CONTENT_STREAMS,
+	MAX_MEDIA_BYTES,
 	MAX_STAGED_INPUT_BYTES,
 	MAX_TELA_BODY_BYTES,
 	MAX_TELA_REQUEST_PARAMS_BYTES,
@@ -31,6 +33,7 @@ import {
 	requireNumber,
 	requireRecord,
 	requireString,
+	defineFetch,
 	type Harness,
 } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
@@ -422,7 +425,7 @@ describe("video submission", () => {
 		expect(requireString(requireRecord(inputs[1], "inputs[1]").ref, "inputs[1].ref")).not.toBe(ref);
 
 		expect(harness.dispatcher.pumps).toBe(1);
-		expect(harness.watchdog.touches).toEqual([{ userId: ownerId, kind: "submit" }]);
+		expect(harness.watchdog.touches).toBe(1);
 		expect(harness.sse.bufferedCount).toBeGreaterThan(0);
 	});
 
@@ -585,12 +588,13 @@ describe("video submission", () => {
 		expect(afterWindow.status).toBe(201);
 	});
 
-	test("hands each caller one body-read slot and refuses a body when the slots are full", async () => {
+	// One submission body is read at a time, so the one slot is shared out per caller: a second request is refused outright while another caller holds it, and the refusal never waits behind the slow read.
+	test("holds one body-read slot, refused to another caller while it is held", async () => {
 		const first = slowVideoRequest();
 		const held = [facade.handle(first.request, context)];
 		await Promise.resolve();
 
-		// The same bearer holder cannot open a second slow body while its first is in flight, even with a slot free.
+		// The same bearer holder cannot open a second slow body while its first is in flight either.
 		const sameUser = await facade.handle(postVideo(), context);
 		expect(sameUser.status).toBe(429);
 		expectCors(sameUser);
@@ -598,25 +602,21 @@ describe("video submission", () => {
 
 		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
 		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
-		const second = slowVideoRequest("bob-secret");
-		held.push(facade.handle(second.request, context));
-		await Promise.resolve();
-
-		// Two holders now occupy both slots, so a third caller is refused instead of waiting behind them.
-		const full = await facade.handle(
-			withSecret("carol-secret", "/v1/videos", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: videoBody(),
-			}),
-			context,
-		);
-		expect(full.status).toBe(429);
+		const otherCaller = cancelProbe("carol-secret", "/v1/videos", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+		});
+		const refused = await facade.handle(otherCaller.request, context);
+		expect(refused.status).toBe(429);
+		expect(requireRecord((await jsonRecord(refused)).error, "error").code).toBe("too_many_requests");
+		expect(otherCaller.cancelled()).toBe(true);
 
 		first.finish(videoBody());
-		second.finish(videoBody());
 		const accepted = await Promise.all(held);
-		expect(accepted.map((res) => res.status)).toEqual([202, 202]);
+		expect(accepted.map((res) => res.status)).toEqual([202]);
+
+		// The slot is free again once the read finished, so the caller refused a moment ago is admitted now.
+		expect((await facade.handle(carolRequest(), context)).status).toBe(202);
 	});
 
 	test("cancels the body of a submission it refuses before reading it", async () => {
@@ -730,19 +730,14 @@ describe("video submission", () => {
 		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
 		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
 		const heldByOwner = slowVideoRequest();
-		const heldByOther = slowVideoRequest("bob-secret");
-		const inFlight = [
-			facade.handle(heldByOwner.request, context),
-			facade.handle(heldByOther.request, context),
-		];
+		const inFlight = [facade.handle(heldByOwner.request, context)];
 		await Promise.resolve();
 
 		const contended = await facade.handle(carolRequest(), context);
 		expect(contended.status).toBe(429);
 		expect(requireRecord((await jsonRecord(contended)).error, "error").code).toBe("too_many_requests");
 		heldByOwner.finish(videoBody());
-		heldByOther.finish(videoBody());
-		expect((await Promise.all(inFlight)).map((res) => res.status)).toEqual([202, 202]);
+		expect((await Promise.all(inFlight)).map((res) => res.status)).toEqual([202]);
 
 		// The contention refusal cost carol nothing, so her whole window of admissions is still open.
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
@@ -1055,7 +1050,8 @@ describe("video content", () => {
 		expect(res.headers.get("content-encoding")).toBeNull();
 		expect(res.headers.get("x-client-header")).toBeNull();
 		expect(await res.text()).toBe("mp4bytes");
-		expect(harness.watchdog.touches).toContainEqual({ userId: ownerId, kind: "output-view" });
+		// The refusal a moment ago and the served download each touched the idle clock once.
+		expect(harness.watchdog.touches).toBe(2);
 
 		const upstream = harness.fetch.calls[0];
 		if (upstream === undefined) throw new Error("expected an upstream content request");
@@ -1089,6 +1085,65 @@ describe("video content", () => {
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.code).toBe("video_failed");
 		expect(requireString(error.message, "message")).toContain("no output");
+		expect(harness.fetch.calls).toHaveLength(0);
+	});
+
+	// The client's own media verdict is reserved for the media: a control plane that holds no engine key, or an engine that cannot be reached, answers its own condition so the poller is never told the video failed when no reading of the video came back.
+	test("answers its own engine conditions apart from the client's media verdict", async () => {
+		const id = await createVideo();
+		completeVideo(id, "video-1");
+		const keyless = makeContext(jobs, {
+			accounts: harness.accounts,
+			contentProxy: createContentProxy({
+				fetch: harness.fetch.fetch,
+				baseUrl: () => "http://tela.test",
+				apiKey: () => null,
+				maxStreamBytes: MAX_MEDIA_BYTES,
+				maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+				firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+			}),
+		});
+
+		const noKey = await facade.handle(authed(`/v1/videos/${id}/content`), keyless.context);
+		expect(noKey.status).toBe(503);
+		expectCors(noKey);
+		expect(requireRecord((await jsonRecord(noKey)).error, "error").code).toBe("engine_key_unavailable");
+
+		const unreachable = makeContext(jobs, {
+			accounts: harness.accounts,
+			contentProxy: createContentProxy({
+				fetch: defineFetch(async () => {
+					throw new TypeError("connection refused");
+				}),
+				baseUrl: () => "http://tela.test",
+				apiKey: () => "engine-test-key",
+				maxStreamBytes: MAX_MEDIA_BYTES,
+				maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+				firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+			}),
+		});
+		const failed = await facade.handle(authed(`/v1/videos/${id}/content`), unreachable.context);
+		expect(failed.status).toBe(502);
+		const failedError = requireRecord((await jsonRecord(failed)).error, "error");
+		expect(failedError.code).toBe("engine_unreachable");
+		expect(requireString(failedError.message, "message")).toContain("connection refused");
+
+		// The job still reads completed: nothing about the media was decided by either refusal.
+		expect(jobs.get(id)?.status).toBe("completed");
+	});
+
+	test("answers 499 when the client stops the content request before the engine answers", async () => {
+		const id = await createVideo();
+		completeVideo(id, "video-1");
+		const client = new AbortController();
+		const request = authed(`/v1/videos/${id}/content`);
+		client.abort();
+		Object.defineProperty(request, "signal", { value: client.signal });
+
+		const res = await facade.handle(request, context);
+
+		expect(res.status).toBe(499);
+		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("client_closed_request");
 		expect(harness.fetch.calls).toHaveLength(0);
 	});
 
@@ -1140,10 +1195,8 @@ describe("watchdog activity", () => {
 			launchedAt: new Date(now - 2 * 3_600_000).toISOString(),
 			readyAt: new Date(now - 2 * 3_600_000).toISOString(),
 		});
-		const activity = createActivityRing({ now: () => now });
 		const watchdog = createWatchdog({
 			queue: jobs,
-			activity,
 			hub: harness.sse,
 			provisioner,
 			constants: makeConstants(),
@@ -1159,7 +1212,8 @@ describe("watchdog activity", () => {
 		const created = await createTelaFacade().handle(postVideo(), standalone.context);
 		const id = requireString((await jsonRecord(created)).id, "video id");
 		jobs.settle(id, "cancelled");
-		expect(activity.recent(1)[0]?.kind).toBe("submit");
+		// The submission moved the deadline the idle decision reads, so the same tick that tore the instance down a moment ago now leaves it alone.
+		expect(watchdog.idleDeadline()).toBe(now + 20 * 60_000);
 		expect(watchdog.evaluate(now + 1_000).action).toBe("none");
 	});
 });

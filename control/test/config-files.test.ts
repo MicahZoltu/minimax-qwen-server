@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createConfigDocument, type ConfigDocumentSpec } from "../src/config-files.ts";
+import { ConfigurationError, createConfigDocument, type ConfigDocumentSpec } from "../src/config-files.ts";
 import { makeConfigFiles } from "./fakes.ts";
 
 interface Sample {
@@ -15,9 +15,9 @@ function makeDocument(files = makeConfigFiles()) {
 		seed: () => ({ name: "seeded" }),
 		validate: (value) => {
 			if (typeof value !== "object" || value === null || !("name" in value)) {
-				throw new Error("sample.name is missing");
+				throw new ConfigurationError("sample.name is missing");
 			}
-			if (typeof value.name !== "string") throw new Error("sample.name must be a string");
+			if (typeof value.name !== "string") throw new ConfigurationError("sample.name must be a string");
 			return { name: value.name };
 		},
 		serialize: (value) => `${JSON.stringify(value)}\n`,
@@ -41,12 +41,27 @@ describe("config document", () => {
 		expect(document.load()).toEqual({ name: "stored" });
 	});
 
+	// The parser's own message quotes the text it failed on, and a configuration file carries credential material, so the failure names the file and the fault and none of what the document held.
+	test("names the file and not the text the parser choked on", () => {
+		const files = makeConfigFiles();
+		files.files.set(PATH, `{"passwordHash": "$scrypt$secret-hash", "name": }`);
+		const { document } = makeDocument(files);
+
+		let message = "";
+		try {
+			document.load();
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect(message).toBe("sample at /control-test/data/config/sample.json is not valid JSON");
+	});
+
 	test("stops with the file named when the document is not valid JSON, leaving it untouched", () => {
 		const files = makeConfigFiles();
 		files.files.set(PATH, "{not json");
 		const { document } = makeDocument(files);
 
-		expect(() => document.load()).toThrow(/sample at \/control-test\/data\/config\/sample\.json is not valid JSON/);
+		expect(() => document.load()).toThrow("sample at /control-test/data/config/sample.json is not valid JSON");
 		expect(files.files.get(PATH)).toBe("{not json");
 	});
 
@@ -56,7 +71,7 @@ describe("config document", () => {
 		const { document } = makeDocument(files);
 
 		expect(() => document.load()).toThrow(
-			"sample at /control-test/data/config/sample.json is invalid: sample.name must be a string",
+			"sample at /control-test/data/config/sample.json: sample.name must be a string",
 		);
 		expect(files.files.get(PATH)).toBe('{"name":7}');
 	});

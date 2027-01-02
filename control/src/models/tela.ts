@@ -28,6 +28,12 @@ const HEALTH_TIMEOUT_MS = 2_000;
 const HEALTH_CACHE_TTL_MS = 5_000;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
+// A video id addresses one segment of one engine path, so a value the pattern admits and URL encoding keeps literal — "." or ".." — is refused as well; the engine adapter and the content proxy both ask this one rule, so an id the engine names and an id a client is served cannot be held to different ones.
+export function isUsableVideoId(videoId: string): boolean {
+	if (!VIDEO_ID_PATTERN.test(videoId)) return false;
+	return videoId !== "." && videoId !== "..";
+}
+
 // The control plane generates the engine API key and stores it before the instance it launches is started with that same key, so a caller that finds none is reading a control plane that has not stored one yet: the same transient condition in the health probe and the request path, which both classify as retryable.
 function requireApiKey(apiKey: string | null): string {
 	if (apiKey === null || apiKey.length === 0) {
@@ -321,7 +327,7 @@ export class TelaAdapter implements ModelAdapter {
 		);
 		const parsed = await readAdapterJson(res, "tela submit", this.excerptReadDeadline, this.apiKey());
 		const id = isRecord(parsed) ? parsed.id : undefined;
-		if (typeof id !== "string" || !VIDEO_ID_PATTERN.test(id)) {
+		if (typeof id !== "string" || !isUsableVideoId(id)) {
 			throw new AdapterError("tela submit response missing a valid video id");
 		}
 		session.videoId = id;
@@ -329,7 +335,7 @@ export class TelaAdapter implements ModelAdapter {
 	}
 
 	resume(job: Job, ctx: AdapterContext): AdapterHandle | null {
-		if (job.remoteId === null || !VIDEO_ID_PATTERN.test(job.remoteId)) return null;
+		if (job.remoteId === null || !isUsableVideoId(job.remoteId)) return null;
 		const controller = new AbortController();
 		linkAbort(ctx.signal, controller);
 		this.sessions.set(job.id, { job, ctx, videoId: job.remoteId, controller });

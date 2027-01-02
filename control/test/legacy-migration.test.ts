@@ -296,6 +296,16 @@ describe("legacy store migration", () => {
 		expect(harness.removed).toEqual([]);
 	});
 
+	// The migrated record is the instance record file's own document, so a legacy uuid the next boot would refuse stops the migration with that reason instead of writing a file nothing can load.
+	test("refuses a legacy instance whose uuid no host-key pin could name", () => {
+		const harness = makeHarness();
+		const rows = legacyRows({ latestInstance: legacyInstanceRow({ uuid: "uuid legacy" }) });
+
+		expect(() => migrateLegacyConfiguration(harness.deps(rows))).toThrow(/instance record\.uuid/);
+		expect(harness.files.files.has(PATHS.instancePath)).toBe(false);
+		expect(harness.removed).toEqual([]);
+	});
+
 	test("does nothing for a deployment with no legacy store or one that already holds the migrated configuration", () => {
 		const fresh = makeHarness({ present: [] });
 		expect(migrateLegacyConfiguration(fresh.deps(legacyRows()))).toBe("absent");

@@ -6,12 +6,10 @@ import type { ControlConstants } from "../src/constants.ts";
 import {
 	IdleWatchdog,
 	TeardownGate,
-	type ActivitySource,
 	type WatchdogEventSink,
 	type WatchdogProvisioner,
 } from "../src/provisioner/watchdog.ts";
 import type {
-	ActivityKind,
 	ExecOptions,
 	ExecResult,
 	HostDeliveryReconcile,
@@ -56,25 +54,6 @@ class FakeHub implements WatchdogEventSink {
 			if (event.type === "instance.deadline") out.push(event.deadline);
 		}
 		return out;
-	}
-}
-
-class FakeActivity implements ActivitySource {
-	global: number | null = null;
-	perUser = new Map<number, number>();
-	recorded: Array<{ userId: number; kind: ActivityKind; detail: string | null }> = [];
-	now: () => number = () => 0;
-
-	lastActivityAt(): number | null {
-		return this.global;
-	}
-	lastActivityPerUser(): Map<number, number> {
-		return this.perUser;
-	}
-	record(userId: number, kind: ActivityKind, detail?: string): void {
-		this.recorded.push({ userId, kind, detail: detail ?? null });
-		this.global = this.now();
-		this.perUser.set(userId, this.global);
 	}
 }
 
@@ -270,7 +249,6 @@ function makeConstants(): ControlConstants {
 
 let clock: FakeClock;
 let hub: FakeHub;
-let activity: FakeActivity;
 let provisioner: FakeProvisioner;
 let queue: FakeQueue;
 let constants: ControlConstants;
@@ -278,7 +256,6 @@ let constants: ControlConstants;
 function makeWatchdog(ssh?: FakeTeardownSsh): IdleWatchdog {
 	return new IdleWatchdog({
 		queue,
-		activity,
 		hub,
 		provisioner,
 		constants,
@@ -296,8 +273,6 @@ const HOST_TEARDOWN_COMMAND = "if [ -f '/opt/tela-control/host/teardown.sh' ]; t
 beforeEach(() => {
 	clock = new FakeClock();
 	hub = new FakeHub();
-	activity = new FakeActivity();
-	activity.now = clock.clock;
 	provisioner = new FakeProvisioner();
 	queue = new FakeQueue();
 	constants = makeConstants();
@@ -309,7 +284,6 @@ describe("IdleWatchdog reminders", () => {
 	test("emits escalating reminders once per threshold", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 
 		expect(watchdog.evaluate(base + 4 * MINUTE).action).toBe("none");
@@ -331,7 +305,6 @@ describe("IdleWatchdog reminders", () => {
 	test("does not remind within the idle window", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 		const decision = watchdog.evaluate(base + 4 * MINUTE);
 		expect(decision.action).toBe("none");
@@ -341,13 +314,13 @@ describe("IdleWatchdog reminders", () => {
 	test("resets pending reminders after new activity", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 
 		watchdog.evaluate(base + 11 * MINUTE);
 		expect(hub.reminders()).toHaveLength(1);
 
-		activity.global = base + 11 * MINUTE;
+		clock.now = base + 11 * MINUTE;
+		watchdog.touch();
 		expect(watchdog.evaluate(base + 11 * MINUTE).action).toBe("none");
 
 		const again = watchdog.evaluate(base + 22 * MINUTE);
@@ -355,29 +328,19 @@ describe("IdleWatchdog reminders", () => {
 		expect(hub.reminders()).toHaveLength(2);
 	});
 
-	test("touch resets idle time and records activity", () => {
+	// The activity the idle clock reads is the moment of the last touch, and nothing else about a touch is kept.
+	test("touch resets idle time to the moment it happened", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		clock.now = base + 19 * MINUTE;
 		const watchdog = makeWatchdog();
 
-		watchdog.touch(7, "ui");
+		watchdog.touch();
 
 		const decision = watchdog.evaluate(base + 19 * MINUTE);
 		expect(decision.action).toBe("none");
 		expect(decision.idleMs).toBe(0);
-		expect(activity.recorded).toEqual([{ userId: 7, kind: "ui", detail: null }]);
-	});
-
-	test("records the operation a touch names", () => {
-		const base = clock.now;
-		provisioner.record = readyRecord(new Date(base).toISOString());
-		const watchdog = makeWatchdog();
-
-		watchdog.touch(7, "instance-op", "terminate");
-
-		expect(activity.recorded).toEqual([{ userId: 7, kind: "instance-op", detail: "terminate" }]);
+		expect(watchdog.idleDeadline()).toBe(base + 39 * MINUTE);
 	});
 });
 
@@ -385,14 +348,13 @@ describe("IdleWatchdog deadline", () => {
 	test("reports the deadline the idle decision terminates at", () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 
 		expect(watchdog.idleDeadline()).toBe(base + 20 * MINUTE);
 		expect(watchdog.evaluate(base + 19 * MINUTE).action).not.toBe("teardown");
 
 		clock.now = base + 11 * MINUTE;
-		watchdog.touch(7, "ui");
+		watchdog.touch();
 
 		// The deadline moved with the activity the idle decision reads, so the moment it names is the moment the decision tears down at.
 		expect(watchdog.idleDeadline()).toBe(base + 31 * MINUTE);
@@ -403,8 +365,7 @@ describe("IdleWatchdog deadline", () => {
 		const launchedAt = new Date(clock.now - 3 * 60 * MINUTE).toISOString();
 		const adoptedAt = new Date(clock.now).toISOString();
 		provisioner.record = { ...readyRecord(adoptedAt), launchedAt };
-		// A restarted control plane holds an empty activity ring and has touched nothing yet, so the adoption the record carries is the last activity there is to read.
-		expect(activity.global).toBeNull();
+		// A restarted control plane has touched nothing yet, so the adoption the record carries is the last activity there is to read.
 		const watchdog = makeWatchdog();
 
 		expect(watchdog.idleDeadline()).toBe(clock.now + 20 * MINUTE);
@@ -424,13 +385,13 @@ describe("IdleWatchdog deadline", () => {
 		const watchdog = makeWatchdog();
 
 		clock.now = base + 5 * MINUTE;
-		watchdog.touch(7, "ui");
+		watchdog.touch();
 
 		expect(hub.deadlines()).toEqual([new Date(base + 25 * MINUTE).toISOString()]);
 
 		// A record the idle window does not cover has no deadline to announce.
 		provisioner.record = null;
-		watchdog.touch(7, "ui");
+		watchdog.touch();
 
 		expect(hub.deadlines()).toHaveLength(1);
 	});
@@ -440,7 +401,6 @@ describe("IdleWatchdog teardown", () => {
 	test("runs host teardown then terminates after idleMinutes", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const ssh = new FakeTeardownSsh();
 		ssh.teardownResults.push({ code: 0, stdout: "", stderr: "" });
 		const watchdog = makeWatchdog(ssh);
@@ -456,7 +416,6 @@ describe("IdleWatchdog teardown", () => {
 	test("never tears down while the queue is non-empty", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
@@ -472,7 +431,6 @@ describe("IdleWatchdog teardown", () => {
 	test("never tears down while a job is running", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		queue.jobs.push(makeJob("tela", "running", "job-running"));
 		const watchdog = makeWatchdog(new FakeTeardownSsh());
 
@@ -486,7 +444,6 @@ describe("IdleWatchdog teardown", () => {
 	test("retries host teardown before giving up", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const ssh = new FakeTeardownSsh();
 		ssh.teardownResults.push({ code: 1, stdout: "", stderr: "failed" });
 		ssh.teardownResults.push({ code: 0, stdout: "", stderr: "" });
@@ -502,7 +459,6 @@ describe("IdleWatchdog teardown", () => {
 	test("terminates at the vendor when the host teardown keeps failing, keeping that failure on the reason", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const ssh = new FakeTeardownSsh();
 		for (let i = 0; i < 5; i += 1) {
 			ssh.teardownResults.push({ code: 1, stdout: "", stderr: "failed" });
@@ -526,11 +482,9 @@ describe("IdleWatchdog teardown", () => {
 	test("holds the shared gate for the duration of teardown", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const gate = new TeardownGate();
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner,
 			constants,
@@ -549,12 +503,10 @@ describe("IdleWatchdog teardown", () => {
 	test("reports a gate held by another operation as a teardown or restart in progress", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const gate = new TeardownGate();
 		expect(gate.acquire()).toBe(true);
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner,
 			constants,
@@ -575,12 +527,10 @@ describe("IdleWatchdog teardown", () => {
 	test("reports no teardown when another instance operation holds the gate the idle tick asked through", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const gate = new TeardownGate();
 		expect(gate.acquire()).toBe(true);
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner,
 			constants,
@@ -601,7 +551,6 @@ describe("IdleWatchdog teardown", () => {
 	test("finishes terminate when work arrives during host teardown and preserves the queued job", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const ssh = new FakeTeardownSsh();
 		ssh.teardownResults.push({ code: 1, stdout: "", stderr: "failed" });
 		ssh.onExec = () => {
@@ -635,7 +584,6 @@ describe("IdleWatchdog teardown", () => {
 	test("asks whether the payload is installed before running the host teardown", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
 
@@ -704,7 +652,6 @@ describe("IdleWatchdog teardown", () => {
 	test("asks the provisioner to reconcile the payload on a ready instance", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 
 		const decision = await watchdog.runOnce(base + MINUTE);
@@ -717,7 +664,6 @@ describe("IdleWatchdog teardown", () => {
 	test("leaves the instance alone while a job is running", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		queue.jobs.push(makeJob("tela", "running", "job-running"));
 		const watchdog = makeWatchdog();
 
@@ -729,12 +675,10 @@ describe("IdleWatchdog teardown", () => {
 	test("leaves the instance alone while another instance operation holds the shared gate", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const gate = new TeardownGate();
 		expect(gate.acquire()).toBe(true);
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner,
 			constants,
@@ -755,7 +699,6 @@ describe("IdleWatchdog teardown", () => {
 	test("tears the instance down when the reconcile abandons the payload", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		// The reconcile's reason is the test's own here, so the case shows the tick keeping it on the decision and on the row; how many deliveries the bound allows is the reconcile's own case.
 		const abandonedReason = "the payload never landed in three attempts";
 		provisioner.reconcileOutcome = { kind: "abandoned", reason: abandonedReason };
@@ -784,7 +727,6 @@ describe("IdleWatchdog drain semantics", () => {
 	function watchdogWithSleep(ssh: FakeTeardownSsh, sleep: (ms: number) => Promise<void>): IdleWatchdog {
 		return new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner,
 			constants,
@@ -799,7 +741,6 @@ describe("IdleWatchdog drain semantics", () => {
 	test("manual terminate drains a running job before host teardown", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const job = makeJob("tela", "running", "job-running");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
@@ -823,7 +764,6 @@ describe("IdleWatchdog drain semantics", () => {
 		const base = clock.now;
 		constants = { ...constants, provision: { ...constants.provision, teardownTimeoutSec: 3 } };
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const job = makeJob("tela", "running", "job-stuck");
 		queue.jobs.push(job);
 		const ssh = new FakeTeardownSsh();
@@ -843,7 +783,6 @@ describe("IdleWatchdog drain semantics", () => {
 	test("force bypasses the queued-jobs check", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
@@ -858,7 +797,6 @@ describe("IdleWatchdog drain semantics", () => {
 	test("auto teardown aborts when work is admitted", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		queue.enqueue({ ownerUserId: 1, model: "tela", kind: "op", params: {} });
 		const ssh = new FakeTeardownSsh();
 		const watchdog = makeWatchdog(ssh);
@@ -916,7 +854,6 @@ describe("IdleWatchdog drain semantics", () => {
 		};
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity,
 			hub,
 			provisioner: provisionerWithNotFound,
 			constants,
@@ -939,7 +876,6 @@ describe("IdleWatchdog idle_since tracking", () => {
 	test("writes idle_since when the queue drains and clears it while busy", async () => {
 		const base = clock.now;
 		provisioner.record = readyRecord(new Date(base).toISOString());
-		activity.global = base;
 		const watchdog = makeWatchdog();
 
 		await watchdog.runOnce(base + MINUTE);
@@ -957,7 +893,7 @@ describe("IdleWatchdog idle_since tracking", () => {
 			idleSince: new Date(base).toISOString(),
 		};
 		const watchdog = makeWatchdog();
-		watchdog.touch(1, "ui");
+		watchdog.touch();
 		expect(provisioner.idleUpdates).toContain(null);
 	});
 });

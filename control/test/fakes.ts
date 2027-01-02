@@ -4,7 +4,7 @@ import { Auth, hashToken } from "../src/auth.ts";
 import type { ConfigFileAccess } from "../src/config-files.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
-import type { JobStore } from "../src/jobs.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { createLoginAttempts } from "../src/login-attempts.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { Logger } from "../src/logger.ts";
@@ -26,9 +26,12 @@ import {
 import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { createStagedInputBytes, type StagedInputBytes } from "../src/staged-inputs.ts";
-import { createRuntimeSettingsStore, defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
+import { createRuntimeSettingsStore, defaultRuntimeSettings, staticSettingsStore, type RuntimeSettingsStore } from "../src/settings.ts";
 import type { FileAccess } from "../src/router.ts";
-import { createContentProxy, type ContentProxy } from "../src/content-proxy.ts";
+import { CONTENT_FIRST_BYTE_TIMEOUT_MS, createContentProxy, type ContentProxy } from "../src/content-proxy.ts";
+import type { AppDeps } from "../src/index.ts";
+import { createInstanceRecordStore } from "../src/instance-record.ts";
+import { createTelaApiKey } from "../src/tela-api-key.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
 import { isTerminalJobStatus } from "../src/types.ts";
@@ -518,7 +521,6 @@ export class FakeProvisioner implements Provisioner {
 }
 
 export class FakeWatchdog implements Watchdog {
-	touches: Array<{ userId: number; kind: string; detail?: string }> = [];
 	started = false;
 	stopped = false;
 	teardownCalls: Array<{ reason: string; force: boolean }> = [];
@@ -526,8 +528,9 @@ export class FakeWatchdog implements Watchdog {
 	// The deadline the idle decision would terminate the current instance at, which the instance view reports as its countdown target.
 	idleDeadlineValue: number | null = null;
 	constructor(private readonly provisioner?: Provisioner) {}
-	touch(userId: number, kind: string, detail?: string): void {
-		this.touches.push({ userId, kind, detail });
+	touches = 0;
+	touch(): void {
+		this.touches += 1;
 	}
 	evaluate(): WatchdogDecision {
 		return { action: "none", idleMs: 0, queueDepth: 0, reason: "" };
@@ -746,15 +749,20 @@ export function makeContext(
 			apiKey: () => "engine-test-key",
 			maxStreamBytes: MAX_MEDIA_BYTES,
 			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+			firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
 		});
 	const sse = new SseHubImpl();
 	const accounts = overrides.accounts ?? makeAccountsStore();
 	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
 	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
+	// The context reads its settings through the store, so a test that changes one setting changes the store's own object.
+	const settings = overrides.settings ?? makeSettings();
 	const context = createContext({
-		settings: makeSettings(),
+		settings,
 		accounts,
 		constants: makeConstants(),
+		settingsStore: staticSettingsStore(settings),
+		secrets: new MemorySecretsStore(),
 		paths: makePaths("/tmp/control-test"),
 		webDir: WEB_DIR,
 		files,
@@ -809,6 +817,92 @@ export function makeContext(
 		sse,
 		stagedInputs,
 	};
+}
+
+// The whole set of in-memory dependencies buildApp requires, so a test that wants an app over fakes overrides the one or two it is about instead of assembling every store again.
+export function makeAppDeps(overrides: Partial<AppDeps> = {}): AppDeps {
+	const constants = overrides.constants ?? makeConstants();
+	const paths = overrides.paths ?? makePaths("/control-test");
+	const configFiles = overrides.configFiles ?? makeConfigFiles();
+	const secrets = overrides.secrets ?? new MemorySecretsStore();
+	// The settings store derives the SSH key's public line from a stored secret, so the default one reads the same secret store the app is given.
+	const settingsStore = overrides.settingsStore ?? createRuntimeSettingsStore({
+		path: paths.runtimeConfigPath,
+		files: configFiles,
+		secrets,
+		secretsDir: paths.secrets,
+		defaults: defaultRuntimeSettings(),
+	});
+	const settings = overrides.settings ?? makeSettings();
+	const accounts = overrides.accounts ?? makeAccountsStore();
+	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
+	const now = overrides.now ?? (() => Date.now());
+	const queue = overrides.queue ?? createJobStore({ now });
+	const provisioner = overrides.provisioner ?? new FakeProvisioner();
+	const fetch = overrides.fetch ?? new FakeFetch().fetch;
+	const stagedInputs = overrides.stagedInputs ?? createStagedInputBytes();
+	const telaApiKey =
+		overrides.telaApiKey ??
+		createTelaApiKey({
+			path: paths.telaApiKeyPath,
+			files: configFiles,
+			randomKey: () => "b".repeat(64),
+		});
+	const deps: AppDeps = {
+		settings,
+		constants,
+		settingsStore,
+		secrets,
+		accounts,
+		sessions,
+		configFiles,
+		paths,
+		webDir: WEB_DIR,
+		files: overrides.files ?? new FakeFileAccess(),
+		logger: new Logger("error", () => {}, null),
+		logs: createLogBuffer(),
+		contentProxy: createContentProxy({
+			fetch,
+			baseUrl: () => "http://tela.test",
+			apiKey: () => telaApiKey.telaApiKey(),
+			maxStreamBytes: MAX_MEDIA_BYTES,
+			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+			firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+		}),
+		records: createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now }),
+		stagedInputs,
+		auth: new Auth({
+			accounts,
+			sessions,
+			loginAttempts: createLoginAttempts({ now }),
+			now,
+			config: {
+				sessionHours: constants.web.sessionHours,
+				maxLoginAttempts: constants.security.maxLoginAttempts,
+				lockoutMinutes: constants.security.lockoutMinutes,
+			},
+		}),
+		sse: new SseHubImpl(),
+		massed: new FakeMassed(),
+		billing: new FakeBilling(),
+		credentials: new FakeCredentialTester(),
+		ssh: new FakeSsh(),
+		tunnels: new FakeTunnel(),
+		queue,
+		admission: new FakeAdmission(),
+		dispatcher: new FakeDispatcher(queue),
+		adapters: new FakeAdapters(),
+		provisioner,
+		watchdog: new FakeWatchdog(provisioner),
+		engine: new FakeEngine(),
+		telaApiKey,
+		prerequisites: new MutablePrerequisiteState(),
+		hostStatus: new FakeHostStatus(),
+		controlKeyRegistration: new MutableControlKeyRegistrationState(),
+		fetch,
+		now,
+	};
+	return { ...deps, ...overrides };
 }
 
 export function grantSession(sessions: SessionStore, userId: number, token: string): void {

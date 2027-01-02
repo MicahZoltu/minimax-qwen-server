@@ -114,6 +114,8 @@ export function registerUsers(router: Router<AppContext>): void {
 			}
 			const updated = ctx.accounts.updateUser(id, patch);
 			if (updated === null) return notFound("user not found");
+			// A disabled account holds nothing: the store clears its Tela link, and every session it opened ends here, so re-enabling the account later resumes nothing from before the disable.
+			if (patch.disabled === true) ctx.auth.deleteUserSessions(id);
 			return json({ user: userView(updated) });
 		},
 		{ admin: true },

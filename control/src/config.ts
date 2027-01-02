@@ -6,6 +6,9 @@ export const LISTEN_HOST = "0.0.0.0";
 export const LISTEN_PORT = 80;
 export const TRUST_PROXY = true;
 
+// The SQLite database an earlier build kept its configuration in, under the data volume: the boot guard that refuses to start on one that was never migrated lives here rather than beside the migration, because the guard outlives the migration's deletion.
+export const LEGACY_STORE_FILE_NAME = "control.sqlite";
+
 export interface Paths {
 	root: string;
 	control: string;
@@ -57,6 +60,10 @@ export interface LegacyStoreBootState {
 	legacyStorePresent: boolean;
 	runtimeConfigPresent: boolean;
 	usersConfigPresent: boolean;
+}
+
+export function legacyStorePath(dataDirectory: string): string {
+	return join(dataDirectory, LEGACY_STORE_FILE_NAME);
 }
 
 // A deployment that still holds the legacy SQLite store and none of the migrated configuration files must not start on freshly seeded defaults, because its accounts and settings would silently be left behind; the refusal names what was found and what the operator can do about it.

@@ -430,6 +430,12 @@ export function decodeLaunchResponse(body: unknown): LaunchResponseWire {
 	if (!isRecord(body)) throw invalidPayload("launch response must be an object");
 	const response = body.response;
 	if (!isString(response)) throw invalidPayload("launch response.response must be a string");
+	// The launch answer's uuid is the host field of the instance's host-key pin, the host-key alias every ssh connection to it carries, and the fact the record file names it by after a restart, so a value carrying whitespace or a control character records a pin nothing can match and leaves the vendor instance with nothing naming it; a leading `-` is read as an option where the uuid reaches a command line.
+	if (response.length === 0 || response.startsWith("-") || hasWhitespaceOrControlCharacter(response)) {
+		throw invalidPayload(
+			"launch response.response must not be empty, start with \"-\", or carry whitespace or a control character",
+		);
+	}
 	const decoded: LaunchResponseWire = { response };
 	if (isString(body.warning)) decoded.warning = redactText(body.warning);
 	return decoded;

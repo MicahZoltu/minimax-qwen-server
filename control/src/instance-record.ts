@@ -1,4 +1,4 @@
-import type { ConfigFileAccess } from "./config-files.ts";
+import { ConfigurationError, type ConfigFileAccess } from "./config-files.ts";
 import { parseJsonText } from "./json.ts";
 import type { InstanceRecord, InstanceStatus } from "./types.ts";
 
@@ -12,7 +12,7 @@ const INSTANCE_STATUSES: readonly InstanceStatus[] = [
 ];
 
 // What the instance record file holds: the facts that find the instance again after a restart and nothing else, so no credential and no work state ever reaches it.
-interface InstanceRecordDocument {
+export interface InstanceRecordDocument {
 	uuid: string;
 	name: string;
 	status: InstanceStatus;
@@ -40,14 +40,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function requireDocument(value: unknown): Record<string, unknown> {
-	if (!isRecord(value)) throw new Error("the instance record must be an object");
+	if (!isRecord(value)) throw new ConfigurationError("the instance record must be an object");
 	return value;
 }
 
 function requireString(record: Record<string, unknown>, field: string): string {
 	const value = record[field];
 	if (typeof value !== "string" || value.length === 0) {
-		throw new Error(`instance record.${field} must be a non-empty string`);
+		throw new ConfigurationError(`instance record.${field} must be a non-empty string`);
+	}
+	return value;
+}
+
+// A value carrying whitespace or a control character is refused because the uuid is the host field of the instance's host-key pin, which is a known-hosts line, and the host-key alias every ssh connection to that instance carries, so such a uuid records a pin nothing can match; a leading `-` is read as an option where the uuid reaches a command line.
+function requireUuid(record: Record<string, unknown>): string {
+	const value = requireString(record, "uuid");
+	if (value.startsWith("-") || /[\s\u0000-\u001f\u007f-\u009f]/.test(value)) {
+		throw new ConfigurationError("instance record.uuid must not start with \"-\" or carry whitespace or a control character");
 	}
 	return value;
 }
@@ -55,7 +64,7 @@ function requireString(record: Record<string, unknown>, field: string): string {
 function requireNullableString(record: Record<string, unknown>, field: string): string | null {
 	const value = record[field];
 	if (value === null) return null;
-	if (typeof value !== "string") throw new Error(`instance record.${field} must be a string or null`);
+	if (typeof value !== "string") throw new ConfigurationError(`instance record.${field} must be a string or null`);
 	return value;
 }
 
@@ -63,7 +72,7 @@ function requireNullableInteger(record: Record<string, unknown>, field: string):
 	const value = record[field];
 	if (value === null) return null;
 	if (typeof value !== "number" || !Number.isInteger(value)) {
-		throw new Error(`instance record.${field} must be a whole number or null`);
+		throw new ConfigurationError(`instance record.${field} must be a whole number or null`);
 	}
 	return value;
 }
@@ -73,20 +82,24 @@ function requireStatus(record: Record<string, unknown>): InstanceStatus {
 	for (const status of INSTANCE_STATUSES) {
 		if (status === value) return status;
 	}
-	throw new Error(`instance record.status must be one of ${INSTANCE_STATUSES.join(", ")}`);
+	throw new ConfigurationError(`instance record.status must be one of ${INSTANCE_STATUSES.join(", ")}`);
 }
 
 // The file is the control plane's own, so a malformed one stops the boot with the reason rather than starting as a deployment that never launched anything: an instance nothing names keeps billing.
-function decodeDocument(value: unknown): InstanceRecordDocument {
+export function decodeInstanceRecordDocument(value: unknown): InstanceRecordDocument {
 	const record = requireDocument(value);
 	return {
-		uuid: requireString(record, "uuid"),
+		uuid: requireUuid(record),
 		name: requireString(record, "name"),
 		productName: requireString(record, "productName"),
 		status: requireStatus(record),
 		launchedAt: requireNullableString(record, "launchedAt"),
 		priceCentsPerHour: requireNullableInteger(record, "priceCentsPerHour"),
 	};
+}
+
+export function instanceRecordDocumentText(document: InstanceRecordDocument): string {
+	return `${JSON.stringify(document, null, "\t")}\n`;
 }
 
 function documentOf(record: InstanceRecord): InstanceRecordDocument {
@@ -98,10 +111,6 @@ function documentOf(record: InstanceRecord): InstanceRecordDocument {
 		launchedAt: record.launchedAt,
 		priceCentsPerHour: record.priceCentsPerHour,
 	};
-}
-
-function documentText(document: InstanceRecordDocument): string {
-	return `${JSON.stringify(document, null, "\t")}\n`;
 }
 
 // The file carries the launch's own facts, and everything else the record holds in memory is either the vendor's own answer, read again at boot, or work state the control plane is not required to keep across a restart.
@@ -143,12 +152,13 @@ function loadRecord(options: InstanceRecordStoreOptions): LoadedRecord | null {
 	if (text === null) return null;
 	const parsed = parseJsonText(text);
 	if (parsed.kind === "not-json") {
-		throw new Error(`the instance record at ${options.path} is not valid JSON: ${parsed.description}`);
+		// The parser's own message quotes the text it failed on, so the fault is named without echoing it.
+		throw new ConfigurationError(`the instance record at ${options.path} is not valid JSON`);
 	}
-	const document = decodeDocument(parsed.value);
+	const document = decodeInstanceRecordDocument(parsed.value);
 	return {
 		record: recordFromDocument(document, new Date(options.now()).toISOString()),
-		text: documentText(document),
+		text: instanceRecordDocumentText(document),
 	};
 }
 
@@ -162,10 +172,10 @@ export function createInstanceRecordStore(options: InstanceRecordStoreOptions): 
 		},
 		save(next) {
 			if (next.uuid.length === 0) {
-				throw new Error("the instance record file names an instance, so a record without a uuid cannot be written");
+				throw new ConfigurationError("the instance record file names an instance, so a record without a uuid cannot be written");
 			}
 			// The idle stamp and every vendor read write the record again without moving any of the six facts the file carries, so the file is written only when the launch record itself changed.
-			const text = documentText(documentOf(next));
+			const text = instanceRecordDocumentText(documentOf(next));
 			if (text !== written) {
 				options.files.writeTextAtomic(options.path, text);
 				written = text;

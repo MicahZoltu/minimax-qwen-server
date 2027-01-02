@@ -116,13 +116,14 @@ export function json(
 	});
 }
 
+// A malformed percent-escape in a cookie is hostile input rather than a server fault, so the value reads as absent instead of throwing out of the pre-auth path into a 500.
 export function cookieValue(header: string | null, name: string): string | undefined {
 	if (header === null) return undefined;
 	for (const part of header.split(";")) {
 		const trimmed = part.trim();
 		const eq = trimmed.indexOf("=");
 		if (eq === -1) continue;
-		if (trimmed.slice(0, eq) === name) return decodeURIComponent(trimmed.slice(eq + 1));
+		if (trimmed.slice(0, eq) === name) return decodeSegment(trimmed.slice(eq + 1)) ?? undefined;
 	}
 	return undefined;
 }

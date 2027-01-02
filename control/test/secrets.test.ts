@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
+import { FileSecretsStore, MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
+import { makeConfigFiles, makePaths } from "./fakes.ts";
 
 const PRIVATE_KEY = [
 	"-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -7,6 +8,20 @@ const PRIVATE_KEY = [
 	"QyNTUxOQAAACDc2VjcmV0a2V5bWF0ZXJpYWxmb3JhdW5pdHRlc3Rvbmx5MDAwMDAwMDA",
 	"-----END OPENSSH PRIVATE KEY-----",
 ].join("\n");
+
+// The stored credential files land through the same atomic writer the configuration files use, so a crash mid-write leaves the previous credential or the new one rather than a truncated file every vendor call would present.
+describe("FileSecretsStore", () => {
+	test("writes a secret through the atomic writer at the secret's own path", () => {
+		const files = makeConfigFiles();
+		const secretsDir = makePaths("/control-test").secrets;
+		const store = new FileSecretsStore(secretsDir, files);
+
+		store.write("massedToken", "user_uuid.api_key");
+
+		expect(files.files.get(`${secretsDir}/massed.token`)).toBe("user_uuid.api_key");
+		expect(files.writes).toBe(1);
+	});
+});
 
 describe("secretValueProblem", () => {
 	test("accepts a PEM private key with or without its trailing newline", () => {

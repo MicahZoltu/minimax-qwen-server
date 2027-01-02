@@ -1,3 +1,4 @@
+import { ConfigurationError } from "../config-files.ts";
 import type { AppContext } from "../context.ts";
 import { errorMessage } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
@@ -9,11 +10,6 @@ import { validateRuntimeSettings } from "../settings.ts";
 import type { RuntimeSettings } from "../types.ts";
 import { badRequest } from "./shared.ts";
 
-// The settings validator and the ssh tunnel manager report expected failures with a plain Error, so this distinguishes them from a subclass (for example TypeError) that signals a programming error.
-export function isPlainError(error: unknown): error is Error {
-	return error instanceof Error && error.constructor === Error;
-}
-
 const ENVELOPE_KEY = "runtime";
 const BARE_KEYS = ["web", "massed", "tela"];
 
@@ -23,13 +19,13 @@ function unwrapSettingsPatch(payload: Record<string, unknown>): unknown {
 	if (keys.includes(ENVELOPE_KEY)) {
 		const extra = keys.find((key) => key !== ENVELOPE_KEY);
 		if (extra !== undefined) {
-			throw new Error(`settings has an unexpected top-level key "${extra}" alongside "${ENVELOPE_KEY}"`);
+			throw new ConfigurationError(`settings has an unexpected top-level key "${extra}" alongside "${ENVELOPE_KEY}"`);
 		}
 		return payload[ENVELOPE_KEY];
 	}
 	const unexpected = keys.find((key) => !BARE_KEYS.includes(key));
 	if (unexpected !== undefined) {
-		throw new Error(`settings has an unexpected top-level key "${unexpected}"`);
+		throw new ConfigurationError(`settings has an unexpected top-level key "${unexpected}"`);
 	}
 	return payload;
 }
@@ -56,7 +52,7 @@ type SettingsPatchResult =
 	| { kind: "ok"; patch: unknown }
 	| { kind: "invalid"; message: string };
 
-// The settings validator reports invalid input only by throwing a plain Error, so this boundary turns that failure into a message; validating before persisting keeps a storage write failure out of the validation path so it still propagates.
+// The settings validator reports a refused value as a ConfigurationError, so this fold turns exactly that into a message and lets any other exception fail fast; validating before persisting keeps a storage write failure out of the validation path so it still propagates.
 function validateSettingsPatch(
 	payload: Record<string, unknown>,
 	defaults: RuntimeSettings,
@@ -66,7 +62,7 @@ function validateSettingsPatch(
 		validateRuntimeSettings(patch, defaults);
 		return { kind: "ok", patch };
 	} catch (error) {
-		if (isPlainError(error)) return { kind: "invalid", message: error.message };
+		if (error instanceof ConfigurationError) return { kind: "invalid", message: error.message };
 		throw error;
 	}
 }

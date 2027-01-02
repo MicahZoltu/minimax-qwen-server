@@ -192,17 +192,36 @@ describe("admin bootstrap", () => {
 		const admin = accounts.getUserByUsername("admin");
 		if (admin === null) throw new Error("admin missing");
 
-		expect(await auth.changePassword(admin.id, "wrong", "new-password")).toEqual({
+		expect(await auth.changePassword(admin.id, "wrong", "new-password", "own-token")).toEqual({
 			error: "invalid",
 		});
-		expect(await auth.changePassword(admin.id, "initial-pw", "short")).toEqual({
+		expect(await auth.changePassword(admin.id, "initial-pw", "short", "own-token")).toEqual({
 			error: "weak",
 		});
-		expect(await auth.changePassword(admin.id, "initial-pw", "new-password")).toEqual({
+		expect(await auth.changePassword(admin.id, "initial-pw", "new-password", "own-token")).toEqual({
 			ok: true,
 		});
 		expect(accounts.getUser(admin.id)?.mustChangePassword).toBe(false);
 		expect("token" in (await auth.verifyLogin("admin", "new-password", "1.1.1.1"))).toBe(true);
+	});
+
+	// A leaked password leaves a live session behind, so the change that closes the leak ends every session but the one that made it, and the Tela link with them because it authenticates without a session at all.
+	test("ends every other session of the account and clears its Tela link", async () => {
+		const auth = makeAuth();
+		await auth.bootstrapAdmin("initial-pw");
+		const admin = accounts.getUserByUsername("admin");
+		if (admin === null) throw new Error("admin missing");
+		const own = await auth.verifyLogin("admin", "initial-pw", "1.1.1.1");
+		const attacker = await auth.verifyLogin("admin", "initial-pw", "2.2.2.2");
+		if (!("token" in own) || !("token" in attacker)) throw new Error("expected two sessions");
+		accounts.setTelaSecret(admin.id, hashToken("tela-secret"));
+
+		const result = await auth.changePassword(admin.id, "initial-pw", "new-password", own.token);
+
+		expect(result).toEqual({ ok: true });
+		expect(auth.liveSession(own.token)?.username).toBe("admin");
+		expect(auth.liveSession(attacker.token)).toBeNull();
+		expect(accounts.getUser(admin.id)?.telaSecretHash).toBeNull();
 	});
 });
 

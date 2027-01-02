@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { MAX_RETAINED_SETTLED_JOBS } from "../src/constants.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import type { JobStatus } from "../src/types.ts";
 
@@ -239,6 +240,29 @@ describe("jobs", () => {
 		expect(jobs.markRunningJobsInterrupted()).toBe(1);
 		expect(status(a.id)).toBe("interrupted");
 		expect(jobs.get(a.id)?.finishedAt).not.toBeNull();
+	});
+
+	// A retained settled job holds up to a full request's params and the list clones them, so the settled history is capped and the oldest whole job goes as newer ones settle: the queue and the running job are never evicted, and a job evicted is gone from every read.
+	test("evicts the oldest settled job whole once the retained history is full", () => {
+		const settled: string[] = [];
+		for (let index = 0; index < MAX_RETAINED_SETTLED_JOBS + 3; index += 1) {
+			const job = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: { request: { frames: index } } });
+			jobs.setStatus(job.id, "running", { remoteId: `vid-${index}` });
+			jobs.settle(job.id, "completed", { finishedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() });
+			settled.push(job.id);
+		}
+		const queued = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: { request: {} } });
+
+		expect(jobs.list()).toHaveLength(MAX_RETAINED_SETTLED_JOBS + 1);
+		expect(jobs.get(settled[0] ?? "")).toBeNull();
+		expect(jobs.get(settled[2] ?? "")).toBeNull();
+		// The newest settled job keeps its whole row, params and all, rather than a row stripped of what it held.
+		const newest = jobs.get(settled[settled.length - 1] ?? "");
+		expect(newest?.status).toBe("completed");
+		expect(newest?.outputId).not.toBeNull();
+		expect(newest?.params).toMatchObject({ request: { frames: MAX_RETAINED_SETTLED_JOBS + 2 } });
+		// The job still waiting in the queue is untouched by the settled history filling up.
+		expect(jobs.get(queued.id)?.status).toBe("queued");
 	});
 
 	test("fails fast when a field update names no job it holds", () => {

@@ -3,27 +3,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
-import { createJobStore } from "../src/jobs.ts";
-import { MemorySecretsStore } from "../src/secrets.ts";
-
-import {
-	FakeAdapters,
-	FakeAdmission,
-	FakeBilling,
-	FakeDispatcher,
-	FakeFetch,
-	FakeFileAccess,
-	FakeMassed,
-	FakeProvisioner,
-	FakeSsh,
-	FakeTunnel,
-	FakeWatchdog,
-	makeConfigFiles,
-	makeConstants,
-	makePaths,
-	makeRuntimeSettingsStore,
-	WEB_DIR,
-} from "./fakes.ts";
+import { FakeFileAccess, makeAppDeps, makePaths, WEB_DIR } from "./fakes.ts";
 
 const TEST_ROOT = "/control-smoke-test";
 
@@ -39,32 +19,15 @@ describe("startup smoke test", () => {
 			join(WEB_DIR, "index.html"),
 			new TextEncoder().encode("<html><body>app</body></html>"),
 		);
-		const secrets = new MemorySecretsStore();
-		const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
-		const app = await buildApp({
-			settings: settingsStore.get(),
-			constants: makeConstants(),
-			settingsStore,
-			secrets,
-			configFiles: makeConfigFiles(),
-			paths,
-			webDir: WEB_DIR,
-			files,
-			logger: new Logger("error", () => {}, null),
-			logs: createLogBuffer(),
-			adminPassword: "initial-pw",
-			massed: new FakeMassed(),
-			billing: new FakeBilling(),
-			ssh: new FakeSsh(),
-			tunnels: new FakeTunnel(),
-			admission: new FakeAdmission(),
-			dispatcher: new FakeDispatcher(createJobStore({ now: () => Date.now() })),
-			adapters: new FakeAdapters(),
-			provisioner: new FakeProvisioner(),
-			watchdog: new FakeWatchdog(),
-			fetch: new FakeFetch().fetch,
-			now: () => Date.now(),
-		});
+		const app = await buildApp(
+			makeAppDeps({
+				paths,
+				files,
+				logger: new Logger("error", () => {}, null),
+				logs: createLogBuffer(),
+				adminPassword: "initial-pw",
+			}),
+		);
 
 		const page = await app.context.router.handle(request("/"));
 		expect(page.status).toBe(200);

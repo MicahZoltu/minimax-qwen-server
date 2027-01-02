@@ -50,15 +50,15 @@ export function candidateTokenReads(http: MassedHttp): CandidateTokenReads {
 export async function checkMassedToken(reads: CandidateTokenReads, credential: string): Promise<CredentialFailure[]> {
 	const validation = await readCandidate(reads.tokenValidation, credential);
 	if (validation.kind === "failed") {
-		return [{ check: "token", detail: `Massed's token validation could not run: ${validation.reason}` }];
+		return [{ key: "token", check: "token", detail: `Massed's token validation could not run: ${validation.reason}` }];
 	}
 	if (validation.kind !== "answered") {
-		return [{ check: "token", detail: withReason("Massed rejected the token", validation.reason) }];
+		return [{ key: "token", check: "token", detail: withReason("Massed rejected the token", validation.reason) }];
 	}
 	if (!validation.value.valid) {
 		const message = validation.value.message;
 		const reason = message === null ? null : scrubCredential(redactText(message), credential);
-		return [{ check: "token", detail: withReason("Massed rejected the token", reason) }];
+		return [{ key: "token", check: "token", detail: withReason("Massed rejected the token", reason) }];
 	}
 	const failures: CredentialFailure[] = [];
 	const sshKeyFailure = await checkPermission(reads.sshKeyListing, credential, {
@@ -77,6 +77,7 @@ export async function checkMassedToken(reads: CandidateTokenReads, credential: s
 }
 
 interface PermissionCheck {
+	// Each check is one row of the failure list, so its name is that row's identity too.
 	check: string;
 	// The vendor read named in the failure, phrased as the object of a sentence: `Massed refused the <operation>`.
 	operation: string;
@@ -92,12 +93,24 @@ async function checkPermission(
 	const result = await readCandidate(read, credential);
 	if (result.kind === "answered") return null;
 	if (result.kind === "permission-missing") {
-		return { check: names.check, detail: withReason(`Massed refused the ${names.operation}: ${names.permission}`, result.reason) };
+		return {
+			key: names.check,
+			check: names.check,
+			detail: withReason(`Massed refused the ${names.operation}: ${names.permission}`, result.reason),
+		};
 	}
 	if (result.kind === "token-rejected") {
-		return { check: names.check, detail: withReason(`Massed refused the ${names.operation}: it rejected the token`, result.reason) };
+		return {
+			key: names.check,
+			check: names.check,
+			detail: withReason(`Massed refused the ${names.operation}: it rejected the token`, result.reason),
+		};
 	}
-	return { check: names.check, detail: `Massed's ${names.operation} could not run: ${result.reason}` };
+	return {
+		key: names.check,
+		check: names.check,
+		detail: `Massed's ${names.operation} could not run: ${result.reason}`,
+	};
 }
 
 async function readCandidate<Value>(read: () => Promise<Value>, credential: string): Promise<CandidateRead<Value>> {

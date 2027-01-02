@@ -244,7 +244,7 @@ class FakeMassed implements MassedClient {
 }
 
 // An absent instance is subject to no idle window: it has no idle deadline, and the window length the view carries with it is the deployment's.
-const NO_IDLE_WINDOW = { deadlineMs: null, timeoutMs: 20 * 60_000 };
+const NO_IDLE_WINDOW = { deadlineMs: null, timeoutMs: 20 * 60_000, nowMs: 0 };
 
 function pro6000(overrides: Partial<GpuSku> = {}): GpuSku {
 	return {
@@ -528,7 +528,6 @@ function makeProvisioner(
 function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport | null = null): IdleWatchdog {
 	return new IdleWatchdog({
 		queue: jobs,
-		activity: { lastActivityAt: () => null, lastActivityPerUser: () => new Map() },
 		hub,
 		provisioner,
 		constants,

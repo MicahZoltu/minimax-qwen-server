@@ -31,7 +31,7 @@ export function registerAuth(router: Router<AppContext>): void {
 				if (result.error === "locked") return errorResponse("too many failed attempts", 429);
 				return errorResponse("invalid credentials", 401);
 			}
-			ctx.watchdog.touch(result.user.id, "login");
+			ctx.watchdog.touch();
 			return json(
 				{ user: result.user },
 				200,
@@ -71,14 +71,17 @@ export function registerAuth(router: Router<AppContext>): void {
 				return badRequest("currentPassword and newPassword are required");
 			}
 			const user = requireUser(info);
-			const result = await ctx.auth.changePassword(user.id, currentPassword, newPassword);
+			const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
+			// The router authenticated this request through the session cookie, so a request that reached here without one is a defect rather than a signed-out caller.
+			if (token === undefined) throw new Error("the change-password route was reached without the session cookie it was authenticated by");
+			const result = await ctx.auth.changePassword(user.id, currentPassword, newPassword, token);
 			if ("error" in result) {
 				if (result.error === "weak") {
 					return badRequest(`new password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 				}
 				return errorResponse("current password is incorrect", 401);
 			}
-			touch(info, "ui", ctx.watchdog);
+			touch(info, ctx.watchdog);
 			const updated = ctx.accounts.getUser(user.id);
 			return json({ user: updated === null ? null : toAuthUser(updated) });
 		},

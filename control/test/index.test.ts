@@ -6,35 +6,32 @@ import { createLoginAttempts } from "../src/login-attempts.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
-import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedAuthError } from "../src/massed/types.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
+import { createTelaHealthProbe } from "../src/models/tela.ts";
+import { createTelaApiKey } from "../src/tela-api-key.ts";
 
 import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
+import { staticSettingsStore } from "../src/settings.ts";
 import { SseHub } from "../src/sse.ts";
 import type { InstanceRecord, PrerequisiteReport } from "../src/types.ts";
 import {
-	FakeAdapters,
-	FakeAdmission,
-	FakeBilling,
-	FakeCredentialTester,
 	FakeDispatcher,
 	FakeFetch,
 	FakeFileAccess,
-	FakeHostStatus,
 	FakeMassed,
 	FakeProvisioner,
-	FakeSsh,
 	FakeTunnel,
 	FakeWatchdog,
 	grantSession,
 	immediateSleep,
 	jsonRecord,
 	makeAccountsStore,
+	makeAppDeps,
 	makeConfigFiles,
 	makeConstants,
 	makeInstanceRecord,
@@ -68,15 +65,18 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const accounts = overrides.accounts ?? makeAccountsStore();
 	const sessions = createSessionStore({ now: () => Date.now() });
 	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
+	const settings = makeSettings();
 	const deps: AppDeps = {
-		settings: makeSettings(),
+		...makeAppDeps({ queue, settings, settingsStore: staticSettingsStore(settings) }),
 		accounts,
-		configFiles: makeConfigFiles(),
-		constants: makeConstants(),
-		paths: makePaths("/control-test"),
-		webDir: WEB_DIR,
-		logger: new Logger("error", () => {}, null),
-		logs: createLogBuffer(),
+		sessions,
+		sse,
+		tunnels,
+		dispatcher,
+		provisioner,
+		watchdog,
+		fetch: fetch.fetch,
+		adminPassword: "pw",
 		auth: new Auth({
 			accounts,
 			sessions,
@@ -84,22 +84,6 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 			now: () => Date.now(),
 			config: { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 },
 		}),
-		sessions,
-		sse,
-		massed: new FakeMassed(),
-		billing: new FakeBilling(),
-		credentials: new FakeCredentialTester(),
-		ssh: new FakeSsh(),
-		tunnels,
-		queue,
-		admission: new FakeAdmission(),
-		dispatcher,
-		adapters: new FakeAdapters(),
-		provisioner,
-		watchdog,
-		fetch: fetch.fetch,
-		now: () => Date.now(),
-		adminPassword: "pw",
 		...overrides,
 	};
 	return { deps, accounts, sessions, dispatcher, watchdog, tunnels, provisioner, sse };
@@ -188,19 +172,26 @@ describe("buildApp wiring", () => {
 		expect(jobs.get(job.id)?.status).toBe("interrupted");
 	});
 
-	test("presents the deployment's stored engine api key to the engine health probe after a restart", async () => {
+	// The engine probe reads the key file on every call, so a control plane that holds no key answers null rather than minting one an instance's engine was never started with, and the key a restart reads is the one it presents.
+	test("presents the deployment's stored engine api key to the engine health probe", async () => {
 		const configFiles = makeConfigFiles();
+		const paths = makePaths("/control-test");
+		const probeOver = (fetch: FakeFetch) =>
+			createTelaHealthProbe({
+				fetch: fetch.fetch,
+				baseUrl: () => "http://tela.test",
+				apiKey: () => createTelaApiKey({ path: paths.telaApiKeyPath, files: configFiles, randomKey: () => "c".repeat(64) }).telaApiKey(),
+				clock: () => Date.now(),
+			});
 		const firstFetch = new FakeFetch();
-		const first = await buildApp(makeDeps({ fetch: firstFetch.fetch, configFiles }).deps);
-		// A control plane that holds no key yet answers null rather than minting one an instance's engine was never started with.
-		expect(await first.context.engine.health()).toBeNull();
+
+		expect(await probeOver(firstFetch).health()).toBeNull();
 		expect(firstFetch.calls).toHaveLength(0);
 
 		const persistedKey = "a".repeat(64);
-		configFiles.files.set(makePaths("/control-test").telaApiKeyPath, `${persistedKey}\n`);
+		configFiles.files.set(paths.telaApiKeyPath, `${persistedKey}\n`);
 		const secondFetch = new FakeFetch();
-		const second = await buildApp(makeDeps({ fetch: secondFetch.fetch, configFiles }).deps);
-		await second.context.engine.health();
+		await probeOver(secondFetch).health();
 
 		expect(secondFetch.calls).toHaveLength(1);
 		const headers = secondFetch.calls[0]?.init?.headers;

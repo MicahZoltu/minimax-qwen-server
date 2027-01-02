@@ -26,17 +26,8 @@ export type InstanceStatus =
 	| "terminated"
 	| "error";
 
-export type ActivityKind =
-	| "login"
-	| "ui"
-	| "submit"
-	| "job-start"
-	| "job-end"
-	| "output-view"
-	| "queue-reorder"
-	| "instance-op";
-
-export type OutputState = "copying" | "available" | "lost";
+// A completed job holding an engine video id is the output, and every such output reads available: the control plane stores no bytes, so a video the engine no longer holds is answered as gone when it is asked for rather than by a state of its own.
+export type OutputState = "available";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -103,6 +94,8 @@ export interface BillingClient {
 
 // A failed check of a candidate secret before the control plane stores it: each failure names the check it belongs to, so two failing checks read as two errors the operator can tell apart.
 export interface CredentialFailure {
+	// The row's own identity on the dashboard's failure list: the check's group label and the subject that failed, because one check can fail for several repositories at once.
+	key: string;
 	check: string;
 	detail: string;
 }
@@ -165,7 +158,8 @@ export type TeardownOutcome =
 	| { kind: "drain-timeout"; detail: string };
 
 export interface Watchdog {
-	touch(userId: number, kind: ActivityKind, detail?: string): void;
+	// Marks activity at the current clock reading, which is what the idle decision resets the termination deadline to.
+	touch(): void;
 	evaluate(now: number): WatchdogDecision;
 	// The moment the idle decision would terminate the current instance, read from the same last activity it reads, or null while no instance is subject to the idle window.
 	idleDeadline(): number | null;
@@ -285,6 +279,8 @@ export interface InstanceView {
 	idleDeadline: string | null;
 	// The length of that window, so the countdown reads its colour against the window the watchdog enforces.
 	idleTimeoutMs: number;
+	// The time left until idleDeadline as of this reading, so a browser whose own clock is behind the control plane's counts down from the moment it received the answer rather than from its own clock.
+	idleRemainingMs: number | null;
 	// A record the control plane tore down keeps its vendor id, so the view carries the termination time that tells a reader the instance behind that id is gone.
 	terminatedAt: string | null;
 	launchWarning: string | null;
@@ -502,14 +498,6 @@ export type OutputFilter = {
 	state?: OutputState;
 };
 
-export interface Activity {
-	id: number;
-	userId: number | null;
-	kind: ActivityKind;
-	detail: string | null;
-	ts: string;
-}
-
 export type SseEvent =
 	| { type: "queue.updated"; jobs: JobView[]; depth: number }
 	| {
@@ -531,7 +519,7 @@ export type SseEvent =
 	| { type: "output.updated"; output: OutputView }
 	| { type: "admission"; jobId: string; ok: boolean; reason: string; detail: string }
 	| { type: "instance.status"; status: InstanceStatus }
-	| { type: "instance.deadline"; deadline: string }
+	| { type: "instance.deadline"; deadline: string; remainingMs: number }
 	| { type: "watchdog.reminder"; minutesRemaining: number; deadline: string };
 
 export interface WebRuntimeSettings {

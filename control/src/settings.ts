@@ -1,4 +1,4 @@
-import { createConfigDocument, type ConfigFileAccess } from "./config-files.ts";
+import { ConfigurationError, createConfigDocument, type ConfigFileAccess } from "./config-files.ts";
 import { controlledPublicKeyLine, publicKeyLineOf } from "./provisioner/control-key.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
@@ -15,11 +15,6 @@ const PUBLIC_ORIGIN_MESSAGE = "must be an absolute http or https origin";
 
 export interface SettingsProvider {
 	get(): Settings;
-}
-
-export interface RuntimeSettingsStore extends SettingsProvider {
-	runtime(): RuntimeSettings;
-	update(patch: unknown): RuntimeSettings;
 }
 
 // The origin a fresh install ships with: the browser on the machine the control plane runs on reaches it, and it is also what a deployment that never sets an origin keeps, which is why `placeholderOriginWarning` watches for it.
@@ -147,7 +142,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function requireRecord(value: unknown, where: string): Record<string, unknown> {
-	if (!isRecord(value)) throw new Error(`${where} must be an object`);
+	if (!isRecord(value)) throw new ConfigurationError(`${where} must be an object`);
 	return value;
 }
 
@@ -155,7 +150,7 @@ const NON_EMPTY_STRING_MESSAGE = "must be a non-empty string";
 
 function requireString(value: unknown, where: string): string {
 	if (typeof value !== "string" || value.length === 0) {
-		throw new Error(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
+		throw new ConfigurationError(`${where} ${NON_EMPTY_STRING_MESSAGE}`);
 	}
 	return value;
 }
@@ -170,7 +165,7 @@ function isExactHttpOrigin(origin: string): boolean {
 
 function requirePublicOrigin(value: unknown, where: string): string {
 	const origin = requireString(value, where);
-	if (!isExactHttpOrigin(origin)) throw new Error(`${where} ${PUBLIC_ORIGIN_MESSAGE}`);
+	if (!isExactHttpOrigin(origin)) throw new ConfigurationError(`${where} ${PUBLIC_ORIGIN_MESSAGE}`);
 	return origin;
 }
 
@@ -198,20 +193,20 @@ const SIGMA_KNOTS_CHARSET = /^[0-9eE+., -]+$/;
 
 // A control character is refused before the value is stored: sampler, sigma knots, and shift reach the engine through host/env.sh's one-argument-per-line encoding, where a control character would split one value into several argv entries, and the URL parser strips ASCII tab and newline from a LoRA link, so a link carrying one would validate but be stored with the character still in it.
 function requireNoControlCharacters(value: string, where: string): string {
-	if (CONTROL_CHARACTER.test(value)) throw new Error(`${where} must not contain control characters`);
+	if (CONTROL_CHARACTER.test(value)) throw new ConfigurationError(`${where} must not contain control characters`);
 	return value;
 }
 
 function optionalLoraUrl(value: unknown, where: string): string | null {
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(`${where} must be a string`);
+	if (typeof value !== "string") throw new ConfigurationError(`${where} must be a string`);
 	const link = requireNoControlCharacters(value, where).trim();
 	if (link.length === 0) return null;
 	if (link.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+		throw new ConfigurationError(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
 	const parsed = parseHuggingFaceLoraLink(link);
-	if (parsed.kind === "invalid") throw new Error(`${where} ${parsed.message}`);
+	if (parsed.kind === "invalid") throw new ConfigurationError(`${where} ${parsed.message}`);
 	return link;
 }
 
@@ -219,12 +214,12 @@ function optionalLoraUrl(value: unknown, where: string): string | null {
 function requirePositiveNumber(value: unknown, where: string): number {
 	const message = `${where} must be a finite number above zero`;
 	if (typeof value === "number") {
-		if (!Number.isFinite(value) || value <= 0) throw new Error(message);
+		if (!Number.isFinite(value) || value <= 0) throw new ConfigurationError(message);
 		return value;
 	}
-	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new Error(message);
+	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new ConfigurationError(message);
 	const number = Number(value.trim());
-	if (number <= 0) throw new Error(message);
+	if (number <= 0) throw new ConfigurationError(message);
 	return number;
 }
 
@@ -237,12 +232,12 @@ function optionalSteps(value: unknown, where: string): number | null {
 	const message = `${where} must be a positive whole number`;
 	if (value === null || value === undefined) return null;
 	if (typeof value === "number") {
-		if (!Number.isInteger(value) || value <= 0) throw new Error(message);
+		if (!Number.isInteger(value) || value <= 0) throw new ConfigurationError(message);
 		return value;
 	}
-	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new Error(message);
+	if (typeof value !== "string" || !isFiniteNumberText(value)) throw new ConfigurationError(message);
 	const steps = Number(value.trim());
-	if (!Number.isInteger(steps) || steps <= 0) throw new Error(message);
+	if (!Number.isInteger(steps) || steps <= 0) throw new ConfigurationError(message);
 	return steps;
 }
 
@@ -250,15 +245,15 @@ function optionalSteps(value: unknown, where: string): number | null {
 // A leading - reaches the engine as "--sampler -x", where an argv parser reads the next token as an option rather than as the sampler's value.
 function optionalSampler(value: unknown, where: string): string | null {
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(`${where} must be a string`);
+	if (typeof value !== "string") throw new ConfigurationError(`${where} must be a string`);
 	const sampler = requireNoControlCharacters(value, where).trim();
 	if (sampler.length === 0) return null;
 	if (sampler.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+		throw new ConfigurationError(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
-	if (sampler.startsWith("-")) throw new Error(`${where} must not start with -`);
+	if (sampler.startsWith("-")) throw new ConfigurationError(`${where} must not start with -`);
 	if (!SAMPLER_TOKEN.test(sampler)) {
-		throw new Error(`${where} must contain only letters, digits, dots, dashes, and underscores`);
+		throw new ConfigurationError(`${where} must contain only letters, digits, dots, dashes, and underscores`);
 	}
 	return sampler;
 }
@@ -269,17 +264,17 @@ function optionalSampler(value: unknown, where: string): string | null {
 function optionalSigmaKnots(value: unknown, where: string): string | null {
 	const message = `${where} must be at least two comma-separated finite numbers`;
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(message);
+	if (typeof value !== "string") throw new ConfigurationError(message);
 	requireNoControlCharacters(value, where);
 	if (value.trim().length === 0) return null;
-	if (!SIGMA_KNOTS_CHARSET.test(value)) throw new Error(message);
+	if (!SIGMA_KNOTS_CHARSET.test(value)) throw new ConfigurationError(message);
 	const parts = value.split(",").map((part) => part.trim());
-	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new Error(message);
+	if (parts.length < 2 || !parts.every(isFiniteNumberText)) throw new ConfigurationError(message);
 	const knots = parts.join(",");
 	if (knots.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+		throw new ConfigurationError(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
-	if (knots.startsWith("-")) throw new Error(`${where} must not start with -`);
+	if (knots.startsWith("-")) throw new ConfigurationError(`${where} must not start with -`);
 	return knots;
 }
 
@@ -288,22 +283,22 @@ function optionalSigmaKnots(value: unknown, where: string): string | null {
 function optionalShift(value: unknown, where: string): string | null {
 	const message = `${where} must be two finite numbers above zero separated by /`;
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error(message);
+	if (typeof value !== "string") throw new ConfigurationError(message);
 	requireNoControlCharacters(value, where);
 	const shift = value.trim();
-	if (shift.length === 0) throw new Error(message);
+	if (shift.length === 0) throw new ConfigurationError(message);
 	if (shift.length > MAX_LAUNCH_VALUE_CHARS) {
-		throw new Error(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
+		throw new ConfigurationError(`${where} must be at most ${MAX_LAUNCH_VALUE_CHARS} characters`);
 	}
-	if (shift.startsWith("-")) throw new Error(`${where} must not start with -`);
+	if (shift.startsWith("-")) throw new ConfigurationError(`${where} must not start with -`);
 	const parts = shift.split("/");
-	if (parts.length !== 2) throw new Error(message);
+	if (parts.length !== 2) throw new ConfigurationError(message);
 	const videoText = parts[0]?.trim();
 	const audioText = parts[1]?.trim();
 	if (videoText === undefined || audioText === undefined || !isFiniteNumberText(videoText) || !isFiniteNumberText(audioText)) {
-		throw new Error(message);
+		throw new ConfigurationError(message);
 	}
-	if (Number(videoText) <= 0 || Number(audioText) <= 0) throw new Error(message);
+	if (Number(videoText) <= 0 || Number(audioText) <= 0) throw new ConfigurationError(message);
 	return `${videoText}/${audioText}`;
 }
 
@@ -348,7 +343,7 @@ export function validateRuntimeSettings(input: unknown, defaults: RuntimeSetting
 		cfg: optionalPositiveNumber(tela.cfg, "settings.tela.cfg"),
 	};
 	const telaRefusal = telaStepsKnotsRefusal(telaSettings);
-	if (telaRefusal !== null) throw new Error(telaRefusal);
+	if (telaRefusal !== null) throw new ConfigurationError(telaRefusal);
 
 	return { web: webSettings, massed: massedSettings, tela: telaSettings };
 }
@@ -406,7 +401,7 @@ export interface RuntimeConfigDocument {
 // A blank claim names no key, which is what clearing it by hand leaves behind, so it reads back as no claim rather than failing the boot.
 function optionalClaim(value: unknown): string | null {
 	if (value === null || value === undefined) return null;
-	if (typeof value !== "string") throw new Error("settings.controlKeyPublicLine must be a string or null");
+	if (typeof value !== "string") throw new ConfigurationError("settings.controlKeyPublicLine must be a string or null");
 	return value.trim() === "" ? null : value;
 }
 
@@ -419,6 +414,41 @@ export function validateRuntimeConfigDocument(
 		runtime: validateRuntimeSettings(input, defaults),
 		controlKeyPublicLine: optionalClaim(record.controlKeyPublicLine),
 	};
+}
+
+// The stored document is the whole configuration the deployment boots on, so a document that has lost a key is refused rather than booting on the shipped default for that key: `web.publicOrigin` alone decides the session cookie's `Secure` flag and every Tela link the dashboard mints, and a lost ownership claim would hand the control plane's own generated key to the operator.
+// A settings patch carries only what the operator changed and is merged over the settings in force, which is what validateRuntimeSettings does.
+const STORED_DOCUMENT_FIELDS: readonly (readonly [section: string, field: string])[] = [
+	["web", "publicOrigin"],
+	["massed", "extraSshKeyName"],
+	["tela", "loraUrl"],
+	["tela", "loraStrength"],
+	["tela", "sampler"],
+	["tela", "sigmaKnots"],
+	["tela", "steps"],
+	["tela", "shift"],
+	["tela", "cfg"],
+];
+
+function requireStoredFields(record: Record<string, unknown>): void {
+	for (const [section, field] of STORED_DOCUMENT_FIELDS) {
+		const value = record[section];
+		if (!isRecord(value) || !Object.hasOwn(value, field)) {
+			throw new ConfigurationError(`settings.${section}.${field} is missing`);
+		}
+	}
+	if (!Object.hasOwn(record, "controlKeyPublicLine")) {
+		throw new ConfigurationError("settings.controlKeyPublicLine is missing");
+	}
+}
+
+export function validateStoredRuntimeConfigDocument(
+	input: unknown,
+	defaults: RuntimeSettings,
+): RuntimeConfigDocument {
+	const record = requireRecord(input, "settings");
+	requireStoredFields(record);
+	return validateRuntimeConfigDocument(record, defaults);
 }
 
 export function runtimeConfigDocumentText(document: RuntimeConfigDocument): string {
@@ -449,7 +479,7 @@ export function createRuntimeSettingsStore(options: RuntimeSettingsStoreOptions)
 				runtime: validateRuntimeSettings(options.defaults, options.defaults),
 				controlKeyPublicLine: null,
 			}),
-			validate: (value) => validateRuntimeConfigDocument(value, options.defaults),
+			validate: (value) => validateStoredRuntimeConfigDocument(value, options.defaults),
 			serialize: runtimeConfigDocumentText,
 		},
 		options.files,

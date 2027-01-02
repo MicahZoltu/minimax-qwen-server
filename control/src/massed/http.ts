@@ -4,6 +4,7 @@ import { redactText } from "../redaction.ts";
 import {
 	type JsonDecoder,
 	type MassedApiError,
+	type MassedError,
 	type MassedHttpConfig,
 	MassedDecodeError,
 	MassedTimeoutError,
@@ -34,6 +35,17 @@ const MAX_RETRY_AFTER_MS = 300_000;
 const MAX_ERROR_BODY_EXCERPT_CHARS = 300;
 
 const identityDecoder: JsonDecoder<unknown> = (value) => value;
+
+// What one attempt came to: the decoded answer, or the error the next attempt or the caller is decided from — its status and its Retry-After travel beside it so the retry loop never needs the response the error came from.
+type AttemptOutcome<T> =
+	| { kind: "ok"; value: T }
+	| {
+			kind: "failed";
+			error: MassedError;
+			retryable: boolean;
+			status: number | null;
+			retryAfter: number | null;
+	  };
 
 export class MassedHttp {
 	private readonly baseUrl: string;
@@ -100,58 +112,75 @@ export class MassedHttp {
 		const timeoutMs = options.timeoutMs ?? this.timeoutMs;
 
 		for (let attempt = 0; ; attempt += 1) {
-			let response: Response;
-			try {
-				response = await this.fetchOnce(method, url, headers, payload, timeoutMs);
-			} catch (error) {
-				if (!(error instanceof MassedTransportError)) throw error;
-				const timeoutBlocked = error instanceof MassedTimeoutError && options.retryTimeout === false;
-				if (!retry || timeoutBlocked || attempt + 1 >= this.maxAttempts) throw error;
-				const delay = this.backoffDelay(attempt);
-				this.logRetry(method, path, null, attempt, delay);
-				await this.sleep(delay);
-				continue;
+			const outcome = await this.attempt(method, url, headers, payload, timeoutMs, decode);
+			if (outcome.kind === "ok") return outcome.value;
+			const timeoutBlocked = outcome.error instanceof MassedTimeoutError && options.retryTimeout === false;
+			if (!retry || timeoutBlocked || !outcome.retryable || attempt + 1 >= this.maxAttempts) {
+				throw outcome.error;
 			}
-
-			if (response.ok) return await parseBody(response, decode);
-
-			const textResult = await readResponseText(response);
-			const raw = textResult.kind === "text" ? textResult.value : "";
-			const apiError = toApiError(response, raw);
-			if (!retry || !apiError.retryable || attempt + 1 >= this.maxAttempts) throw apiError;
-
-			const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
-			const delay = retryAfter ?? this.backoffDelay(attempt);
-			this.logRetry(method, path, response.status, attempt, delay);
+			const delay = outcome.retryAfter ?? this.backoffDelay(attempt);
+			this.logRetry(method, path, outcome.status, attempt, delay);
 			await this.sleep(delay);
 		}
 	}
 
-	private async fetchOnce(
+	// One attempt runs under a single deadline that stays armed across the body read: a vendor that answers headers and then stalls would otherwise hold the request — the operator's secret test above all — open past the deadline it was given, since clearing the timer when the headers arrived left nothing bounding the rest.
+	private async attempt<T>(
 		method: string,
 		url: string,
 		headers: Record<string, string>,
 		payload: string | undefined,
 		timeoutMs: number,
-	): Promise<Response> {
+		decode: JsonDecoder<T>,
+	): Promise<AttemptOutcome<T>> {
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		try {
-			return await this.fetchImpl(url, {
-				method,
-				headers,
-				body: payload,
-				signal: controller.signal,
-			});
-		} catch (error) {
-			if (controller.signal.aborted) {
-				// A request address can carry a credential in its query string, so the timeout message names the address only after scrubbing it.
-				throw new MassedTimeoutError(`${method} ${redactText(url)} timed out after ${timeoutMs}ms`);
+			let response: Response;
+			try {
+				response = await this.fetchImpl(url, {
+					method,
+					headers,
+					body: payload,
+					signal: controller.signal,
+				});
+			} catch (error) {
+				if (controller.signal.aborted) return this.timeoutOutcome(method, url, timeoutMs);
+				return { kind: "failed", error: toTransportError(error), retryable: true, status: null, retryAfter: null };
 			}
-			throw toTransportError(error);
+			if (response.ok) {
+				try {
+					return { kind: "ok", value: await parseBody(response, decode) };
+				} catch (error) {
+					if (controller.signal.aborted) return this.timeoutOutcome(method, url, timeoutMs);
+					throw error;
+				}
+			}
+			const textResult = await readResponseText(response);
+			if (controller.signal.aborted) return this.timeoutOutcome(method, url, timeoutMs);
+			const raw = textResult.kind === "text" ? textResult.value : "";
+			const apiError = toApiError(response, raw);
+			return {
+				kind: "failed",
+				error: apiError,
+				retryable: apiError.retryable,
+				status: response.status,
+				retryAfter: parseRetryAfter(response.headers.get("retry-after")),
+			};
 		} finally {
 			clearTimeout(timer);
 		}
+	}
+
+	// A request address can carry a credential in its query string, so the timeout message names the address only after scrubbing it.
+	private timeoutOutcome<T>(method: string, url: string, timeoutMs: number): AttemptOutcome<T> {
+		return {
+			kind: "failed",
+			error: new MassedTimeoutError(`${method} ${redactText(url)} timed out after ${timeoutMs}ms`),
+			retryable: true,
+			status: null,
+			retryAfter: null,
+		};
 	}
 
 	private backoffDelay(attempt: number): number {

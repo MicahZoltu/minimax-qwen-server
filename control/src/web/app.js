@@ -55,6 +55,8 @@ const state = {
 	sshKeysListingRead: false,
 	runtime: null,
 	instance: null,
+	// The moment this browser closes the instance's connection, as an epoch millisecond on the browser's own clock: the server answers how much time is left, and the countdown measures from the moment that answer arrived rather than against the browser's clock.
+	instanceDeadlineAt: null,
 	lastFocused: null,
 	errorRevisions: {},
 	sessionEpoch: 0,
@@ -436,6 +438,7 @@ function clearSession() {
 	state.renderedFields = {};
 	state.runtime = null;
 	state.instance = null;
+	state.instanceDeadlineAt = null;
 	// The icon states an instance condition the previous account's read produced, so it returns to the off image with the rest of that account's answers.
 	setFavicon(false);
 	// With no record left to report, the Overview offers no instance action until the next account's own read answers.
@@ -661,6 +664,7 @@ function loadInstance() {
 	return api("api/instance").then(function (data) {
 		if (!isNewestRegionRead("instance", seq)) return;
 		state.instance = data;
+		setInstanceDeadline(data.idleRemainingMs);
 		renderInstance(data);
 	}).catch(function (err) {
 		if (!isNewestRegionRead("instance", seq)) return;
@@ -690,14 +694,18 @@ function loadCost() {
 	});
 }
 
-// The countdown counts to the deadline the server's idle watchdog would terminate the instance at, so it reads that deadline rather than a reading of its own, and its colour is how far into the idle window it has run: green above half the window, yellow from half down, red at a quarter and below.
+// The server answers how long the instance has left, and that is the only reading the countdown counts from: the moment the answer arrived is stamped on this browser's clock, so a browser whose clock is behind the control plane's still counts down the time the instance really has.
+function setInstanceDeadline(remainingMs) {
+	state.instanceDeadlineAt = typeof remainingMs === "number" && Number.isFinite(remainingMs) ? Date.now() + Math.max(0, remainingMs) : null;
+}
+
+// The countdown counts to the deadline the server's idle watchdog would terminate the instance at, measured from the moment that deadline was received, and its colour is how far into the idle window it has run: green above half the window, yellow from half down, red at a quarter and below.
 function countdownEntry(instance) {
-	const deadline = typeof instance.idleDeadline === "string" ? Date.parse(instance.idleDeadline) : Number.NaN;
 	const windowMs = typeof instance.idleTimeoutMs === "number" ? instance.idleTimeoutMs : Number.NaN;
-	if (!Number.isFinite(deadline) || !Number.isFinite(windowMs)) {
+	if (state.instanceDeadlineAt === null || !Number.isFinite(windowMs)) {
 		return { key: "countdown", label: "Terminates in", value: "\u2014", className: "muted" };
 	}
-	const remainingMs = Math.max(0, deadline - Date.now());
+	const remainingMs = Math.max(0, state.instanceDeadlineAt - Date.now());
 	// The seconds round down, so the countdown never promises more time than the instance has left.
 	const totalSeconds = Math.floor(remainingMs / 1000);
 	const className = remainingMs > windowMs / 2 ? "ok" : remainingMs > windowMs / 4 ? "warn" : "bad";
@@ -1259,8 +1267,9 @@ function connectEvents() {
 	source.addEventListener("instance.deadline", function (event) {
 		const data = eventData(event);
 		if (state.instance === null) return;
-		// Activity on the shared instance resets the idle window the countdown measures, so the panel takes the deadline the event carries rather than counting down to one the activity already replaced.
+		// Activity on the shared instance resets the idle window the countdown measures, so the panel takes the window the event carries and counts it from the moment the event arrived rather than counting down to one the activity already replaced.
 		if (typeof data.deadline === "string") state.instance.idleDeadline = data.deadline;
+		setInstanceDeadline(data.remainingMs);
 		renderInstance(state.instance);
 	});
 	source.addEventListener("watchdog.reminder", function (event) {
@@ -1842,11 +1851,11 @@ function recheckPrerequisitesInSettings() {
 	});
 }
 
-// A save answers 400 with the checks its test failed, one row each, so a token that lacks a permission reads as that check rather than as one run-on line; the rows sit under the Secrets card and are keyed by check name, so a retry rewrites only the rows whose text changed.
+// A save answers 400 with the checks its test failed, one row each, so a token that lacks a permission reads as that check rather than as one run-on line; the rows sit under the Secrets card and are keyed by the identity the server gives each failure — the check's group label and the repository it failed on — so two rows of one check stand apart and a retry rewrites only the rows whose text changed.
 function renderSecretFailures(failures) {
 	const rows = (Array.isArray(failures) ? failures : [])
 		.filter(function (entry) { return Boolean(entry); })
-		.map(function (entry) { return { key: entry.check, name: entry.check, detail: entry.detail || "" }; });
+		.map(function (entry) { return { key: entry.key, name: entry.check, detail: entry.detail || "" }; });
 	reconcileKeyed($("secretFailures"), rows, function () {
 		const row = make("li", "check-failure");
 		row.appendChild(make("span", "check-failure-name"));

@@ -190,10 +190,12 @@ export class Auth {
 		return { user, password: initial };
 	}
 
+	// A password change keeps the session that made it — the caller just proved the current password and the page continues into the app view — and ends every other session of the account, so a live session a leaked password opened does not outlive the change the way an administrator's reset evicts it; the Tela link ends with them, because it authenticates without a session at all.
 	async changePassword(
 		userId: number,
 		currentPassword: string,
 		newPassword: string,
+		currentSessionToken: string,
 	): Promise<{ ok: true } | { error: "invalid" | "weak" }> {
 		if (weakPasswordMessage(newPassword) !== null) return { error: "weak" };
 		const user = this.accounts.getUser(userId);
@@ -201,8 +203,9 @@ export class Auth {
 		const valid = await this.withSlot(() => verifyPassword(currentPassword, user.passwordHash));
 		if (!valid) return { error: "invalid" };
 		const passwordHash = await this.withSlot(() => hashPassword(newPassword));
-		// The admin reset route ends every session of the account it resets, while this path leaves the caller's own session in place because the user just proved the current password and the UI continues into the app view on this answer, so ending the session would force a second login on the person who made the change.
 		this.accounts.updateUser(userId, { passwordHash, mustChangePassword: false });
+		this.sessions.deleteUserSessions(userId, hashToken(currentSessionToken));
+		this.accounts.clearTelaSecret(userId);
 		return { ok: true };
 	}
 
@@ -235,6 +238,11 @@ export class Auth {
 	}
 
 	async validate(token: string | undefined): Promise<AuthUser | null> {
+		return this.liveSession(token);
+	}
+
+	// The one reading of whether a token still authenticates, synchronous so the event stream can re-check it on every write: the session exists, has not expired, and its account still exists and is not disabled.
+	liveSession(token: string | undefined): AuthUser | null {
 		if (token === undefined || token.length === 0) return null;
 		const hashed = hashToken(token);
 		const session = this.sessions.get(hashed);
@@ -265,7 +273,7 @@ export class Auth {
 
 	// A password written over an account's old one ends every session that old password opened, so a stolen session does not outlive the reset meant to evict it.
 	deleteUserSessions(userId: number): void {
-		this.sessions.deleteUserSessions(userId);
+		this.sessions.deleteUserSessions(userId, null);
 	}
 
 	private async withSlot<T>(fn: () => Promise<T>): Promise<T> {

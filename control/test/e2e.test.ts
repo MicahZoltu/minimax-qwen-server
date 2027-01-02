@@ -1,7 +1,30 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { createActivityRing } from "../src/activity.ts";
-import { listOutputs } from "../src/outputs.ts";
+import { createAccountsStore } from "../src/accounts.ts";
+import { Auth } from "../src/auth.ts";
+import { hostScriptPath } from "../src/config.ts";
+import { CONTENT_FIRST_BYTE_TIMEOUT_MS, createContentProxy } from "../src/content-proxy.ts";
+import { MAX_CONCURRENT_CONTENT_STREAMS, MAX_MEDIA_BYTES, type ControlConstants } from "../src/constants.ts";
+import { createInstanceRecordStore } from "../src/instance-record.ts";
+import { createJobStore } from "../src/jobs.ts";
+import { createBillingClient } from "../src/massed/billing.ts";
+import { createLoginAttempts } from "../src/login-attempts.ts";
+import { engineExcerptDeadline } from "../src/models/support.ts";
+import { TELA_MODEL } from "../src/model-identity.ts";
+import { TelaAdapter, createTelaHealthProbe } from "../src/models/tela.ts";
+import { HostAdmission, SshHostStatusProvider } from "../src/queue/admission.ts";
+import { QueueDispatcher, type AdapterRegistry } from "../src/queue/dispatcher.ts";
+import { createHostDelivery, hostStateRecordPath } from "../src/provisioner/host-delivery.ts";
+import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
+import { createProvisioner } from "../src/provisioner/instance.ts";
+import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
+import { createWatchdog } from "../src/provisioner/watchdog.ts";
+import { resolveSshUser } from "../src/remote/ssh.ts";
+import { createStagedInputBytes, createStagedInputDiscarder } from "../src/staged-inputs.ts";
+import { createSessionStore } from "../src/sessions.ts";
+import { SseHub } from "../src/sse.ts";
+import { createTelaApiKey } from "../src/tela-api-key.ts";
+import { toJobView } from "../src/routes/shared.ts";import { listOutputs } from "../src/outputs.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
@@ -11,7 +34,6 @@ import { MemorySecretsStore } from "../src/secrets.ts";
 import { hostPayloadArchivePath, hostSecretsPath } from "../src/provisioner/host-delivery.ts";
 import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
-import type { ControlConstants } from "../src/constants.ts";
 import type { Settings } from "../src/types.ts";
 import {
 	FakeFileAccess,
@@ -96,28 +118,171 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		provision: { bootTimeoutSec: 5, sshTimeoutSec: 5, teardownTimeoutSec: 5 },
 	});
 	const massedConfig = { baseUrl: MASSED_BASE_URL, token: "test-token" };
+	const logger = new Logger("error", () => {}, null);
+	const now = (): number => Date.now();
 	const massedClient = createMassedClient(massedConfig, undefined, {
 		fetch: massed.fetch,
-		random: () => 1,
+			random: () => 1,
 		sleep: immediateSleep,
+	});
+	// The composition root the real main assembles, over the in-memory stand-ins for the vendor, the host, the filesystem, and the clock.
+	const configFiles = makeConfigFiles();
+	const telaApiKey = createTelaApiKey({ path: paths.telaApiKeyPath, files: configFiles, randomKey: () => "f".repeat(64) });
+	const records = createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now });
+	const accounts = createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now });
+	const sessions = createSessionStore({ now });
+	const auth = new Auth({
+		accounts,
+		sessions,
+		loginAttempts: createLoginAttempts({ now }),
+		now,
+		config: {
+			sessionHours: constants.web.sessionHours,
+			maxLoginAttempts: constants.security.maxLoginAttempts,
+			lockoutMinutes: constants.security.lockoutMinutes,
+		},
+	});
+	const sse = new SseHub();
+	const gate = new TeardownGate();
+	const queue = createJobStore({ now });
+	const stagedInputs = createStagedInputBytes();
+	const controlKeyRegistration = new MutableControlKeyRegistrationState();
+	const operatorLocalValues = () => ({
+		privateKeyPath: settingsStore.get().ssh.privateKeyPath,
+		controlPath: null,
+		knownHostsPath: constants.ssh.knownHostsPath,
+		loginUser: resolveSshUser(records.current()?.sshUser ?? null, constants.ssh.user),
+	});
+	const hostStatus = new SshHostStatusProvider({
+		transport: ssh,
+		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
+		operatorLocalValues,
+	});
+	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels[TELA_MODEL]}`;
+	const adapters: AdapterRegistry = {
+		get: (model) =>
+			model === TELA_MODEL
+				? new TelaAdapter({
+						baseUrl: telaBaseUrl,
+						apiKey: () => telaApiKey.telaApiKey(),
+						fetch: recordingFetch.fetch,
+						stagedInputs,
+						logger,
+						excerptReadDeadline: () => engineExcerptDeadline(now),
+					})
+				: undefined,
+	};
+	const provisioner = createProvisioner({
+		records,
+		massed: massedClient,
+		ssh,
+		tunnels,
+		settings,
+		constants,
+		gate,
+		settingsProvider: settingsStore,
+		hub: sse,
+		logger,
+		clock: now,
+		sleep: immediateSleep,
+		random: () => 1,
+		telaApiKey,
+		hfTokenProvider: () => secrets.read("hfToken"),
+		hostDelivery: createHostDelivery({
+			ssh,
+			files,
+			hostDir: paths.host,
+			payloadDir: constants.host.payloadDir,
+			bootstrapScript: constants.host.bootstrapScript,
+			stateRecordPath: hostStateRecordPath(),
+			knownHostsPath: constants.ssh.knownHostsPath,
+			logger,
+			operatorLocalValues,
+		}),
+		controlKeyRegistration,
+	});
+	const watchdog = createWatchdog({
+		queue,
+		hub: sse,
+		provisioner,
+		constants,
+		gate,
+		ssh,
+		logger,
+		clock: now,
+		sleep: immediateSleep,
+	});
+	const dispatcher = new QueueDispatcher({
+		store: queue,
+		accounts,
+		admission: new HostAdmission(hostStatus),
+		adapters,
+		instance: {
+			status: () => provisioner.current()?.status ?? "absent",
+			exclusive: () => gate.exclusive(),
+			ensureInstance: () => provisioner.ensureInstance(),
+		},
+		hub: sse,
+		presenter: { queue: () => queue.list().map((job) => toJobView(accounts, job)) },
+		logger,
+		fetch: recordingFetch.fetch,
+		clock: now,
+		discardStaged: createStagedInputDiscarder(stagedInputs, queue),
+		config: {
+			resumeInterrupted: true,
+			jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
+			maxAttempts: constants.queue.maxAttempts,
+		},
 	});
 	const app = await buildApp({
 		settings,
 		settingsStore,
 		secrets,
-		configFiles: makeConfigFiles(),
+		configFiles,
 		constants,
 		paths,
 		webDir: WEB_DIR,
 		files,
+		logger,
 		logs: createLogBuffer(),
+		contentProxy: createContentProxy({
+			fetch: recordingFetch.fetch,
+			baseUrl: telaBaseUrl,
+			apiKey: () => telaApiKey.telaApiKey(),
+			maxStreamBytes: MAX_MEDIA_BYTES,
+			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+			firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+		}),
+		records,
+		stagedInputs,
+		accounts,
+		sessions,
+		auth,
+		sse,
 		ssh,
 		tunnels,
 		massed: massedClient,
+		billing: createBillingClient(massedConfig, logger, { fetch: massed.fetch, random: () => 1, sleep: immediateSleep }),
+		credentials: { test: async () => [] },
+		queue,
+		admission: new HostAdmission(hostStatus),
+		hostStatus,
+		dispatcher,
+		adapters,
+		provisioner,
+		watchdog,
+		engine: createTelaHealthProbe({
+			fetch: recordingFetch.fetch,
+			baseUrl: telaBaseUrl,
+			apiKey: () => telaApiKey.telaApiKey(),
+			clock: now,
+		}),
+		telaApiKey,
+		prerequisites: new MutablePrerequisiteState(),
+		controlKeyRegistration,
 		fetch: recordingFetch.fetch,
-		now: () => Date.now(),
+		now,
 		adminPassword: "secret",
-		logger: new Logger("error", () => {}, null),
 	});
 	const admin = app.context.accounts.getUserByUsername("admin");
 	if (admin !== null) app.context.accounts.updateUser(admin.id, { mustChangePassword: false });
@@ -343,7 +508,6 @@ describe("e2e: idle teardown", () => {
 		const queue = e2e.app.context.queue;
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity: createActivityRing({ now: () => Date.now() }),
 			hub: e2e.app.context.sse,
 			provisioner,
 			constants: e2e.constants,

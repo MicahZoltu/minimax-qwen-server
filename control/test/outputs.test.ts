@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
-import { deleteOutput, getOutput, listOutputs, outputOfJob, outputsOfJob } from "../src/outputs.ts";
+import { deleteOutput, getOutput, listOutputs, outputOfJob } from "../src/outputs.ts";
 import type { Job } from "../src/types.ts";
 
 let jobs: JobStore;
@@ -45,7 +45,6 @@ describe("derived outputs", () => {
 			createdAt: "2026-01-01T00:10:00.000Z",
 			videoId: "vid-1",
 		});
-		expect(outputsOfJob(job)).toHaveLength(1);
 	});
 
 	test("a job that is not completed, has no video id, or was deleted holds no output", () => {
@@ -77,7 +76,14 @@ describe("derived outputs", () => {
 		expect(listOutputs(jobs, { model: "tela" })).toHaveLength(2);
 		expect(listOutputs(jobs, { jobId: first.id }).map((output) => output.jobId)).toEqual([first.id]);
 		expect(listOutputs(jobs, { state: "available" })).toHaveLength(2);
-		expect(listOutputs(jobs, { state: "lost" })).toEqual([]);
+	});
+
+	// The store mints the output id only for a job that settled completed without being deleted and with a video id in hand, so a row carrying an id carries the video id behind it and one that lost that pairing is a defect rather than a video that is gone.
+	test("refuses a settled job whose output id outlived its video id", () => {
+		const job = completeJob(alice, "vid-1");
+		const broken: Job = { ...job, remoteId: null };
+
+		expect(() => outputOfJob(broken)).toThrow(/without the video id/);
 	});
 
 	test("looks an output up by its listing id", () => {

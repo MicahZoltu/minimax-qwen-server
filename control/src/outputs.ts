@@ -2,12 +2,16 @@ import type { JobStore } from "./jobs.ts";
 import type { Job, JobFilter, Output, OutputFilter } from "./types.ts";
 
 // An output is a completed job that still carries its engine video id: the control plane holds no video bytes, so the output list is derived from the job store and lives and dies with it.
+// The store mints a job's output id only for a job that settled completed, was not deleted, and holds an engine video id, so the id alone is the proof that a job is an output.
 export function outputOfJob(job: Job): Output | null {
-	if (job.status !== "completed") return null;
-	if (job.deletedAt !== null) return null;
-	if (job.outputId === null || job.remoteId === null) return null;
+	const outputId = job.outputId;
+	if (outputId === null) return null;
+	const videoId = job.remoteId;
+	if (videoId === null) {
+		throw new Error(`job ${job.id} holds output ${outputId} without the video id it was minted for`);
+	}
 	return {
-		id: job.outputId,
+		id: outputId,
 		jobId: job.id,
 		ownerUserId: job.ownerUserId,
 		model: job.model,
@@ -16,13 +20,8 @@ export function outputOfJob(job: Job): Output | null {
 		sizeBytes: null,
 		state: "available",
 		createdAt: job.finishedAt ?? job.submittedAt,
-		videoId: job.remoteId,
+		videoId,
 	};
-}
-
-export function outputsOfJob(job: Job): Output[] {
-	const output = outputOfJob(job);
-	return output === null ? [] : [output];
 }
 
 function compareOutputs(left: Output, right: Output): number {

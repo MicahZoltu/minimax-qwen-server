@@ -85,6 +85,21 @@ describe("instance record store", () => {
 		);
 	});
 
+	// The uuid is the host field of the instance's host-key pin and the host-key alias every connection carries, so a file whose uuid no pin could match stops the boot rather than leaving the vendor instance named by nothing.
+	test("refuses a record whose uuid no host-key pin could name", () => {
+		for (const uuid of ["uuid 1", "uuid-1\n", "-uuid-1"]) {
+			const files = makeConfigFiles();
+			files.files.set(
+				RECORD_PATH,
+				JSON.stringify({ uuid, name: "n", productName: "p", status: "ready", launchedAt: null, priceCentsPerHour: null }),
+			);
+
+			expect(() => createInstanceRecordStore({ path: RECORD_PATH, files, now: () => BOOT_MS })).toThrow(
+				/instance record\.uuid/,
+			);
+		}
+	});
+
 	// A record written again without any of its six facts moving — the watchdog's idle stamp does exactly that every 30 s — leaves the file alone.
 	test("writes the file only when the launch record itself changes", () => {
 		const files = makeConfigFiles();

@@ -22,7 +22,8 @@ import { submitJob } from "./submission.ts";
 const TELA_PREFIX = `/${TELA_MODEL}`;
 // The nginx `/tela/v1/videos` location in `docs/deployment.md` "Reverse proxy" sets `proxy_request_buffering off` and the Caddy block there sets no buffering directive, so a slow upload can stream straight to the service and this deadline is what bounds how long one upload can hold a body-read slot: two minutes still carries a full body at under a megabyte per second, though `Bun.serve`'s 60 s `idleTimeout` in `control/src/index.ts` closes a served upload at about a minute, before this deadline is reached.
 const MAX_TELA_BODY_READ_MS = 2 * 60_000;
-const MAX_CONCURRENT_BODY_READS = 2;
+// One submission body is read at a time, because a body near the 300 MiB cap plus the 220 MiB of media it decodes into already spends most of the container's 2 GiB and a second concurrent read would put two of them in memory at once; the slots stay shared out per caller, as the content routes' stream slots are, so a caller holding the slot answers its own second request without a read.
+const MAX_CONCURRENT_BODY_READS = 1;
 const VIDEO_KIND = "video";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -293,12 +294,23 @@ async function getVideoContent(
 	const output = outputOfJob(job);
 	if (output === null) return videoUnavailable("no output is available for this video");
 	const proxied = await ctx.contentProxy.proxy({
+		callerId: user.id,
 		videoId: output.videoId,
 		filename: output.filename,
 		mime: output.mime,
 		signal: req.signal,
 	});
-	if (proxied.kind === "unavailable") return videoUnavailable(proxied.reason);
+	// The client's own media verdict is reserved for the media: a condition of the control plane or of the engine is answered with its own status and message, so a poller is never told the video failed when no reading of the video came back.
+	if (proxied.kind === "gone") return videoUnavailable(proxied.reason);
+	if (proxied.kind === "no-engine-key") {
+		return errorEnvelope(503, "server_error", "engine_key_unavailable", proxied.reason);
+	}
+	if (proxied.kind === "unreachable") {
+		return errorEnvelope(502, "server_error", "engine_unreachable", proxied.reason);
+	}
+	if (proxied.kind === "aborted") {
+		return errorEnvelope(499, "server_error", "client_closed_request", proxied.reason);
+	}
 	if (proxied.kind === "too-large") {
 		return errorEnvelope(
 			400,
@@ -310,10 +322,7 @@ async function getVideoContent(
 	if (proxied.kind === "busy") {
 		return errorEnvelope(503, "server_error", "video_busy", "too many video streams are in flight; retry later");
 	}
-	if (proxied.kind === "upstream-failed") {
-		return errorEnvelope(502, "server_error", "upstream_error", proxied.reason);
-	}
-	ctx.watchdog.touch(user.id, "output-view");
+	ctx.watchdog.touch();
 	return new Response(proxied.stream, {
 		status: 200,
 		headers: proxied.headers,

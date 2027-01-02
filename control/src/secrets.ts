@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { ConfigFileAccess } from "./config-files.ts";
 
 export const SECRET_NAMES = ["massedToken", "sshPrivateKey", "hfToken"] as const;
 
@@ -56,7 +57,10 @@ export interface SecretsStore {
 }
 
 export class FileSecretsStore implements SecretsStore {
-	constructor(private readonly dir: string) {}
+	constructor(
+		private readonly dir: string,
+		private readonly files: ConfigFileAccess,
+	) {}
 
 	has(name: SecretName): boolean {
 		return existsSync(secretPath(this.dir, name));
@@ -69,12 +73,9 @@ export class FileSecretsStore implements SecretsStore {
 		return value.length > 0 ? value : null;
 	}
 
+	// A crash mid-write must leave the previous credential or the new one rather than a truncated file every engine and vendor call would present, so the value lands through the atomic writer the configuration files use.
 	write(name: SecretName, value: string): void {
-		const stored = storedSecretValue(name, value);
-		mkdirSync(this.dir, { recursive: true });
-		const path = secretPath(this.dir, name);
-		writeFileSync(path, stored, { mode: 0o600 });
-		chmodSync(path, 0o600);
+		this.files.writeTextAtomic(secretPath(this.dir, name), storedSecretValue(name, value));
 	}
 
 	remove(name: SecretName): void {

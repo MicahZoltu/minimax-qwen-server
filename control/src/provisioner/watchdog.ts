@@ -4,7 +4,6 @@ import { Logger, errorMessage } from "../logger.ts";
 import { MassedNotFoundError } from "../massed/types.ts";
 import { hostScriptCommand, isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
 import type {
-	ActivityKind,
 	ExclusiveGate,
 	HostDeliveryReconcile,
 	InstanceRecord,
@@ -21,12 +20,6 @@ export interface WatchdogEventSink {
 	emit(event: SseEvent): void;
 }
 
-export interface ActivitySource {
-	lastActivityAt(): number | null;
-	lastActivityPerUser(): Map<number, number>;
-	record?(userId: number, kind: ActivityKind, detail?: string): void;
-}
-
 export interface WatchdogProvisioner {
 	current(): InstanceRecord | null;
 	terminate(reason: string): Promise<void>;
@@ -41,7 +34,6 @@ export interface WatchdogProvisioner {
 
 export interface WatchdogDeps {
 	queue: QueueStore;
-	activity: ActivitySource;
 	hub: WatchdogEventSink;
 	provisioner: WatchdogProvisioner;
 	constants: ControlConstants;
@@ -85,7 +77,6 @@ export class TeardownGate implements ExclusiveGate {
 
 export class IdleWatchdog implements Watchdog {
 	private readonly queue: QueueStore;
-	private readonly activity: ActivitySource;
 	private readonly hub: WatchdogEventSink;
 	private readonly provisioner: WatchdogProvisioner;
 	private readonly constants: ControlConstants;
@@ -100,13 +91,11 @@ export class IdleWatchdog implements Watchdog {
 	private retryingTermination = false;
 	private reconciling = false;
 	private lastTouchAt = 0;
-	private readonly lastTouchByUser = new Map<number, number>();
 	private readonly emitted = new Set<number>();
 	private lastSeenActivityAt = -1;
 
 	constructor(deps: WatchdogDeps) {
 		this.queue = deps.queue;
-		this.activity = deps.activity;
 		this.hub = deps.hub;
 		this.provisioner = deps.provisioner;
 		this.constants = deps.constants;
@@ -118,13 +107,11 @@ export class IdleWatchdog implements Watchdog {
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
 	}
 
-	touch(userId: number, kind: ActivityKind, detail?: string): void {
-		const now = this.clock();
-		this.lastTouchAt = Math.max(this.lastTouchAt, now);
-		this.lastTouchByUser.set(userId, now);
+	// Activity is what the idle decision resets the termination deadline to and what re-arms the reminders, so this records the moment and nothing else.
+	touch(): void {
+		this.lastTouchAt = Math.max(this.lastTouchAt, this.clock());
 		this.emitted.clear();
 		this.lastSeenActivityAt = -1;
-		this.activity.record?.(userId, kind, detail);
 		const record = this.provisioner.current();
 		if (record !== null && record.idleSince !== null) this.provisioner.markIdle(null);
 		this.emitDeadline();
@@ -420,19 +407,17 @@ export class IdleWatchdog implements Watchdog {
 	private emitDeadline(): void {
 		const deadline = this.idleDeadline();
 		if (deadline === null) return;
-		this.hub.emit({ type: "instance.deadline", deadline: new Date(deadline).toISOString() });
+		this.hub.emit({
+			type: "instance.deadline",
+			deadline: new Date(deadline).toISOString(),
+			remainingMs: Math.max(0, deadline - this.clock()),
+		});
 	}
 
+	// The idle window runs from the last activity a touch marked or, before this process has seen any, from the moment the record's instance became ready, so a restarted control plane reads the adoption it began rather than a window carried from before it.
 	private lastActivityAt(record: InstanceRecord): number {
-		const candidates: number[] = [];
-		const fromTable = this.activity.lastActivityAt();
-		if (fromTable !== null && Number.isFinite(fromTable)) candidates.push(fromTable);
-		if (this.lastTouchAt > 0) candidates.push(this.lastTouchAt);
-		for (const value of this.lastTouchByUser.values()) candidates.push(value);
-		const fallback = record.readyAt ?? record.launchedAt ?? record.createdAt;
-		const parsed = Date.parse(fallback);
-		if (Number.isFinite(parsed)) candidates.push(parsed);
-		return candidates.length > 0 ? Math.max(...candidates) : 0;
+		const fallback = Date.parse(record.readyAt ?? record.launchedAt ?? record.createdAt);
+		return Math.max(Number.isFinite(fallback) ? fallback : 0, this.lastTouchAt);
 	}
 
 	private backoff(attempt: number): number {

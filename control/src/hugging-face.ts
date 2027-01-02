@@ -51,6 +51,7 @@ export function huggingFaceRepositoryChecks(
 }
 
 // A candidate token passes only when Hugging Face knows it and reaches every repository the deployment downloads: a token the vendor rejects and one it recognises without access are two different failures, because only the second is fixed by granting access rather than pasting a different token.
+// The repository reads are independent of one another and each carries its own deadline, so they run together rather than holding the operator's save open for the sum of them.
 export async function checkHuggingFaceToken(
 	dependencies: { probe: HuggingFaceProbe },
 	credential: string,
@@ -58,39 +59,66 @@ export async function checkHuggingFaceToken(
 ): Promise<CredentialFailure[]> {
 	const tokenFailure = whoamiFailure(await dependencies.probe.whoami(credential));
 	if (tokenFailure !== null) return [tokenFailure];
+	const answers = await Promise.all(
+		checks.map(async (entry) => ({
+			entry,
+			answer: await dependencies.probe.repository(credential, entry.repository),
+		})),
+	);
 	const failures: CredentialFailure[] = [];
-	for (const entry of checks) {
-		const failure = repositoryFailure(await dependencies.probe.repository(credential, entry.repository), entry);
-		if (failure !== null) failures.push(failure);
+	for (const { entry, answer } of answers) {
+		const failure = repositoryFailure(answer, entry);
+		// Two repositories answering 401 both name the token rather than themselves, so a row that repeats an identity already reported is dropped: the dashboard keys its failure rows on that identity and would leave one of two identical rows standing.
+		if (failure === null || failures.some((reported) => reported.key === failure.key)) continue;
+		failures.push(failure);
 	}
 	return failures;
 }
 
+// A failure row is keyed by the thing that failed rather than by the check it belongs to, because one check reports a row per repository the token cannot reach.
+const TOKEN_FAILURE_KEY = "token";
+
+function tokenFailure(detail: string): CredentialFailure {
+	return { key: TOKEN_FAILURE_KEY, check: "token", detail };
+}
+
+function repositoryFailureKey(entry: HuggingFaceRepositoryCheck): string {
+	return `${entry.check}:${entry.repository}`;
+}
+
 // whoami-v2 answers 200 for a token the vendor knows and 401 or 403 for one it does not, so the status alone separates an invalid token from a read that never answered.
 function whoamiFailure(answer: VendorAnswer): CredentialFailure | null {
-	if (answer.kind === "failed") return { check: "token", detail: `Hugging Face's token check could not run: ${answer.reason}` };
+	if (answer.kind === "failed") return tokenFailure(`Hugging Face's token check could not run: ${answer.reason}`);
 	if (answer.status === 200) return null;
-	if (answer.status === 401 || answer.status === 403) {
-		return { check: "token", detail: "Hugging Face rejected the token" };
-	}
-	return { check: "token", detail: `Hugging Face answered the token check with HTTP ${answer.status}` };
+	if (answer.status === 401 || answer.status === 403) return tokenFailure("Hugging Face rejected the token");
+	return tokenFailure(`Hugging Face answered the token check with HTTP ${answer.status}`);
 }
 
 // A repository read answers 200 for one the token reaches, 403 for one the account is gated out of, 401 for a token the vendor does not recognise, and 404 for a repository it does not hold or will not name to this token; each reads as its own reason, naming the repository it is about.
 function repositoryFailure(answer: VendorAnswer, entry: HuggingFaceRepositoryCheck): CredentialFailure | null {
 	const repository = entry.repository;
+	const key = repositoryFailureKey(entry);
 	if (answer.kind === "failed") {
-		return { check: entry.check, detail: `the read of ${repository} could not run: ${answer.reason}` };
+		return { key, check: entry.check, detail: `the read of ${repository} could not run: ${answer.reason}` };
 	}
 	if (answer.status === 200) return null;
-	if (answer.status === 401) return { check: "token", detail: "Hugging Face rejected the token" };
-	if (answer.status === 403) return { check: entry.check, detail: `Hugging Face refused the token access to ${repository}` };
-	if (answer.status === 404) {
-		return { check: entry.check, detail: `Hugging Face reported no repository ${repository} for this token` };
+	if (answer.status === 401) return tokenFailure("Hugging Face rejected the token");
+	if (answer.status === 403) {
+		return { key, check: entry.check, detail: `Hugging Face refused the token access to ${repository}` };
 	}
-	return { check: entry.check, detail: `Hugging Face answered the read of ${repository} with HTTP ${answer.status}` };
+	if (answer.status === 404) {
+		return { key, check: entry.check, detail: `Hugging Face reported no repository ${repository} for this token` };
+	}
+	return { key, check: entry.check, detail: `Hugging Face answered the read of ${repository} with HTTP ${answer.status}` };
 }
 
+// The engine client reports an unreachable vendor and an interrupted or timed-out fetch only by rejecting: an AbortError or TimeoutError for an interruption, a TypeError for a connection that could not be made. Any other exception is a programming error and propagates rather than reading as a vendor that never answered.
+function isTransportFailure(error: unknown): boolean {
+	if (error instanceof DOMException) return error.name === "AbortError" || error.name === "TimeoutError";
+	return error instanceof TypeError;
+}
+
+// The candidate credential rides this request, so the check stays on Hugging Face's own API and a redirect is reported instead of followed, which would carry the credential to whatever host the vendor pointed at.
 async function readHuggingFace(
 	options: { fetch: typeof fetch; timeoutMs: number },
 	path: string,
@@ -100,12 +128,20 @@ async function readHuggingFace(
 		const response = await options.fetch(`${HUGGING_FACE_API_URL}/${path}`, {
 			method: "GET",
 			headers: { accept: "application/json", authorization: `Bearer ${token}` },
+			redirect: "manual",
 			signal: AbortSignal.timeout(options.timeoutMs),
 		});
 		// The status alone carries the verdict, so the body is cancelled rather than read: nothing a vendor sends fills memory here, and the connection is released instead of left open.
 		await discardBody(() => response.body?.cancel());
+		if (response.status >= 300 && response.status < 400) {
+			return {
+				kind: "failed",
+				reason: `Hugging Face answered HTTP ${response.status} and the token check does not follow a redirect`,
+			};
+		}
 		return { kind: "answered", status: response.status };
 	} catch (error) {
+		if (!isTransportFailure(error)) throw error;
 		// A platform message can echo the request it failed on, so the refusal text is scrubbed of the credential before it becomes a failure the dashboard shows.
 		return { kind: "failed", reason: scrubCredential(redactText(errorMessage(error)), token) };
 	}

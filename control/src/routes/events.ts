@@ -1,5 +1,5 @@
 import type { AppContext } from "../context.ts";
-import { requestUrl, type Router } from "../router.ts";
+import { COOKIE_NAME, cookieValue, requestUrl, type Router } from "../router.ts";
 import type { SseEventView } from "../sse.ts";
 import { narrowOwnerFilter, parseOwnerFilter, requireUser, type OwnerFilter } from "./shared.ts";
 
@@ -31,6 +31,11 @@ export function registerEvents(router: Router<AppContext>): void {
 	router.add("GET", "/api/events", (req, _params, ctx, info) => {
 		const signedIn = requireUser(info);
 		const owner = parseOwnerFilter(ctx.accounts, requestUrl(req.url).searchParams.get("owner"));
-		return ctx.sse.stream(req, scopedEventView(ctx, narrowOwnerFilter(signedIn, owner)));
+		const token = cookieValue(req.headers.get("cookie"), COOKIE_NAME);
+		return ctx.sse.stream(req, {
+			view: scopedEventView(ctx, narrowOwnerFilter(signedIn, owner)),
+			// The session that opened the stream is re-read on every write, so a stream outlives neither a logout nor an expiry nor an administrator's reset nor the account being disabled.
+			authorized: () => token !== undefined && ctx.auth.liveSession(token) !== null,
+		});
 	});
 }

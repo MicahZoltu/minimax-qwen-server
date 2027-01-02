@@ -3,13 +3,13 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAccountsStore, type AccountsStore } from "./accounts.ts";
-import { createActivityRing } from "./activity.ts";
 import { Auth } from "./auth.ts";
 import {
 	LISTEN_HOST,
 	LISTEN_PORT,
 	hostScriptPath,
 	legacyStoreBootRefusal,
+	legacyStorePath,
 	loadConfig,
 	resolveRoot,
 	type Paths,
@@ -22,9 +22,10 @@ import {
 	controlConstants,
 	type ControlConstants,
 } from "./constants.ts";
-import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts";
-import { createContentProxy, type ContentProxy } from "./content-proxy.ts";
+import { ConfigurationError, createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts";
+import { CONTENT_FIRST_BYTE_TIMEOUT_MS, createContentProxy, type ContentProxy } from "./content-proxy.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
+import { createCredentialTester } from "./credentials.ts";
 import { createInstanceRecordStore, type InstanceRecordStore } from "./instance-record.ts";
 import { createLegacyStoreReader, migrateLegacyConfiguration, removeLegacyStore } from "./legacy-migration.ts";
 import { createJobStore, type JobStore } from "./jobs.ts";
@@ -34,10 +35,9 @@ import { createLoginAttempts } from "./login-attempts.ts";
 import { createSessionStore, type SessionStore } from "./sessions.ts";
 import { createTelaApiKey, type TelaApiKey } from "./tela-api-key.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
-import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
+import { FileSecretsStore, type SecretsStore } from "./secrets.ts";
 import {
 	createRuntimeSettingsStore,
-	staticSettingsStore,
 	placeholderOriginWarning,
 	unconfiguredSettingsWarnings,
 	type RuntimeSettingsStore,
@@ -56,8 +56,12 @@ import {
 } from "./hugging-face.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
 import { engineExcerptDeadline } from "./models/support.ts";
-import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
-import { MutableControlKeyRegistrationState, controlKeyNameForSuffix } from "./provisioner/control-key.ts";
+import { HostAdmission, SshHostStatusProvider, type HostStatusProvider } from "./queue/admission.ts";
+import {
+	MutableControlKeyRegistrationState,
+	controlKeyNameForSuffix,
+	type ControlKeyRegistrationState,
+} from "./provisioner/control-key.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
 import {
 	QueueDispatcher,
@@ -71,7 +75,6 @@ import { createWatchdog, TeardownGate } from "./provisioner/watchdog.ts";
 import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager, tunnelManagerKey } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
-import { isPlainError } from "./routes/settings.ts";
 import { toJobView } from "./routes/shared.ts";
 import { createTelaFacade, isTelaPath } from "./routes/tela.ts";
 import { TELA_MODEL } from "./model-identity.ts";
@@ -103,41 +106,45 @@ export interface TunnelControllerLike extends Tunnel {
 	sync(record: InstanceRecord | null): Promise<void>;
 }
 
+// Every dependency is required: `main` alone assembles the real ones and hands them in, so nothing here reaches for a filesystem, a network client, or a default of its own, and a test supplies the in-memory fakes `control/test/fakes.ts` holds.
 export interface AppDeps {
 	settings: Settings;
 	constants: ControlConstants;
-	settingsStore?: RuntimeSettingsStore;
-	secrets?: SecretsStore;
-	accounts?: AccountsStore;
-	sessions?: SessionStore;
-	configFiles?: ConfigFileAccess;
+	settingsStore: RuntimeSettingsStore;
+	secrets: SecretsStore;
+	accounts: AccountsStore;
+	sessions: SessionStore;
+	configFiles: ConfigFileAccess;
 	paths: Paths;
-	webDir?: string;
-	files?: FileAccess;
+	webDir: string;
+	files: FileAccess;
 	logger: Logger;
 	// Must be the same buffer the logger's retain sink writes into, because `GET /api/logs` serves only this buffer.
 	logs: LogBuffer;
-	contentProxy?: ContentProxy;
-	records?: InstanceRecordStore;
-	stagedInputs?: StagedInputBytes;
-	auth?: Auth;
-	sse?: SseHub;
-	massed?: MassedClient;
-	billing?: BillingClient;
-	credentials?: CredentialTester;
-	ssh?: SshTransport;
-	tunnels?: TunnelControllerLike;
-	queue?: JobStore;
-	admission?: Admission;
-	dispatcher?: DispatcherHandle;
-	adapters?: AdapterRegistry;
-	provisioner?: Provisioner;
-	watchdog?: Watchdog;
-	engine?: EngineHealthProbe;
-	telaApiKey?: TelaApiKey;
-	prerequisites?: MutablePrerequisiteState;
+	contentProxy: ContentProxy;
+	records: InstanceRecordStore;
+	stagedInputs: StagedInputBytes;
+	auth: Auth;
+	sse: SseHub;
+	massed: MassedClient;
+	billing: BillingClient;
+	credentials: CredentialTester;
+	ssh: SshTransport;
+	tunnels: TunnelControllerLike;
+	queue: JobStore;
+	admission: Admission;
+	dispatcher: DispatcherHandle;
+	adapters: AdapterRegistry;
+	provisioner: Provisioner;
+	watchdog: Watchdog;
+	engine: EngineHealthProbe;
+	telaApiKey: TelaApiKey;
+	prerequisites: MutablePrerequisiteState;
+	hostStatus: HostStatusProvider;
+	controlKeyRegistration: ControlKeyRegistrationState;
 	fetch: typeof fetch;
 	now: () => number;
+	// The password the first admin is created with, for a run that supplies one; omit it and the boot generates and logs one.
 	adminPassword?: string;
 	statusIntervalMs?: number;
 }
@@ -299,225 +306,44 @@ function createFileAccess(): FileAccess {
 }
 
 export async function buildApp(deps: AppDeps): Promise<App> {
-	const { settings, constants, paths } = deps;
-	const logger = deps.logger;
-	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
-	const secrets = deps.secrets ?? new MemorySecretsStore();
-	const configFiles = deps.configFiles ?? createConfigFileAccess();
-	const accounts =
-		deps.accounts ?? createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now: deps.now });
-	// The instance record is the one non-config file the control plane writes, and the file is how a restarted control plane finds the instance it launched.
-	const records =
-		deps.records ?? createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now: deps.now });
-	const stagedInputs = deps.stagedInputs ?? createStagedInputBytes();
-	const files = deps.files ?? createFileAccess();
-	const sessions = deps.sessions ?? createSessionStore({ now: deps.now });
-	const loginAttempts = createLoginAttempts({ now: deps.now });
-	const auth =
-		deps.auth ??
-		new Auth({
-			accounts,
-			sessions,
-			loginAttempts,
-			now: deps.now,
-			config: {
-				sessionHours: constants.web.sessionHours,
-				maxLoginAttempts: constants.security.maxLoginAttempts,
-				lockoutMinutes: constants.security.lockoutMinutes,
-			},
-		});
-	const sse = deps.sse ?? new SseHub();
-	const massedConfig = {
-		baseUrl: constants.massed.baseUrl,
-		token: settings.massed.token,
-		tokenProvider: () => settingsStore.get().massed.token,
-		launchTimeoutMs: constants.massed.launchTimeoutSec * 1000,
-	};
-	const httpDeps = { fetch: deps.fetch, sleep: defaultSleep, random: Math.random };
-	const massed = deps.massed ?? createMassedClient(massedConfig, logger, httpDeps);
-	const billing = deps.billing ?? createBillingClient(massedConfig, logger, httpDeps);
-	const huggingFace = createHuggingFaceProbe({ fetch: deps.fetch, timeoutMs: HUGGING_FACE_CHECK_TIMEOUT_MS });
-	// A candidate secret is tested the way the deployment uses it: the Massed token through the same vendor client with the candidate in place of the stored one, and the Hugging Face token against the repositories a launch downloads as the settings stand at the moment of the test.
-	const credentials = deps.credentials ?? {
-		test: (name, value) => {
-			if (name === "massedToken") {
-				const http = new MassedHttp({ baseUrl: constants.massed.baseUrl, token: value }, { ...httpDeps, timeoutMs: CANDIDATE_TOKEN_TIMEOUT_MS, maxAttempts: 1 });
-				return checkMassedToken(candidateTokenReads(http), value);
-			}
-			const repositories = huggingFaceRepositoryChecks(constants.host.modelRepositories, settingsStore.get().tela.loraUrl);
-			return checkHuggingFaceToken({ probe: huggingFace }, value, repositories);
-		},
-	};
-	const ssh =
-		deps.ssh ??
-		new SshCliTransport({
-			knownHostsPath: constants.ssh.knownHostsPath,
-			connectTimeoutSec: constants.ssh.connectTimeoutSec,
-			keepaliveSec: constants.ssh.keepaliveSec,
-			runner: new BunCommandRunner(),
-		});
-	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
-	const gate = new TeardownGate();
-	const queue = deps.queue ?? createJobStore({ now: deps.now });
-	const telaApiKey =
-		deps.telaApiKey ??
-		createTelaApiKey({
-			path: paths.telaApiKeyPath,
-			files: configFiles,
-			randomKey: () => randomBytes(32).toString("hex"),
-		});
-	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
-	// One carrier serves the boot registration, every re-check the settings routes start, the prerequisite probe, and the provisioner's launch refusal, so a vendor refusal of the control-plane key reaches the dashboard that reports the key missing.
-	const controlKeyRegistration = new MutableControlKeyRegistrationState();
-	// The guard detail and a refused host push carry ssh's own stderr to the admission event and the instance record every signed-in member reads, and ssh echoes the operator-local values on its command line into it; the exec ssh opens no control socket, and the rest are read when a refusal is scrubbed because the control key is stored after this point and the login user comes from the instance record.
-	const operatorLocalValues = () => ({
-		privateKeyPath: settingsStore.get().ssh.privateKeyPath,
-		controlPath: null,
-		knownHostsPath: constants.ssh.knownHostsPath,
-		loginUser: resolveSshUser(records.current()?.sshUser ?? null, constants.ssh.user),
-	});
-	const hostStatus = new SshHostStatusProvider({
-		transport: ssh,
-		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
-		operatorLocalValues,
-	});
-	const admission = deps.admission ?? new HostAdmission(hostStatus);
-	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels[TELA_MODEL]}`;
-	const adapters =
-		deps.adapters ??
-		createAdapters(
-			telaBaseUrl,
-			deps.fetch,
-			() => telaApiKey.telaApiKey(),
-			stagedInputs,
-			logger,
-			deps.now,
-		);
-	const engine: EngineHealthProbe =
-		deps.engine ??
-		createTelaHealthProbe({
-			fetch: deps.fetch,
-			baseUrl: telaBaseUrl,
-			apiKey: () => telaApiKey.telaApiKey(),
-			clock: deps.now,
-		});
-	const contentProxy: ContentProxy =
-		deps.contentProxy ??
-		createContentProxy({
-			fetch: deps.fetch,
-			baseUrl: telaBaseUrl,
-			apiKey: () => telaApiKey.telaApiKey(),
-			maxStreamBytes: MAX_MEDIA_BYTES,
-			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
-		});
-	const provisioner =
-		deps.provisioner ??
-		createProvisioner({
-			records,
-			massed,
-			ssh,
-			tunnels,
-			settings,
-			constants,
-			gate,
-			settingsProvider: settingsStore,
-			hub: sse,
-			logger,
-			clock: deps.now,
-			sleep: defaultSleep,
-			random: Math.random,
-			telaApiKey,
-			hfTokenProvider: () => secrets.read("hfToken"),
-			hostDelivery: createHostDelivery({
-				ssh,
-				files,
-				hostDir: paths.host,
-				payloadDir: constants.host.payloadDir,
-				bootstrapScript: constants.host.bootstrapScript,
-				stateRecordPath: hostStateRecordPath(),
-				knownHostsPath: constants.ssh.knownHostsPath,
-				logger,
-				operatorLocalValues,
-			}),
-			controlKeyRegistration,
-		});
-	const watchdog =
-		deps.watchdog ??
-		createWatchdog({
-			queue,
-			activity: createActivityRing({ now: deps.now }),
-			hub: sse,
-			provisioner,
-			constants,
-			gate,
-			ssh,
-			logger,
-			clock: deps.now,
-			sleep: defaultSleep,
-		});
-	ssh.on("close", () => {
-		logger.warn("ssh transport closed; instance may be lost");
-	});
-	const discardStaged = createStagedInputDiscarder(stagedInputs, queue);
-	const dispatcher =
-		deps.dispatcher ??
-		new QueueDispatcher({
-			store: queue,
-			accounts,
-			admission,
-			adapters,
-			instance: createInstanceState(provisioner, gate),
-			hub: sse,
-			presenter: createPresenter(queue, accounts),
-			logger,
-			fetch: deps.fetch,
-			clock: deps.now,
-			discardStaged,
-			config: {
-				resumeInterrupted: true,
-				jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
-				maxAttempts: constants.queue.maxAttempts,
-			},
-		});
-
-	const webDir = deps.webDir ?? join(paths.control, "src", "web");
+	const { settings, constants, paths, logger } = deps;
 	const context = createContext({
 		settings,
-		accounts,
+		accounts: deps.accounts,
 		constants,
-		settingsStore,
-		secrets,
+		settingsStore: deps.settingsStore,
+		secrets: deps.secrets,
 		paths,
-		webDir,
-		files,
+		webDir: deps.webDir,
+		files: deps.files,
 		logger,
 		logs: deps.logs,
-		stagedInputs,
-		auth,
-		sse,
-		massed,
-		billing,
-		credentials,
-		ssh,
-		tunnels,
-		queue,
-		admission,
-		hostStatus,
-		dispatcher,
-		adapters,
-		provisioner,
-		watchdog,
-		engine,
-		contentProxy,
-		prerequisites,
-		controlKeyRegistration,
+		stagedInputs: deps.stagedInputs,
+		auth: deps.auth,
+		sse: deps.sse,
+		massed: deps.massed,
+		billing: deps.billing,
+		credentials: deps.credentials,
+		ssh: deps.ssh,
+		tunnels: deps.tunnels,
+		queue: deps.queue,
+		admission: deps.admission,
+		hostStatus: deps.hostStatus,
+		dispatcher: deps.dispatcher,
+		adapters: deps.adapters,
+		provisioner: deps.provisioner,
+		watchdog: deps.watchdog,
+		engine: deps.engine,
+		contentProxy: deps.contentProxy,
+		prerequisites: deps.prerequisites,
+		controlKeyRegistration: deps.controlKeyRegistration,
 		fetch: deps.fetch,
 		now: deps.now,
 	});
 	registerRoutes(context.router);
 
-	queue.markRunningJobsInterrupted();
-	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
+	deps.queue.markRunningJobsInterrupted();
+	const bootstrap = await deps.auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
 		logger.credential("initial admin password generated", {
 			username: bootstrap.user.username,
@@ -555,10 +381,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	let lastStatus: InstanceStatus | "absent" | null = null;
 
 	const tick = async (): Promise<void> => {
-		const record = provisioner.current();
+		const record = deps.provisioner.current();
 		// Tunnel reconciliation runs on a timer: a transient failure is surfaced and retried on the next tick rather than tearing down the loop.
 		try {
-			await tunnels.sync(record);
+			await deps.tunnels.sync(record);
 		} catch (error) {
 			if (!isSshError(error)) throw error;
 			logger.warn("tunnel sync failed", { error: error.message });
@@ -566,15 +392,15 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		const status = record?.status ?? "absent";
 		if (status !== "absent" && status !== lastStatus) {
 			lastStatus = status;
-			sse.emit({ type: "instance.status", status });
+			deps.sse.emit({ type: "instance.status", status });
 		}
 	};
 
 	// A background failure is logged with its detail rather than rethrown: an unexpected error here must not reach the process-exit handler and kill a serving control plane.
 	const recoverInstance = async (): Promise<void> => {
 		try {
-			if (provisioner.current() === null) return;
-			await provisioner.refresh();
+			if (deps.provisioner.current() === null) return;
+			await deps.provisioner.refresh();
 		} catch (error) {
 			if (error instanceof ProvisionError) {
 				logger.warn("instance refresh on boot failed", { error: errorMessage(error) });
@@ -588,8 +414,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		context,
 		handle,
 		start() {
-			dispatcher.start();
-			watchdog.start();
+			deps.dispatcher.start();
+			deps.watchdog.start();
 			if (statusTimer === null) {
 				statusTimer = setInterval(() => {
 					void tick();
@@ -597,19 +423,20 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			}
 		},
 		async stop() {
-			dispatcher.stop();
-			watchdog.stop();
+			deps.dispatcher.stop();
+			deps.watchdog.stop();
 			if (statusTimer !== null) {
 				clearInterval(statusTimer);
 				statusTimer = null;
 			}
-			await tunnels.closeAll();
+			await deps.tunnels.closeAll();
 		},
 		tick,
 		recoverInstance,
 	};
 }
 
+// Every store, client, and clock the control plane is made of is assembled here and handed in, so no module below reaches for a path, an environment variable, or a global of its own and every test supplies the in-memory fakes instead.
 export async function main(): Promise<void> {
 	const logs = createLogBuffer();
 	const logger = new Logger(parseLogLevel(process.env.CONTROL_LOG_LEVEL), (line) => process.stdout.write(line), (line) => logs.record(line));
@@ -624,8 +451,8 @@ export async function main(): Promise<void> {
 		return;
 	}
 	const config = loadConfig(resolveRoot());
-	const secrets = new FileSecretsStore(config.paths.secrets);
 	const configFiles = createConfigFileAccess();
+	const secrets = new FileSecretsStore(config.paths.secrets, configFiles);
 	// One-time migration off the legacy SQLite store (REQUIREMENTS.md R17): this call and control/src/legacy-migration.ts exist only for deployments upgrading from the legacy store and are meant to be deleted in one piece once every deployment has migrated.
 	try {
 		const outcome = migrateLegacyConfiguration({
@@ -642,13 +469,13 @@ export async function main(): Promise<void> {
 		});
 		if (outcome === "migrated") logger.info("legacy SQLite store migrated to configuration files");
 	} catch (error) {
-		if (!isPlainError(error)) throw error;
+		if (!(error instanceof ConfigurationError)) throw error;
 		logger.error("legacy store migration failed", { error: error.message });
 		process.exitCode = 1;
 		return;
 	}
 	const bootRefusal = legacyStoreBootRefusal({
-		legacyStorePresent: existsSync(join(config.paths.data, "control.sqlite")),
+		legacyStorePresent: existsSync(legacyStorePath(config.paths.data)),
 		runtimeConfigPresent: existsSync(config.paths.runtimeConfigPath),
 		usersConfigPresent: existsSync(config.paths.usersConfigPath),
 	});
@@ -661,7 +488,8 @@ export async function main(): Promise<void> {
 	let settings: Settings;
 	let accounts: AccountsStore;
 	let telaApiKey: TelaApiKey;
-	// Every configuration file is read and validated when it opens, so a file that cannot be parsed or fails its validation stops the boot with a structured log naming the fault rather than starting on defaults or empty.
+	let records: InstanceRecordStore;
+	// Every file the deployment boots on is read and validated when it opens, so a file that cannot be parsed or fails its validation stops the boot with a structured log naming the file and the fault rather than starting on defaults or empty; the instance record is read beside them because it is how a restarted control plane finds the instance it launched, and a record that cannot be read must not escape as an unhandled rejection out of buildApp.
 	try {
 		settingsStore = createRuntimeSettingsStore({
 			path: config.paths.runtimeConfigPath,
@@ -677,8 +505,9 @@ export async function main(): Promise<void> {
 			files: configFiles,
 			randomKey: () => randomBytes(32).toString("hex"),
 		});
+		records = createInstanceRecordStore({ path: config.paths.instancePath, files: configFiles, now: Date.now });
 	} catch (error) {
-		if (!isPlainError(error)) throw error;
+		if (!(error instanceof ConfigurationError)) throw error;
 		logger.error("configuration could not be loaded", { error: error.message });
 		process.exitCode = 1;
 		return;
@@ -690,18 +519,188 @@ export async function main(): Promise<void> {
 	for (const warning of bootWarnings) {
 		logger.warn("runtime settings are not fully configured", { warning });
 	}
+	// The effective key name rides the constants every consumer of it already receives, so registering, comparing against the vendor listing, and reporting the name cannot diverge.
+	const constants: ControlConstants = {
+		...controlConstants,
+		massed: { ...controlConstants.massed, controlKeyName: controlKeyNameChoice.name },
+	};
+	const sessions = createSessionStore({ now: Date.now });
+	const auth = new Auth({
+		accounts,
+		sessions,
+		loginAttempts: createLoginAttempts({ now: Date.now }),
+		now: Date.now,
+		config: {
+			sessionHours: constants.web.sessionHours,
+			maxLoginAttempts: constants.security.maxLoginAttempts,
+			lockoutMinutes: constants.security.lockoutMinutes,
+		},
+	});
+	const sse = new SseHub();
+	const httpDeps = { fetch, sleep: defaultSleep, random: Math.random };
+	const massedConfig = {
+		baseUrl: constants.massed.baseUrl,
+		token: settings.massed.token,
+		tokenProvider: () => settingsStore.get().massed.token,
+		launchTimeoutMs: constants.massed.launchTimeoutSec * 1000,
+	};
+	const massed = createMassedClient(massedConfig, logger, httpDeps);
+	const billing = createBillingClient(massedConfig, logger, httpDeps);
+	const huggingFace = createHuggingFaceProbe({ fetch, timeoutMs: HUGGING_FACE_CHECK_TIMEOUT_MS });
+	// A candidate secret is tested the way the deployment uses it: the Massed token through the same vendor client with the candidate in place of the stored one, and the Hugging Face token against the repositories a launch downloads as the settings stand at the moment of the test.
+	const credentials = createCredentialTester({
+		massedToken: (value) => {
+			const http = new MassedHttp(
+				{ baseUrl: constants.massed.baseUrl, token: value },
+				{ ...httpDeps, timeoutMs: CANDIDATE_TOKEN_TIMEOUT_MS, maxAttempts: 1 },
+			);
+			return checkMassedToken(candidateTokenReads(http), value);
+		},
+		hfToken: (value) =>
+			checkHuggingFaceToken(
+				{ probe: huggingFace },
+				value,
+				huggingFaceRepositoryChecks(constants.host.modelRepositories, settingsStore.get().tela.loraUrl),
+			),
+	});
+	const ssh = new SshCliTransport({
+		knownHostsPath: constants.ssh.knownHostsPath,
+		connectTimeoutSec: constants.ssh.connectTimeoutSec,
+		keepaliveSec: constants.ssh.keepaliveSec,
+		runner: new BunCommandRunner(),
+	});
+	const tunnels = new TunnelController(settings, constants, logger, settingsStore);
+	const gate = new TeardownGate();
+	const queue = createJobStore({ now: Date.now });
+	const stagedInputs = createStagedInputBytes();
+	const prerequisites = new MutablePrerequisiteState();
+	// One carrier serves the boot registration, every re-check the settings routes start, the prerequisite probe, and the provisioner's launch refusal, so a vendor refusal of the control-plane key reaches the dashboard that reports the key missing.
+	const controlKeyRegistration = new MutableControlKeyRegistrationState();
+	// The guard detail and a refused host push carry ssh's own stderr to the admission event and the instance record every signed-in member reads, and ssh echoes the operator-local values on its command line into it; the exec ssh opens no control socket, and the rest are read when a refusal is scrubbed because the control key is stored after this point and the login user comes from the instance record.
+	const operatorLocalValues = () => ({
+		privateKeyPath: settingsStore.get().ssh.privateKeyPath,
+		controlPath: null,
+		knownHostsPath: constants.ssh.knownHostsPath,
+		loginUser: resolveSshUser(records.current()?.sshUser ?? null, constants.ssh.user),
+	});
+	const hostStatus = new SshHostStatusProvider({
+		transport: ssh,
+		statusScript: hostScriptPath(constants.host.payloadDir, constants.host.statusScript),
+		operatorLocalValues,
+	});
+	const admission = new HostAdmission(hostStatus);
+	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels[TELA_MODEL]}`;
+	const adapters = createAdapters(telaBaseUrl, fetch, () => telaApiKey.telaApiKey(), stagedInputs, logger, Date.now);
+	const engine = createTelaHealthProbe({
+		fetch,
+		baseUrl: telaBaseUrl,
+		apiKey: () => telaApiKey.telaApiKey(),
+		clock: Date.now,
+	});
+	const contentProxy = createContentProxy({
+		fetch,
+		baseUrl: telaBaseUrl,
+		apiKey: () => telaApiKey.telaApiKey(),
+		maxStreamBytes: MAX_MEDIA_BYTES,
+		maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+		firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+	});
+	const files = createFileAccess();
+	const provisioner = createProvisioner({
+		records,
+		massed,
+		ssh,
+		tunnels,
+		settings,
+		constants,
+		gate,
+		settingsProvider: settingsStore,
+		hub: sse,
+		logger,
+		clock: Date.now,
+		sleep: defaultSleep,
+		random: Math.random,
+		telaApiKey,
+		hfTokenProvider: () => secrets.read("hfToken"),
+		hostDelivery: createHostDelivery({
+			ssh,
+			files,
+			hostDir: config.paths.host,
+			payloadDir: constants.host.payloadDir,
+			bootstrapScript: constants.host.bootstrapScript,
+			stateRecordPath: hostStateRecordPath(),
+			knownHostsPath: constants.ssh.knownHostsPath,
+			logger,
+			operatorLocalValues,
+		}),
+		controlKeyRegistration,
+	});
+	const watchdog = createWatchdog({
+		queue,
+		hub: sse,
+		provisioner,
+		constants,
+		gate,
+		ssh,
+		logger,
+		clock: Date.now,
+		sleep: defaultSleep,
+	});
+	ssh.on("close", () => {
+		logger.warn("ssh transport closed; instance may be lost");
+	});
+	const dispatcher = new QueueDispatcher({
+		store: queue,
+		accounts,
+		admission,
+		adapters,
+		instance: createInstanceState(provisioner, gate),
+		hub: sse,
+		presenter: createPresenter(queue, accounts),
+		logger,
+		fetch,
+		clock: Date.now,
+		discardStaged: createStagedInputDiscarder(stagedInputs, queue),
+		config: {
+			resumeInterrupted: true,
+			jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
+			maxAttempts: constants.queue.maxAttempts,
+		},
+	});
 	const app = await buildApp({
 		settings,
-		// The effective key name rides the constants every consumer of it already receives, so registering, comparing against the vendor listing, and reporting the name cannot diverge.
-		constants: { ...controlConstants, massed: { ...controlConstants.massed, controlKeyName: controlKeyNameChoice.name } },
+		constants,
 		settingsStore,
 		secrets,
 		accounts,
+		sessions,
 		configFiles,
-		telaApiKey,
 		paths: config.paths,
+		webDir: join(config.paths.control, "src", "web"),
+		files,
 		logger,
 		logs,
+		contentProxy,
+		records,
+		stagedInputs,
+		auth,
+		sse,
+		massed,
+		billing,
+		credentials,
+		ssh,
+		tunnels,
+		queue,
+		admission,
+		hostStatus,
+		dispatcher,
+		adapters,
+		provisioner,
+		watchdog,
+		engine,
+		telaApiKey,
+		prerequisites,
+		controlKeyRegistration,
 		fetch,
 		now: Date.now,
 	});

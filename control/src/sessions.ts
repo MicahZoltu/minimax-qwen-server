@@ -5,7 +5,8 @@ export interface SessionStore {
 	create(tokenHash: string, userId: number, expiresAt: string): Session;
 	get(tokenHash: string): Session | null;
 	delete(tokenHash: string): void;
-	deleteUserSessions(userId: number): void;
+	// Ends every session the account holds except the one whose stored hash the caller names, which is the session a password change keeps for the person who made it.
+	deleteUserSessions(userId: number, keepTokenHash: string | null): void;
 	deleteExpired(now: number): number;
 }
 
@@ -26,9 +27,10 @@ export function createSessionStore(options: { now: () => number }): SessionStore
 		delete(tokenHash) {
 			sessions.delete(tokenHash);
 		},
-		deleteUserSessions(userId) {
+		deleteUserSessions(userId, keepTokenHash) {
 			for (const [tokenHash, session] of sessions) {
-				if (session.userId === userId) sessions.delete(tokenHash);
+				if (session.userId !== userId || tokenHash === keepTokenHash) continue;
+				sessions.delete(tokenHash);
 			}
 		},
 		deleteExpired(now) {

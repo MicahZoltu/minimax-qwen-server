@@ -96,7 +96,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		}
 		if (job.status !== "queued") return conflict("only queued jobs can be reordered");
 		ctx.queue.reorder(job.id, position);
-		touch(info, "queue-reorder", ctx.watchdog);
+		touch(info, ctx.watchdog);
 		emitQueue(ctx);
 		return json(sharedOrder(ctx, job.id));
 	});
@@ -106,7 +106,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		if (job === null) return notFound("job not found");
 		if (job.status !== "queued") return conflict("only queued jobs can be reordered");
 		ctx.queue.reorder(job.id, 0);
-		touch(info, "queue-reorder", ctx.watchdog);
+		touch(info, ctx.watchdog);
 		emitQueue(ctx);
 		return json(sharedOrder(ctx, job.id));
 	});

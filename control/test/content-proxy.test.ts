@@ -1,10 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { createContentProxy, type ContentProxy, type ContentProxyOutcome } from "../src/content-proxy.ts";
+import {
+	CONTENT_FIRST_BYTE_TIMEOUT_MS,
+	createContentProxy,
+	type ContentProxy,
+	type ContentProxyOutcome,
+} from "../src/content-proxy.ts";
 import { defineFetch, requestUrl } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
 
 const API_KEY = "engine-api-key";
 const VIDEO_BYTES = new TextEncoder().encode("video-bytes");
+const CALLER = 1;
+const OTHER_CALLER = 2;
 
 interface CapturedRequest {
 	url: string;
@@ -16,19 +23,24 @@ interface CapturedRequest {
 
 function makeProxy(
 	fetchImpl: typeof fetch,
-	limits: { maxStreamBytes?: number; maxConcurrentStreams?: number } = {},
+	limits: { maxStreamBytes?: number; maxConcurrentStreams?: number; firstByteTimeoutMs?: number; apiKey?: () => string | null } = {},
 ): ContentProxy {
 	return createContentProxy({
 		fetch: fetchImpl,
 		baseUrl: () => "http://engine.test/",
-		apiKey: () => API_KEY,
+		apiKey: limits.apiKey ?? (() => API_KEY),
 		maxStreamBytes: limits.maxStreamBytes ?? 1024,
 		maxConcurrentStreams: limits.maxConcurrentStreams ?? 4,
+		firstByteTimeoutMs: limits.firstByteTimeoutMs ?? CONTENT_FIRST_BYTE_TIMEOUT_MS,
 	});
 }
 
-function proxyRequest(videoId: string, signal: AbortSignal = new AbortController().signal) {
-	return { videoId, filename: `${videoId}.mp4`, mime: "video/mp4", signal };
+function proxyRequest(
+	videoId: string,
+	signal: AbortSignal = new AbortController().signal,
+	callerId: number = CALLER,
+) {
+	return { callerId, videoId, filename: "video.mp4", mime: "video/mp4", signal };
 }
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
@@ -80,6 +92,13 @@ function contentOf(outcome: ContentProxyOutcome): { stream: ReadableStream<Uint8
 	return outcome;
 }
 
+function reasonOf(outcome: ContentProxyOutcome): string {
+	if (outcome.kind === "content" || outcome.kind === "busy" || outcome.kind === "too-large") {
+		throw new Error(`expected a refusal with a reason, got ${outcome.kind}`);
+	}
+	return outcome.reason;
+}
+
 describe("content proxy", () => {
 	test("targets the encoded engine content path with the engine key and no client header", async () => {
 		const captured: CapturedRequest[] = [];
@@ -119,9 +138,27 @@ describe("content proxy", () => {
 
 		for (const videoId of ["..", ".", "../other", "a/b", ""]) {
 			const outcome = await proxy.proxy(proxyRequest(videoId));
-			expect(outcome.kind).toBe("unavailable");
+			expect(outcome.kind).toBe("gone");
 		}
 		expect(captured).toEqual([]);
+	});
+
+	// The filename reaches a Content-Disposition header, so a value that could end the disposition or add a header of its own is a defect in the control plane's naming of its outputs rather than something to relay.
+	test("refuses a filename that could break out of the disposition header", async () => {
+		let upstreamCalls = 0;
+		const proxy = makeProxy(
+			defineFetch(async () => {
+				upstreamCalls += 1;
+				return new Response(VIDEO_BYTES);
+			}),
+		);
+
+		for (const filename of ['vid-1.mp4"; x=y', "vid-1.mp4\r\nx-injected: 1", "vid 1.mp4", ""]) {
+			await expect(
+				proxy.proxy({ callerId: CALLER, videoId: "vid-1", filename, mime: "video/mp4", signal: new AbortController().signal }),
+			).rejects.toThrow(/single safe path segment/);
+		}
+		expect(upstreamCalls).toBe(0);
 	});
 
 	test("sets its own download headers and relays none the engine chose", async () => {
@@ -141,26 +178,28 @@ describe("content proxy", () => {
 
 		expect(content.headers).toEqual({
 			"content-type": "video/mp4",
-			"content-disposition": 'attachment; filename="vid-1.mp4"',
+			"content-disposition": 'attachment; filename="video.mp4"',
 			"x-content-type-options": "nosniff",
 			"cache-control": "private, max-age=0",
+			// A buffering reverse proxy holds a stream it is not told to pass on, so the download headers ask it not to, the way the event stream's own headers do.
+			"x-accel-buffering": "no",
 		});
 		expect(await readAll(content.stream)).toEqual(VIDEO_BYTES);
 	});
 
-	test("reports a missing or unready video honestly and a failed engine response apart", async () => {
+	test("reports a video that is gone apart from the control plane's own conditions", async () => {
 		const missing = makeProxy(defineFetch(async () => new Response("", { status: 404 })));
 		const missingOutcome = await missing.proxy(proxyRequest("vid-1"));
-		expect(missingOutcome.kind).toBe("unavailable");
-		if (missingOutcome.kind === "unavailable") expect(missingOutcome.reason).toContain("no longer");
+		expect(missingOutcome.kind).toBe("gone");
+		expect(reasonOf(missingOutcome)).toContain("no longer");
 
 		const unready = makeProxy(defineFetch(async () => new Response("", { status: 409 })));
-		const unreadyOutcome = await unready.proxy(proxyRequest("vid-1"));
-		expect(unreadyOutcome.kind).toBe("unavailable");
+		expect((await unready.proxy(proxyRequest("vid-1"))).kind).toBe("gone");
 
 		const failed = makeProxy(defineFetch(async () => new Response("boom", { status: 500 })));
 		const failedOutcome = await failed.proxy(proxyRequest("vid-1"));
-		expect(failedOutcome.kind).toBe("upstream-failed");
+		expect(failedOutcome.kind).toBe("unreachable");
+		expect(reasonOf(failedOutcome)).toContain("500");
 
 		const unreachable = makeProxy(
 			defineFetch(async () => {
@@ -168,17 +207,63 @@ describe("content proxy", () => {
 			}),
 		);
 		const unreachableOutcome = await unreachable.proxy(proxyRequest("vid-1"));
-		expect(unreachableOutcome.kind).toBe("unavailable");
+		expect(unreachableOutcome.kind).toBe("unreachable");
+		expect(reasonOf(unreachableOutcome)).toContain("connection refused");
+
+		const keyless = makeProxy(defineFetch(async () => new Response(VIDEO_BYTES)), { apiKey: () => null });
+		const keylessOutcome = await keyless.proxy(proxyRequest("vid-1"));
+		expect(keylessOutcome.kind).toBe("no-engine-key");
+		expect(reasonOf(keylessOutcome)).toContain("engine API key");
 	});
 
-	test("answers an empty engine response as unavailable rather than as an empty video", async () => {
+	// A programming error must fail fast rather than be reported as an engine that could not be reached, and it must still give its stream slot back on the way out.
+	test("propagates a defect from the engine client and still frees the slot it held", async () => {
+		let calls = 0;
+		const proxy = makeProxy(
+			defineFetch(async () => {
+				calls += 1;
+				if (calls === 1) throw new RangeError("the client is broken");
+				return new Response(VIDEO_BYTES);
+			}),
+			{ maxConcurrentStreams: 1 },
+		);
+
+		await expect(proxy.proxy(proxyRequest("vid-1"))).rejects.toBeInstanceOf(RangeError);
+		expect(await readAll(contentOf(await proxy.proxy(proxyRequest("vid-2"))).stream)).toEqual(VIDEO_BYTES);
+	});
+
+	test("answers an empty engine response as gone rather than as an empty video", async () => {
 		const outcome = await makeProxy(defineFetch(async () => new Response(new ReadableStream<Uint8Array>({
 			start(controller) {
 				controller.close();
 			},
 		})))).proxy(proxyRequest("vid-1"));
 
-		expect(outcome.kind).toBe("unavailable");
+		expect(outcome.kind).toBe("gone");
+	});
+
+	// An engine that accepts the connection and then never answers would hold its slot and the caller's request open indefinitely, so the wait for the first byte is bounded and the slot is released.
+	test("gives up on an engine that never answers and frees the slot it held", async () => {
+		let upstreamSignal: AbortSignal | undefined;
+		let calls = 0;
+		const fetchImpl = defineFetch(async (_input, init) => {
+			calls += 1;
+			upstreamSignal = init?.signal ?? undefined;
+			if (calls === 1) {
+				return await new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+				});
+			}
+			return new Response(VIDEO_BYTES);
+		});
+		const proxy = makeProxy(fetchImpl, { maxConcurrentStreams: 1, firstByteTimeoutMs: 5 });
+
+		const outcome = await proxy.proxy(proxyRequest("vid-1"));
+
+		expect(outcome.kind).toBe("unreachable");
+		expect(reasonOf(outcome)).toContain("5 ms");
+		expect(upstreamSignal?.aborted).toBe(true);
+		expect(await readAll(contentOf(await proxy.proxy(proxyRequest("vid-2"))).stream)).toEqual(VIDEO_BYTES);
 	});
 
 	test("streams the first bytes before the engine finishes sending them", async () => {
@@ -257,12 +342,29 @@ describe("content proxy", () => {
 		const proxy = makeProxy(fetchImpl, { maxConcurrentStreams: 1 });
 
 		const first = contentOf(await proxy.proxy(proxyRequest("vid-1")));
-		expect((await proxy.proxy(proxyRequest("vid-2"))).kind).toBe("busy");
+		expect((await proxy.proxy(proxyRequest("vid-2", undefined, OTHER_CALLER))).kind).toBe("busy");
 
 		await first.stream.cancel();
-		const third = contentOf(await proxy.proxy(proxyRequest("vid-3")));
+		const third = contentOf(await proxy.proxy(proxyRequest("vid-3", undefined, OTHER_CALLER)));
 		expect(await readAll(third.stream)).toEqual(VIDEO_BYTES);
 		expect(gated.cancelled()).toBe(true);
+	});
+
+	// A caller holds at most one of the stream slots, so its slow reads can never answer every other caller's download with the busy outcome.
+	test("gives each caller its own share of the stream slots", async () => {
+		const gated = gatedStream(new TextEncoder().encode("held"));
+		let calls = 0;
+		const fetchImpl = defineFetch(async () => {
+			calls += 1;
+			if (calls === 1) return new Response(gated.stream);
+			return new Response(VIDEO_BYTES);
+		});
+		const proxy = makeProxy(fetchImpl, { maxConcurrentStreams: 4 });
+
+		expect(contentOf(await proxy.proxy(proxyRequest("vid-1", undefined, CALLER))).headers).toBeDefined();
+		expect((await proxy.proxy(proxyRequest("vid-2", undefined, CALLER))).kind).toBe("busy");
+		const other = contentOf(await proxy.proxy(proxyRequest("vid-3", undefined, OTHER_CALLER)));
+		expect(await readAll(other.stream)).toEqual(VIDEO_BYTES);
 	});
 
 	test("cancels the upstream request when the client cancels the response stream", async () => {
@@ -305,12 +407,29 @@ describe("content proxy", () => {
 		client.abort();
 		const outcome = await pending;
 
-		expect(outcome.kind).toBe("unavailable");
+		expect(outcome.kind).toBe("aborted");
 		expect(upstreamSignal?.aborted).toBe(true);
 		expect(cancelled).toBe(true);
 	});
 
-	test("relays a MockTela video and reports its conflicts as unavailable", async () => {
+	test("refuses a request the client already stopped before asking the engine", async () => {
+		let upstreamCalls = 0;
+		const proxy = makeProxy(
+			defineFetch(async () => {
+				upstreamCalls += 1;
+				return new Response(VIDEO_BYTES);
+			}),
+		);
+		const client = new AbortController();
+		client.abort();
+
+		const outcome = await proxy.proxy(proxyRequest("vid-1", client.signal));
+
+		expect(outcome.kind).toBe("aborted");
+		expect(upstreamCalls).toBe(0);
+	});
+
+	test("relays a MockTela video and reports its conflicts as gone", async () => {
 		const tela = new MockTela({ apiKey: API_KEY, contentConflictCount: 1 });
 		const submit = await tela.fetch("http://engine.test/v1/videos", {
 			method: "POST",
@@ -321,7 +440,7 @@ describe("content proxy", () => {
 		const proxy = makeProxy(tela.fetch);
 
 		const conflict = await proxy.proxy(proxyRequest("video-1"));
-		expect(conflict.kind).toBe("unavailable");
+		expect(conflict.kind).toBe("gone");
 
 		const content = contentOf(await proxy.proxy(proxyRequest("video-1")));
 		expect(new TextDecoder().decode(await readAll(content.stream))).toBe("mock-mp4");

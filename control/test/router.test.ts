@@ -5,6 +5,7 @@ import {
 	body,
 	clearSessionCookie,
 	COOKIE_NAME,
+	cookieValue,
 	CSRF_HEADER,
 	json,
 	MAX_ROUTER_BODY_BYTES,
@@ -39,6 +40,16 @@ const MUST_CHANGE: AuthUser = {
 	disabled: false,
 	mustChangePassword: true,
 };
+
+// A malformed percent-escape in a cookie is hostile input rather than a server fault, so the value reads as absent instead of throwing out of the pre-auth path into a 500.
+describe("cookieValue", () => {
+	test("decodes a well-formed cookie and treats a malformed escape as absent", () => {
+		expect(cookieValue(`other=1; ${COOKIE_NAME}=abc%2Fdef`, COOKIE_NAME)).toBe("abc/def");
+		expect(cookieValue(`${COOKIE_NAME}=abc%E0%A4%A`, COOKIE_NAME)).toBeUndefined();
+		expect(cookieValue("other=1", COOKIE_NAME)).toBeUndefined();
+		expect(cookieValue(null, COOKIE_NAME)).toBeUndefined();
+	});
+});
 
 function fakeAuth(user: AuthUser | null): AuthGate {
 	return { validate: async () => user };

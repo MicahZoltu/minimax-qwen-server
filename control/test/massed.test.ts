@@ -19,7 +19,7 @@ import {
 	type MassedHttpConfig,
 } from "../src/massed/types.ts";
 import type { BillingBalance, MassedInstance } from "../src/types.ts";
-import { immediateSleep, neverSleep } from "./fakes.ts";
+import { defineFetch, immediateSleep, neverSleep } from "./fakes.ts";
 import { MockMassed, defaultInstance } from "./mock-massed.ts";
 
 const BASE_URL = "https://massed.test";
@@ -519,6 +519,17 @@ describe("MassedClient launch, restart, terminate", () => {
 		expect(last?.body).toEqual({ instanceUuids: ["a"] });
 	});
 
+	// The uuid the launch answer names becomes the host field of the instance's host-key pin and the record a restart finds the instance by, so a value carrying whitespace, a control character, or a leading "-" is refused rather than recorded as a pin nothing can match.
+	test("refuses a launch uuid no host-key pin could name", async () => {
+		for (const response of ["instance uuid-1", "instance-uuid-1\n", "-instance-uuid-1", ""]) {
+			mock.always("POST", "/instance/launch", { status: 202, body: { response } });
+			const client = makeClient({ maxAttempts: 1 });
+			const err = await capture(client.launch({ imageId: 7, productName: "p", regionName: "any" }));
+			expect(err.code).toBe("invalid_response");
+			expect(err.message).toContain("launch response.response");
+		}
+	});
+
 	test("rejects a malformed launch response with a typed error", async () => {
 		mock.always("POST", "/instance/launch", { status: 202, body: { response: 123 } });
 		const client = makeClient({ maxAttempts: 1 });
@@ -828,6 +839,33 @@ describe("MassedClient transport failures", () => {
 
 		expect(message).toContain("massed.test");
 		expect(message).not.toContain("timeout-secret");
+	});
+
+	// A vendor that answers headers and then stalls must not hold the request open past the deadline it was given, so the same deadline stays armed across the body read instead of being cleared when the headers arrived.
+	test("keeps the deadline armed while the response body is read", async () => {
+		let fetchSignal: AbortSignal | undefined;
+		const fetchImpl = defineFetch(async (_input, init) => {
+			fetchSignal = init?.signal ?? undefined;
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode('{"gpu_inventory":'));
+						// A real fetch rejects the body read once its signal aborts, which is what the deadline produces.
+						init?.signal?.addEventListener("abort", () =>
+							controller.error(new DOMException("The operation was aborted.", "AbortError")),
+						);
+					},
+				}),
+				{ status: 200 },
+			);
+		});
+		const client = new MassedHttpClient(
+			{ baseUrl: BASE_URL, token: "user-uuid.api-key" },
+			{ fetch: fetchImpl, random: () => 1, sleep: async () => {}, timeoutMs: 10, maxAttempts: 1 },
+		);
+
+		await expect(client.inventory()).rejects.toBeInstanceOf(MassedTimeoutError);
+		expect(fetchSignal?.aborted).toBe(true);
 	});
 
 	test("does not retry launch on timeout", async () => {

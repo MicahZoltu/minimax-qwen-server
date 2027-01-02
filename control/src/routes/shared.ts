@@ -1,13 +1,12 @@
 import type { AccountsStore } from "../accounts.ts";
 import type { AuthUser } from "../auth.ts";
 import type { AppContext } from "../context.ts";
-import { outputsOfJob } from "../outputs.ts";
+import { outputOfJob } from "../outputs.ts";
 import { toInstanceView } from "../provisioner/instance.ts";
 import { json, type RequestInfo } from "../router.ts";
 import { outputView } from "../sse.ts";
 import { createStagedInputDiscarder } from "../staged-inputs.ts";
 import type {
-	ActivityKind,
 	CancelOutcome,
 	InstanceRecord,
 	InstanceView,
@@ -73,11 +72,12 @@ export function toOutputView(accounts: AccountsStore, output: Output): OutputVie
 
 export function toJobView(accounts: AccountsStore, job: Job): JobView {
 	const tag = typeof job.params.tag === "string" ? job.params.tag : null;
+	const output = outputOfJob(job);
 	return {
 		...job,
 		owner: accounts.username(job.ownerUserId),
 		tag,
-		outputs: outputsOfJob(job).map((output) => toOutputView(accounts, output)),
+		outputs: output === null ? [] : [toOutputView(accounts, output)],
 	};
 }
 
@@ -150,8 +150,9 @@ export function userView(user: User): Omit<User, "passwordHash" | "telaSecretHas
 	};
 }
 
-export function touch(info: RequestInfo, kind: ActivityKind, watchdog: { touch(id: number, kind: ActivityKind, detail?: string): void }, detail?: string): void {
-	if (info.user !== null) watchdog.touch(info.user.id, kind, detail);
+// Any authenticated request resets the idle window the watchdog terminates on, whatever the request was for, so the activity a signed-in caller makes needs only that caller to be signed in.
+export function touch(info: RequestInfo, watchdog: { touch(): void }): void {
+	if (info.user !== null) watchdog.touch();
 }
 
 export function deriveInstance(
@@ -181,6 +182,7 @@ export function instanceView(ctx: AppContext): InstanceView {
 	return toInstanceView(record, derived, ctx.provisioner.settledError(), {
 		deadlineMs: ctx.watchdog.idleDeadline(),
 		timeoutMs: ctx.constants.watchdog.idleMinutes * 60_000,
+		nowMs: ctx.now(),
 	});
 }
 

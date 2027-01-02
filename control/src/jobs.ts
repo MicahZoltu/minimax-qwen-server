@@ -1,3 +1,4 @@
+import { MAX_RETAINED_SETTLED_JOBS } from "./constants.ts";
 import { createIdGenerator, randomIdBits } from "./ids.ts";
 import type {
 	Job,
@@ -23,6 +24,15 @@ export interface JobStore extends QueueStore {
 
 function compareOrder(left: Job, right: Job): number {
 	if (left.position !== right.position) return left.position - right.position;
+	if (left.id === right.id) return 0;
+	return left.id < right.id ? -1 : 1;
+}
+
+// The oldest settled job goes first, and two settled in the same moment keep the order their ids were minted in.
+function compareSettlement(left: Job, right: Job): number {
+	const leftAt = left.finishedAt ?? left.submittedAt;
+	const rightAt = right.finishedAt ?? right.submittedAt;
+	if (leftAt !== rightAt) return leftAt < rightAt ? -1 : 1;
 	if (left.id === right.id) return 0;
 	return left.id < right.id ? -1 : 1;
 }
@@ -86,6 +96,19 @@ export function createJobStore(options: { now: () => number }): JobStore {
 		if (job === undefined || isTerminalJobStatus(job.status)) return false;
 		write(job, patch, status);
 		return true;
+	};
+
+	// Settled jobs are held for the list and their outputs, so the count is capped and the oldest whole row evicted: stripping fields off a row would leave a job that reads as one thing and answers as another, so the whole job goes, and a video whose job was evicted is gone by design.
+	const enforceRetainedCap = (): void => {
+		const settled: Job[] = [];
+		for (const job of jobs.values()) {
+			if (isTerminalJobStatus(job.status)) settled.push(job);
+		}
+		if (settled.length <= MAX_RETAINED_SETTLED_JOBS) return;
+		settled.sort(compareSettlement);
+		for (const job of settled.slice(0, settled.length - MAX_RETAINED_SETTLED_JOBS)) {
+			jobs.delete(job.id);
+		}
 	};
 
 	const nextRunnable = (): Job | null => {
@@ -177,14 +200,18 @@ export function createJobStore(options: { now: () => number }): JobStore {
 			if (job === undefined || isTerminalJobStatus(job.status)) return false;
 			const remoteId = patch.remoteId !== undefined ? patch.remoteId : job.remoteId;
 			const assigned = status === "completed" && patch.outputId === undefined && job.deletedAt === null && remoteId !== null ? { outputId: nextOutputId() } : {};
-			return move(id, status, { ...assigned, ...patch });
+			const settled = move(id, status, { ...assigned, ...patch });
+			if (settled) enforceRetainedCap();
+			return settled;
 		},
 
 		// A queued, interrupted, or running job is cancelled outright; the dispatcher owns an in-flight run and is asked to stop it before this writer is reached.
 		cancel(id: string): boolean {
 			const job = jobs.get(id);
 			if (job === undefined || job.status === "running") return false;
-			return move(id, "cancelled", { finishedAt: nowIso() });
+			const cancelled = move(id, "cancelled", { finishedAt: nowIso() });
+			if (cancelled) enforceRetainedCap();
+			return cancelled;
 		},
 
 		depth(): number {
@@ -217,6 +244,7 @@ export function createJobStore(options: { now: () => number }): JobStore {
 				},
 				reclaim ? "cancelled" : null,
 			);
+			enforceRetainedCap();
 			return snapshot(job);
 		},
 

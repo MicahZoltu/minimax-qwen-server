@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { createContentProxy } from "../src/content-proxy.ts";
+import { CONTENT_FIRST_BYTE_TIMEOUT_MS, createContentProxy } from "../src/content-proxy.ts";
 import { MAX_CONCURRENT_CONTENT_STREAMS, MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import type { AppContext } from "../src/context.ts";
@@ -195,6 +195,7 @@ function useEngineContent(
 		apiKey: () => ENGINE_API_KEY,
 		maxStreamBytes: limits.maxStreamBytes ?? MAX_MEDIA_BYTES,
 		maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+		firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
 	});
 }
 
@@ -455,6 +456,30 @@ describe("user management", () => {
 			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "member-new-password" }),
 		);
 		expect(reset.status).toBe(200);
+	});
+
+	test("ends a disabled account's sessions, so a later re-enable resumes nothing", async () => {
+		const disabled = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ disabled: true }),
+			}),
+		);
+		expect(disabled.status).toBe(200);
+		const session = await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"));
+		expect(session.status).toBe(401);
+
+		const enabled = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ disabled: false }),
+			}),
+		);
+		expect(enabled.status).toBe(200);
+		// The cookie that was live before the disable still authenticates nothing once the account is back.
+		expect((await context.router.handle(authed(MEMBER_TOKEN, "/api/instance"))).status).toBe(401);
 	});
 
 	test("ends the target user's sessions and Tela secret when an admin resets the password", async () => {
@@ -874,11 +899,7 @@ describe("instance routes", () => {
 		);
 		expect(terminated.status).toBe(200);
 		expect(await terminated.json()).toEqual({ ok: true });
-		expect(harness.watchdog.touches).toEqual([
-			{ userId: memberId, kind: "instance-op", detail: "launch" },
-			{ userId: memberId, kind: "instance-op", detail: "restart" },
-			{ userId: memberId, kind: "instance-op", detail: "terminate" },
-		]);
+		expect(harness.watchdog.touches).toBe(3);
 
 		const withoutCsrf = await context.router.handle(
 			authed(MEMBER_TOKEN, "/api/instance/launch", {
@@ -934,7 +955,7 @@ describe("instance routes", () => {
 		await errorBodyOf(launched);
 		expect(harness.provisioner.ensureCalls).toBe(0);
 		// A launch refused on the state the inventory read left behind starts nothing, so it must not reset the idle clock the way an admitted launch does.
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.watchdog.touches).toBe(0);
 	});
 
 	test("launches over a record that settled in error", async () => {
@@ -1105,7 +1126,7 @@ describe("instance routes", () => {
 			}),
 		);
 		expect(refusedRestart.status).toBe(409);
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.watchdog.touches).toBe(0);
 	});
 
 	test("refuses an instance operation while a password change is pending", async () => {
@@ -1336,7 +1357,7 @@ describe("instance routes", () => {
 		expect(harness.watchdog.teardownCalls).toEqual([]);
 		expect(harness.provisioner.terminateCalls).toEqual([]);
 		expect(harness.tunnels.closed).toBe(0);
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.watchdog.touches).toBe(0);
 		expect(harness.provisioner.record?.terminatedAt).toBe("2026-01-01T00:30:00.000Z");
 		expect(harness.provisioner.record?.lastError).toBe("terminate failed: boot timeout");
 
@@ -1358,7 +1379,7 @@ describe("instance routes", () => {
 		expect(harness.watchdog.teardownCalls).toEqual([]);
 		expect(harness.provisioner.terminateCalls).toEqual([]);
 		expect(harness.tunnels.closed).toBe(0);
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.watchdog.touches).toBe(0);
 		expect(harness.provisioner.record?.terminatedAt).toBe("2026-01-01T00:35:00.000Z");
 		expect(harness.provisioner.record?.lastError).toBe("instance terminated out-of-band");
 
@@ -1396,9 +1417,7 @@ describe("instance routes", () => {
 			{ reason: "manual terminate", force: true },
 		]);
 		expect(harness.provisioner.terminateCalls).toEqual(["manual terminate"]);
-		expect(harness.watchdog.touches).toEqual([
-			{ userId: memberId, kind: "instance-op", detail: "terminate" },
-		]);
+		expect(harness.watchdog.touches).toBe(1);
 		expect(harness.tunnels.closed).toBe(1);
 	});
 
@@ -1438,7 +1457,7 @@ describe("instance routes", () => {
 		await errorBodyOf(res);
 		expect(harness.tunnels.closed).toBe(0);
 		expect(harness.provisioner.terminateCalls).toHaveLength(0);
-		expect(harness.watchdog.touches).toEqual([]);
+		expect(harness.watchdog.touches).toBe(0);
 	});
 
 	test("reports the termination time of a record whose instance was already torn down", async () => {
@@ -2142,8 +2161,9 @@ describe("output routes", () => {
 		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(1);
 		const byState = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=available"));
 		expect(requireArray((await jsonRecord(byState)).outputs, "outputs")).toHaveLength(1);
-		const noneLost = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=lost"));
-		expect(requireArray((await jsonRecord(noneLost)).outputs, "outputs")).toEqual([]);
+		// An output the control plane derives from a completed job always reads available, so the state a removed collect path used to report is refused rather than silently matching nothing.
+		const goneState = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=lost"));
+		expect(goneState.status).toBe(400);
 
 		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${seeded.id}`));
 		expect(await detail.json()).toMatchObject({ id: seeded.id, owner: "member" });
@@ -2222,7 +2242,7 @@ describe("output routes", () => {
 				headers: ["authorization"],
 			},
 		]);
-		expect(harness.watchdog.touches).toContainEqual({ userId: memberId, kind: "output-view" });
+		expect(harness.watchdog.touches).toBe(1);
 	});
 
 	test("answers content for an admin as well as the owner", async () => {
@@ -2233,6 +2253,40 @@ describe("output routes", () => {
 
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe("video-bytes");
+	});
+
+	test("answers the control plane's own conditions apart from a video that is gone", async () => {
+		const missingKey = seedOutput();
+		context.contentProxy = createContentProxy({
+			fetch: defineFetch(async () => new Response("video-bytes")),
+			baseUrl: () => "http://tela.test",
+			apiKey: () => null,
+			maxStreamBytes: MAX_MEDIA_BYTES,
+			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+			firstByteTimeoutMs: CONTENT_FIRST_BYTE_TIMEOUT_MS,
+		});
+		const keyless = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${missingKey.id}/content`));
+		expect(keyless.status).toBe(503);
+		expect(requireString((await jsonRecord(keyless)).error, "error")).toContain("engine API key");
+
+		const unreachable = seedOutput();
+		useEngineContent(
+			defineFetch(async () => {
+				throw new TypeError("connection refused");
+			}),
+		);
+		const failed = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${unreachable.id}/content`));
+		expect(failed.status).toBe(502);
+		expect(requireString((await jsonRecord(failed)).error, "error")).toContain("connection refused");
+
+		const abandoned = seedOutput();
+		useEngineContent(defineFetch(async () => new Response("video-bytes")));
+		const client = new AbortController();
+		const req = authed(MEMBER_TOKEN, `/api/outputs/${abandoned.id}/content`);
+		client.abort();
+		Object.defineProperty(req, "signal", { value: client.signal });
+		const stopped = await context.router.handle(req);
+		expect(stopped.status).toBe(499);
 	});
 
 	test("refuses another member's content request before asking the engine", async () => {
@@ -2430,6 +2484,39 @@ describe("sse events", () => {
 		const chunk = await reader?.read();
 		expect(new TextDecoder().decode(chunk?.value)).toContain(": connected");
 		await reader?.cancel();
+	});
+
+	// Ending a session closes the event stream: a stream opened before the logout delivers nothing more and is closed rather than left receiving the shared instance's events under a cookie that no longer authenticates.
+	test("closes the event stream of a session that signed out", async () => {
+		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
+
+		const out = await context.router.handle(
+			authed(MEMBER_TOKEN, "/api/auth/logout", { method: "POST", headers: { [CSRF_HEADER]: "1" } }),
+		);
+		expect(out.status).toBe(200);
+		context.sse.emit({ type: "instance.status", status: "ready" });
+
+		expect(await memberReader.read()).toMatchObject({ done: true });
+		expect(context.sse.subscriberCount).toBe(0);
+	});
+
+	test("closes the event stream of an account an administrator disabled", async () => {
+		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
+		expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
+
+		const patched = await context.router.handle(
+			authed(ADMIN_TOKEN, `/api/users/${memberId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
+				body: JSON.stringify({ disabled: true }),
+			}),
+		);
+		expect(patched.status).toBe(200);
+		context.sse.emit({ type: "instance.status", status: "ready" });
+
+		expect(await memberReader.read()).toMatchObject({ done: true });
+		expect(context.sse.subscriberCount).toBe(0);
 	});
 
 	test("rejects unauthenticated streams", async () => {
@@ -2792,8 +2879,12 @@ describe("settings and secrets routes", () => {
 		});
 		registerRoutes(tested.context.router);
 		credentials.failures = [
-			{ check: "token", detail: "Massed rejected the token" },
-			{ check: "billing", detail: 'Massed refused the account billing read: the API token needs the account\'s "View billing" permission' },
+			{ key: "token", check: "token", detail: "Massed rejected the token" },
+			{
+				key: "billing",
+				check: "billing",
+				detail: 'Massed refused the account billing read: the API token needs the account\'s "View billing" permission',
+			},
 		];
 
 		const refused = await tested.context.router.handle(
@@ -2822,7 +2913,7 @@ describe("settings and secrets routes", () => {
 
 	test("stores the SSH private key without a vendor test, because a launch is what proves it", async () => {
 		const credentials = new FakeCredentialTester();
-		credentials.failures = [{ check: "token", detail: "a candidate token the vendor refuses" }];
+		credentials.failures = [{ key: "token", check: "token", detail: "a candidate token the vendor refuses" }];
 		const tested = makeContext(jobs, {
 			accounts: harness.accounts,
 			sessions: harness.sessions,

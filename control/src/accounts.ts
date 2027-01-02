@@ -1,4 +1,4 @@
-import { createConfigDocument, type ConfigFileAccess } from "./config-files.ts";
+import { ConfigurationError, createConfigDocument, type ConfigFileAccess } from "./config-files.ts";
 import type { User } from "./types.ts";
 
 export interface NewUser {
@@ -46,14 +46,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function requireRecord(value: unknown, where: string): Record<string, unknown> {
-	if (!isRecord(value)) throw new Error(`${where} must be an object`);
+	if (!isRecord(value)) throw new ConfigurationError(`${where} must be an object`);
 	return value;
 }
 
 function requireString(record: Record<string, unknown>, field: string, where: string): string {
 	const value = record[field];
 	if (typeof value !== "string" || value.length === 0) {
-		throw new Error(`${where}.${field} must be a non-empty string`);
+		throw new ConfigurationError(`${where}.${field} must be a non-empty string`);
 	}
 	return value;
 }
@@ -61,20 +61,20 @@ function requireString(record: Record<string, unknown>, field: string, where: st
 function requireNullableString(record: Record<string, unknown>, field: string, where: string): string | null {
 	const value = record[field];
 	if (value === null) return null;
-	if (typeof value !== "string") throw new Error(`${where}.${field} must be a string or null`);
+	if (typeof value !== "string") throw new ConfigurationError(`${where}.${field} must be a string or null`);
 	return value;
 }
 
 function requireBoolean(record: Record<string, unknown>, field: string, where: string): boolean {
 	const value = record[field];
-	if (typeof value !== "boolean") throw new Error(`${where}.${field} must be a boolean`);
+	if (typeof value !== "boolean") throw new ConfigurationError(`${where}.${field} must be a boolean`);
 	return value;
 }
 
 function requirePositiveInteger(record: Record<string, unknown>, field: string, where: string): number {
 	const value = record[field];
 	if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-		throw new Error(`${where}.${field} must be a positive whole number`);
+		throw new ConfigurationError(`${where}.${field} must be a positive whole number`);
 	}
 	return value;
 }
@@ -101,25 +101,25 @@ export function validateAccountsDocument(input: unknown): AccountsDocument {
 	const record = requireRecord(input, "accounts");
 	const nextId = requirePositiveInteger(record, "nextId", "accounts");
 	const rawUsers = record.users;
-	if (!Array.isArray(rawUsers)) throw new Error("accounts.users must be an array");
+	if (!Array.isArray(rawUsers)) throw new ConfigurationError("accounts.users must be an array");
 	const users = rawUsers.map((entry, index) => decodeUser(entry, index));
 	const seenIds = new Set<number>();
 	const seenUsernames = new Set<string>();
 	let highestId = 0;
 	for (const [index, user] of users.entries()) {
-		if (seenIds.has(user.id)) throw new Error(`users[${index}].id repeats an earlier account's id`);
-		if (seenUsernames.has(user.username)) throw new Error(`users[${index}].username repeats an earlier account's username`);
+		if (seenIds.has(user.id)) throw new ConfigurationError(`users[${index}].id repeats an earlier account's id`);
+		if (seenUsernames.has(user.username)) throw new ConfigurationError(`users[${index}].username repeats an earlier account's username`);
 		seenIds.add(user.id);
 		seenUsernames.add(user.username);
 		highestId = Math.max(highestId, user.id);
 	}
 	if (nextId <= highestId) {
-		throw new Error(`accounts.nextId must be greater than every account id, which reaches ${highestId}`);
+		throw new ConfigurationError(`accounts.nextId must be greater than every account id, which reaches ${highestId}`);
 	}
 	return { nextId, users };
 }
 
-function accountsDocumentText(document: AccountsDocument): string {
+export function accountsDocumentText(document: AccountsDocument): string {
 	return `${JSON.stringify(document, null, "\t")}\n`;
 }
 

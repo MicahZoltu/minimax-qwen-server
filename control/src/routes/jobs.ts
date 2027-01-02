@@ -112,7 +112,7 @@ export function registerJobs(router: Router<AppContext>): void {
 			);
 		}
 		if (outcome.kind === "refused") return conflict("the job already reached a terminal status");
-		touch(info, "submit", ctx.watchdog);
+		touch(info, ctx.watchdog);
 		void ctx.dispatcher.pump();
 		return json({ job: toJobView(ctx.accounts, outcome.job) });
 	});

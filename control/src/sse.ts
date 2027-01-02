@@ -26,6 +26,15 @@ interface BufferedEvent {
 interface Subscriber {
 	controller: ReadableStreamDefaultController<Uint8Array>;
 	view: SseEventView;
+	// Re-checked on every write, because ending a session closes the event stream: a stream opened before a logout, an expiry, a password reset, or the account being disabled must stop receiving events the moment that authorization ends.
+	authorized: () => boolean;
+}
+
+export interface SseStreamOptions {
+	// The events this subscriber may see; the identity view delivers every event.
+	view?: SseEventView;
+	// Whether the subscriber is still authorized to receive anything at all.
+	authorized: () => boolean;
 }
 
 export const RING_SIZE = 500;
@@ -82,18 +91,19 @@ export class SseHub {
 		for (const subscriber of [...this.subscribers]) {
 			const visible = subscriber.view(event);
 			if (visible !== null) {
-				this.writeTo(subscriber, encoder.encode(encodeFrame(id, visible)));
+				this.deliver(subscriber, encoder.encode(encodeFrame(id, visible)));
 			}
 		}
 		return id;
 	}
 
-	stream(req: Request, view: SseEventView = passThrough): Response {
+	stream(req: Request, options: SseStreamOptions): Response {
+		const view = options.view ?? passThrough;
 		const lastEventId = parseLastEventId(req.headers.get("last-event-id"));
 		let subscriber: Subscriber | null = null;
 		const stream = new ReadableStream<Uint8Array>({
 			start: (next) => {
-				subscriber = { controller: next, view };
+				subscriber = { controller: next, view, authorized: options.authorized };
 				this.subscribers.add(subscriber);
 				next.enqueue(encoder.encode(": connected\n\n"));
 				for (const entry of this.buffer) {
@@ -120,7 +130,24 @@ export class SseHub {
 	}
 
 	private write(chunk: Uint8Array): void {
-		for (const subscriber of [...this.subscribers]) this.writeTo(subscriber, chunk);
+		for (const subscriber of [...this.subscribers]) this.deliver(subscriber, chunk);
+	}
+
+	// Every write asks the subscriber's own authorization first: a session that ended stops receiving the shared instance's events and has its stream closed, on the next event or on the next heartbeat, because the hub remains the only bridge between the shared events and a page whose cookie no longer authenticates.
+	private deliver(subscriber: Subscriber, chunk: Uint8Array): void {
+		if (!subscriber.authorized()) {
+			this.closeSubscriber(subscriber);
+			return;
+		}
+		this.writeTo(subscriber, chunk);
+	}
+
+	private closeSubscriber(subscriber: Subscriber): void {
+		this.remove(subscriber);
+		// A controller reports a stream that is already closed or cancelled only by throwing, and the subscriber is gone either way.
+		try {
+			subscriber.controller.close();
+		} catch {}
 	}
 
 	private writeTo(subscriber: Subscriber, chunk: Uint8Array): void {

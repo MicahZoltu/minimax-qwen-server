@@ -199,6 +199,8 @@ export interface IdleWindow {
 	deadlineMs: number | null;
 	// How long the window is, which the countdown measures its colour against.
 	timeoutMs: number;
+	// The clock reading the view is built at, which turns the deadline into the time left from this answer alone.
+	nowMs: number;
 }
 
 export function toInstanceView(
@@ -221,6 +223,7 @@ export function toInstanceView(
 			idleSince: null,
 			idleDeadline: null,
 			idleTimeoutMs: idle.timeoutMs,
+			idleRemainingMs: null,
 			terminatedAt: null,
 			launchWarning: null,
 			// A record the control plane tore down answers null from the provisioner, so the absent view carries the failure that settled it instead of the reason vanishing with the instance.
@@ -240,6 +243,7 @@ export function toInstanceView(
 		idleSince: record.idleSince,
 		idleDeadline: idleDeadlineText(idle.deadlineMs),
 		idleTimeoutMs: idle.timeoutMs,
+		idleRemainingMs: idleRemainingMs(idle),
 		terminatedAt: record.terminatedAt,
 		launchWarning: record.launchWarning,
 		lastError: record.lastError,
@@ -250,6 +254,12 @@ export function toInstanceView(
 function idleDeadlineText(deadlineMs: number | null): string | null {
 	if (deadlineMs === null || !Number.isFinite(deadlineMs)) return null;
 	return new Date(deadlineMs).toISOString();
+}
+
+// The time the instance has left as of this answer, so a browser whose own clock is behind the control plane's counts down from the moment it received the view rather than promising time the instance does not have.
+function idleRemainingMs(idle: IdleWindow): number | null {
+	if (idle.deadlineMs === null || !Number.isFinite(idle.deadlineMs)) return null;
+	return Math.max(0, idle.deadlineMs - idle.nowMs);
 }
 
 interface Classified {

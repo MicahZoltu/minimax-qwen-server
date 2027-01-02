@@ -193,28 +193,42 @@ describe("the SSH-key ownership claim", () => {
 });
 
 describe("stored runtime settings", () => {
-	test("reads only the retained keys from an existing stored document", () => {
-		const legacy = {
+	test("reads only the keys this build still carries from a stored document that holds more", () => {
+		const stored = {
+			...defaultRuntimeSettings(),
 			web: { publicOrigin: "https://control.example", sessionHours: 168 },
-			massed: {
-				baseUrl: "https://vm.example/api/v1",
-				productName: "gpu_1x_pro_6000_blackwell",
-				imageId: 7,
-				imageName: "tela-runtime",
-				extraSshKeyName: "laptop",
-			},
 			queue: { concurrency: 1, maxDepth: 1000 },
-			artifacts: { models: { source: "massed-persistent" } },
+			controlKeyPublicLine: null,
 		};
 		const files = makeConfigFiles();
-		files.files.set(RUNTIME_PATH, JSON.stringify(legacy));
+		files.files.set(RUNTIME_PATH, JSON.stringify(stored));
 		const settingsStore = makeStore(files);
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "https://control.example" },
-			massed: { extraSshKeyName: "laptop" },
+			massed: { extraSshKeyName: null },
 			tela: defaultRuntimeSettings().tela,
 		});
-		expect(files.files.get(RUNTIME_PATH)).toBe(JSON.stringify(legacy));
+		expect(files.files.get(RUNTIME_PATH)).toBe(JSON.stringify(stored));
+	});
+
+	// The stored document is the configuration the deployment boots on, so a key it has lost stops the boot naming the file and the key rather than starting on the shipped default for it: `web.publicOrigin` decides the session cookie's `Secure` flag and every minted Tela link.
+	test("refuses a stored document that lost a key, naming the file and the key", () => {
+		const stored = { ...defaultRuntimeSettings(), controlKeyPublicLine: null } as Record<string, unknown>;
+		delete stored.web;
+		const files = makeConfigFiles();
+		files.files.set(RUNTIME_PATH, JSON.stringify(stored));
+		expect(() => makeStore(files)).toThrow(/runtime settings at .*runtime\.json: settings\.web\.publicOrigin is missing/);
+
+		const lostTela = { ...defaultRuntimeSettings(), controlKeyPublicLine: null };
+		const withoutSampler = { ...lostTela, tela: { ...lostTela.tela, sampler: undefined } };
+		const partial = makeConfigFiles();
+		partial.files.set(RUNTIME_PATH, JSON.stringify(withoutSampler));
+		expect(() => makeStore(partial)).toThrow(/settings\.tela\.sampler is missing/);
+
+		const unclaimed = { ...defaultRuntimeSettings() };
+		const noClaim = makeConfigFiles();
+		noClaim.files.set(RUNTIME_PATH, JSON.stringify(unclaimed));
+		expect(() => makeStore(noClaim)).toThrow(/settings\.controlKeyPublicLine is missing/);
 	});
 
 	test("rejects a stored document that is not valid JSON without overwriting it", () => {
@@ -226,7 +240,7 @@ describe("stored runtime settings", () => {
 	});
 
 	test("rejects a stored document whose settings do not validate without overwriting it", () => {
-		const broken = JSON.stringify({ web: { publicOrigin: "not-an-origin" } });
+		const broken = JSON.stringify({ ...defaultRuntimeSettings(), web: { publicOrigin: "not-an-origin" }, controlKeyPublicLine: null });
 		const files = makeConfigFiles();
 		files.files.set(RUNTIME_PATH, broken);
 		expect(() => makeStore(files)).toThrow(PUBLIC_ORIGIN_FIELD);

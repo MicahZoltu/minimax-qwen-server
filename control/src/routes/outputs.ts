@@ -17,7 +17,7 @@ import {
 	touch,
 } from "./shared.ts";
 
-const STATES: readonly OutputState[] = ["copying", "available", "lost"];
+const STATES: readonly OutputState[] = ["available"];
 
 export function registerOutputs(router: Router<AppContext>): void {
 	router.add("GET", "/api/outputs", (req, _params, ctx, info) => {
@@ -70,18 +70,23 @@ export function registerOutputs(router: Router<AppContext>): void {
 		// Ownership is settled before the engine is asked for anything, so another member's request never reaches the instance.
 		if (!reachesOwner(user, output.ownerUserId)) return forbidden("not the output owner");
 		const proxied = await ctx.contentProxy.proxy({
+			callerId: user.id,
 			videoId: output.videoId,
 			filename: output.filename,
 			mime: output.mime,
 			signal: req.signal,
 		});
-		if (proxied.kind === "unavailable") return errorResponse(proxied.reason, 410);
+		// Only the media being gone is answered as gone; a condition of the control plane or the engine is answered as that condition rather than as a video that was lost.
+		if (proxied.kind === "gone") return errorResponse(proxied.reason, 410);
+		if (proxied.kind === "no-engine-key") return errorResponse(proxied.reason, 503);
+		if (proxied.kind === "unreachable") return errorResponse(proxied.reason, 502);
+		// A client that has already stopped the request is answered so a reader of the log or a test sees the outcome, though there is nobody left to read it.
+		if (proxied.kind === "aborted") return errorResponse(proxied.reason, 499);
 		if (proxied.kind === "too-large") {
 			return errorResponse(`the video exceeds ${proxied.limitBytes / (1024 * 1024)} MiB`, 500);
 		}
 		if (proxied.kind === "busy") return errorResponse("too many video streams are in flight; retry later", 503);
-		if (proxied.kind === "upstream-failed") return errorResponse(proxied.reason, 502);
-		touch(info, "output-view", ctx.watchdog);
+		touch(info, ctx.watchdog);
 		return new Response(proxied.stream, { headers: proxied.headers });
 	});
 }

@@ -21,7 +21,7 @@ export function submitJob(
 	);
 	if (staged.kind === "over-cap") return { kind: "over-cap", message: staged.description };
 	const job = ctx.queue.enqueue(buildJob(staged.inputs));
-	ctx.watchdog.touch(ownerUserId, "submit");
+	ctx.watchdog.touch();
 	emitQueue(ctx);
 	void ctx.dispatcher.pump();
 	return { kind: "enqueued", job };

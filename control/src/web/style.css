@@ -427,10 +427,10 @@ tbody tr:last-child td { border-bottom: 0; }
 
 .status { text-transform: capitalize; }
 .status-queued { background: var(--surface-4); color: var(--text-muted); }
-.status-running, .status-copying { background: var(--accent-tint); color: var(--accent); }
+.status-running { background: var(--accent-tint); color: var(--accent); }
 .status-completed, .status-available { background: var(--ok-tint); color: var(--ok); }
 .status-cancelled { background: var(--warn-tint); color: var(--warn); }
-.status-failed, .status-interrupted, .status-lost { background: var(--bad-tint); color: var(--bad); }
+.status-failed, .status-interrupted { background: var(--bad-tint); color: var(--bad); }
 
 .tag {
 	background: var(--surface-4);

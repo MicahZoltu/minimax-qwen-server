@@ -11,8 +11,8 @@ import { runPrerequisiteProbe, type PrerequisiteState } from "./provisioner/prer
 import type { HostStatusProvider } from "./queue/admission.ts";
 import type { AdapterRegistry } from "./queue/dispatcher.ts";
 import { Router, type FileAccess, type RouterContext } from "./router.ts";
-import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
-import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
+import type { SecretsStore } from "./secrets.ts";
+import type { RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
 import type { StagedInputBytes } from "./staged-inputs.ts";
 import { createSubmissionWindow, type SubmissionWindow } from "./submission-window.ts";
@@ -90,8 +90,8 @@ export interface AppContextDeps {
 	settings: Settings;
 	accounts: AccountsStore;
 	constants: ControlConstants;
-	settingsStore?: RuntimeSettingsStore;
-	secrets?: SecretsStore;
+	settingsStore: RuntimeSettingsStore;
+	secrets: SecretsStore;
 	paths: Paths;
 	webDir: string;
 	files: FileAccess;
@@ -122,8 +122,8 @@ export interface AppContextDeps {
 }
 
 export function createContext(deps: AppContextDeps): AppContext {
-	const settingsStore = deps.settingsStore ?? staticSettingsStore(deps.settings);
-	const secrets = deps.secrets ?? new MemorySecretsStore();
+	const settingsStore = deps.settingsStore;
+	const secrets = deps.secrets;
 	const submissions = deps.submissions ?? createSubmissionWindow(TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS);
 	let router: Router<AppContext> | null = null;
 	// Probes run one at a time in start order, so a probe a settings write starts reads the settings that write left behind and an earlier probe can never publish its report over a later one's.

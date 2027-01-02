@@ -25,11 +25,11 @@ export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 // The number of video streams the control plane relays at once is bounded, so the tunnel and the engine carry a limited number of them together.
 export const MAX_CONCURRENT_CONTENT_STREAMS = 4;
 
+// A retained settled job holds up to MAX_TELA_REQUEST_PARAMS_BYTES of params, and a hundred of them bound the settled history to about 25 MiB of the container's 2 GiB, so the oldest whole job is evicted as newer ones settle; a video whose job was evicted is gone by design, as docs/deployment.md "Deploy on the Swarm host" says.
+export const MAX_RETAINED_SETTLED_JOBS = 100;
+
 // Five hundred lines keeps several pages of recent activity reachable from the Logs view without letting a long-running process grow memory without bound.
 export const MAX_RETAINED_LOG_LINES = 500;
-
-// The activity ring keeps as many entries as the log ring keeps lines, so the recent activity the idle clock reads stays reachable without letting a long-running process grow memory without bound.
-export const MAX_RETAINED_ACTIVITY_ENTRIES = 500;
 
 // Each retained line is the JSON record the stdout sink received, cut to this many characters when it is longer and marked with a trailing `...` so an admin can tell a truncated record from a complete one; the cap keeps one pathological record from filling the buffer's whole budget, and 4096 characters covers ordinary records with room for an error detail.
 export const MAX_RETAINED_LOG_LINE_CHARS = 4096;

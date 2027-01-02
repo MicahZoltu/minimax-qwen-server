@@ -160,7 +160,7 @@ export function registerInstance(router: Router<AppContext>): void {
 		const changed = launchStateRefusal(ctx.provisioner.current());
 		if (changed !== null) return conflict(changed);
 		// The watchdog is touched only once the launch is admitted, so a member repeating a refused launch cannot hold an idle instance past its idle window.
-		touch(info, "instance-op", ctx.watchdog, "launch");
+		touch(info, ctx.watchdog);
 		reportBootFailure(
 			ctx,
 			"launch",
@@ -172,7 +172,7 @@ export function registerInstance(router: Router<AppContext>): void {
 	router.add("POST", "/api/instance/restart", async (_req, _params, ctx, info) => {
 		const start = await ctx.provisioner.startRestart();
 		if (start.kind === "refused") return conflict(start.error.message);
-		touch(info, "instance-op", ctx.watchdog, "restart");
+		touch(info, ctx.watchdog);
 		reportBootFailure(ctx, "restart", start.settled);
 		return json({ instance: instanceView(ctx) }, 202);
 	});
@@ -189,7 +189,7 @@ export function registerInstance(router: Router<AppContext>): void {
 			}
 			if (outcome.kind === "busy") return conflict(outcome.detail);
 			// The watchdog is touched only once the teardown is admitted, so a refused terminate cannot hold an idle instance past its idle window.
-			touch(info, "instance-op", ctx.watchdog, "terminate");
+			touch(info, ctx.watchdog);
 			await ctx.tunnels.closeAll();
 			return json({ ok: true });
 		} catch (error) {

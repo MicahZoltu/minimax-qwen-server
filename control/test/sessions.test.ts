@@ -32,10 +32,21 @@ describe("sessions", () => {
 		sessions.create("alice-2", 1, "2030-01-01T00:00:00.000Z");
 		sessions.create("bob-1", 2, "2030-01-01T00:00:00.000Z");
 
-		sessions.deleteUserSessions(1);
+		sessions.deleteUserSessions(1, null);
 
 		expect(sessions.get("alice-1")).toBeNull();
 		expect(sessions.get("alice-2")).toBeNull();
 		expect(sessions.get("bob-1")?.userId).toBe(2);
+	});
+
+	test("keeps the one session whose hash the caller names, as a password change keeps its own", () => {
+		const sessions = createSessionStore({ now: () => 1_000_000 });
+		sessions.create("alice-1", 1, "2030-01-01T00:00:00.000Z");
+		sessions.create("alice-2", 1, "2030-01-01T00:00:00.000Z");
+
+		sessions.deleteUserSessions(1, "alice-2");
+
+		expect(sessions.get("alice-1")).toBeNull();
+		expect(sessions.get("alice-2")?.userId).toBe(1);
 	});
 });
