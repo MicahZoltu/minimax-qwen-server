@@ -2141,19 +2141,12 @@ describe("output routes", () => {
 			model: "tela",
 			filename: `${seeded.jobId}.mp4`,
 			mime: "video/mp4",
-			sizeBytes: null,
-			state: "available",
 		});
 
 		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?owner=member"));
 		expect(requireArray((await jsonRecord(byUser)).outputs, "outputs")).toHaveLength(1);
 		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=tela"));
 		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(1);
-		const byState = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=available"));
-		expect(requireArray((await jsonRecord(byState)).outputs, "outputs")).toHaveLength(1);
-		// An output the control plane derives from a completed job always reads available, so the state a removed collect path used to report is refused rather than silently matching nothing.
-		const goneState = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=lost"));
-		expect(goneState.status).toBe(400);
 
 		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${seeded.id}`));
 		expect(await detail.json()).toMatchObject({ id: seeded.id, owner: "member" });
@@ -2342,7 +2335,7 @@ describe("output routes", () => {
 		expect(requireArray((await jsonRecord(adminList)).outputs, "outputs")).toHaveLength(2);
 	});
 
-	test("keeps the engine video id and any stored path out of the output views", async () => {
+	test("keeps the engine video id out of the output views", async () => {
 		const seeded = seedOutput(memberId, "engine-video-id");
 		jobs.updateJob(seeded.jobId, { params: { request: { prompt: "x" } } });
 
@@ -2353,7 +2346,6 @@ describe("output routes", () => {
 		for (const body of [await listed.json(), await detail.json(), outputs]) {
 			const text = JSON.stringify(body);
 			expect(text).not.toContain("videoId");
-			expect(text).not.toContain("localPath");
 			expect(text).not.toContain("engine-video-id");
 		}
 	});
@@ -2577,8 +2569,6 @@ describe("sse events", () => {
 					model: "tela",
 					filename: "admin-clip.mp4",
 					mime: "video/mp4",
-					sizeBytes: 8,
-					state: "available",
 					createdAt: "2026-01-01T00:00:00.000Z",
 				},
 			});
@@ -2623,9 +2613,8 @@ describe("sse events", () => {
 			expect(text).toContain(`${seeded.jobId}.mp4`);
 			expect(text).not.toContain("secret-video-id");
 			expect(text).not.toContain("videoId");
-			expect(text).not.toContain("localPath");
 
-			// A queue snapshot names the same output, and it drops the engine video id and stored path from the output view as well.
+			// A queue snapshot names the same output and drops the engine video id from the output view as well.
 			const queued = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
 			const bumped = await context.router.handle(
 				authed(MEMBER_TOKEN, `/api/queue/${queued.id}/bump`, {
@@ -2637,7 +2626,6 @@ describe("sse events", () => {
 			const queueText = await readStreamChunks(memberReader, 1);
 			expect(queueText).toContain("queue.updated");
 			expect(queueText).toContain(`${seeded.jobId}.mp4`);
-			expect(queueText).not.toContain("localPath");
 			expect(queueText).not.toContain("videoId");
 		} finally {
 			await memberReader.cancel();

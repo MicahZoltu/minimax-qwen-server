@@ -9,6 +9,7 @@ import {
 	isRetryableError,
 } from "../src/models/support.ts";
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
+import { configureEngineApiKey } from "../src/redaction.ts";
 import { parseTelaRequest } from "../src/tela-request.ts";
 import type { AdapterContext, Job } from "../src/types.ts";
 import { defineFetch, requestUrl, requireRecord } from "./fakes.ts";
@@ -30,6 +31,8 @@ const stagedInputFiles: StagedInputReader = {
 
 beforeEach(() => {
 	stagedFiles.clear();
+	// The adapter presents the deployment's engine API key on every engine request, and the general redaction is what scrubs that key out of an engine message, so the test tells the redaction the key this deployment holds.
+	configureEngineApiKey(() => API_KEY);
 });
 
 interface Captured {

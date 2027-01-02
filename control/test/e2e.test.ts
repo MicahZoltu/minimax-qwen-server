@@ -447,8 +447,6 @@ describe("e2e: queue with real adapters", () => {
 		expect(secondOutput?.mime).toBe("video/mp4");
 		expect(e2e.app.context.accounts.getUser(firstOutput?.ownerUserId ?? 0)?.username).toBe("alice");
 		expect(e2e.app.context.accounts.getUser(secondOutput?.ownerUserId ?? 0)?.username).toBe("bob");
-		expect(firstOutput?.state).toBe("available");
-		expect(secondOutput?.state).toBe("available");
 	});
 
 	test("runs a tela render against the mock tela endpoints", async () => {

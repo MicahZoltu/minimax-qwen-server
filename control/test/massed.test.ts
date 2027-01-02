@@ -129,6 +129,28 @@ describe("MassedClient inventory", () => {
 		expect(counted?.serversAvailable).toBe(6);
 	});
 
+	// A count of servers is a whole number, so a negative or fractional capacity the vendor answers fails the read rather than being summed into a number of servers the dashboard would show.
+	test("refuses a capacity that is not a whole number of servers", async () => {
+		for (const capacity of [-1, 2.5]) {
+			mock.inventory = {
+				gpu_1x_pro_6000_blackwell: {
+					instance_type: {
+						name: "gpu_1x_pro_6000_blackwell",
+						price_cents_per_hour: 362,
+						specs: { vcpu_count: 16, memory_gib: 180, storage_gb: 750 },
+					},
+					capacity_available: capacity,
+				},
+			};
+			mock.always("GET", "/gpu-inventory", { body: mock.inventory });
+			const client = makeClient({ maxAttempts: 1 });
+			const err = await capture(client.inventory());
+			expect(err).toBeInstanceOf(MassedApiError);
+			expect(err.code).toBe("invalid_response");
+			expect(err.message).toContain("capacity_available");
+		}
+	});
+
 	test("tolerates bare inventory and missing region/capacity fields", async () => {
 		mock.inventory = {
 			gpu_1x_pro_6000_blackwell: {

@@ -1040,8 +1040,7 @@ describe("dispatcher failure backoff and cleanup", () => {
 		expect(queueEvent?.jobs.some((job) => job.id === a && job.owner === "alice")).toBe(true);
 		const outputEvent = hub.events.find((event) => event.type === "output.updated");
 		expect(outputEvent?.type === "output.updated" && outputEvent.output.owner).toBe("alice");
-		// The stream carries no engine video id or stored path, so the event never reveals where the media lives.
-		expect(outputEvent?.type === "output.updated" && "localPath" in outputEvent.output).toBe(false);
+		// The stream carries no engine video id, so the event names the output without naming the engine-side video behind it.
 		expect(outputEvent?.type === "output.updated" && "videoId" in outputEvent.output).toBe(false);
 	});
 });

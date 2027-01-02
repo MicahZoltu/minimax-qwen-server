@@ -116,6 +116,11 @@ function isStringOrFiniteNumber(value: unknown): value is string | number {
 	return isString(value) || isFiniteNumber(value);
 }
 
+// A count of servers is a non-negative whole number, so a negative or fractional capacity the vendor answers is not a number of servers this control plane can read it as.
+function isServerCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 export function unwrapEnvelope(body: unknown, key: string): unknown {
 	if (isRecord(body) && Object.hasOwn(body, key)) return body[key];
 	return body;
@@ -230,8 +235,8 @@ function decodeGpuInventoryEntry(value: unknown, name: string): GpuInventoryEntr
 		throw invalidPayload(`gpu inventory entry ${name}.instance_type.specs must carry numeric vcpu_count, memory_gib, and storage_gb`);
 	}
 	const capacity = value.capacity_available;
-	if (!isBoolean(capacity) && !isFiniteNumber(capacity)) {
-		throw invalidPayload(`gpu inventory entry ${name}.capacity_available must be a boolean or number`);
+	if (!isBoolean(capacity) && !isServerCount(capacity)) {
+		throw invalidPayload(`gpu inventory entry ${name}.capacity_available must be a boolean or a whole number of servers`);
 	}
 	const decoded: GpuInventoryEntryWire = {
 		instance_type: {

@@ -18,11 +18,12 @@ function isSecretKey(key: string): boolean {
 	return SECRET_KEY.test(key);
 }
 
-// A vendor message can echo the launch command it rejected, so secret-shaped values are scrubbed from the text itself and not only from keyed fields.
+// A vendor message can echo the launch command it rejected, and an engine message can echo the deployment's own engine API key with nothing beside it naming it a secret, so secret-shaped values and the configured engine key are scrubbed from every text this redaction passes over rather than only from keyed fields.
 export function redactText(text: string): string {
 	const bearer = new RegExp(BEARER_PATTERN, "gi");
 	const assignment = new RegExp(SECRET_ASSIGNMENT_PATTERN, "gi");
-	return text.replace(bearer, `$1 ${REDACTED}`).replace(assignment, `$1$2${REDACTED}`);
+	const scrubbed = text.replace(bearer, `$1 ${REDACTED}`).replace(assignment, `$1$2${REDACTED}`);
+	return scrubEngineApiKey(scrubbed, engineApiKeyProvider());
 }
 
 // The one rule for a keyed field map: a secret-shaped key hides its value outright, and every other value is scrubbed recursively.
@@ -56,11 +57,18 @@ const TOKEN_CHAR_CLASS = "[A-Za-z0-9_./-]";
 
 export const ENGINE_API_KEY_PLACEHOLDER = "<engine api key>";
 
-// The engine API key is a configured value the control plane starts the engine with and presents on every engine request, so an engine or vendor message can echo it with no key naming it a secret; the deployment's own key is replaced wherever a caller that holds the key scrubs text.
+// The engine API key is a configured value the control plane starts the engine with and presents on every engine request, so an engine or vendor message can echo it with no key naming it a secret; the deployment's own key is replaced wherever it stands as its own token.
 export function scrubEngineApiKey(text: string, engineApiKey: string | null): string {
 	if (engineApiKey === null || engineApiKey.length === 0) return text;
 	const pattern = new RegExp(`(?<!${TOKEN_CHAR_CLASS})${escapeRegExpLiteral(engineApiKey)}(?!${TOKEN_CHAR_CLASS})`, "g");
 	return text.replace(pattern, ENGINE_API_KEY_PLACEHOLDER);
+}
+
+// The deployment holds one engine API key, which the boot reads and a deployment's first launch mints, so the general redaction every log line and every error message passes through is handed a provider for it once by the composition root rather than the key as a value.
+let engineApiKeyProvider: () => string | null = () => null;
+
+export function configureEngineApiKey(provider: () => string | null): void {
+	engineApiKeyProvider = provider;
 }
 
 const CREDENTIAL_PLACEHOLDER = "<credential>";

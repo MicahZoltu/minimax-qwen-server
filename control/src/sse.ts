@@ -2,7 +2,7 @@ import type { Output, OutputView, SseEvent } from "./types.ts";
 
 export type SseEventView = (event: SseEvent) => SseEvent | null;
 
-// The one builder of an output's API view: it names the output by its id, filename, size, state, and owner and never by its engine video id, so the REST routes and every producer of an output event build the view here rather than shaping one by hand.
+// The one builder of an output's API view: it names the output by its id, filename, model, and owner and never by its engine video id, so the REST routes and every producer of an output event build the view here rather than shaping one by hand.
 export function outputView(output: Output, owner: string): OutputView {
 	return {
 		id: output.id,
@@ -12,8 +12,6 @@ export function outputView(output: Output, owner: string): OutputView {
 		model: output.model,
 		filename: output.filename,
 		mime: output.mime,
-		sizeBytes: output.sizeBytes,
-		state: output.state,
 		createdAt: output.createdAt,
 	};
 }

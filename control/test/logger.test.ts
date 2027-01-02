@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Logger, errorMessage, parseLogLevel } from "../src/logger.ts";
+import { configureEngineApiKey, ENGINE_API_KEY_PLACEHOLDER } from "../src/redaction.ts";
 import { isRecord, requireRecord, requireString } from "./fakes.ts";
 
 function capture(): { logger: Logger; lines: () => string[] } {
@@ -77,6 +78,22 @@ describe("Logger", () => {
 		const nested = requireRecord(record.nested, "nested");
 		expect(nested.note).not.toContain("top-secret");
 		expect(nested.note).toContain("[redacted]");
+	});
+
+	// The engine API key is a deployment credential an engine or vendor message can echo with nothing beside it naming it a secret, so a log line carrying it is scrubbed wherever the message was written.
+	test("scrubs the deployment's own engine api key out of a message and a field", () => {
+		const { logger, lines } = capture();
+		const engineApiKey = "4f".repeat(32);
+		try {
+			configureEngineApiKey(() => engineApiKey);
+			logger.warn(`the engine refused ${engineApiKey}`, { error: `rejected key ${engineApiKey}` });
+		} finally {
+			configureEngineApiKey(() => null);
+		}
+		const record = parseLine(requireString(lines()[0], "log line"));
+		expect(record.message).toBe(`the engine refused ${ENGINE_API_KEY_PLACEHOLDER}`);
+		expect(record.error).toBe(`rejected key ${ENGINE_API_KEY_PLACEHOLDER}`);
+		expect(lines()[0]).not.toContain(engineApiKey);
 	});
 
 	test("serializes Error values as messages", () => {

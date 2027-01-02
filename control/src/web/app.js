@@ -384,14 +384,6 @@ function shortId(id) {
 	return id ? String(id).slice(0, 8) : "\u2014";
 }
 
-function humanBytes(bytes) {
-	if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "\u2014";
-	if (bytes < 1024) return bytes + " B";
-	if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB";
-	if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MiB";
-	return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GiB";
-}
-
 function centsText(cents) {
 	if (cents === null || cents === undefined) return "unknown";
 	return "$" + (cents / 100).toFixed(2);
@@ -499,7 +491,6 @@ function resetSecretStatuses() {
 function resetOutputFilters() {
 	$("filterUser").value = "";
 	$("filterModel").value = "";
-	$("filterStatus").value = "";
 }
 
 function showLogin() {
@@ -974,7 +965,6 @@ function loadOutputs() {
 	const userFilter = $("filterUser").value.trim();
 	if (userFilter) params.set("owner", userFilter);
 	if ($("filterModel").value) params.set("model", $("filterModel").value);
-	if ($("filterStatus").value) params.set("status", $("filterStatus").value);
 	const query = params.toString();
 	const seq = beginRegionRead("outputs");
 	showTableLoading($("outputsBody"), OUTPUTS_COLUMNS);
@@ -1010,10 +1000,6 @@ function createOutputRow(entry) {
 	row.appendChild(make("td"));
 	row.appendChild(make("td"));
 	row.appendChild(make("td", "mono"));
-	row.appendChild(make("td", "num"));
-	const stateCell = make("td");
-	stateCell.appendChild(make("span", "status"));
-	row.appendChild(stateCell);
 	const previewCell = make("td");
 	const view = make("button", "ghost small", "View");
 	view.type = "button";
@@ -1035,15 +1021,7 @@ function updateOutputRow(nodes, entry) {
 	setText(cells[1], output.owner);
 	setText(cells[2], output.model);
 	setText(cells[3], output.filename);
-	setText(cells[4], humanBytes(output.sizeBytes));
-	const statePill = cells[5].firstElementChild;
-	setText(statePill, output.state);
-	setClassName(statePill, "status status-" + output.state);
-	const available = output.state === "available";
-	const view = cells[6].children[0];
-	const download = cells[6].children[1];
-	setHidden(view, !available);
-	setHidden(download, !available);
+	const download = cells[4].children[1];
 	const href = apiUrl("api/outputs/" + encodeURIComponent(output.id) + "/content");
 	if (download.getAttribute("href") !== href) download.setAttribute("href", href);
 }

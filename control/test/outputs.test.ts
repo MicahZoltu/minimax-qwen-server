@@ -40,8 +40,6 @@ describe("derived outputs", () => {
 			model: "tela",
 			filename: `${job.id}.mp4`,
 			mime: "video/mp4",
-			sizeBytes: null,
-			state: "available",
 			createdAt: "2026-01-01T00:10:00.000Z",
 			videoId: "vid-1",
 		});
@@ -67,7 +65,7 @@ describe("derived outputs", () => {
 		expect(outputOfJob(marked)).toBeNull();
 	});
 
-	test("lists outputs newest first and filters by owner, model, job and state", () => {
+	test("lists outputs newest first and filters by owner, model, and job", () => {
 		const first = completeJob(alice, "vid-1", "2026-01-01T00:10:00.000Z");
 		const second = completeJob(bob, "vid-2", "2026-01-01T00:20:00.000Z");
 
@@ -75,7 +73,6 @@ describe("derived outputs", () => {
 		expect(listOutputs(jobs, { ownerUserId: alice }).map((output) => output.jobId)).toEqual([first.id]);
 		expect(listOutputs(jobs, { model: "tela" })).toHaveLength(2);
 		expect(listOutputs(jobs, { jobId: first.id }).map((output) => output.jobId)).toEqual([first.id]);
-		expect(listOutputs(jobs, { state: "available" })).toHaveLength(2);
 	});
 
 	// The store mints the output id only for a job that settled completed without being deleted and with a video id in hand, so a row carrying an id carries the video id behind it and one that lost that pairing is a defect rather than a video that is gone.

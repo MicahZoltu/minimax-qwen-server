@@ -26,9 +26,6 @@ export type InstanceStatus =
 	| "terminated"
 	| "error";
 
-// A completed job holding an engine video id is the output, and every such output reads available: the control plane stores no bytes, so a video the engine no longer holds is answered as gone when it is asked for rather than by a state of its own.
-export type OutputState = "available";
-
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface GpuSku {
@@ -333,8 +330,6 @@ export interface OutputView {
 	model: ModelId;
 	filename: string;
 	mime: string;
-	sizeBytes: number | null;
-	state: OutputState;
 	createdAt: string;
 }
 
@@ -485,8 +480,6 @@ export interface Output {
 	model: ModelId;
 	filename: string;
 	mime: string;
-	sizeBytes: number | null;
-	state: OutputState;
 	createdAt: string;
 	videoId: string;
 }
@@ -495,7 +488,6 @@ export type OutputFilter = {
 	ownerUserId?: number;
 	model?: ModelId;
 	jobId?: string;
-	state?: OutputState;
 };
 
 export type SseEvent =

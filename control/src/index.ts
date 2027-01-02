@@ -33,6 +33,7 @@ import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
 import { createLoginAttempts } from "./login-attempts.ts";
 import { createSessionStore, type SessionStore } from "./sessions.ts";
+import { configureEngineApiKey } from "./redaction.ts";
 import { createTelaApiKey, type TelaApiKey } from "./tela-api-key.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, type SecretsStore } from "./secrets.ts";
@@ -505,6 +506,8 @@ export async function main(): Promise<void> {
 			files: configFiles,
 			randomKey: () => randomBytes(32).toString("hex"),
 		});
+		// Every log line and every error message the control plane writes passes through the general redaction, so the deployment's own engine API key is handed to it here, once the key file has been read.
+		configureEngineApiKey(() => telaApiKey.telaApiKey());
 		records = createInstanceRecordStore({ path: config.paths.instancePath, files: configFiles, now: Date.now });
 	} catch (error) {
 		if (!(error instanceof ConfigurationError)) throw error;

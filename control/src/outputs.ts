@@ -17,8 +17,6 @@ export function outputOfJob(job: Job): Output | null {
 		model: job.model,
 		filename: `${job.id}.mp4`,
 		mime: "video/mp4",
-		sizeBytes: null,
-		state: "available",
 		createdAt: job.finishedAt ?? job.submittedAt,
 		videoId,
 	};
@@ -38,7 +36,6 @@ export function listOutputs(jobs: JobStore, filter: OutputFilter = {}): Output[]
 		const output = outputOfJob(job);
 		if (output === null) continue;
 		if (filter.jobId !== undefined && output.jobId !== filter.jobId) continue;
-		if (filter.state !== undefined && output.state !== filter.state) continue;
 		matching.push(output);
 	}
 	return matching.sort(compareOutputs);

@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
+	configureEngineApiKey,
 	ENGINE_API_KEY_PLACEHOLDER,
 	redactFields,
 	redactText,
@@ -125,6 +126,32 @@ describe("engine api key scrub", () => {
 		expect(scrubEngineApiKey(`invalid key ${otherKey}`, ENGINE_API_KEY)).toBe(`invalid key ${otherKey}`);
 		expect(scrubEngineApiKey(`invalid key 9${ENGINE_API_KEY}`, ENGINE_API_KEY)).toBe(`invalid key 9${ENGINE_API_KEY}`);
 		expect(scrubEngineApiKey(`invalid key ${ENGINE_API_KEY}`, null)).toBe(`invalid key ${ENGINE_API_KEY}`);
+	});
+});
+
+// Every log line and every error message the control plane writes passes through the general redaction, so the deployment's own engine API key is scrubbed there beside the secret-shaped values, wherever the message that carries it was written.
+describe("engine api key in the general redaction", () => {
+	const ENGINE_API_KEY = "4f".repeat(32);
+
+	afterEach(() => {
+		configureEngineApiKey(() => null);
+	});
+
+	test("scrubs the configured key from a log line and from an error message", () => {
+		configureEngineApiKey(() => ENGINE_API_KEY);
+		expect(redactText(`invalid key ${ENGINE_API_KEY} for /v1/videos`)).toBe(
+			`invalid key ${ENGINE_API_KEY_PLACEHOLDER} for /v1/videos`,
+		);
+		const redacted = redactFields({ failure: new Error(`the engine refused ${ENGINE_API_KEY}`) });
+		expect(redacted.failure).toBe(`the engine refused ${ENGINE_API_KEY_PLACEHOLDER}`);
+	});
+
+	test("scrubs a key the deployment mints after the provider was configured", () => {
+		let held: string | null = null;
+		configureEngineApiKey(() => held);
+		expect(redactText(`invalid key ${ENGINE_API_KEY}`)).toBe(`invalid key ${ENGINE_API_KEY}`);
+		held = ENGINE_API_KEY;
+		expect(redactText(`invalid key ${ENGINE_API_KEY}`)).toBe(`invalid key ${ENGINE_API_KEY_PLACEHOLDER}`);
 	});
 });
 

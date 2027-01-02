@@ -2,7 +2,7 @@ import type { AppContext } from "../context.ts";
 import { MODEL_IDS } from "../model-identity.ts";
 import { deleteOutput, getOutput, listOutputs } from "../outputs.ts";
 import { json, requestUrl, type Router } from "../router.ts";
-import type { OutputFilter, OutputState } from "../types.ts";
+import type { OutputFilter } from "../types.ts";
 import {
 	badRequest,
 	errorResponse,
@@ -17,8 +17,6 @@ import {
 	touch,
 } from "./shared.ts";
 
-const STATES: readonly OutputState[] = ["available"];
-
 export function registerOutputs(router: Router<AppContext>): void {
 	router.add("GET", "/api/outputs", (req, _params, ctx, info) => {
 		const url = requestUrl(req.url);
@@ -27,11 +25,6 @@ export function registerOutputs(router: Router<AppContext>): void {
 		if (model !== null) {
 			if (!isOneOf(model, MODEL_IDS)) return badRequest("unknown model");
 			filter.model = model;
-		}
-		const status = url.searchParams.get("status");
-		if (status !== null) {
-			if (!isOneOf(status, STATES)) return badRequest("unknown status");
-			filter.state = status;
 		}
 		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.accounts, url.searchParams.get("owner")));
 		if (owner.kind === "none") return json({ outputs: [], items: [] });
