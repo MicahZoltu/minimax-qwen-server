@@ -99,6 +99,20 @@ export interface BillingClient {
 	balance(): Promise<BillingBalance>;
 }
 
+// A failed check of a candidate secret before the control plane stores it: each failure names the check it belongs to, so two failing checks read as two errors the operator can tell apart.
+export interface CredentialFailure {
+	check: string;
+	detail: string;
+}
+
+// The secrets whose candidate value a vendor is asked about before it is stored; the SSH private key is proved by the launch that reaches an instance with it rather than by a vendor read.
+export type TestableSecretName = "massedToken" | "hfToken";
+
+// Tests a candidate secret against the vendor that issues it: one failure per check that failed, and an empty list for a credential that works for what this deployment uses it for.
+export interface CredentialTester {
+	test(name: TestableSecretName, value: string): Promise<CredentialFailure[]>;
+}
+
 export interface LaunchOptions {
 	regionName?: string;
 }

@@ -45,7 +45,15 @@ import {
 } from "./settings.ts";
 import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
+import { MassedHttp } from "./massed/http.ts";
+import { CANDIDATE_TOKEN_TIMEOUT_MS, candidateTokenReads, checkMassedToken } from "./massed/token-check.ts";
 import { isMassedError } from "./massed/types.ts";
+import {
+	HUGGING_FACE_CHECK_TIMEOUT_MS,
+	checkHuggingFaceToken,
+	createHuggingFaceProbe,
+	huggingFaceRepositoryChecks,
+} from "./hugging-face.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
 import { engineExcerptDeadline } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
@@ -73,6 +81,7 @@ import { SseHub } from "./sse.ts";
 import type {
 	Admission,
 	BillingClient,
+	CredentialTester,
 	EngineHealthProbe,
 	ExclusiveGate,
 	InstanceRecord,
@@ -115,6 +124,7 @@ export interface AppDeps {
 	sse?: SseHub;
 	massed?: MassedClient;
 	billing?: BillingClient;
+	credentials?: CredentialTester;
 	ssh?: SshTransport;
 	tunnels?: TunnelControllerLike;
 	queue?: JobStore;
@@ -326,6 +336,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const httpDeps = { fetch: deps.fetch, sleep: defaultSleep, random: Math.random };
 	const massed = deps.massed ?? createMassedClient(massedConfig, logger, httpDeps);
 	const billing = deps.billing ?? createBillingClient(massedConfig, logger, httpDeps);
+	const huggingFace = createHuggingFaceProbe({ fetch: deps.fetch, timeoutMs: HUGGING_FACE_CHECK_TIMEOUT_MS });
+	// A candidate secret is tested the way the deployment uses it: the Massed token through the same vendor client with the candidate in place of the stored one, and the Hugging Face token against the repositories a launch downloads as the settings stand at the moment of the test.
+	const credentials = deps.credentials ?? {
+		test: (name, value) => {
+			if (name === "massedToken") {
+				const http = new MassedHttp({ baseUrl: constants.massed.baseUrl, token: value }, { ...httpDeps, timeoutMs: CANDIDATE_TOKEN_TIMEOUT_MS, maxAttempts: 1 });
+				return checkMassedToken(candidateTokenReads(http), value);
+			}
+			const repositories = huggingFaceRepositoryChecks(constants.host.modelRepositories, settingsStore.get().tela.loraUrl);
+			return checkHuggingFaceToken({ probe: huggingFace }, value, repositories);
+		},
+	};
 	const ssh =
 		deps.ssh ??
 		new SshCliTransport({
@@ -475,6 +497,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		sse,
 		massed,
 		billing,
+		credentials,
 		ssh,
 		tunnels,
 		queue,

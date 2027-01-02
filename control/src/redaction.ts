@@ -63,6 +63,14 @@ export function scrubEngineApiKey(text: string, engineApiKey: string | null): st
 	return text.replace(pattern, ENGINE_API_KEY_PLACEHOLDER);
 }
 
+export const CREDENTIAL_PLACEHOLDER = "<credential>";
+
+// A candidate secret is put to the vendor that issues it before the control plane stores it, and that vendor can echo the credential it refused in a body with no key naming it a secret, so the candidate itself is replaced wherever a failure message quoting the vendor is built; every occurrence goes, because over-scrubbing a message is the safe direction.
+export function scrubCredential(text: string, credential: string): string {
+	if (credential.length === 0) return text;
+	return text.split(credential).join(CREDENTIAL_PLACEHOLDER);
+}
+
 // The values ssh carries on its own command line, which is what makes it echo them back in its stderr. None of them is a credential; they are the operator's local paths and login user.
 export interface OperatorLocalValues {
 	readonly privateKeyPath: string | null;

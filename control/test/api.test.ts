@@ -20,6 +20,7 @@ import { registerRoutes } from "../src/routes/index.ts";
 import { outputView } from "../src/sse.ts";
 import type { InstanceRecord } from "../src/types.ts";
 import {
+	FakeCredentialTester,
 	defineFetch,
 	grantSession,
 	immediateSleep,
@@ -2706,6 +2707,71 @@ describe("settings and secrets routes", () => {
 		const mixedMessage = requireString((await jsonRecord(mixed)).error, "error");
 		expect(mixedMessage).toContain('"massed"');
 		expect(settingsStore.runtime()).toEqual(before);
+	});
+
+	test("tests a candidate secret before storing it and reports each failed check of its own", async () => {
+		const credentials = new FakeCredentialTester();
+		const tested = makeContext(jobs, {
+			accounts: harness.accounts,
+			sessions: harness.sessions,
+			settingsStore,
+			secrets,
+			credentials,
+		});
+		registerRoutes(tested.context.router);
+		credentials.failures = [
+			{ check: "token", detail: "Massed rejected the token" },
+			{ check: "billing", detail: 'Massed refused the account billing read: the API token needs the account\'s "View billing" permission' },
+		];
+
+		const refused = await tested.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/massedToken", { value: "candidate.api_key" }),
+		);
+
+		expect(refused.status).toBe(400);
+		const body = await jsonRecord(refused);
+		expect(requireString(body.error, "error")).toContain("not saved");
+		expect(requireArray(body.failures, "failures")).toEqual(credentials.failures);
+		expect(secrets.has("massedToken")).toBe(false);
+
+		secrets.write("massedToken", "stored.api_key");
+		credentials.failures = [];
+		const saved = await tested.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/massedToken", { value: "candidate.api_key" }),
+		);
+
+		expect(saved.status).toBe(200);
+		expect(secrets.read("massedToken")).toBe("candidate.api_key");
+		expect(credentials.tests).toEqual([
+			{ name: "massedToken", value: "candidate.api_key" },
+			{ name: "massedToken", value: "candidate.api_key" },
+		]);
+	});
+
+	test("stores the SSH private key without a vendor test, because a launch is what proves it", async () => {
+		const credentials = new FakeCredentialTester();
+		credentials.failures = [{ check: "token", detail: "a candidate token the vendor refuses" }];
+		const tested = makeContext(jobs, {
+			accounts: harness.accounts,
+			sessions: harness.sessions,
+			settingsStore,
+			secrets,
+			credentials,
+		});
+		registerRoutes(tested.context.router);
+		const key = [
+			"-----BEGIN OPENSSH PRIVATE KEY-----",
+			"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+			"-----END OPENSSH PRIVATE KEY-----",
+		].join("\n");
+
+		const saved = await tested.context.router.handle(
+			jsonSend(SETTINGS_ADMIN, "PUT", "/api/settings/secrets/sshPrivateKey", { value: key }),
+		);
+
+		expect(saved.status).toBe(200);
+		expect(secrets.read("sshPrivateKey")).toBe(`${key}\n`);
+		expect(credentials.tests).toEqual([]);
 	});
 
 	test("lists, sets, and deletes secrets without ever returning values", async () => {

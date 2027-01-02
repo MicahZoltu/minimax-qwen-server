@@ -38,6 +38,8 @@ import type {
 	BillingBalance,
 	BillingClient,
 	CancelOutcome,
+	CredentialFailure,
+	CredentialTester,
 	EngineHealth,
 	EngineHealthProbe,
 	ExecOptions,
@@ -60,6 +62,7 @@ import type {
 	SshKey,
 	SshTarget,
 	SshTransport,
+	TestableSecretName,
 	TeardownOutcome,
 	Tunnel,
 	TunnelHandle,
@@ -190,6 +193,7 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
 			telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
+			modelRepositories: controlConstants.host.modelRepositories,
 		},
 	};
 	return { ...base, ...overrides };
@@ -293,6 +297,16 @@ export class FakeBilling implements BillingClient {
 	balanceResult: BillingBalance = { status: "unavailable", reason: "no account balance in this test" };
 	async balance(): Promise<BillingBalance> {
 		return this.balanceResult;
+	}
+}
+
+// A secret the fake refuses keeps the checks it failed, so a route test reads the answer the vendor test would have produced.
+export class FakeCredentialTester implements CredentialTester {
+	failures: CredentialFailure[] = [];
+	tests: Array<{ name: TestableSecretName; value: string }> = [];
+	async test(name: TestableSecretName, value: string): Promise<CredentialFailure[]> {
+		this.tests.push({ name, value });
+		return this.failures;
 	}
 }
 
@@ -703,6 +717,7 @@ export function makeContext(
 ): Harness {
 	const massed = new FakeMassed();
 	const billing = new FakeBilling();
+	const credentials = new FakeCredentialTester();
 	const ssh = new FakeSsh();
 	const tunnels = new FakeTunnel();
 	const admission = new FakeAdmission();
@@ -750,6 +765,7 @@ export function makeContext(
 		sse,
 		massed,
 		billing,
+		credentials: overrides.credentials ?? credentials,
 		ssh,
 		tunnels,
 		queue,

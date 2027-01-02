@@ -16,13 +16,13 @@ import {
 	decodeTokenValidation,
 	type GpuInventoryEntryWire,
 	isRecord,
+	isTokenValid,
 	type LaunchSpecWire,
 	type MassedHttpConfig,
 	type MassedInstanceImageWire,
 	type MassedInstanceWire,
 	MassedNotFoundError,
 	type SshKeyWire,
-	type TokenValidationWire,
 } from "./types.ts";
 
 export interface TokenValidation {
@@ -208,15 +208,4 @@ function listedPublicKey(wire: SshKeyWire): string | null {
 	if (typeof wire.public_key === "string" && wire.public_key.length > 0) return wire.public_key;
 	if (typeof wire.publicKey === "string" && wire.publicKey.length > 0) return wire.publicKey;
 	return null;
-}
-
-function isTokenValid(wire: TokenValidationWire): boolean {
-	if (typeof wire.valid === "boolean") return wire.valid;
-	if (typeof wire.message !== "string") return false;
-	const message = wire.message.trim().toLowerCase();
-	if (message.length === 0) return false;
-	if (message.includes("invalid") || message.includes("fail") || message.includes("expired")) {
-		return false;
-	}
-	return message.includes("valid");
 }

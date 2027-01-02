@@ -143,6 +143,13 @@ export function registerSettings(router: Router<AppContext>): void {
 			if (value.length === 0) return badRequest("value is required");
 			const problem = secretValueProblem(name, value);
 			if (problem !== null) return badRequest(problem);
+			if (name !== "sshPrivateKey") {
+				// A secret is stored only once its test proves it works for what this deployment uses it for, and each check it failed rides beside the refusal so two failures read as two errors the operator can tell apart.
+				const failures = await ctx.credentials.test(name, value);
+				if (failures.length > 0) {
+					return json({ error: `${name} was not saved: its test failed`, failures }, 400);
+				}
+			}
 			ctx.secrets.write(name, value);
 			refreshPrerequisitesInBackground(ctx);
 			return json({ ok: true });

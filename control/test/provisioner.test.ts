@@ -420,6 +420,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 			teardownScript: "host/teardown.sh",
 			statusScript: "host/status.sh",
 			telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
+			modelRepositories: ["ideogram-ai/Ideogram-4.6-dev-Comfy", "Comfy-Org/MiniMax-H3"],
 		},
 	};
 	return { ...base, ...overrides };

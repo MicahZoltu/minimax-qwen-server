@@ -478,6 +478,18 @@ export function decodeTokenValidation(body: unknown): TokenValidationWire {
 	return decoded;
 }
 
+// Massed answers a token it accepts with a `valid` boolean or with a message saying so, so a payload carrying neither is read as a token it does not accept.
+export function isTokenValid(wire: TokenValidationWire): boolean {
+	if (typeof wire.valid === "boolean") return wire.valid;
+	if (typeof wire.message !== "string") return false;
+	const message = wire.message.trim().toLowerCase();
+	if (message.length === 0) return false;
+	if (message.includes("invalid") || message.includes("fail") || message.includes("expired")) {
+		return false;
+	}
+	return message.includes("valid");
+}
+
 export function decodeAccountBilling(body: unknown): AccountBillingWire {
 	const candidate = unwrapEnvelope(body, "billing");
 	if (!isRecord(candidate)) throw invalidPayload("account billing must be an object");

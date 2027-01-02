@@ -23,7 +23,7 @@ const SETTINGS_FIELD_IDS = ["setPublicOrigin", "setLoraUrl", "setLoraStrength", 
 
 const NO_EXTRA_SSH_KEY_LABEL = "attach no extra key";
 
-const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "secretsError", "sshKeysError", "telaLinksError", "telaLinkError", "createUserError"];
+const ERROR_SLOT_IDS = ["loginError", "changeError", "logoutError", "dashboardError", "instanceError", "queueError", "outputsError", "statusError", "jobLogError", "controlLogError", "settingsError", "secretsError", "sshKeysError", "usersError", "telaLinkError", "createUserError"];
 
 // Every address this page requests resolves against the page's directory, which a proxy mount reaches only when the document URL ends with a slash (docs/deployment.md "Reverse proxy").
 const pageBaseUrl = new URL("./", document.baseURI);
@@ -40,9 +40,7 @@ const state = {
 	queue: [],
 	queueDepth: null,
 	outputs: [],
-	telaUsers: [],
-	telaLinksByUser: {},
-	telaLinkMintSeq: 0,
+	users: [],
 	ownTelaLink: null,
 	ownTelaLinkCreatedAt: null,
 	ownTelaLinkMintSeq: 0,
@@ -54,7 +52,7 @@ const state = {
 	lastFocused: null,
 	errorRevisions: {},
 	sessionEpoch: 0,
-	regionReads: { instance: 0, cost: 0, queue: 0, queueDepth: 0, outputs: 0, status: 0, settings: 0, secrets: 0, sshKeys: 0, telaLinks: 0, jobs: 0, ownTelaLink: 0, jobLog: 0, controlLog: 0 },
+	regionReads: { instance: 0, cost: 0, queue: 0, queueDepth: 0, outputs: 0, status: 0, settings: 0, secrets: 0, sshKeys: 0, users: 0, jobs: 0, ownTelaLink: 0, jobLog: 0, controlLog: 0 },
 	renderedFields: {}
 };
 
@@ -104,7 +102,7 @@ function tableColumnCount(bodyId) {
 
 const QUEUE_COLUMNS = tableColumnCount("queueBody");
 const OUTPUTS_COLUMNS = tableColumnCount("outputsBody");
-const TELA_LINK_COLUMNS = tableColumnCount("telaLinksBody");
+const USER_COLUMNS = tableColumnCount("usersBody");
 
 function emptyStateRow(columnCount, message) {
 	const row = make("tr");
@@ -216,7 +214,8 @@ function dismissButton(onDismiss) {
 }
 
 // Every error line keeps the message it was given until the operator dismisses it, the session ends, or a retry of the action that wrote it comes back without an error of its own, which is the rule docs/deployment.md "Dashboard readings that are not faults" states.
-function setError(id, message) {
+// A line whose refusal carries rows of its own hands the dismissal to them, so dismissing the verdict takes the rows it explains with it.
+function setError(id, message, onDismiss) {
 	const node = $(id);
 	if (node === null) throw new Error(id + " is not an error line the page carries");
 	state.errorRevisions[id] = (state.errorRevisions[id] || 0) + 1;
@@ -231,6 +230,7 @@ function setError(id, message) {
 	node.appendChild(messageSpan);
 	node.appendChild(dismissButton(function () {
 		setError(id, "");
+		if (onDismiss) onDismiss();
 	}));
 	setHidden(node, false);
 }
@@ -331,7 +331,10 @@ function api(path, options) {
 					throw new Error("Session expired");
 				}
 				if (res.status === 403 && message === PASSWORD_CHANGE_REQUIRED_ERROR) showChange(true);
-				throw new Error(message);
+				const refusal = new Error(message);
+				// A secret test answers the checks it failed as rows of their own, so the refusal carries them beside its message instead of flattening them into it.
+				if (data && Array.isArray(data.failures)) refusal.failures = data.failures;
+				throw refusal;
 			}
 			return data;
 		});
@@ -406,6 +409,7 @@ function clearSession() {
 	setText($("queueDepth"), "");
 	setText($("recheckResult"), "");
 	clear($("recheckFailures"));
+	clear($("secretFailures"));
 	setText($("whoami"), "");
 	resetJobSelect();
 	clearSettingsForm();
@@ -420,7 +424,7 @@ function clearSession() {
 	state.queue = [];
 	state.queueDepth = null;
 	state.outputs = [];
-	state.telaUsers = [];
+	state.users = [];
 	state.sshKeys = [];
 	state.sshKeysLoaded = false;
 	state.sshKeysListingRead = false;
@@ -479,7 +483,7 @@ function resetOutputFilters() {
 function showLogin() {
 	state.user = null;
 	clearSession();
-	clearTelaLinks();
+	clearUsers();
 	clearOwnTelaLink();
 	clearErrors();
 	clearCredentials();
@@ -1057,6 +1061,8 @@ function loadStatus(errorSlot) {
 		withdrawRegionLoading($("statusView"));
 		setText($("statusView"), JSON.stringify(data, null, 2));
 		renderPrerequisites(data.prerequisites);
+		// The report rides back to the caller, which is what lets a secret change repaint the Admin view's prerequisite verdict from the probe that change started instead of leaving the last re-check's verdict standing.
+		return data.prerequisites;
 	}).catch(function (err) {
 		if (!isNewestRegionRead("status", seq)) return;
 		withdrawRegionLoading($("prereqInfo"));
@@ -1436,140 +1442,51 @@ function loadSecrets() {
 	});
 }
 
-// A listing answers with the state the server held when it handled the read, so the mint counter captured here tells the render which mints the answer can know about.
-function loadTelaLinks() {
-	const listingSeq = state.telaLinkMintSeq;
-	const seq = beginRegionRead("telaLinks");
-	showTableLoading($("telaLinksBody"), TELA_LINK_COLUMNS);
+// The Users table lists identity and role alone: each user mints and revokes their own Tela link in the Tela link view, and the administrative routes over another account's link stay where the API offers them.
+function loadUsers() {
+	const seq = beginRegionRead("users");
+	showTableLoading($("usersBody"), USER_COLUMNS);
 	return api("api/users").then(function (data) {
-		if (!isNewestRegionRead("telaLinks", seq)) return;
-		state.telaUsers = itemsOf(data, "users");
-		renderTelaLinks(listingSeq);
+		if (!isNewestRegionRead("users", seq)) return;
+		state.users = itemsOf(data, "users");
+		renderUsers();
 	}).catch(function (err) {
-		if (!isNewestRegionRead("telaLinks", seq)) return;
-		withdrawRegionLoading($("telaLinksBody"));
-		setError("telaLinksError", err.message);
+		if (!isNewestRegionRead("users", seq)) return;
+		withdrawRegionLoading($("usersBody"));
+		setError("usersError", err.message);
 	});
 }
 
-function telaLinkEntries() {
-	if (state.telaUsers.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
-	return state.telaUsers.map(function (user) {
+function userEntries() {
+	if (state.users.length === 0) return [{ key: EMPTY_STATE_KEY, empty: true }];
+	return state.users.map(function (user) {
 		return { key: user.id, user: user };
 	});
 }
 
-function renderTelaLinks(listingSeq) {
-	pruneTelaLinks(listingSeq);
-	reconcileKeyed($("telaLinksBody"), telaLinkEntries(), createUserRow, updateUserRow);
+function renderUsers() {
+	reconcileKeyed($("usersBody"), userEntries(), createUserRow, updateUserRow);
 }
 
-// A minted link is that account's Tela bearer secret, so it is dropped from the map and from the rows when the session ends: a row left in the DOM keeps its value for whoever signs in on this tab next.
-function clearTelaLinks() {
-	state.telaLinksByUser = {};
-	clear($("telaLinksBody"));
+// The Users table is this session's loaded answer, so ending a session clears the rows instead of leaving the previous account's user list on the page.
+function clearUsers() {
+	state.users = [];
+	clear($("usersBody"));
 }
 
-// The plaintext link is a bearer secret, so a listing drops the entries the server no longer backs: a deleted user, a revoked or reset secret, and a rotation another session performed each leave a link this page must stop showing and holding. A listing requested before a mint finished cannot know about that mint's secret, so it leaves the entry alone and the listing the mint itself starts decides the entry's fate.
-function pruneTelaLinks(listingSeq) {
-	const usersById = {};
-	state.telaUsers.forEach(function (user) {
-		usersById[user.id] = user;
-	});
-	Object.keys(state.telaLinksByUser).forEach(function (id) {
-		const entry = state.telaLinksByUser[id];
-		if (entry.mintSeq > listingSeq) return;
-		const user = usersById[id];
-		// The mint response records the creation time of the secret it minted, so a listing reporting another time, or no link at all, is a rotation or revocation this page did not perform.
-		if (user === undefined || entry.createdAt !== user.telaSecretCreatedAt) delete state.telaLinksByUser[id];
-	});
-}
-
-// A user row is built once with the reveal's field and copy button already in it, so a refresh shows or hides them instead of replacing the cell the operator is copying from.
 function createUserRow(entry) {
-	if (entry.empty) return [emptyStateRow(TELA_LINK_COLUMNS, "No users.")];
+	if (entry.empty) return [emptyStateRow(USER_COLUMNS, "No users.")];
 	const row = make("tr");
 	row.appendChild(make("td"));
 	row.appendChild(make("td"));
-	row.appendChild(make("td"));
-	const linkCell = make("td");
-	linkCell.appendChild(make("span"));
-	const linkInput = make("input", "mono");
-	linkInput.type = "text";
-	linkInput.readOnly = true;
-	linkCell.appendChild(linkInput);
-	linkCell.appendChild(document.createTextNode(" "));
-	const copy = make("button", "small", "Copy");
-	copy.type = "button";
-	copy.dataset.userAction = "copy";
-	linkCell.appendChild(copy);
-	row.appendChild(linkCell);
-	const actions = make("td");
-	const mint = make("button", "small", "Mint");
-	mint.type = "button";
-	mint.dataset.userAction = "rotate";
-	actions.appendChild(mint);
-	actions.appendChild(document.createTextNode(" "));
-	const revoke = make("button", "ghost small danger", "Revoke");
-	revoke.type = "button";
-	revoke.dataset.userAction = "revoke";
-	actions.appendChild(revoke);
-	row.appendChild(actions);
 	return [row];
 }
 
-// The plaintext link exists only in the response that minted it, so only a link minted in this page session is rendered; a link minted earlier shows that it exists, because the server keeps only its hash and cannot return it again.
 function updateUserRow(nodes, entry) {
 	if (entry.empty) return;
-	const user = entry.user;
 	const cells = nodes[0].cells;
-	setText(cells[0], user.username);
-	setText(cells[1], user.isAdmin ? "administrator" : "user");
-	setText(cells[2], user.disabled ? "disabled" : "active");
-	setClassName(cells[2], user.disabled ? "muted" : "");
-	const hasLink = Boolean(user.telaSecretCreatedAt);
-	const linkState = cells[3].children[0];
-	const linkInput = cells[3].children[1];
-	const copy = cells[3].children[2];
-	const minted = state.telaLinksByUser[user.id];
-	const revealed = minted !== undefined;
-	setHidden(linkState, revealed);
-	setHidden(linkInput, !revealed);
-	setHidden(copy, !revealed);
-	if (revealed) {
-		if (linkInput.value !== minted.link) linkInput.value = minted.link;
-	} else {
-		// The minted link is that account's bearer secret, so a row that no longer shows one keeps no copy of it in the page.
-		if (linkInput.value !== "") linkInput.value = "";
-		setText(linkState, hasLink ? "set" : "none");
-		setClassName(linkState, hasLink ? "ok" : "muted");
-	}
-	const linkLabel = "Tela link for " + user.username;
-	if (linkInput.getAttribute("aria-label") !== linkLabel) linkInput.setAttribute("aria-label", linkLabel);
-	const copyLabel = "Copy Tela link for " + user.username;
-	if (copy.getAttribute("aria-label") !== copyLabel) copy.setAttribute("aria-label", copyLabel);
-	const mint = cells[4].children[0];
-	const revoke = cells[4].children[1];
-	setText(mint, hasLink ? "Rotate" : "Mint");
-	setHidden(revoke, !hasLink);
-}
-
-// The row's buttons carry their user's id, so one listener on the body serves every row the reconcile keeps, reuses, or drops.
-function onUserAction(event) {
-	const button = event.target.closest("button[data-user-action]");
-	if (button === null) return;
-	const row = button.closest("tr");
-	if (row === null) return;
-	const id = row.dataset.key;
-	const action = button.dataset.userAction;
-	if (action === "rotate") rotateTelaSecret(button, id);
-	if (action === "revoke") revokeTelaSecret(button, id);
-	if (action === "copy") {
-		const minted = state.telaLinksByUser[id];
-		const linkInput = row.querySelector("input");
-		if (minted === undefined || linkInput === null) return;
-		copyTelaLink(linkInput, minted.link);
-	}
+	setText(cells[0], entry.user.username);
+	setText(cells[1], entry.user.isAdmin ? "administrator" : "user");
 }
 
 function onCreateUser(event) {
@@ -1594,7 +1511,7 @@ function onCreateUser(event) {
 			if (!isCurrentSession(epoch)) return;
 			clearCreateUserForm();
 			notice("User created.");
-			return loadTelaLinks();
+			return loadUsers();
 		}).catch(function (err) {
 			if (!isCurrentSession(epoch)) return;
 			setError("createUserError", err.message);
@@ -1606,47 +1523,6 @@ function clearCreateUserForm() {
 	$("newUsername").value = "";
 	$("newUserPassword").value = "";
 	$("newUserIsAdmin").checked = false;
-}
-
-function rotateTelaSecret(button, id) {
-	const errors = errorSnapshot(["telaLinksError"]);
-	const epoch = sessionEpoch();
-	return withBusyControl(button, function () {
-		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "POST" })
-			.then(function (data) {
-				if (!isCurrentSession(epoch)) return;
-				state.telaLinkMintSeq += 1;
-				state.telaLinksByUser[id] = {
-					link: data.link,
-					createdAt: typeof data.telaSecretCreatedAt === "string" ? data.telaSecretCreatedAt : null,
-					mintSeq: state.telaLinkMintSeq
-				};
-				notice("Link minted; copy it now. It cannot be shown again once the session ends.");
-				return loadTelaLinks();
-			})
-			.catch(function (err) {
-				if (!isCurrentSession(epoch)) return;
-				setError("telaLinksError", err.message);
-			});
-	}).then(function () { clearUnchangedErrors(errors); });
-}
-
-function revokeTelaSecret(button, id) {
-	const errors = errorSnapshot(["telaLinksError"]);
-	const epoch = sessionEpoch();
-	return withBusyControl(button, function () {
-		return api("api/users/" + encodeURIComponent(id) + "/tela-secret", { method: "DELETE" })
-			.then(function () {
-				if (!isCurrentSession(epoch)) return;
-				delete state.telaLinksByUser[id];
-				notice("Link revoked.");
-				return loadTelaLinks();
-			})
-			.catch(function (err) {
-				if (!isCurrentSession(epoch)) return;
-				setError("telaLinksError", err.message);
-			});
-	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function copyTelaLink(input, link) {
@@ -1780,7 +1656,7 @@ function loadSettings() {
 		.then(function (data) {
 			if (!isNewestRegionRead("settings", seq)) return;
 			renderSettings(data.runtime);
-			return Promise.all([loadSshKeys(), loadSecrets(), loadTelaLinks()]);
+			return Promise.all([loadSshKeys(), loadSecrets(), loadUsers()]);
 		})
 		.catch(function (err) {
 			if (!isNewestRegionRead("settings", seq)) return;
@@ -1790,7 +1666,7 @@ function loadSettings() {
 
 // Reload re-checks the prerequisites as well as re-reading the Admin view, because the reason a registration failed is what an operator comes back to the Admin view to retry; the re-check runs beside the view read so the form repaints without waiting on the vendor, and its outcome lands in the result line or the view's error slot.
 function reloadSettings() {
-	const errors = errorSnapshot(["settingsError", "secretsError", "sshKeysError", "telaLinksError"]);
+	const errors = errorSnapshot(["settingsError", "secretsError", "sshKeysError", "usersError"]);
 	return withBusyControl($("refreshSettings"), function () {
 		return Promise.all([recheckPrerequisitesInSettings(), loadSettings()]);
 	}).then(function () {
@@ -1900,43 +1776,75 @@ function recheckPrerequisitesInSettings() {
 	});
 }
 
+// A save answers 400 with the checks its test failed, one row each, so a token that lacks a permission reads as that check rather than as one run-on line; the rows sit under the Secrets card and are keyed by check name, so a retry rewrites only the rows whose text changed.
+function renderSecretFailures(failures) {
+	const rows = (Array.isArray(failures) ? failures : [])
+		.filter(function (entry) { return Boolean(entry); })
+		.map(function (entry) { return { key: entry.check, name: entry.check, detail: entry.detail || "" }; });
+	reconcileKeyed($("secretFailures"), rows, function () {
+		const row = make("li", "check-failure");
+		row.appendChild(make("span", "check-failure-name"));
+		row.appendChild(make("span", "check-failure-detail"));
+		return [row];
+	}, function (nodes, entry) {
+		setText(nodes[0].children[0], entry.name);
+		setText(nodes[0].children[1], entry.detail);
+	});
+}
+
+// Every reading the page holds was derived from the credential that just changed, so the prerequisites, the instance, availability and cost, the account's SSH keys, and the Secrets rows are all re-read before they are shown again, and the Admin view's prerequisite verdict is repainted from the report that re-probe produced; each region keeps what it already shows while the read is in flight, so nothing on the page bounces.
+function refreshAfterSecretChange() {
+	return Promise.all([
+		loadSecrets(),
+		loadSshKeys(),
+		loadInstance(),
+		loadStatus("secretsError").then(function (prerequisites) {
+			if (prerequisites) renderRecheckResult(prerequisites);
+		})
+	]);
+}
+
 function saveSecret(button, name) {
 	const input = $("secretValue-" + name);
 	const value = input.value;
 	if (!value) {
-		setError("settingsError", "Enter a value for " + name + ".");
+		setError("secretsError", "Enter a value for " + name + ".");
 		return Promise.resolve();
 	}
-	const errors = errorSnapshot(["settingsError", "secretsError"]);
+	const errors = errorSnapshot(["secretsError"]);
 	const epoch = sessionEpoch();
 	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "PUT", json: { value: value } })
 			.then(function () {
 				if (!isCurrentSession(epoch)) return;
 				input.value = "";
+				renderSecretFailures([]);
 				notice(name + " saved.");
-				return loadSecrets();
+				return refreshAfterSecretChange();
 			})
 			.catch(function (err) {
 				if (!isCurrentSession(epoch)) return;
-				setError("settingsError", err.message);
+				// The credential stays in the field so the operator can correct it, and a refusal the test gave carries the checks it failed, which the credential line's own dismissal takes with it.
+				setError("secretsError", err.message, function () { renderSecretFailures([]); });
+				renderSecretFailures(err.failures);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });
 }
 
 function deleteSecret(button, name) {
-	const errors = errorSnapshot(["settingsError", "secretsError"]);
+	const errors = errorSnapshot(["secretsError"]);
 	const epoch = sessionEpoch();
 	return withBusyControl(button, function () {
 		return api("api/settings/secrets/" + encodeURIComponent(name), { method: "DELETE" })
 			.then(function () {
 				if (!isCurrentSession(epoch)) return;
+				renderSecretFailures([]);
 				notice(name + " deleted.");
-				return loadSecrets();
+				return refreshAfterSecretChange();
 			})
 			.catch(function (err) {
 				if (!isCurrentSession(epoch)) return;
-				setError("settingsError", err.message);
+				setError("secretsError", err.message);
 			});
 	}).then(function () { clearUnchangedErrors(errors); });
 }
@@ -2006,7 +1914,6 @@ function wire() {
 	});
 	$("queueBody").addEventListener("click", onQueueAction);
 	$("outputsBody").addEventListener("click", onOutputAction);
-	$("telaLinksBody").addEventListener("click", onUserAction);
 	$("refreshTelaLink").addEventListener("click", reloadOwnTelaLink);
 	$("rotateTelaLinkBtn").addEventListener("click", rotateOwnTelaLink);
 	$("revokeTelaLinkBtn").addEventListener("click", revokeOwnTelaLink);

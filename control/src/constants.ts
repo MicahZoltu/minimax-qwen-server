@@ -82,6 +82,7 @@ export interface ControlConstants {
 		teardownScript: string;
 		statusScript: string;
 		telaImage: string;
+		modelRepositories: readonly string[];
 	};
 }
 
@@ -123,5 +124,7 @@ export const controlConstants: ControlConstants = {
 		statusScript: "host/status.sh",
 		// The published engine image the instance pulls at boot; it mirrors `TELA_IMAGE` in `host/env.sh` because the host scripts cannot read TypeScript, and review holds the two equal.
 		telaImage: "ghcr.io/micahzoltu/tela:latest@sha256:11f079c045065fb80f914c9e609122c0ddeb9487a4561f6ad66706a919711d93",
+		// The Hugging Face repositories the host payload downloads its model weights from, which mirror the repositories `TELA_HF_DOWNLOADS` in `host/env.sh` lists because the host scripts cannot read TypeScript and review holds the two equal; the candidate Hugging Face token test reads them so a token that cannot reach a repository a launch needs is refused before it is stored.
+		modelRepositories: ["ideogram-ai/Ideogram-4.6-dev-Comfy", "Comfy-Org/MiniMax-H3"],
 	},
 };

@@ -20,6 +20,7 @@ import type {
 	Admission,
 	BillingClient,
 	CancelOutcome,
+	CredentialTester,
 	Dispatcher,
 	EngineHealthProbe,
 	Job,
@@ -58,6 +59,8 @@ export interface AppContext extends RouterContext {
 	router: Router<AppContext>;
 	massed: MassedClient;
 	billing: BillingClient;
+	// A secret is put to the vendor that issues it before it is stored, so the dashboard refuses a credential that does not work or lacks a permission the deployment depends on.
+	credentials: CredentialTester;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: JobStore;
@@ -99,6 +102,7 @@ export interface AppContextDeps {
 	sse: SseHub;
 	massed: MassedClient;
 	billing: BillingClient;
+	credentials: CredentialTester;
 	ssh: SshTransport;
 	tunnels: Tunnel;
 	queue: JobStore;
