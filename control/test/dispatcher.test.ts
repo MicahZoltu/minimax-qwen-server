@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
 import {
 	QueueDispatcher,
 	type AdapterRegistry,
@@ -19,7 +18,8 @@ import {
 	type OutputWriter,
 } from "../src/models/support.ts";
 import { removeJobOutputs } from "../src/outputs/removal.ts";
-import { createStagedInputDiscarder, type StagedInputDiscard } from "../src/staged-inputs.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
+import { createStagedInputBytes, createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import type {
 	AdapterContext,
 	AdapterHandle,
@@ -182,7 +182,7 @@ class FakeHub implements EventSink {
 const OUTPUTS_DIR = "/tmp/control-test/outputs";
 
 let db: Store;
-let store: DbQueueStore;
+let store: JobStore;
 let userId: number;
 let tracker: RunTracker;
 let admission: FakeAdmission;
@@ -195,8 +195,8 @@ function makeDispatcher(
 	options: {
 		config?: Record<string, unknown>;
 		clock?: () => number;
-		store?: QueueStore;
-		discardStaged?: (job: Job) => Promise<StagedInputDiscard>;
+		store?: JobStore;
+		discardStaged?: (job: Job) => void;
 		discardOutputs?: (jobId: string) => Promise<void>;
 		logger?: Logger;
 	} = {},
@@ -214,10 +214,10 @@ function makeDispatcher(
 		logger,
 		fetch: throwingFetch,
 		clock: options.clock ?? (() => Date.now()),
-		discardStaged: options.discardStaged ?? (async () => ({ kind: "discarded" as const })),
+		discardStaged: options.discardStaged ?? (() => {}),
 		discardOutputs:
 			options.discardOutputs ??
-			((jobId) => removeJobOutputs({ store: db, files, outputsDir: OUTPUTS_DIR, logger }, jobId)),
+			((jobId) => removeJobOutputs({ store: db, jobs: queueStore, files, outputsDir: OUTPUTS_DIR, logger }, jobId)),
 		outputsDir: OUTPUTS_DIR,
 		config: { pollIntervalMs: 1_000_000, backoffBaseMs: 0, ...options.config },
 	});
@@ -257,7 +257,7 @@ async function drain(dispatcher: QueueDispatcher, max = 50): Promise<void> {
 beforeEach(() => {
 	db = Store.open(":memory:");
 	userId = 1;
-	store = new DbQueueStore(db);
+	store = createJobStore({ now: () => Date.now() });
 	tracker = { active: 0, maxActive: 0, events: [], preflights: [], releases: [] };
 	admission = new FakeAdmission();
 	instance = new FakeInstance();
@@ -505,7 +505,7 @@ describe("dispatcher resumability", () => {
 		const dispatcher = makeDispatcher({ get: () => adapter });
 		const a = enqueue("tela");
 		store.setStatus(a, "running");
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		instance.value = "booting";
 
 		dispatcher.start();
@@ -522,7 +522,7 @@ describe("dispatcher resumability", () => {
 		);
 		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		instance.value = "booting";
 
 		dispatcher.start();
@@ -540,7 +540,7 @@ describe("dispatcher resumability", () => {
 		);
 		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		plan.set(a, ["completed"]);
 
 		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
@@ -558,8 +558,8 @@ describe("dispatcher resumability", () => {
 		);
 		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
-		db.markRunningJobsInterrupted();
-		db.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		store.markRunningJobsInterrupted();
+		store.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
 		plan.set(a, ["completed"]);
 
 		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
@@ -576,7 +576,7 @@ describe("dispatcher resumability", () => {
 		);
 		const a = enqueue("tela");
 		store.setStatus(a, "running");
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 
 		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
 		expect(store.get(a)?.status).toBe("queued");
@@ -590,9 +590,9 @@ describe("dispatcher resumability", () => {
 		const b = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
 		store.setStatus(b, "running", { remoteId: "remote-b" });
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		// A row the delete left reading interrupted is the first job the loop acts on, which is what gives the later delete its window.
-		db.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		store.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
 		plan.set(b, ["completed"]);
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
@@ -600,7 +600,7 @@ describe("dispatcher resumability", () => {
 				config: { resumeInterrupted: true },
 				discardStaged: async (job) => {
 					// The delete of the later job lands while this cleanup awaits, which is the window the list of interrupted jobs is stale for.
-					if (job.id === a) db.markJobDeleted(b);
+					if (job.id === a) store.markJobDeleted(b);
 					return { kind: "discarded" as const };
 				},
 			},
@@ -632,8 +632,8 @@ describe("dispatcher resumability", () => {
 		store.setStatus(requeued, "running");
 		const deleted = enqueue("tela");
 		store.setStatus(deleted, "running", { remoteId: "remote-deleted" });
-		db.markRunningJobsInterrupted();
-		db.updateJob(deleted, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		store.markRunningJobsInterrupted();
+		store.updateJob(deleted, { deletedAt: "2026-01-02T00:00:00.000Z" });
 		admission.result = { ok: false, reason: "vram", detail: "hold" };
 
 		dispatcher.start();
@@ -652,7 +652,7 @@ describe("dispatcher resumability", () => {
 		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			// The row leaves interrupted while the adapter re-establishes its handle, which is the window the guarded write closes.
 			onResume: (job) => {
-				db.markJobDeleted(job.id);
+				store.markJobDeleted(job.id);
 			},
 		});
 		const dispatcher = makeDispatcher(
@@ -661,7 +661,7 @@ describe("dispatcher resumability", () => {
 		);
 		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 
 		expect(await dispatcher.resumeInterruptedJobs()).toBe(0);
 
@@ -790,8 +790,7 @@ describe("dispatcher retry classification", () => {
 	});
 
 	test("a terminal failure spends the attempt budget and releases the job's staged inputs", async () => {
-		const files = new FakeFileAccess();
-		const inputsRoot = "/tmp/control-test/inputs";
+		const stagedInputs = createStagedInputBytes();
 		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
 			submitError: new AdapterError("bad parameters", { status: 422, retryable: false }),
 		});
@@ -799,7 +798,7 @@ describe("dispatcher retry classification", () => {
 			{ get: () => adapter },
 			{
 				config: { maxAttempts: 3 },
-				discardStaged: createStagedInputDiscarder(files, inputsRoot, db),
+				discardStaged: createStagedInputDiscarder(stagedInputs, store),
 			},
 		);
 		const job = store.enqueue({
@@ -813,13 +812,13 @@ describe("dispatcher retry classification", () => {
 				],
 			},
 		});
-		files.files.set(`${inputsRoot}/ref-a`, new Uint8Array([1]));
+		stagedInputs.store("ref-a", new Uint8Array([1]));
 
 		await dispatcher.pump();
 
 		expect(store.get(job.id)?.status).toBe("failed");
 		expect(store.get(job.id)?.attempt).toBe(3);
-		expect(files.files.has(`${inputsRoot}/ref-a`)).toBe(false);
+		expect(stagedInputs.read("ref-a")).toBeNull();
 		expect(store.get(job.id)?.params.inputs).toBeUndefined();
 		expect(store.get(job.id)?.params.request).toEqual({ prompt: "a fox" });
 	});
@@ -908,20 +907,20 @@ describe("dispatcher retry classification", () => {
 	});
 
 	test("claims the head transactionally through claimNext", async () => {
-		class CountingStore extends DbQueueStore {
-			claims = 0;
-			override claimNext(): Job | null {
-				this.claims += 1;
-				return super.claimNext();
-			}
-		}
-		const counting = new CountingStore(db);
+		let claims = 0;
+		const counting: JobStore = {
+			...store,
+			claimNext: () => {
+				claims += 1;
+				return store.claimNext();
+			},
+		};
 		const adapter = new ScriptedAdapter("tela", tracker, new Map());
 		const dispatcher = makeDispatcher({ get: () => adapter }, { store: counting });
 		enqueue("tela");
 
 		await drain(dispatcher);
-		expect(counting.claims).toBe(1);
+		expect(claims).toBe(1);
 	});
 });
 
@@ -1027,18 +1026,19 @@ describe("dispatcher failure backoff and cleanup", () => {
 	test("arms no backoff when the guarded retry write is refused", async () => {
 		let now = 1_000_000;
 		let refuseRetry = true;
-		class RefusingStore extends DbQueueStore {
-			override setStatus(id: string, status: NonTerminalJobStatus, patch: JobPatch = {}): boolean {
+		const refusing: JobStore = {
+			...store,
+			setStatus: (id: string, status: NonTerminalJobStatus, patch: JobPatch = {}): boolean => {
 				if (refuseRetry) return false;
-				return super.setStatus(id, status, patch);
-			}
-		}
+				return store.setStatus(id, status, patch);
+			},
+		};
 		const options: ScriptedOptions = { submitError: adapterError("service unavailable", 503) };
 		const adapter = new ScriptedAdapter("tela", tracker, new Map(), options);
 		const dispatcher = makeDispatcher(
 			{ get: () => adapter },
 			{
-				store: new RefusingStore(db),
+				store: refusing,
 				clock: () => now,
 				config: { backoffBaseMs: 1000, backoffMaxMs: 8000 },
 			},
@@ -1153,7 +1153,7 @@ describe("dispatcher cancellation", () => {
 
 	test("stops the run when a delete lands while submit is in flight", async () => {
 		const adapter = new RacingSubmitAdapter((job) => {
-			db.markJobDeleted(job.id);
+			store.markJobDeleted(job.id);
 		});
 		const dispatcher = makeDispatcher({ get: () => adapter });
 		const a = enqueue("tela");
@@ -1196,7 +1196,7 @@ describe("dispatcher cancellation", () => {
 			finishCancel: (() => void) | null = null;
 			async preflight(): Promise<void> {}
 			async submit(job: Job): Promise<AdapterHandle> {
-				db.markJobDeleted(job.id);
+				store.markJobDeleted(job.id);
 				return { jobId: job.id, model: "tela", remoteId: `remote-${job.id}` };
 			}
 			async poll(): Promise<AdapterProgress> {
@@ -1456,7 +1456,7 @@ describe("dispatcher terminal ownership", () => {
 
 		const pump = dispatcher.pump();
 		await until(() => adapter.collecting);
-		if (db.markJobDeleted(a) === null) throw new Error("expected the enqueued job");
+		if (store.markJobDeleted(a) === null) throw new Error("expected the enqueued job");
 		adapter.finishCollect();
 		await pump;
 
@@ -1503,7 +1503,7 @@ describe("dispatcher interrupted-job recovery", () => {
 		const dispatcher = makeDispatcher({ get: () => adapter }, { config: { resumeInterrupted: true } });
 		const a = enqueue("tela");
 		store.setStatus(a, "running", { remoteId: "remote-a" });
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		plan.set(a, ["completed"]);
 
 		await dispatcher.pump();
@@ -1518,39 +1518,13 @@ describe("dispatcher interrupted-job recovery", () => {
 		const dispatcher = makeDispatcher({ get: () => adapter }, { config: { resumeInterrupted: true } });
 		const a = enqueue("tela");
 		store.setStatus(a, "running");
-		db.markRunningJobsInterrupted();
+		store.markRunningJobsInterrupted();
 		admission.result = { ok: false, reason: "vram", detail: "hot" };
 
 		await dispatcher.pump();
 
 		expect(store.get(a)?.status).toBe("queued");
 		expect(store.get(a)?.attempt).toBe(1);
-	});
-});
-
-describe("dispatcher cleanup failures", () => {
-	test("logs a failing staged-input cleanup instead of letting it escape", async () => {
-		const lines: string[] = [];
-		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
-			submitError: adapterError("service unavailable", 503),
-		});
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{
-				config: { maxAttempts: 1 },
-				logger: new Logger("warn", (line) => lines.push(line), null),
-				discardStaged: async () => {
-					throw new Error("params write failed");
-				},
-			},
-		);
-		const a = enqueue("tela");
-
-		await dispatcher.pump();
-		await new Promise((resolve) => setImmediate(resolve));
-
-		expect(store.get(a)?.status).toBe("failed");
-		expect(lines.some((line) => line.includes("staged input cleanup failed") && line.includes("params write failed"))).toBe(true);
 	});
 });
 

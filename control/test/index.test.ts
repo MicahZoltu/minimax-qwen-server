@@ -9,7 +9,7 @@ import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedAuthError } from "../src/massed/types.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
@@ -45,6 +45,7 @@ import {
 } from "./fakes.ts";
 
 let store: Store;
+let jobs: JobStore;
 
 interface Built {
 	deps: AppDeps;
@@ -58,7 +59,7 @@ interface Built {
 }
 
 function makeDeps(overrides: Partial<AppDeps> = {}): Built {
-	const queue = new DbQueueStore(store);
+	const queue = jobs;
 	const dispatcher = new FakeDispatcher(queue);
 	const tunnels = new FakeTunnel();
 	const provisioner = new FakeProvisioner();
@@ -122,6 +123,7 @@ function sshKeyItem(report: PrerequisiteReport | null): { ok: boolean; detail: s
 
 beforeEach(() => {
 	store = Store.open(":memory:");
+	jobs = createJobStore({ now: () => Date.now() });
 });
 
 afterEach(() => {
@@ -184,18 +186,18 @@ describe("buildApp wiring", () => {
 
 	test("marks running jobs interrupted on boot", async () => {
 		const user = { id: 1 };
-		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		store.moveJob(job.id, "running");
+		const job = jobs.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
+		jobs.setStatus(job.id, "running");
 
 		const { deps } = makeDeps();
 		await buildApp(deps);
-		expect(store.getJob(job.id)?.status).toBe("interrupted");
+		expect(jobs.get(job.id)?.status).toBe("interrupted");
 	});
 
 	test("reconciles available outputs with missing files on boot", async () => {
 		const user = { id: 1 };
-		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		store.moveJob(job.id, "completed");
+		const job = jobs.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
+		jobs.settle(job.id, "completed");
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: user.id,
@@ -212,57 +214,7 @@ describe("buildApp wiring", () => {
 		await buildApp(deps);
 
 		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(store.getJob(job.id)?.status).toBe("completed");
-	});
-
-	test("prunes staged inputs that no job still needs and keeps those a still-runnable job may reuse", async () => {
-		const files = new FakeFileAccess();
-		const paths = makePaths("/control-test");
-		const orphan = join(paths.inputs, "orphan-ref");
-		const cancelled = join(paths.inputs, "cancelled-ref");
-		const failed = join(paths.inputs, "failed-ref");
-		const live = join(paths.inputs, "live-ref");
-		files.files.set(orphan, new Uint8Array([1]));
-		files.files.set(cancelled, new Uint8Array([2]));
-		files.files.set(failed, new Uint8Array([3]));
-		files.files.set(live, new Uint8Array([4]));
-		const user = { id: 1 };
-		const record = (ref: string) => ({
-			index: 0,
-			ref,
-			mime: "image/png",
-			target: "first_frame",
-			ownerUserId: user.id,
-		});
-		const cancelledJob = store.enqueue({
-			ownerUserId: user.id,
-			model: "tela",
-			kind: "v",
-			params: { request: { prompt: "x" }, inputs: [record("cancelled-ref")] },
-		});
-		store.moveJob(cancelledJob.id, "cancelled");
-		const failedJob = store.enqueue({
-			ownerUserId: user.id,
-			model: "tela",
-			kind: "v",
-			params: { request: { prompt: "x" }, inputs: [record("failed-ref")] },
-		});
-		store.moveJob(failedJob.id, "failed", { attempt: 0 });
-		const interruptedJob = store.enqueue({
-			ownerUserId: user.id,
-			model: "tela",
-			kind: "v",
-			params: { request: { prompt: "x" }, inputs: [record("live-ref")] },
-		});
-		store.moveJob(interruptedJob.id, "interrupted");
-
-		const { deps } = makeDeps({ files, paths });
-		await buildApp(deps);
-
-		expect(files.files.has(orphan)).toBe(false);
-		expect(files.files.has(cancelled)).toBe(false);
-		expect(files.files.has(failed)).toBe(false);
-		expect(files.files.has(live)).toBe(true);
+		expect(jobs.get(job.id)?.status).toBe("completed");
 	});
 
 	test("presents the deployment's stored engine api key to the engine health probe after a restart", async () => {

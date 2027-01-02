@@ -19,7 +19,7 @@ import {
 	toInstanceView,
 } from "../src/provisioner/instance.ts";
 import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import {
 	createHostDelivery,
 	hostStateRecordPath,
@@ -428,6 +428,7 @@ function makeConstants(overrides: Partial<ControlConstants> = {}): ControlConsta
 }
 
 let db: Store;
+let jobs: JobStore;
 let clock: FakeClock;
 let massed: FakeMassed;
 let ssh: FakeSsh;
@@ -521,7 +522,7 @@ function makeProvisioner(
 // The watchdog tick the running control plane drives, over the real provisioner; the host teardown is skipped unless a test passes the transport that carries it, because most of these tests are about what the tick decides and what the record keeps.
 function watchdogFor(provisioner: InstanceProvisioner, teardownSsh: SshTransport | null = null): IdleWatchdog {
 	return new IdleWatchdog({
-		queue: new DbQueueStore(db),
+		queue: jobs,
 		activity: { lastActivityAt: () => null, lastActivityPerUser: () => new Map() },
 		hub,
 		provisioner,
@@ -546,6 +547,7 @@ function unreachableSsh(): SshTransport {
 
 beforeEach(() => {
 	db = Store.open(":memory:");
+	jobs = createJobStore({ now: () => Date.now() });
 	clock = new FakeClock();
 	massed = new FakeMassed();
 	ssh = new FakeSsh();
@@ -1805,8 +1807,8 @@ describe("InstanceProvisioner failure modes", () => {
 
 	test("restarts while a job is running", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
-		const job = db.enqueue({ ownerUserId: 1, model: "tela", kind: "t2va", params: {} });
-		db.moveJob(job.id, "running");
+		const job = jobs.enqueue({ ownerUserId: 1, model: "tela", kind: "t2va", params: {} });
+		jobs.setStatus(job.id, "running");
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const provisioner = makeProvisioner();

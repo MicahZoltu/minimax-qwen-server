@@ -10,12 +10,17 @@ export interface OutputRemovalFiles {
 export interface OutputRemovalStore {
 	listOutputs(filter: OutputFilter): Output[];
 	deleteOutput(id: number): boolean;
-	getJob(id: string): Job | null;
+}
+
+// The job that collected an output lives in the in-memory job store, so removing the output clears the job's reference to it through this port.
+export interface OutputRemovalJobStore {
+	get(id: string): Job | null;
 	updateJob(id: string, patch: JobPatch): void;
 }
 
 export interface OutputRemovalDeps {
 	store: OutputRemovalStore;
+	jobs: OutputRemovalJobStore;
 	files: OutputRemovalFiles;
 	outputsDir: string;
 	logger: { warn(message: string, fields?: LogFields): void };
@@ -44,9 +49,9 @@ export async function removeStoredOutput(
 	}
 	if (!deps.store.deleteOutput(output.id)) return { kind: "not-found" };
 	if (output.jobId !== null) {
-		const job = deps.store.getJob(output.jobId);
+		const job = deps.jobs.get(output.jobId);
 		if (job !== null && job.outputId === output.id) {
-			deps.store.updateJob(job.id, { outputId: null });
+			deps.jobs.updateJob(job.id, { outputId: null });
 		}
 	}
 	return { kind: "removed" };

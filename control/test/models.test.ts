@@ -28,15 +28,9 @@ const excerptDeadlineDue: () => ReadDeadline = () => ({ at: 0, now: () => 0 });
 const writtenFiles = new Map<string, Uint8Array>();
 const stagedFiles = new Map<string, Uint8Array>();
 
-// The adapter reaches the filesystem only through the leaves it is given, so the test supplies in-memory ones instead of mocking a module.
+// The adapter reaches the staged bytes only through the reader it is given, so the test supplies its own map instead of reaching for the control plane's.
 const stagedInputFiles: StagedInputReader = {
-	readFile: async (path) => {
-		const bytes = stagedFiles.get(path);
-		if (bytes === undefined) {
-			throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
-		}
-		return bytes;
-	},
+	read: (ref) => stagedFiles.get(ref) ?? null,
 };
 
 const outputWriter: OutputWriter = async (dir, filename, bytes) => {
@@ -132,7 +126,7 @@ function makeAdapter(
 		apiKey?: () => string | null;
 		sleep?: (ms: number) => Promise<void>;
 		logger?: Logger;
-		stagedFiles?: StagedInputReader;
+		stagedInputs?: StagedInputReader;
 		excerptReadDeadline?: () => ReadDeadline;
 	} = {},
 ): TelaAdapter {
@@ -142,8 +136,7 @@ function makeAdapter(
 		apiKey: overrides.apiKey ?? (() => API_KEY),
 		fetch: fetchImpl,
 		sleep: overrides.sleep ?? (async () => {}),
-		inputsDir: "/staged",
-		stagedFiles: overrides.stagedFiles ?? stagedInputFiles,
+		stagedInputs: overrides.stagedInputs ?? stagedInputFiles,
 		excerptReadDeadline: overrides.excerptReadDeadline ?? excerptDeadlineNotDue,
 		writeOutput: outputWriter,
 		logger: overrides.logger ?? silentLog,
@@ -160,8 +153,7 @@ describe("tela adapter", () => {
 			apiKey: () => API_KEY,
 			fetch: tela.fetch,
 			sleep: async () => {},
-			inputsDir: "/staged",
-			stagedFiles: stagedInputFiles,
+				stagedInputs: stagedInputFiles,
 			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput: outputWriter,
 			logger: silentLog,
@@ -215,9 +207,9 @@ describe("tela adapter", () => {
 	});
 
 	test("injects staged inputs into the request body as data URIs", async () => {
-		stagedFiles.set("/staged/first", new Uint8Array([1, 2, 3]));
-		stagedFiles.set("/staged/last", new Uint8Array([4, 5]));
-		stagedFiles.set("/staged/ref-a", new Uint8Array([6]));
+		stagedFiles.set("first", new Uint8Array([1, 2, 3]));
+		stagedFiles.set("last", new Uint8Array([4, 5]));
+		stagedFiles.set("ref-a", new Uint8Array([6]));
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -246,7 +238,7 @@ describe("tela adapter", () => {
 	});
 
 	test("passes the prompt through verbatim alongside a staged input", async () => {
-		stagedFiles.set("/staged/single", new Uint8Array([1]));
+		stagedFiles.set("single", new Uint8Array([1]));
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -275,7 +267,7 @@ describe("tela adapter", () => {
 		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
 		const draft = parsed.inputs[0];
 		if (draft === undefined) throw new Error("expected one staged input");
-		stagedFiles.set("/staged/ref-a", draft.bytes);
+		stagedFiles.set("ref-a", draft.bytes);
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -316,8 +308,8 @@ describe("tela adapter", () => {
 		if (parsed.kind !== "ok") throw new Error(`expected a valid request, got ${parsed.message}`);
 		const [firstDraft, secondDraft] = parsed.inputs;
 		if (firstDraft === undefined || secondDraft === undefined) throw new Error("expected two staged inputs");
-		stagedFiles.set("/staged/ref-a", firstDraft.bytes);
-		stagedFiles.set("/staged/ref-b", secondDraft.bytes);
+		stagedFiles.set("ref-a", firstDraft.bytes);
+		stagedFiles.set("ref-b", secondDraft.bytes);
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -357,9 +349,9 @@ describe("tela adapter", () => {
 	});
 
 	test("reassembles a job row written before positions were recorded", async () => {
-		stagedFiles.set("/staged/first", new Uint8Array([1]));
-		stagedFiles.set("/staged/ref-a", new Uint8Array([2]));
-		stagedFiles.set("/staged/ref-b", new Uint8Array([3]));
+		stagedFiles.set("first", new Uint8Array([1]));
+		stagedFiles.set("ref-a", new Uint8Array([2]));
+		stagedFiles.set("ref-b", new Uint8Array([3]));
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -389,7 +381,7 @@ describe("tela adapter", () => {
 	});
 
 	test("restores a staged refs value that arrived as a bare data URI string", async () => {
-		stagedFiles.set("/staged/only", new Uint8Array([1]));
+		stagedFiles.set("only", new Uint8Array([1]));
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
 			[[/\/v1\/videos$/, () => Response.json({ id: "vid-1", status: "queued" }, { status: 202 })]],
@@ -555,8 +547,7 @@ describe("tela adapter", () => {
 				apiKey: () => API_KEY,
 				fetch: fetchImpl,
 				sleep: async () => {},
-				inputsDir: "/staged",
-				stagedFiles: stagedInputFiles,
+						stagedInputs: stagedInputFiles,
 				excerptReadDeadline: excerptDeadlineNotDue,
 				writeOutput: outputWriter,
 				logger: silentLog,
@@ -592,8 +583,7 @@ describe("tela adapter", () => {
 			apiKey: () => API_KEY,
 			fetch: fetchImpl,
 			sleep: async () => {},
-			inputsDir: "/staged",
-			stagedFiles: stagedInputFiles,
+				stagedInputs: stagedInputFiles,
 			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput: outputWriter,
 			logger: silentLog,
@@ -629,8 +619,7 @@ describe("tela adapter", () => {
 			apiKey: () => API_KEY,
 			fetch: fetchImpl,
 			sleep: async () => {},
-			inputsDir: "/staged",
-			stagedFiles: stagedInputFiles,
+				stagedInputs: stagedInputFiles,
 			excerptReadDeadline: excerptDeadlineNotDue,
 			writeOutput,
 			logger: new Logger("warn", (line) => lines.push(line), null),
@@ -754,23 +743,10 @@ describe("malformed tela responses", () => {
 		).rejects.toThrow(AdapterError);
 	});
 
-	test("submit rejects staged references that are not one file name, another owner's references, and unreadable staged files", async () => {
+	test("submit rejects another owner's staged references and a reference it holds no bytes for", async () => {
 		const fetchImpl = fakeFetch([]);
 		const adapter = makeAdapter(fetchImpl);
-		stagedFiles.set("/staged/0.png", new Uint8Array([1]));
-		for (const ref of ["../0.png", "../../etc/passwd", "nested/0.png", "/etc/passwd"]) {
-			await expect(
-				adapter.submit(
-					makeJob({
-						params: {
-							request: { prompt: "x" },
-							inputs: [{ index: 0, ref, mime: "image/png", target: "first_frame", ownerUserId: 7 }],
-						},
-					}),
-					makeCtx(fetchImpl),
-				),
-			).rejects.toThrow(AdapterError);
-		}
+		stagedFiles.set("0.png", new Uint8Array([1]));
 		await expect(
 			adapter.submit(
 				makeJob({
@@ -795,29 +771,7 @@ describe("malformed tela responses", () => {
 			.catch((caught: unknown) => caught);
 		expect(unreadable).toBeInstanceOf(AdapterError);
 		if (!(unreadable instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(unreadable.message).not.toContain("/staged/missing");
-	});
-
-	test("a staged-input reader failure that is not a filesystem error propagates", async () => {
-		const fetchImpl = fakeFetch([]);
-		const brokenReader: StagedInputReader = {
-			readFile: async () => {
-				throw new TypeError("the injected reader is broken");
-			},
-		};
-		const adapter = makeAdapter(fetchImpl, { stagedFiles: brokenReader });
-		const error: unknown = await adapter
-			.submit(
-				makeJob({
-					params: {
-						request: { prompt: "x" },
-						inputs: [{ index: 0, ref: "0.png", mime: "image/png", target: "first_frame", ownerUserId: 7 }],
-					},
-				}),
-				makeCtx(fetchImpl),
-			)
-			.catch((caught: unknown) => caught);
-		expect(error).toBeInstanceOf(TypeError);
+		expect(unreadable.message).not.toContain("missing");
 	});
 
 	test("submit classifies a non-2xx response from its status", async () => {

@@ -52,7 +52,7 @@ export function randomIdBits(): bigint {
 	return rand;
 }
 
-// newId is a zero-argument export for callers outside Store, so it is backed by a process-wide generator; Store holds its own instance so job ids are not shared global state.
+// newId is a zero-argument export for callers that only need one opaque id, so it is backed by a process-wide generator; the job store holds its own instance so job ids are not shared global state.
 const standaloneIdGenerator = createIdGenerator({
 	now: () => Date.now(),
 	randomBits: randomIdBits,

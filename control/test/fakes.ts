@@ -5,12 +5,12 @@ import type { ConfigFileAccess } from "../src/config-files.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
 import type { Store } from "../src/db.ts";
+import type { JobStore } from "../src/jobs.ts";
 import { createLoginAttempts } from "../src/login-attempts.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
@@ -21,6 +21,7 @@ import {
 } from "../src/provisioner/control-key.ts";
 import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
+import { createStagedInputBytes, type StagedInputBytes } from "../src/staged-inputs.ts";
 import { createRuntimeSettingsStore, defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
@@ -73,7 +74,6 @@ export function makePaths(tmp: string): Paths {
 		control: CONTROL_DIR,
 		data,
 		secrets,
-		inputs: join(tmp, "inputs"),
 		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
 		dbPath: join(tmp, "control.sqlite"),
@@ -738,10 +738,12 @@ export interface Harness {
 	fetch: FakeFetch;
 	files: FakeFileAccess;
 	sse: SseHub;
+	stagedInputs: StagedInputBytes;
 }
 
 export function makeContext(
 	store: Store,
+	jobs: JobStore,
 	overrides: Partial<AppContextDeps> & { sessions?: SessionStore } = {},
 ): Harness {
 	const massed = new FakeMassed();
@@ -750,7 +752,7 @@ export function makeContext(
 	const tunnels = new FakeTunnel();
 	const admission = new FakeAdmission();
 	const hostStatus = new FakeHostStatus();
-	const queue = new DbQueueStore(store);
+	const queue = jobs;
 	const dispatcher = new FakeDispatcher(queue);
 	const adapters = new FakeAdapters();
 	const provisioner = new FakeProvisioner();
@@ -758,6 +760,7 @@ export function makeContext(
 	const engine = new FakeEngine();
 	const fetch = new FakeFetch();
 	const files = new FakeFileAccess();
+	const stagedInputs = overrides.stagedInputs ?? createStagedInputBytes();
 	const sse = new SseHubImpl();
 	const accounts = overrides.accounts ?? makeAccountsStore();
 	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
@@ -772,6 +775,7 @@ export function makeContext(
 		logger: new Logger("error", () => {}, null),
 		logs: createLogBuffer(),
 		store,
+		stagedInputs,
 		auth: new Auth({
 			accounts,
 			sessions,
@@ -816,6 +820,7 @@ export function makeContext(
 		fetch,
 		files,
 		sse,
+		stagedInputs,
 	};
 }
 
@@ -823,9 +828,9 @@ export function grantSession(sessions: SessionStore, userId: number, token: stri
 	sessions.create(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
 }
 
-export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "tela"): Job {
+export function enqueueJob(jobs: JobStore, ownerUserId: number, model: ModelId = "tela"): Job {
 	const input: NewJob = { ownerUserId, model, kind: "t2va", params: {} };
-	return store.enqueue(input);
+	return jobs.enqueue(input);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

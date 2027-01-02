@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { MAX_MEDIA_BYTES, MAX_RETAINED_OUTPUT_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { reconcileOutputs } from "../src/outputs/reconcile.ts";
 import { checkRetainedOutputs, type RetainedOutputFiles } from "../src/outputs/retention.ts";
 import { removeStoredOutput } from "../src/outputs/removal.ts";
 import type { OutputInput } from "../src/db.ts";
 
 let store: Store;
+let jobs: JobStore;
 let userId: number;
 
 beforeEach(() => {
 	store = Store.open(":memory:");
+	jobs = createJobStore({ now: () => Date.now() });
 	userId = 1;
 });
 
@@ -41,6 +44,7 @@ describe("stored output removal", () => {
 		const result = await removeStoredOutput(
 			{
 				store,
+				jobs,
 				files: {
 					exists: () => true,
 					removeTree: async () => ({ kind: "failed", description: "device busy" }),
@@ -63,6 +67,7 @@ describe("stored output removal", () => {
 		const result = await removeStoredOutput(
 			{
 				store,
+				jobs,
 				files: {
 					exists: () => true,
 					removeTree: async (path) => {
@@ -123,8 +128,8 @@ describe("output reconciliation", () => {
 	});
 
 	test("marks a completed job's disappeared output lost and leaves the job completed", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(job.id, "completed");
+		const job = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
+		jobs.settle(job.id, "completed");
 		const lost = output({ jobId: job.id, filename: "gone.mp4", localPath: "/outputs/gone.mp4" });
 
 		reconcileOutputs({
@@ -133,9 +138,9 @@ describe("output reconciliation", () => {
 		});
 
 		expect(store.getOutput(lost.id)?.state).toBe("lost");
-		const updated = store.getJob(job.id);
+		const updated = jobs.get(job.id);
 		expect(updated?.status).toBe("completed");
-		expect(store.listJobs({ status: "interrupted" })).toHaveLength(0);
+		expect(jobs.list({ status: "interrupted" })).toHaveLength(0);
 	});
 
 	test("is idempotent once a missing output is already lost", () => {

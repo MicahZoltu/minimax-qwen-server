@@ -4,7 +4,7 @@ export const STAGED_INPUT_TARGETS = ["first_frame", "last_frame", "refs"] as con
 
 export type StagedInputTarget = (typeof STAGED_INPUT_TARGETS)[number];
 
-// Every staged input becomes one file under the inputs root and one entry in the job row, and nothing else bounds that count, so the staged inputs of one request are capped; pass-through values in the same targets cost neither and are not counted.
+// Every staged input becomes one held reference the control plane keeps in memory and one entry in the job's params, and nothing else bounds that count, so the staged inputs of one request are capped; pass-through values in the same targets cost neither and are not counted.
 export const MAX_STAGED_INPUTS = 64;
 
 export interface StagedInputDraft {

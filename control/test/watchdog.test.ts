@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Store } from "../src/db.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedNotFoundError } from "../src/massed/types.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import {
 	IdleWatchdog,
-	storeActivity,
 	TeardownGate,
 	type ActivitySource,
 	type WatchdogEventSink,
@@ -898,22 +896,5 @@ describe("IdleWatchdog idle_since tracking", () => {
 		const watchdog = makeWatchdog();
 		watchdog.touch(1, "ui");
 		expect(provisioner.idleUpdates).toContain(null);
-	});
-});
-
-describe("storeActivity", () => {
-	test("reads the latest global and per-user activity", () => {
-		const db = Store.open(":memory:");
-		db.appendActivity(1, "login");
-		const source = storeActivity(db);
-		const global = source.lastActivityAt();
-		expect(global).not.toBeNull();
-		if (global === null) throw new Error("expected recorded activity");
-		expect(source.lastActivityPerUser().get(1)).toBe(global);
-		source.record?.(1, "ui");
-		expect(source.lastActivityAt()).not.toBeNull();
-		source.record?.(1, "instance-op", "terminate");
-		expect(db.recentActivity(1)[0]?.detail).toBe("terminate");
-		db.close();
 	});
 });

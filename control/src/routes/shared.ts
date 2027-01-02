@@ -92,21 +92,18 @@ export function emitQueue(ctx: AppContext): void {
 	});
 }
 
-// Staged-input cleanup is best-effort once the job's fate is settled: a failed removal is logged rather than failing a request whose cancel and output deletion already happened.
-export async function discardJobStagedInputs(ctx: AppContext, job: Job): Promise<void> {
-	const result = await createStagedInputDiscarder(ctx.files, ctx.paths.inputs, ctx.store)(job);
-	if (result.kind === "failed") {
-		ctx.logger.warn("staged input cleanup failed", { jobId: job.id, error: result.description });
-	}
+// The staged bytes a settled or deleted job no longer needs are dropped here, so a long-running process holds no accumulation of media its jobs have finished with.
+export function discardJobStagedInputs(ctx: AppContext, job: Job): void {
+	createStagedInputDiscarder(ctx.stagedInputs, ctx.queue)(job);
 }
 
 // The one rule for cancelling a job, shared by the session API's cancel, the queue delete, and the /tela façade: the dispatcher owns an in-flight run, so a job it owns is only asked to stop and keeps the staged inputs it still needs; a queued, interrupted, or unowned running job is cancelled and its staged inputs released; a job that already finished keeps its outcome but still releases the staged inputs it no longer needs.
-export async function cancelJob(ctx: AppContext, job: Job): Promise<CancelOutcome> {
-	// This rule relies on the invariant that a job row reads running exactly while the dispatcher owns that run: the claim and publish writes precede the run, and every active = null sits synchronously after a settle, so an await inserted between a settle and the active clear would leave a running row the dispatcher does not own.
+export function cancelJob(ctx: AppContext, job: Job): CancelOutcome {
+	// This rule relies on the invariant that a job reads running exactly while the dispatcher owns that run: the claim and publish writes precede the run, and every active = null sits synchronously after a settle, so an await inserted between a settle and the active clear would leave a running job the dispatcher does not own.
 	const outcome = ctx.dispatcher.cancel(job.id);
 	if (outcome === "stopping") return "stopping";
 	const current = ctx.queue.get(job.id) ?? job;
-	await discardJobStagedInputs(ctx, current);
+	discardJobStagedInputs(ctx, current);
 	emitQueue(ctx);
 	return outcome;
 }
@@ -177,7 +174,7 @@ function emitOutputLost(ctx: AppContext, lost: Output): void {
 		output: outputView(lost, ctx.accounts.username(lost.ownerUserId)),
 	});
 	if (lost.jobId !== null) {
-		const job = ctx.store.getJob(lost.jobId);
+		const job = ctx.queue.get(lost.jobId);
 		if (job !== null) {
 			ctx.sse.emit({
 				type: "job.updated",
@@ -211,7 +208,7 @@ export function resolveOutputForContent(ctx: AppContext, id: number): OutputCont
 
 export async function deleteStoredOutput(ctx: AppContext, output: Output): Promise<OutputRemovalResult> {
 	return removeStoredOutput(
-		{ store: ctx.store, files: ctx.files, outputsDir: ctx.paths.outputs, logger: ctx.logger },
+		{ store: ctx.store, jobs: ctx.queue, files: ctx.files, outputsDir: ctx.paths.outputs, logger: ctx.logger },
 		output,
 	);
 }

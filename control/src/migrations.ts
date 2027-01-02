@@ -496,6 +496,29 @@ ALTER TABLE activity_v11 RENAME TO activity;
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
 `;
 
+// Jobs live in the control plane's memory now, so an output's job id names a job this database no longer holds: the column keeps the id and loses the reference to the jobs table, so recording an output cannot fail as a dangling reference.
+const MIGRATION_V12 = `
+CREATE TABLE outputs_v12 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT,
+  owner_user_id INTEGER NOT NULL,
+  model TEXT NOT NULL CHECK (model IN ('tela')),
+  filename TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
+  local_path TEXT,
+  created_at TEXT NOT NULL,
+  legacy_model TEXT
+);
+INSERT INTO outputs_v12 (id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, created_at, legacy_model)
+  SELECT id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, created_at, legacy_model FROM outputs;
+DROP TABLE outputs;
+ALTER TABLE outputs_v12 RENAME TO outputs;
+CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -513,6 +536,7 @@ const MIGRATIONS: readonly Migration[] = [
 	{ version: 9, sql: MIGRATION_V9 },
 	{ version: 10, sql: MIGRATION_V10 },
 	{ version: 11, sql: MIGRATION_V11 },
+	{ version: 12, sql: MIGRATION_V12 },
 ];
 
 export function migrate(db: Database): void {

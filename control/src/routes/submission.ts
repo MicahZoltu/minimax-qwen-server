@@ -5,18 +5,15 @@ import type { StagedInputDraft } from "../tela-request.ts";
 import type { Job, NewJob } from "../types.ts";
 import { emitQueue } from "./shared.ts";
 
-export type SubmissionOutcome =
-	| { kind: "enqueued"; job: Job }
-	| { kind: "over-cap"; message: string }
-	| { kind: "stage-failed"; message: string };
+export type SubmissionOutcome = { kind: "enqueued"; job: Job } | { kind: "over-cap"; message: string };
 
-// Both submission paths do this work in one place; the retention cap runs before staging, so a refusal writes no files.
-export async function submitJob(
+// Both submission paths do this work in one place; the retention cap runs before staging, so a refusal holds no staged bytes.
+export function submitJob(
 	ctx: AppContext,
 	ownerUserId: number,
 	drafts: readonly StagedInputDraft[],
 	buildJob: (stagedInputs: StagedInputRecord[]) => NewJob,
-): Promise<SubmissionOutcome> {
+): SubmissionOutcome {
 	const budget = checkRetainedOutputs(
 		ctx.files,
 		ctx.paths.outputs,
@@ -24,19 +21,13 @@ export async function submitJob(
 		ctx.store.listOutputs({ ownerUserId }),
 	);
 	if (budget.kind === "over-cap") return { kind: "over-cap", message: budget.description };
-	const staged = await stageInputs(
-		ctx.files,
-		ctx.paths.inputs,
+	const staged = stageInputs(
+		ctx.stagedInputs,
 		ownerUserId,
 		drafts,
-		ctx.store.listJobs({ ownerUserId }),
+		ctx.queue.list({ ownerUserId }),
 	);
 	if (staged.kind === "over-cap") return { kind: "over-cap", message: staged.description };
-	if (staged.kind === "failed") {
-		// The caller learns only the description staged-inputs chose, while the `detail` reason stays in the log line.
-		ctx.logger.warn("staging the request inputs failed", { error: staged.detail });
-		return { kind: "stage-failed", message: staged.description };
-	}
 	const job = ctx.queue.enqueue(buildJob(staged.inputs));
 	ctx.watchdog.touch(ownerUserId, "submit");
 	emitQueue(ctx);

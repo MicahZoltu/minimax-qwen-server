@@ -83,11 +83,11 @@ export function registerJobs(router: Router<AppContext>): void {
 		return json({ jobId: job.id, lines: jobLogLines(job) });
 	});
 
-	router.add("POST", "/api/jobs/:id/cancel", async (_req, params, ctx, info) => {
+	router.add("POST", "/api/jobs/:id/cancel", (_req, params, ctx, info) => {
 		const job = ctx.queue.get(params.id ?? "");
 		if (job === null) return notFound("job not found");
 		if (!reachesOwner(requireUser(info), job.ownerUserId)) return forbidden("not the job owner");
-		const outcome = await cancelJob(ctx, job);
+		const outcome = cancelJob(ctx, job);
 		if (outcome === "finished") return conflict("job already finished");
 		if (outcome === "stopping") return conflict("job is still running");
 		const updated = ctx.queue.get(job.id);

@@ -16,6 +16,7 @@ mock.module("node:fs/promises", () => ({
 	}),
 }));
 
+import { createActivityRing } from "../src/activity.ts";
 import { Store } from "../src/db.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
@@ -24,7 +25,7 @@ import { createMassedClient } from "../src/massed/client.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 
 import { hostPayloadArchivePath, hostSecretsPath } from "../src/provisioner/host-delivery.ts";
-import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
+import { IdleWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import type { ControlConstants } from "../src/constants.ts";
 import type { Settings } from "../src/types.ts";
@@ -384,7 +385,7 @@ describe("e2e: idle teardown", () => {
 		const queue = e2e.app.context.queue;
 		const watchdog = new IdleWatchdog({
 			queue,
-			activity: storeActivity(e2e.store),
+			activity: createActivityRing({ now: () => Date.now() }),
 			hub: e2e.app.context.sse,
 			provisioner,
 			constants: e2e.constants,

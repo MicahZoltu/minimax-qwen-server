@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAccountsStore, type AccountsStore } from "./accounts.ts";
+import { createActivityRing } from "./activity.ts";
 import { Auth } from "./auth.ts";
 import {
 	LISTEN_HOST,
@@ -18,6 +19,7 @@ import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
+import { createJobStore, type JobStore } from "./jobs.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
 import { createLoginAttempts } from "./login-attempts.ts";
@@ -47,10 +49,9 @@ import {
 	type InstanceState,
 	type QueuePresenter,
 } from "./queue/dispatcher.ts";
-import { DbQueueStore } from "./queue/store.ts";
 import { createHostDelivery, hostStateRecordPath } from "./provisioner/host-delivery.ts";
 import { createProvisioner, ProvisionError } from "./provisioner/instance.ts";
-import { createWatchdog, storeActivity, TeardownGate } from "./provisioner/watchdog.ts";
+import { createWatchdog, TeardownGate } from "./provisioner/watchdog.ts";
 import { BunCommandRunner, SshCliTransport, SshError, defaultSleep, isSshError, resolveSshUser } from "./remote/ssh.ts";
 import { BunProcessSpawner, TunnelManager, tunnelManagerKey } from "./remote/tunnel.ts";
 import { registerRoutes } from "./routes/index.ts";
@@ -61,7 +62,7 @@ import { reconcileOutputs } from "./outputs/reconcile.ts";
 import { removeJobOutputs } from "./outputs/removal.ts";
 import { TELA_MODEL } from "./model-identity.ts";
 import { confinePath } from "./path-guard.ts";
-import { createStagedInputDiscarder, pruneUnreferencedStagedInputs, stagedInputParamsWriter } from "./staged-inputs.ts";
+import { createStagedInputBytes, createStagedInputDiscarder, type StagedInputBytes } from "./staged-inputs.ts";
 import { requestUrl, type FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
 import type {
@@ -77,7 +78,6 @@ import type {
 	Output,
 	OutputRef,
 	Provisioner,
-	QueueStore,
 	Settings,
 	SshTarget,
 	SshTransport,
@@ -106,13 +106,14 @@ export interface AppDeps {
 	// Must be the same buffer the logger's retain sink writes into, because `GET /api/logs` serves only this buffer.
 	logs: LogBuffer;
 	store?: Store;
+	stagedInputs?: StagedInputBytes;
 	auth?: Auth;
 	sse?: SseHub;
 	massed?: MassedClient;
 	billing?: BillingClient;
 	ssh?: SshTransport;
 	tunnels?: TunnelControllerLike;
-	queue?: QueueStore;
+	queue?: JobStore;
 	admission?: Admission;
 	dispatcher?: DispatcherHandle;
 	adapters?: AdapterRegistry;
@@ -253,8 +254,7 @@ function createAdapters(
 	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
 	apiKey: () => string | null,
-	inputsDir: string,
-	files: FileAccess,
+	stagedInputs: StagedInputBytes,
 	logger: Logger,
 	clock: () => number,
 ): AdapterRegistry {
@@ -265,8 +265,7 @@ function createAdapters(
 			apiKey,
 			fetch: fetchImpl,
 			sleep: defaultSleep,
-			inputsDir,
-			stagedFiles: files,
+			stagedInputs,
 			writeOutput: writeOutputAtomically,
 			logger,
 			excerptReadDeadline: () => engineExcerptDeadline(clock),
@@ -275,8 +274,8 @@ function createAdapters(
 	return { get: (model) => adapters[model] };
 }
 
-function createPresenter(store: Store, accounts: AccountsStore): QueuePresenter {
-	return { queue: () => store.listJobs().map((job) => toJobView(store, accounts, job)) };
+function createPresenter(store: Store, queue: JobStore, accounts: AccountsStore): QueuePresenter {
+	return { queue: () => queue.list().map((job) => toJobView(store, accounts, job)) };
 }
 
 function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): InstanceState {
@@ -338,6 +337,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const accounts =
 		deps.accounts ?? createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now: deps.now });
 	const store = deps.store ?? Store.open(paths.dbPath);
+	const stagedInputs = deps.stagedInputs ?? createStagedInputBytes();
 	const files = deps.files ?? createFileAccess();
 	const sessions = deps.sessions ?? createSessionStore({ now: deps.now });
 	const loginAttempts = createLoginAttempts({ now: deps.now });
@@ -374,7 +374,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		});
 	const tunnels = deps.tunnels ?? new TunnelController(settings, constants, logger, settingsStore);
 	const gate = new TeardownGate();
-	const queue = deps.queue ?? new DbQueueStore(store);
+	const queue = deps.queue ?? createJobStore({ now: deps.now });
 	const storedSessionId = store.getKv(SESSION_ID_KV_KEY);
 	const sessionId = storedSessionId !== null && storedSessionId.length > 0 ? storedSessionId : newId();
 	if (storedSessionId !== sessionId) store.setKv(SESSION_ID_KV_KEY, sessionId);
@@ -412,8 +412,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			recorder,
 			deps.fetch,
 			() => telaApiKey.telaApiKey(),
-			paths.inputs,
-			files,
+			stagedInputs,
 			logger,
 			deps.now,
 		);
@@ -461,7 +460,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		deps.watchdog ??
 		createWatchdog({
 			queue,
-			activity: storeActivity(store),
+			activity: createActivityRing({ now: deps.now }),
 			hub: sse,
 			provisioner,
 			constants,
@@ -474,7 +473,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	ssh.on("close", () => {
 		logger.warn("ssh transport closed; instance may be lost");
 	});
-	const discardStaged = createStagedInputDiscarder(files, paths.inputs, store);
+	const discardStaged = createStagedInputDiscarder(stagedInputs, queue);
 	const dispatcher =
 		deps.dispatcher ??
 		new QueueDispatcher({
@@ -484,13 +483,13 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			adapters,
 			instance: createInstanceState(provisioner, gate),
 			hub: sse,
-			presenter: createPresenter(store, accounts),
+			presenter: createPresenter(store, queue, accounts),
 			logger,
 			fetch: deps.fetch,
 			clock: deps.now,
 			discardStaged,
 			discardOutputs: (jobId) =>
-				removeJobOutputs({ store, files, outputsDir: paths.outputs, logger }, jobId),
+				removeJobOutputs({ store, jobs: queue, files, outputsDir: paths.outputs, logger }, jobId),
 			outputsDir: paths.outputs,
 			config: {
 				resumeInterrupted: true,
@@ -512,6 +511,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		logger,
 		logs: deps.logs,
 		store,
+		stagedInputs,
 		auth,
 		sse,
 		massed,
@@ -548,11 +548,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			lost: reconciliation.lost,
 		});
 	}
-	store.markRunningJobsInterrupted();
-	const pruned = await pruneUnreferencedStagedInputs(files, paths.inputs, store.listJobs(), stagedInputParamsWriter(store));
-	if (pruned.kind === "failed") {
-		logger.warn("staged input prune failed", { error: pruned.description });
-	}
+	queue.markRunningJobsInterrupted();
 	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
 		logger.credential("initial admin password generated", {

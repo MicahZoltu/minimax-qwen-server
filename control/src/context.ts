@@ -3,6 +3,7 @@ import type { Auth } from "./auth.ts";
 import { TRUST_PROXY, type Paths } from "./config.ts";
 import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants } from "./constants.ts";
 import type { Store } from "./db.ts";
+import type { JobStore } from "./jobs.ts";
 import { errorMessage, type Logger } from "./logger.ts";
 import type { LogBuffer } from "./log-buffer.ts";
 import { ensureControlKey, type ControlKeyRegistrationState } from "./provisioner/control-key.ts";
@@ -13,6 +14,7 @@ import { Router, type FileAccess, type RouterContext } from "./router.ts";
 import { MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import { staticSettingsStore, type RuntimeSettingsStore } from "./settings.ts";
 import type { SseHub } from "./sse.ts";
+import type { StagedInputBytes } from "./staged-inputs.ts";
 import { createSubmissionWindow, type SubmissionWindow } from "./submission-window.ts";
 import type {
 	Admission,
@@ -24,7 +26,6 @@ import type {
 	MassedClient,
 	PrerequisiteReport,
 	Provisioner,
-	QueueStore,
 	RequeueOutcome,
 	Settings,
 	SshTransport,
@@ -51,6 +52,8 @@ export interface AppContext extends RouterContext {
 	logger: Logger;
 	logs: LogBuffer;
 	store: Store;
+	// The staged media bytes a job still needs, held beside the jobs that name them so a settled job releases them.
+	stagedInputs: StagedInputBytes;
 	auth: Auth;
 	sse: SseHub;
 	router: Router<AppContext>;
@@ -58,7 +61,7 @@ export interface AppContext extends RouterContext {
 	billing: BillingClient;
 	ssh: SshTransport;
 	tunnels: Tunnel;
-	queue: QueueStore;
+	queue: JobStore;
 	admission: Admission;
 	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;
@@ -92,13 +95,14 @@ export interface AppContextDeps {
 	logger: Logger;
 	logs: LogBuffer;
 	store: Store;
+	stagedInputs: StagedInputBytes;
 	auth: Auth;
 	sse: SseHub;
 	massed: MassedClient;
 	billing: BillingClient;
 	ssh: SshTransport;
 	tunnels: Tunnel;
-	queue: QueueStore;
+	queue: JobStore;
 	admission: Admission;
 	hostStatus: HostStatusProvider;
 	dispatcher: DispatcherHandle;

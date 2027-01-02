@@ -247,7 +247,7 @@ async function createVideo(
 		return errorEnvelope(429, "rate_limit_error", "queue_full", "the queue is full");
 	}
 	// The slot is taken before the submission is charged, so a request refused because the slots are held by other callers costs the caller no admission.
-	// It stays held for the lifetime `BodyReadSlots` states rather than releasing when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body, and staging writes it out.
+	// It stays held until the submission has parsed and staged its body rather than releasing when the body has arrived, because the memory a request holds peaks after the read: the parse slices and decodes the body it read.
 	if (!bodyReads.acquire(user.id)) {
 		await discardBody(() => req.body?.cancel());
 		return errorEnvelope(429, "rate_limit_error", "too_many_requests", "too many concurrent request bodies");
@@ -255,7 +255,7 @@ async function createVideo(
 	try {
 		const request = await readVideoRequest(ctx, req, user.id);
 		if (request.kind === "rejected") return request.response;
-		const outcome = await submitJob(ctx, user.id, request.inputs, (stagedInputs) => ({
+		const outcome = submitJob(ctx, user.id, request.inputs, (stagedInputs) => ({
 			ownerUserId: user.id,
 			model: TELA_MODEL,
 			kind: VIDEO_KIND,
@@ -263,9 +263,6 @@ async function createVideo(
 		}));
 		if (outcome.kind === "over-cap") {
 			return errorEnvelope(429, "rate_limit_error", "too_many_requests", outcome.message);
-		}
-		if (outcome.kind === "stage-failed") {
-			return errorEnvelope(500, "server_error", "internal_error", `failed to stage the request inputs: ${outcome.message}`);
 		}
 		return json(videoResponse(ctx, outcome.job), 202);
 	} finally {
@@ -343,7 +340,7 @@ async function deleteVideo(
 	const job = liveVideo(ctx, params.id, user);
 	if (job === null) return videoNotFound();
 	// The cancel rule settles the job out of the runnable set before any file is removed, so no collect can settle completed between the removal of an output and the deleted marker; a job that already finished keeps its outcome, because the guarded settle refuses a terminal job.
-	const outcome = await cancelJob(ctx, job);
+	const outcome = cancelJob(ctx, job);
 	// The dispatcher owns a run that is still in flight and settles it once the adapter stops, so the client is told to retry instead of that the video is gone while the work continues.
 	if (outcome === "stopping") {
 		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still rendering; retry the delete");
@@ -357,8 +354,8 @@ async function deleteVideo(
 			return errorEnvelope(500, "server_error", "internal_error", `failed to delete the stored output: ${redactText(removed.description)}`);
 		}
 	}
-	// The marker and the reclaim of a job that can still run land in one store write, so no crash can leave a runnable job the dispatcher would still pay for; a job that already finished keeps its outcome.
-	if (ctx.store.markJobDeleted(job.id) === null) return videoNotFound();
+	// The marker and the reclaim of a job that can still run land in one store write, so no reader sees a deleted job the dispatcher would still pay for; a job that already finished keeps its outcome.
+	if (ctx.queue.markJobDeleted(job.id) === null) return videoNotFound();
 	emitQueue(ctx);
 	return json({ id: job.id, object: "video", deleted: true }, 200);
 }

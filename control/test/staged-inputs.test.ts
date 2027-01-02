@@ -1,18 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_TELA_MEDIA_TYPE_CHARS } from "../src/constants.ts";
+import { MAX_STAGED_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS } from "../src/constants.ts";
 import {
 	StagedInputError,
+	createStagedInputBytes,
 	createStagedInputDiscarder,
 	parseStagedInputs,
-	pruneUnreferencedStagedInputs,
-	resolveStagedInputPath,
 	stageInputs,
+	type StagedInputBytes,
 	type StagedInputRecord,
 } from "../src/staged-inputs.ts";
 import type { Job, JobStatus } from "../src/types.ts";
-import { FakeFileAccess } from "./fakes.ts";
 
-const INPUTS_ROOT = "/tmp/control-test/inputs";
 const OWNER_ID = 7;
 
 function makeJob(overrides: Partial<Job> = {}): Job {
@@ -41,65 +39,73 @@ function record(ref: string, overrides: Partial<StagedInputRecord> = {}): Staged
 	return { index: 0, position: null, ref, mime: "image/png", target: "first_frame", ownerUserId: OWNER_ID, ...overrides };
 }
 
-// The retention rule is only observable through what the prune keeps, so each case prunes one job's only staged input.
-async function pruned(
-	job: Job,
-): Promise<{ files: FakeFileAccess; saved: Array<Record<string, unknown>> }> {
-	const files = new FakeFileAccess();
-	files.files.set(`${INPUTS_ROOT}/ref-a`, new Uint8Array([1]));
-	const saved: Array<Record<string, unknown>> = [];
-	await pruneUnreferencedStagedInputs(
-		files,
-		INPUTS_ROOT,
-		[{ ...job, params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] } }],
-		(_jobId, params) => {
-			saved.push(params);
-		},
-	);
-	return { files, saved };
+// The reference a job names is the whole of what the bytes are keyed by, so a case places its bytes under the reference the job carries.
+function bytesHolding(ref: string, bytes: Uint8Array = new Uint8Array([1])): StagedInputBytes {
+	const held = createStagedInputBytes();
+	held.store(ref, bytes);
+	return held;
 }
 
 describe("staged-input retention rule", () => {
-	test("keeps the staged inputs of a job that can still run again", async () => {
-		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
-			const { files, saved } = await pruned(makeJob({ status }));
-			expect(files.files.has(`${INPUTS_ROOT}/ref-a`)).toBe(true);
-			expect(saved).toEqual([]);
-		}
-	});
-
-	test("releases the staged inputs of a job the client deleted while its status can still run", async () => {
-		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
-			const { files, saved } = await pruned(makeJob({ status, deletedAt: "2026-01-02T00:00:00.000Z" }));
-			expect(files.files.has(`${INPUTS_ROOT}/ref-a`)).toBe(false);
-			expect(saved).toEqual([{ request: { prompt: "a fox" } }]);
-		}
-	});
-
-	test("releases the staged inputs of a permanently finished job", async () => {
+	test("releases the staged inputs of a job that is permanently finished or deleted", () => {
 		for (const status of ["completed", "cancelled", "failed"] as const satisfies readonly JobStatus[]) {
-			const { files, saved } = await pruned(makeJob({ status, attempt: 0 }));
-			expect(files.files.has(`${INPUTS_ROOT}/ref-a`)).toBe(false);
+			const bytes = bytesHolding("ref-a");
+			const saved: Array<Record<string, unknown>> = [];
+			const discard = createStagedInputDiscarder(bytes, {
+				updateJob: (_jobId, patch) => {
+					saved.push(patch.params);
+				},
+			});
+
+			discard(makeJob({ status, params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] } }));
+
+			expect(bytes.read("ref-a")).toBeNull();
 			expect(saved).toEqual([{ request: { prompt: "a fox" } }]);
+		}
+	});
+
+	test("releases the staged inputs of a job the client deleted while its status can still run", () => {
+		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
+			const bytes = bytesHolding("ref-a");
+			const saved: Array<Record<string, unknown>> = [];
+			const discard = createStagedInputDiscarder(bytes, {
+				updateJob: (_jobId, patch) => {
+					saved.push(patch.params);
+				},
+			});
+
+			discard(
+				makeJob({
+					status,
+					deletedAt: "2026-01-02T00:00:00.000Z",
+					params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] },
+				}),
+			);
+
+			expect(bytes.read("ref-a")).toBeNull();
+			expect(saved).toEqual([{ request: { prompt: "a fox" } }]);
+		}
+	});
+
+	test("keeps the staged inputs of a job that can still run again", () => {
+		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
+			const bytes = bytesHolding("ref-a");
+			const saved: Array<Record<string, unknown>> = [];
+			const discard = createStagedInputDiscarder(bytes, {
+				updateJob: (_jobId, patch) => {
+					saved.push(patch.params);
+				},
+			});
+
+			discard(makeJob({ status, params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] } }));
+
+			expect(bytes.read("ref-a")).not.toBeNull();
+			expect(saved).toEqual([]);
 		}
 	});
 });
 
 describe("staged-input references", () => {
-	test("confines a reference to the inputs directory", () => {
-		expect(resolveStagedInputPath(INPUTS_ROOT, record("ref-a"))).toBe(`${INPUTS_ROOT}/ref-a`);
-		for (const ref of ["../escape", "../../etc/passwd", "nested/../../escape"]) {
-			expect(resolveStagedInputPath(INPUTS_ROOT, record(ref))).toBeNull();
-		}
-	});
-
-	test("refuses a nested or absolute reference instead of resolving it", () => {
-		for (const ref of ["nested/ref", "/etc/passwd", "nested/../../escape"]) {
-			expect(resolveStagedInputPath(INPUTS_ROOT, record(ref))).toBeNull();
-			expect(() => parseStagedInputs([record(ref)], OWNER_ID)).toThrow(StagedInputError);
-		}
-	});
-
 	test("refuses a reference staged for another owner", () => {
 		const inputs = [record("ref-a", { ownerUserId: OWNER_ID + 1 })];
 		expect(() => parseStagedInputs(inputs, OWNER_ID)).toThrow(StagedInputError);
@@ -198,12 +204,11 @@ describe("staged-input references", () => {
 	});
 });
 
-describe("staging and releasing files", () => {
-	test("writes one file per draft under the inputs directory", async () => {
-		const files = new FakeFileAccess();
-		const result = await stageInputs(
-			files,
-			INPUTS_ROOT,
+describe("staging and releasing bytes", () => {
+	test("holds one entry per draft under an issued reference", () => {
+		const bytes = createStagedInputBytes();
+		const result = stageInputs(
+			bytes,
 			OWNER_ID,
 			[
 				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1, 2]) },
@@ -219,202 +224,74 @@ describe("staging and releasing files", () => {
 		expect(new Set(refs).size).toBe(2);
 		for (const entry of result.inputs) {
 			expect(entry.ownerUserId).toBe(OWNER_ID);
-			expect(files.files.has(`${INPUTS_ROOT}/${entry.ref}`)).toBe(true);
+			expect(bytes.sizeOf(entry.ref)).toBeGreaterThan(0);
 		}
 	});
 
-	// The filesystem's own reason names the directory the control plane keeps its inputs in, so the caller's message is fixed and the reason rides alongside for the log line that reports the failure.
-	test("removes what it already wrote when a later write fails and keeps the filesystem's reason out of the caller's message", async () => {
-		const files = new FakeFileAccess();
-		files.writeFailure = `EACCES: permission denied, open '${INPUTS_ROOT}/ref'`;
-		files.writesUntilFailure = 1;
-		const result = await stageInputs(
-			files,
-			INPUTS_ROOT,
+	test("refuses a submission that would push one user past the byte cap and holds nothing it refused", () => {
+		const bytes = createStagedInputBytes();
+		const holder = makeJob({
+			params: { inputs: [record("held")] },
+			status: "queued",
+		});
+		const sizeOfHeld = MAX_STAGED_INPUT_BYTES;
+		const sized: StagedInputBytes = { ...bytes, sizeOf: (ref) => (ref === "held" ? sizeOfHeld : bytes.sizeOf(ref)) };
+
+		const result = stageInputs(
+			sized,
 			OWNER_ID,
-			[
-				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
-				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2]) },
-			],
-			[],
+			[{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) }],
+			[holder],
 		);
 
-		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
-		expect(result.description).not.toContain(INPUTS_ROOT);
-		expect(result.description).not.toContain("EACCES");
-		expect(result.detail).toBe(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
-		expect(files.files.size).toBe(0);
+		if (result.kind !== "over-cap") throw new Error(`expected an over-cap refusal, got ${result.kind}`);
+		expect(result.description).toContain("MiB");
 	});
 
-	// A rollback that cannot remove what it already wrote leaves those files under the inputs root, so the refusal names that instead of telling the caller nothing was stored, and the rollback's own failure rides the detail the log line reads.
-	test("reports a rollback that could not remove the files it already wrote", async () => {
-		const files = new FakeFileAccess();
-		files.writeFailure = `EACCES: permission denied, open '${INPUTS_ROOT}/ref'`;
-		files.writesUntilFailure = 1;
-		files.removeFailure = "device busy";
-		const result = await stageInputs(
-			files,
-			INPUTS_ROOT,
-			OWNER_ID,
-			[
-				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
-				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2]) },
-			],
-			[],
+	test("counts only the bytes the submitting user's still-runnable jobs name", () => {
+		const held = MAX_STAGED_INPUT_BYTES;
+		const sized: StagedInputBytes = { ...createStagedInputBytes(), sizeOf: (ref) => (ref === "held" ? held : null) };
+		const draft = [{ index: 0, position: null, target: "first_frame" as const, mime: "image/png", bytes: new Uint8Array([1]) }];
+
+		const otherOwner = stageInputs(
+			sized,
+			OWNER_ID + 1,
+			draft,
+			[makeJob({ params: { inputs: [record("held")] } })],
 		);
+		expect(otherOwner.kind).toBe("staged");
 
-		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
-		expect(result.description).not.toBe("");
-		expect(result.description).not.toContain("device busy");
-		expect(result.detail).toContain(`EACCES: permission denied, open '${INPUTS_ROOT}/ref'`);
-		expect(result.detail).toContain("device busy");
-		expect(files.files.size).toBe(1);
-	});
-
-	// A write that fails after the file is open leaves a partial file under the inputs root, so the draft whose write failed is part of the rollback and the caller is still told nothing was stored.
-	test("removes the partial file a failed write left behind, not only the drafts staged before it", async () => {
-		const files = new FakeFileAccess();
-		files.writeFailure = `ENOSPC: no space left on device, write '${INPUTS_ROOT}/ref'`;
-		files.writesUntilFailure = 1;
-		files.partialWriteBytes = 1;
-		const result = await stageInputs(
-			files,
-			INPUTS_ROOT,
+		const released = stageInputs(
+			sized,
 			OWNER_ID,
-			[
-				{ index: 0, position: null, target: "first_frame", mime: "image/png", bytes: new Uint8Array([1]) },
-				{ index: 1, position: 0, target: "refs", mime: "image/png", bytes: new Uint8Array([2, 3]) },
-			],
-			[],
+			draft,
+			[makeJob({ status: "completed", params: { inputs: [record("held")] } })],
 		);
-
-		if (result.kind !== "failed") throw new Error(`expected a failed stage, got ${result.kind}`);
-		expect(result.description).not.toBe("");
-		expect(result.detail).toBe(`ENOSPC: no space left on device, write '${INPUTS_ROOT}/ref'`);
-		expect(files.removedTrees).toHaveLength(2);
-		expect(files.files.size).toBe(0);
+		expect(released.kind).toBe("staged");
 	});
 
-	test("releases the files and clears the references that named them together", async () => {
-		const files = new FakeFileAccess();
+	test("releases the bytes and clears the references that named them together", () => {
+		const bytes = createStagedInputBytes();
 		const staged = [record("ref-a"), record("ref-b", { index: 1, target: "refs" })];
-		files.files.set(`${INPUTS_ROOT}/ref-a`, new Uint8Array([1]));
-		files.files.set(`${INPUTS_ROOT}/ref-b`, new Uint8Array([2]));
+		bytes.store("ref-a", new Uint8Array([1]));
+		bytes.store("ref-b", new Uint8Array([2]));
 		const job = makeJob({
 			status: "completed",
 			params: { request: { prompt: "a fox" }, inputs: staged },
 		});
 		const saved: Array<{ jobId: string; params: Record<string, unknown> }> = [];
-		const discard = createStagedInputDiscarder(files, INPUTS_ROOT, {
+		const discard = createStagedInputDiscarder(bytes, {
 			updateJob: (jobId, patch) => {
 				saved.push({ jobId, params: patch.params });
 			},
 		});
 
-		const result = await discard(job);
+		discard(job);
 
-		expect(result).toEqual({ kind: "discarded" });
-		expect(files.files.size).toBe(0);
+		expect(bytes.read("ref-a")).toBeNull();
+		expect(bytes.read("ref-b")).toBeNull();
 		expect(saved).toHaveLength(1);
 		expect(saved[0]?.jobId).toBe(job.id);
 		expect(saved[0]?.params).toEqual({ request: { prompt: "a fox" } });
-	});
-
-	test("clears the references even when removing a file fails, so the job cannot name a removed file", async () => {
-		const files = new FakeFileAccess();
-		files.files.set(`${INPUTS_ROOT}/ref-a`, new Uint8Array([1]));
-		files.removeFailure = "device busy";
-		const job = makeJob({ status: "failed", params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] } });
-		const saved: Array<Record<string, unknown>> = [];
-		const discard = createStagedInputDiscarder(files, INPUTS_ROOT, {
-			updateJob: (_jobId, patch) => {
-				saved.push(patch.params);
-			},
-		});
-
-		const result = await discard(job);
-
-		expect(result).toEqual({ kind: "failed", description: "device busy" });
-		expect(saved).toEqual([{ request: { prompt: "a fox" } }]);
-	});
-
-	test("prunes an unreferenced file and clears the reference of the released job that named it", async () => {
-		const files = new FakeFileAccess();
-		files.files.set(`${INPUTS_ROOT}/released`, new Uint8Array([1]));
-		files.files.set(`${INPUTS_ROOT}/live`, new Uint8Array([2]));
-		files.files.set(`${INPUTS_ROOT}/orphan`, new Uint8Array([3]));
-		const released = makeJob({
-			id: "job-released",
-			status: "cancelled",
-			params: { request: { prompt: "x" }, inputs: [record("released")] },
-		});
-		const live = makeJob({
-			id: "job-live",
-			status: "interrupted",
-			params: { request: { prompt: "y" }, inputs: [record("live")] },
-		});
-		const saved: Array<{ jobId: string; params: Record<string, unknown> }> = [];
-
-		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [released, live], (jobId, params) => {
-			saved.push({ jobId, params });
-		});
-
-		expect(result).toEqual({ kind: "discarded" });
-		expect(files.files.has(`${INPUTS_ROOT}/released`)).toBe(false);
-		expect(files.files.has(`${INPUTS_ROOT}/orphan`)).toBe(false);
-		expect(files.files.has(`${INPUTS_ROOT}/live`)).toBe(true);
-		expect(saved).toEqual([{ jobId: "job-released", params: { request: { prompt: "x" } } }]);
-	});
-
-	// A deployment that has staged nothing has no inputs directory yet, and the listing reports an absent root as its own errno rather than as an empty directory, so the prune reads that errno as nothing staged.
-	test("prunes nothing when the inputs directory is not there yet", async () => {
-		const files = new FakeFileAccess();
-
-		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
-
-		expect(result).toEqual({ kind: "discarded" });
-	});
-
-	// A root this process may not list is not a deployment that has staged nothing: the listing's errno is what tells the two apart, and the prune reports that one as a failure instead of throwing it into the boot that called it.
-	test("reports a root it may not list as a failed prune", async () => {
-		const files = new FakeFileAccess();
-		files.listFiles = (root: string) => {
-			throw Object.assign(new Error(`EACCES: permission denied, scandir '${root}'`), { code: "EACCES" });
-		};
-
-		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
-
-		if (result.kind !== "failed") throw new Error(`expected a failed prune, got ${result.kind}`);
-		expect(result.description).toContain(INPUTS_ROOT);
-		expect(result.description).toContain("EACCES");
-	});
-
-	test("leaves a nested entry alone instead of removing the directory that holds it", async () => {
-		const files = new FakeFileAccess();
-		files.files.set(`${INPUTS_ROOT}/nested/file`, new Uint8Array([1]));
-
-		const result = await pruneUnreferencedStagedInputs(files, INPUTS_ROOT, [], () => {});
-
-		expect(result).toEqual({ kind: "discarded" });
-		expect(files.removedTrees).toEqual([]);
-		expect(files.files.has(`${INPUTS_ROOT}/nested/file`)).toBe(true);
-	});
-
-	test("leaves a runnable job's files and params alone", async () => {
-		const files = new FakeFileAccess();
-		files.files.set(`${INPUTS_ROOT}/ref-a`, new Uint8Array([1]));
-		const job = makeJob({ status: "queued", params: { request: { prompt: "a fox" }, inputs: [record("ref-a")] } });
-		const saved: Array<Record<string, unknown>> = [];
-		const discard = createStagedInputDiscarder(files, INPUTS_ROOT, {
-			updateJob: (_jobId, patch) => {
-				saved.push(patch.params);
-			},
-		});
-
-		const result = await discard(job);
-
-		expect(result).toEqual({ kind: "discarded" });
-		expect(files.files.has(`${INPUTS_ROOT}/ref-a`)).toBe(true);
-		expect(saved).toEqual([]);
 	});
 });

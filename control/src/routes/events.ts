@@ -19,8 +19,8 @@ function scopedEventView(ctx: AppContext, scope: OwnerFilter): SseEventView {
 			case "job.updated":
 			case "job.progress":
 			case "admission":
-				// These name a job by id alone, so their owner is read from the job row.
-				return ctx.store.getJob(event.jobId)?.ownerUserId === scope.ownerUserId ? event : null;
+				// These name a job by id alone, so their owner is read from the job store.
+				return ctx.queue.get(event.jobId)?.ownerUserId === scope.ownerUserId ? event : null;
 		}
 	};
 }

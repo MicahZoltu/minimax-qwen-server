@@ -1,12 +1,7 @@
 import { readBoundedBody, type ReadDeadline } from "../bounded-body.ts";
 import { MAX_MEDIA_BYTES } from "../constants.ts";
 import { TELA_MODEL, type ModelId } from "../model-identity.ts";
-import {
-	parseStagedInputs,
-	resolveStagedInputPath,
-	StagedInputError,
-	type StagedInputRecord,
-} from "../staged-inputs.ts";
+import { parseStagedInputs, StagedInputError, type StagedInputRecord } from "../staged-inputs.ts";
 import type { StagedInputTarget } from "../tela-request.ts";
 import type {
 	AdapterContext,
@@ -23,9 +18,7 @@ import {
 	AdapterError,
 	adapterError,
 	collectOutput,
-	describeFileSystemError,
 	engineExcerptDeadline,
-	isFileSystemError,
 	isRecord,
 	linkAbort,
 	readAdapterJson,
@@ -69,35 +62,20 @@ interface TelaSession {
 	controller: AbortController;
 }
 
-// Reading a staged input is the one effect the request body needs, so the adapter receives that reader instead of reaching for the filesystem itself.
-export type StagedInputReader = { readFile(path: string): Promise<Uint8Array> };
-
-type FileReadResult =
-	| { kind: "read"; bytes: Uint8Array }
-	| { kind: "failed"; description: string };
-
-// The injected reader reports a missing or unreadable file only by rejecting with a filesystem error, so this boundary turns that rejection into a typed result the submit path reports as an adapter error and lets anything else propagate.
-async function readStagedFile(files: StagedInputReader, path: string): Promise<FileReadResult> {
-	try {
-		return { kind: "read", bytes: await files.readFile(path) };
-	} catch (error) {
-		if (!isFileSystemError(error)) throw error;
-		return { kind: "failed", description: describeFileSystemError(error) };
-	}
-}
+// Reading a staged input is the one effect the request body needs, so the adapter receives that reader instead of reaching for the store itself.
+export type StagedInputReader = { read(ref: string): Uint8Array | null };
 
 interface StagedUri {
 	position: number;
 	uri: string;
 }
 
-async function buildRequestBody(
+function buildRequestBody(
 	telaRequest: Record<string, unknown>,
 	job: Job,
-	inputsRoot: string,
-	stagedFiles: StagedInputReader,
+	stagedInputs: StagedInputReader,
 	logger: AdapterLogger,
-): Promise<Record<string, unknown>> {
+): Record<string, unknown> {
 	let inputs: StagedInputRecord[];
 	try {
 		inputs = parseStagedInputs(job.params.inputs, job.ownerUserId);
@@ -109,20 +87,16 @@ async function buildRequestBody(
 	const stringValueByTarget = new Map<StagedInputTarget, string>();
 	const positionedByTarget = new Map<StagedInputTarget, StagedUri[]>();
 	for (const input of [...inputs].sort((left, right) => left.index - right.index)) {
-		const path = resolveStagedInputPath(inputsRoot, input);
-		if (path === null) {
-			throw new AdapterError(`staged input ${input.index} is outside the inputs directory`);
-		}
-		const result = await readStagedFile(stagedFiles, path);
-		if (result.kind === "failed") {
+		const bytes = stagedInputs.read(input.ref);
+		if (bytes === null) {
 			logger.warn("staged input read failed", {
 				jobId: job.id,
 				index: input.index,
-				error: result.description,
+				error: "the control plane holds no bytes for this staged input",
 			});
 			throw new AdapterError(`failed to read staged input ${input.index}`);
 		}
-		const uri = `data:${input.mime};base64,${Buffer.from(result.bytes).toString("base64")}`;
+		const uri = `data:${input.mime};base64,${Buffer.from(bytes).toString("base64")}`;
 		if (input.position === null) {
 			stringValueByTarget.set(input.target, uri);
 			continue;
@@ -287,8 +261,7 @@ export interface TelaAdapterOptions {
 	apiKey: () => string | null;
 	fetch: typeof fetch;
 	sleep: (ms: number) => Promise<void>;
-	inputsDir: string;
-	stagedFiles: StagedInputReader;
+	stagedInputs: StagedInputReader;
 	writeOutput: OutputWriter;
 	logger: AdapterLogger;
 	// The refusal excerpt bound is measured on the app clock the composition root supplies, so a test can hand the adapter a deadline that is already due instead of waiting out the engine bound.
@@ -303,8 +276,7 @@ export class TelaAdapter implements ModelAdapter {
 	private readonly apiKey: () => string | null;
 	private readonly fetchImpl: typeof fetch;
 	private readonly sleep: (ms: number) => Promise<void>;
-	private readonly inputsDir: string;
-	private readonly stagedFiles: StagedInputReader;
+	private readonly stagedInputs: StagedInputReader;
 	private readonly writeOutput: OutputWriter;
 	private readonly logger: AdapterLogger;
 	private readonly excerptReadDeadline: () => ReadDeadline;
@@ -317,8 +289,7 @@ export class TelaAdapter implements ModelAdapter {
 		this.apiKey = options.apiKey;
 		this.fetchImpl = options.fetch;
 		this.sleep = options.sleep;
-		this.inputsDir = options.inputsDir;
-		this.stagedFiles = options.stagedFiles;
+		this.stagedInputs = options.stagedInputs;
 		this.writeOutput = options.writeOutput;
 		this.logger = options.logger;
 		this.excerptReadDeadline = options.excerptReadDeadline;
@@ -361,7 +332,7 @@ export class TelaAdapter implements ModelAdapter {
 	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
 		const telaRequest = job.params.request;
 		if (!isRecord(telaRequest)) throw new AdapterError("tela params missing request");
-		const body = await buildRequestBody(telaRequest, job, this.inputsDir, this.stagedFiles, this.logger);
+		const body = buildRequestBody(telaRequest, job, this.stagedInputs, this.logger);
 		const controller = new AbortController();
 		linkAbort(ctx.signal, controller);
 		const session: TelaSession = { job, ctx, videoId: null, controller };

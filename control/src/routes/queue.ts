@@ -8,7 +8,6 @@ import {
 	cancelJob,
 	conflict,
 	emitQueue,
-	errorResponse,
 	forbidden,
 	isOneOf,
 	isRecord,
@@ -69,7 +68,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		if (!ctx.submissions.admit(user.id, ctx.now())) {
 			return json({ error: "too many submissions; retry later" }, 429);
 		}
-		const outcome = await submitJob(ctx, user.id, parsed.inputs, (stagedInputs) => {
+		const outcome = submitJob(ctx, user.id, parsed.inputs, (stagedInputs) => {
 			const input: NewJob = {
 				ownerUserId: user.id,
 				model,
@@ -83,9 +82,6 @@ export function registerQueue(router: Router<AppContext>): void {
 			return input;
 		});
 		if (outcome.kind === "over-cap") return json({ error: outcome.message }, 429);
-		if (outcome.kind === "stage-failed") {
-			return errorResponse(`failed to stage the request inputs: ${outcome.message}`, 500);
-		}
 		return json({ job: toJobView(ctx.store, ctx.accounts, outcome.job) }, 201);
 	});
 
@@ -115,11 +111,11 @@ export function registerQueue(router: Router<AppContext>): void {
 		return json(sharedOrder(ctx, job.id));
 	});
 
-	router.add("DELETE", "/api/queue/:id", async (_req, params, ctx, info) => {
+	router.add("DELETE", "/api/queue/:id", (_req, params, ctx, info) => {
 		const job = ctx.queue.get(params.id ?? "");
 		if (job === null) return notFound("job not found");
 		if (!reachesOwner(requireUser(info), job.ownerUserId)) return forbidden("not the job owner");
-		const outcome = await cancelJob(ctx, job);
+		const outcome = cancelJob(ctx, job);
 		// A running job belongs to the dispatcher, which settles it once the adapter stops, so the delete cannot reclaim it yet.
 		if (outcome === "stopping") return conflict("job is still running");
 		// A job the dispatcher already finished keeps its outcome and its staged inputs were already released by the shared rule, so the delete reports the same refusal the cancel route reports.

@@ -4,7 +4,7 @@ import { Store } from "../src/db.ts";
 import { buildApp } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
+import { createJobStore } from "../src/jobs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 
 import {
@@ -70,7 +70,7 @@ describe("startup smoke test", () => {
 			ssh: new FakeSsh(),
 			tunnels: new FakeTunnel(),
 			admission: new FakeAdmission(),
-			dispatcher: new FakeDispatcher(new DbQueueStore(store)),
+			dispatcher: new FakeDispatcher(createJobStore({ now: () => Date.now() })),
 			adapters: new FakeAdapters(),
 			provisioner: new FakeProvisioner(),
 			watchdog: new FakeWatchdog(),

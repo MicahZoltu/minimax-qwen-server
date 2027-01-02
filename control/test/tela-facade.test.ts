@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { hashToken } from "../src/auth.ts";
 import type { AppContext } from "../src/context.ts";
+import { createActivityRing } from "../src/activity.ts";
 import { Store } from "../src/db.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { Logger } from "../src/logger.ts";
 import { engineExcerptDeadline } from "../src/models/support.ts";
 import { TelaAdapter } from "../src/models/tela.ts";
-import { createWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
+import { createWatchdog, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { createTelaFacade, isTelaPath, type TelaFacade } from "../src/routes/tela.ts";
@@ -42,9 +43,8 @@ const PNG_URI = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64
 const JPEG_URI = `data:image/jpeg;base64,${Buffer.from([255, 216, 255]).toString("base64")}`;
 const WAV_BYTES = new TextEncoder().encode("RIFF....WAVE");
 const WAV_URI = `data:audio/wav;base64,${Buffer.from(WAV_BYTES).toString("base64")}`;
-const INPUTS_ROOT = "/tmp/control-test/inputs";
-
 let store: Store;
+let jobs: JobStore;
 let harness: Harness;
 let context: AppContext;
 let facade: TelaFacade;
@@ -157,7 +157,7 @@ async function createVideo(request: Request = postVideo()): Promise<string> {
 }
 
 function recordedOutput(jobId: string): string {
-	const job = store.getJob(jobId);
+	const job = jobs.get(jobId);
 	if (job === null) throw new Error("job not found");
 	const localPath = `/tmp/control-test/outputs/${jobId}.mp4`;
 	const output = store.upsertOutput({
@@ -193,7 +193,8 @@ function expectCors(res: Response): void {
 
 beforeEach(async () => {
 	store = Store.open(":memory:");
-	harness = makeContext(store);
+	jobs = createJobStore({ now: () => Date.now() });
+	harness = makeContext(store, jobs);
 	context = harness.context;
 	const owner = await context.auth.createUser("alice", "pw-alice");
 	ownerId = owner.id;
@@ -250,8 +251,7 @@ describe("façade envelope", () => {
 
 		const submit = await facade.handle(postVideo(), context);
 		expect(submit.status).toBe(403);
-		expect(store.listJobs()).toHaveLength(0);
-		expect(harness.files.files.size).toBe(0);
+		expect(jobs.list()).toHaveLength(0);
 	});
 
 	test("cancels the body of a request it refuses before reading it", async () => {
@@ -389,8 +389,8 @@ describe("health", () => {
 	});
 
 	test("reports draining while the queue is at its depth cap, the one state that refuses a submission", async () => {
-		const full = makeContext(store, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
-		enqueueJob(store, otherId);
+		const full = makeContext(store, jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		enqueueJob(jobs, otherId);
 		const res = await facade.handle(authed("/health"), full.context);
 		expect(res.status).toBe(200);
 		const body = await jsonRecord(res);
@@ -423,10 +423,9 @@ describe("video submission", () => {
 		expect(body.completed_at).toBeNull();
 		expect(body.error).toBeNull();
 
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		expect(job?.ownerUserId).toBe(ownerId);
 		expect(JSON.stringify(job?.params)).not.toContain("base64");
-		expect(JSON.stringify(job?.params)).not.toContain(INPUTS_ROOT);
 		const request = requireRecord(job?.params.request, "params.request");
 		expect(request.first_frame).toBeUndefined();
 		expect(request.refs).toBeUndefined();
@@ -441,7 +440,7 @@ describe("video submission", () => {
 		expect(first.ownerUserId).toBe(ownerId);
 		expect(first.mime).toBe("image/png");
 		expect(first.target).toBe("first_frame");
-		expect(harness.files.files.get(`${INPUTS_ROOT}/${ref}`)).toEqual(PNG_BYTES);
+		expect(harness.stagedInputs.read(ref)).toEqual(PNG_BYTES);
 		expect(requireRecord(inputs[1], "inputs[1]").target).toBe("refs");
 		expect(requireRecord(inputs[2], "inputs[2]").target).toBe("refs");
 		expect(requireString(requireRecord(inputs[1], "inputs[1]").ref, "inputs[1].ref")).not.toBe(ref);
@@ -460,7 +459,7 @@ describe("video submission", () => {
 		expect(res.status).toBe(202);
 		expectCors(res);
 		const id = requireString((await jsonRecord(res)).id, "video id");
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		expect(job?.status).toBe("queued");
 		const inputs = requireArray(job?.params.inputs, "params.inputs");
 		expect(inputs).toHaveLength(1);
@@ -469,7 +468,7 @@ describe("video submission", () => {
 		expect(input.position).toBe(1);
 		expect(input.mime).toBe("audio/wav");
 		const ref = requireString(input.ref, "ref");
-		expect(harness.files.files.get(`${INPUTS_ROOT}/${ref}`)).toEqual(WAV_BYTES);
+		expect(harness.stagedInputs.read(ref)).toEqual(WAV_BYTES);
 
 		if (job === null) throw new Error("job not found");
 		const mock = new MockTela({ apiKey: "tela-engine-key" });
@@ -479,8 +478,7 @@ describe("video submission", () => {
 			apiKey: () => "tela-engine-key",
 			fetch: mock.fetch,
 			sleep: async () => {},
-			inputsDir: INPUTS_ROOT,
-			stagedFiles: harness.files,
+			stagedInputs: harness.stagedInputs,
 			writeOutput: async (dir, filename) => ({ kind: "written", path: `${dir}/${filename}` }),
 			logger: new Logger("error", () => {}, null),
 			excerptReadDeadline: () => engineExcerptDeadline(() => 0),
@@ -504,7 +502,7 @@ describe("video submission", () => {
 		const res = await facade.handle(postVideo(videoBody({ prompt, width: 8192 })), context);
 		expect(res.status).toBe(202);
 		const id = requireString((await jsonRecord(res)).id, "video id");
-		const request = requireRecord(store.getJob(id)?.params.request, "params.request");
+		const request = requireRecord(jobs.get(id)?.params.request, "params.request");
 		expect(request.prompt).toBe(prompt);
 		expect(request.width).toBe(8192);
 	});
@@ -523,8 +521,7 @@ describe("video submission", () => {
 			expect(error.code).toBe("invalid_request");
 			expect(error.param).toBe(param);
 		}
-		expect(store.listJobs()).toHaveLength(0);
-		expect(harness.files.files.size).toBe(0);
+		expect(jobs.list()).toHaveLength(0);
 	});
 
 	test("refuses a body over the size cap and a full queue", async () => {
@@ -538,11 +535,11 @@ describe("video submission", () => {
 		expectCors(tooLarge);
 		expect(requireRecord((await jsonRecord(tooLarge)).error, "error").code).toBe("request_too_large");
 
-		const full = makeContext(store, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		const full = makeContext(store, jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
 		const rejected = await facade.handle(postVideo(), full.context);
 		expect(rejected.status).toBe(429);
 		expectCors(rejected);
-		expect(store.listJobs()).toHaveLength(0);
+		expect(jobs.list()).toHaveLength(0);
 	});
 
 	test("rejects a request that names more staged inputs than the cap allows and stages nothing", async () => {
@@ -555,13 +552,12 @@ describe("video submission", () => {
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.code).toBe("invalid_request");
 		expect(error.param).toBe(`refs[${MAX_STAGED_INPUTS}]`);
-		expect(store.listJobs()).toHaveLength(0);
-		expect(harness.files.files.size).toBe(0);
+		expect(jobs.list()).toHaveLength(0);
 	});
 
 	test("caps one user's submissions over a sliding window and leaves another user's alone", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, { accounts: harness.accounts, now: () => now });
+		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => now });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const accepted = await windowed.handle(postVideo(), clocked.context);
@@ -572,7 +568,7 @@ describe("video submission", () => {
 		expect(limited.status).toBe(429);
 		expectCors(limited);
 		expect(requireRecord((await jsonRecord(limited)).error, "error").code).toBe("too_many_requests");
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(TELA_SUBMISSION_LIMIT);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(TELA_SUBMISSION_LIMIT);
 
 		// The window is consulted before the body is read, so an exhausted link cannot keep the body-read path busy: this body never finishes, and the request is refused anyway.
 		const stalled = slowVideoRequest();
@@ -597,7 +593,7 @@ describe("video submission", () => {
 
 	test("shares one submission window with the session queue route", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, { accounts: harness.accounts, now: () => now });
+		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => now });
 		registerRoutes(clocked.context.router);
 		grantSession(clocked.sessions, ownerId, "owner-session");
 		const windowed = createTelaFacade();
@@ -609,7 +605,7 @@ describe("video submission", () => {
 		const queued = await clocked.context.router.handle(queueRequest());
 		expect(queued.status).toBe(429);
 		expect(requireString((await jsonRecord(queued)).error, "error")).not.toBe("");
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(TELA_SUBMISSION_LIMIT);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(TELA_SUBMISSION_LIMIT);
 
 		// The window is time-based for both paths, so the session route admits the job again once it slides past.
 		now += TELA_SUBMISSION_WINDOW_MS;
@@ -638,7 +634,7 @@ describe("video submission", () => {
 		const refused = await context.router.handle(queueRequest(withFrame));
 		expect(refused.status).toBe(429);
 		expect(requireString((await jsonRecord(refused)).error, "error")).toContain("retained outputs");
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(0);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(0);
 		expect(harness.files.files.size).toBe(1);
 
 		store.deleteOutput(held.id);
@@ -647,10 +643,10 @@ describe("video submission", () => {
 		expect(accepted.status).toBe(201);
 		const job = requireRecord((await jsonRecord(accepted)).job, "job");
 		const jobId = requireString(job.id, "job id");
-		const inputs = requireArray(store.getJob(jobId)?.params.inputs, "params.inputs");
+		const inputs = requireArray(jobs.get(jobId)?.params.inputs, "params.inputs");
 		expect(inputs).toHaveLength(1);
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		expect(harness.files.files.has(`${INPUTS_ROOT}/${ref}`)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 	});
 
 	test("hands each caller one body-read slot and refuses a body when the slots are full", async () => {
@@ -688,11 +684,11 @@ describe("video submission", () => {
 	});
 
 	test("cancels the body of a submission it refuses before reading it", async () => {
-		const full = makeContext(store, {
+		const full = makeContext(store, jobs, {
 			accounts: harness.accounts,
 			constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }),
 		});
-		enqueueJob(store, otherId);
+		enqueueJob(jobs, otherId);
 		const queueFull = cancelProbe(SECRET, "/v1/videos", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -717,7 +713,7 @@ describe("video submission", () => {
 		inFlight.finish(videoBody());
 		expect((await Promise.all(held)).map((res) => res.status)).toEqual([202]);
 
-		const clocked = makeContext(store, { accounts: harness.accounts, now: () => 1_800_000_000_000 });
+		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => 1_800_000_000_000 });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			expect((await windowed.handle(postVideo(), clocked.context)).status).toBe(202);
@@ -733,54 +729,10 @@ describe("video submission", () => {
 		expect(overQuota.cancelled()).toBe(true);
 	});
 
-	test("holds the body-read slots until the submissions have staged their inputs", async () => {
-		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
-		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
-		let releaseWrites: () => void = () => {};
-		const writeGate = new Promise<void>((resolve) => {
-			releaseWrites = resolve;
-		});
-		let writesStarted = 0;
-		let secondWriteStarted: () => void = () => {};
-		const bothWriting = new Promise<void>((resolve) => {
-			secondWriteStarted = resolve;
-		});
-		const writeFile = harness.files.writeFile.bind(harness.files);
-		// A write held in flight keeps the submission past its body read, which is where the memory one request holds is at its largest.
-		harness.files.writeFile = async (path, bytes) => {
-			writesStarted += 1;
-			if (writesStarted === 2) secondWriteStarted();
-			await writeGate;
-			return writeFile(path, bytes);
-		};
-
-		const inFlight = [
-			facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), context),
-			facade.handle(
-				withSecret("bob-secret", "/v1/videos", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: videoBody({ first_frame: PNG_URI }),
-				}),
-				context,
-			),
-		];
-		await bothWriting;
-
-		// Both slots are held by submissions that have already read their bodies, so a third caller is refused while they stage.
-		const contended = await facade.handle(carolRequest(), context);
-		expect(contended.status).toBe(429);
-		expect(requireRecord((await jsonRecord(contended)).error, "error").code).toBe("too_many_requests");
-		expect(store.listJobs()).toHaveLength(0);
-
-		releaseWrites();
-		expect((await Promise.all(inFlight)).map((res) => res.status)).toEqual([202, 202]);
-	});
-
 	test("answers a submission whose body read reaches its deadline with the documented 400", async () => {
 		// The clock steps five minutes per read, past the two-minute body-read deadline, so the read ends without two minutes of wall time.
 		let clock = 1_800_000_000_000;
-		const pastDeadline = makeContext(store, {
+		const pastDeadline = makeContext(store, jobs, {
 			accounts: harness.accounts,
 			now: () => {
 				clock += 5 * 60_000;
@@ -796,24 +748,35 @@ describe("video submission", () => {
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.type).toBe("invalid_request_error");
 		expect(error.code).toBe("invalid_request");
-		expect(store.listJobs()).toHaveLength(0);
+		expect(jobs.list()).toHaveLength(0);
 	});
 
 	test("refuses new staging once a user's staged inputs reach the byte cap", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
-		const inputs = requireArray(store.getJob(id)?.params.inputs, "params.inputs");
+		const inputs = requireArray(jobs.get(id)?.params.inputs, "params.inputs");
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		harness.files.sizes.set(`${INPUTS_ROOT}/${ref}`, MAX_STAGED_INPUT_BYTES);
+		// The cap is a gigabyte, which a test cannot hold in real bytes, so the store reports the one held input at the cap and records what staging attempts to hold afterwards.
+		const stored: string[] = [];
+		const heldAtCap = {
+			...harness.stagedInputs,
+			store: (ref0: string, bytes: Uint8Array): void => {
+				stored.push(ref0);
+				harness.stagedInputs.store(ref0, bytes);
+			},
+			sizeOf: (ref0: string): number | null =>
+				ref0 === ref ? MAX_STAGED_INPUT_BYTES : harness.stagedInputs.sizeOf(ref0),
+		};
+		const capped = makeContext(store, jobs, { accounts: harness.accounts, stagedInputs: heldAtCap }).context;
 
-		const overCap = await facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), context);
+		const overCap = await facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), capped);
 		expect(overCap.status).toBe(429);
 		expectCors(overCap);
 		expect(requireRecord((await jsonRecord(overCap)).error, "error").code).toBe("too_many_requests");
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(1);
-		expect(harness.files.files.size).toBe(1);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(1);
+		expect(stored).toEqual([]);
 
 		// A request that stages no media stays admissible, and another user's budget is their own.
-		const textOnly = await facade.handle(postVideo(), context);
+		const textOnly = await facade.handle(postVideo(), capped);
 		expect(textOnly.status).toBe(202);
 		const other = await facade.handle(
 			withSecret("bob-secret", "/v1/videos", {
@@ -821,9 +784,10 @@ describe("video submission", () => {
 				headers: { "content-type": "application/json" },
 				body: videoBody({ first_frame: PNG_URI }),
 			}),
-			context,
+			capped,
 		);
 		expect(other.status).toBe(202);
+		expect(stored).toHaveLength(1);
 	});
 
 	test("refuses new videos once a user's retained outputs fill the byte cap, and frees the budget when they are deleted", async () => {
@@ -848,7 +812,7 @@ describe("video submission", () => {
 		expectCors(overCap);
 		expect(requireRecord((await jsonRecord(overCap)).error, "error").code).toBe("too_many_requests");
 		// A refused request stages nothing and queues nothing.
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(0);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(0);
 		expect(harness.files.files.size).toBe(1);
 
 		// Another holder's retained outputs are their own budget.
@@ -904,7 +868,7 @@ describe("video submission", () => {
 
 	test("spends an admission on a malformed body it reads", async () => {
 		// A fresh context keeps the window empty while the accounts and Tela secrets stay in the shared accounts store.
-		const fresh = makeContext(store, { accounts: harness.accounts });
+		const fresh = makeContext(store, jobs, { accounts: harness.accounts });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const malformed = await windowed.handle(
@@ -917,25 +881,9 @@ describe("video submission", () => {
 		const refused = await windowed.handle(postVideo(), fresh.context);
 		expect(refused.status).toBe(429);
 		expect(requireRecord((await jsonRecord(refused)).error, "error").code).toBe("too_many_requests");
-		expect(store.listJobs({ ownerUserId: ownerId })).toHaveLength(0);
+		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(0);
 	});
 
-	test("discards the staged inputs it wrote when a later write fails", async () => {
-		harness.files.writeFailure = "disk full";
-		harness.files.writesUntilFailure = 1;
-		const res = await facade.handle(
-			postVideo(videoBody({ first_frame: PNG_URI, refs: [JPEG_URI] })),
-			context,
-		);
-		expect(res.status).toBe(500);
-		expectCors(res);
-		expect(harness.files.removedTrees).toHaveLength(2);
-		for (const removed of harness.files.removedTrees) {
-			expect(requireString(removed, "removed tree").startsWith(`${INPUTS_ROOT}/`)).toBe(true);
-		}
-		expect(harness.files.files.size).toBe(0);
-		expect(store.listJobs()).toHaveLength(0);
-	});
 });
 
 describe("video status", () => {
@@ -969,10 +917,10 @@ describe("video status", () => {
 
 		// The boot transition interrupts a running row and stamps finished_at, so the façade must report that row as queued with no completion moment.
 		const interruptedId = await createVideo();
-		store.moveJob(interruptedId, "running");
-		store.markRunningJobsInterrupted();
-		expect(store.getJob(interruptedId)?.status).toBe("interrupted");
-		expect(store.getJob(interruptedId)?.finishedAt).not.toBeNull();
+		jobs.setStatus(interruptedId, "running");
+		jobs.markRunningJobsInterrupted();
+		expect(jobs.get(interruptedId)?.status).toBe("interrupted");
+		expect(jobs.get(interruptedId)?.finishedAt).not.toBeNull();
 		const interrupted = await jsonRecord(await facade.handle(authed(`/v1/videos/${interruptedId}`), context));
 		expect(interrupted.status).toBe("queued");
 		expect(interrupted.error).toBeNull();
@@ -983,7 +931,7 @@ describe("video status", () => {
 
 	test("reports an undateable stored timestamp as absent instead of the current time", async () => {
 		const id = await createVideo();
-		store.moveJob(id, "completed", { finishedAt: "not-a-timestamp" });
+		jobs.settle(id, "completed", { finishedAt: "not-a-timestamp" });
 		const body = await jsonRecord(await facade.handle(authed(`/v1/videos/${id}`), context));
 		expect(body.completed_at).toBeNull();
 	});
@@ -999,7 +947,7 @@ describe("video status", () => {
 			expect(res.status).toBe(404);
 			expectCors(res);
 		}
-		expect(store.getJob(id)?.status).toBe("queued");
+		expect(jobs.get(id)?.status).toBe("queued");
 	});
 
 	test("deletes a job by cancelling it and reports the deletion rather than a failed video", async () => {
@@ -1011,9 +959,9 @@ describe("video status", () => {
 		expect(body.id).toBe(id);
 		expect(body.deleted).toBe(true);
 		expect(body.status).toBeUndefined();
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 		// The prompt and staged-input references leave with the row's request, so nothing the user typed outlives the delete.
-		expect(store.getJob(id)?.params).toEqual({});
+		expect(jobs.get(id)?.params).toEqual({});
 
 		const missing = await facade.handle(authed("/v1/videos/nope", { method: "DELETE" }), context);
 		expect(missing.status).toBe(404);
@@ -1045,19 +993,17 @@ describe("video status", () => {
 
 	test("discards staged inputs on delete without waiting for a client status poll", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const inputs = requireArray(job?.params.inputs, "params.inputs");
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		const path = `${INPUTS_ROOT}/${ref}`;
-		expect(harness.files.files.has(path)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		await facade.handle(authed(`/v1/videos/${id}`), context);
-		expect(harness.files.files.has(path)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 		expect(res.status).toBe(200);
-		expect(harness.files.files.has(path)).toBe(false);
-		expect(harness.files.removedTrees).toEqual([path]);
+		expect(harness.stagedInputs.read(ref)).toBeNull();
 	});
 
 	test("cancels a queued video so it never runs and marks it deleted", async () => {
@@ -1067,7 +1013,7 @@ describe("video status", () => {
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
 		expect(res.status).toBe(200);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		expect(job?.status).toBe("cancelled");
 		expect(job?.deletedAt).not.toBeNull();
 		expect(context.queue.next()).toBeNull();
@@ -1078,13 +1024,13 @@ describe("video status", () => {
 		harness.files.removeFailure = "device busy";
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 	});
 
 	test("removes a collected output file and row when the video is deleted", async () => {
 		const id = await createVideo();
 		const path = recordedOutput(id);
-		const outputId = store.getJob(id)?.outputId ?? null;
+		const outputId = jobs.get(id)?.outputId ?? null;
 		if (outputId === null) throw new Error("expected a recorded output");
 		expect(harness.files.files.has(path)).toBe(true);
 
@@ -1097,7 +1043,7 @@ describe("video status", () => {
 	test("answers 500 with the video still visible when the stored file cannot be removed, and a retry reclaims it", async () => {
 		const id = await createVideo();
 		const path = recordedOutput(id);
-		const outputId = store.getJob(id)?.outputId ?? null;
+		const outputId = jobs.get(id)?.outputId ?? null;
 		if (outputId === null) throw new Error("expected a recorded output");
 		harness.files.removeFailure = "device busy: token=vendor-delete-token";
 
@@ -1110,7 +1056,7 @@ describe("video status", () => {
 		expect(message).not.toContain("vendor-delete-token");
 		expect(store.getOutput(outputId)).not.toBeNull();
 		expect(harness.files.files.has(path)).toBe(true);
-		expect(store.getJob(id)?.deletedAt).toBeNull();
+		expect(jobs.get(id)?.deletedAt).toBeNull();
 		const stillVisible = await facade.handle(authed(`/v1/videos/${id}`), context);
 		expect(stillVisible.status).toBe(200);
 
@@ -1120,7 +1066,7 @@ describe("video status", () => {
 		expect(retried.status).toBe(200);
 		expect(store.getOutput(outputId)).toBeNull();
 		expect(harness.files.files.has(path)).toBe(false);
-		expect(store.getJob(id)?.deletedAt).not.toBeNull();
+		expect(jobs.get(id)?.deletedAt).not.toBeNull();
 	});
 
 	test("settles the job before removing its output so a racing collect cannot leave a row behind the delete", async () => {
@@ -1153,16 +1099,16 @@ describe("video status", () => {
 
 		expect(res.status).toBe(200);
 		expect(collectSettled).toBe(false);
-		expect(store.getJob(id)?.status).toBe("cancelled");
-		expect(store.getJob(id)?.deletedAt).not.toBeNull();
+		expect(jobs.get(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.deletedAt).not.toBeNull();
 		expect(store.listOutputs({ jobId: id })).toEqual([]);
 		expect(harness.files.files.has(path)).toBe(false);
 	});
 
 	test("answers 409 for a running video without touching it, and deletes it once the run stops", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
-		const inputs = requireArray(store.getJob(id)?.params.inputs, "params.inputs");
-		const staged = `${INPUTS_ROOT}/${requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref")}`;
+		const inputs = requireArray(jobs.get(id)?.params.inputs, "params.inputs");
+		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
 		context.queue.setStatus(id, "running");
 		harness.dispatcher.activeJobIds.add(id);
 		const path = `/tmp/control-test/outputs/${id}.mp4`;
@@ -1184,11 +1130,11 @@ describe("video status", () => {
 		expect(res.status).toBe(409);
 		expectCors(res);
 		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("video_not_ready");
-		expect(store.getJob(id)?.status).toBe("running");
-		expect(store.getJob(id)?.deletedAt).toBeNull();
+		expect(jobs.get(id)?.status).toBe("running");
+		expect(jobs.get(id)?.deletedAt).toBeNull();
 		expect(store.getOutput(recorded.id)).not.toBeNull();
 		expect(harness.files.files.has(path)).toBe(true);
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 		const visible = await facade.handle(authed(`/v1/videos/${id}`), context);
 		expect(visible.status).toBe(200);
 
@@ -1198,21 +1144,21 @@ describe("video status", () => {
 		const retried = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
 		expect(retried.status).toBe(200);
-		expect(store.getJob(id)?.deletedAt).not.toBeNull();
+		expect(jobs.get(id)?.deletedAt).not.toBeNull();
 		expect(store.getOutput(recorded.id)).toBeNull();
 		expect(harness.files.files.has(path)).toBe(false);
-		expect(harness.files.files.has(staged)).toBe(false);
+		expect(harness.stagedInputs.read(ref)).toBeNull();
 	});
 
 	test("answers 404 for a deleted completed video on both status and content", async () => {
 		const id = await createVideo();
 		recordedOutput(id);
-		expect(store.getJob(id)?.status).toBe("completed");
+		expect(jobs.get(id)?.status).toBe("completed");
 
 		const removed = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 		expect(removed.status).toBe(200);
 		expectCors(removed);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		expect(job?.status).toBe("completed");
 		expect(job?.deletedAt).not.toBeNull();
 
@@ -1231,11 +1177,11 @@ describe("video status", () => {
 
 	test("answers 404 for a deleted failed video too", async () => {
 		const id = await createVideo();
-		store.moveJob(id, "failed", { error: "the renderer crashed" });
+		jobs.settle(id, "failed", { error: "the renderer crashed" });
 
 		const removed = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 		expect(removed.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("failed");
+		expect(jobs.get(id)?.status).toBe("failed");
 
 		const content = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(content.status).toBe(404);
@@ -1245,19 +1191,18 @@ describe("video status", () => {
 
 	test("reclaims an interrupted job through a delete and releases its staged inputs", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const inputs = requireArray(job?.params.inputs, "params.inputs");
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		const path = `${INPUTS_ROOT}/${ref}`;
 		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
-		expect(harness.files.files.has(path)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
-		expect(harness.files.files.has(path)).toBe(false);
-		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+		expect(jobs.get(id)?.status).toBe("cancelled");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
+		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 
 		const status = await facade.handle(authed(`/v1/videos/${id}`), context);
 		expect(status.status).toBe(404);
@@ -1323,7 +1268,7 @@ describe("video content", () => {
 
 	test("answers 400 with the video_failed code when the job failed", async () => {
 		const id = await createVideo();
-		store.moveJob(id, "failed", { error: "renderer crashed" });
+		jobs.settle(id, "failed", { error: "renderer crashed" });
 		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(res.status).toBe(400);
 		expectCors(res);
@@ -1335,7 +1280,7 @@ describe("video content", () => {
 	test("answers 400 rather than 409 when a completed video has no collected output", async () => {
 		const id = await createVideo();
 		const path = recordedOutput(id);
-		const outputId = store.getJob(id)?.outputId ?? null;
+		const outputId = jobs.get(id)?.outputId ?? null;
 		if (outputId === null) throw new Error("expected a recorded output");
 		store.deleteOutput(outputId);
 		harness.files.files.delete(path);
@@ -1377,14 +1322,14 @@ describe("video content", () => {
 	test("answers 400 and marks the output lost when the collected file is missing", async () => {
 		const id = await createVideo();
 		const path = recordedOutput(id);
-		const outputId = store.getJob(id)?.outputId ?? null;
+		const outputId = jobs.get(id)?.outputId ?? null;
 		if (outputId === null) throw new Error("expected a recorded output");
 		harness.files.files.delete(path);
 		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(res.status).toBe(400);
 		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("video_failed");
 		expect(store.getOutput(outputId)?.state).toBe("lost");
-		expect(store.getJob(id)?.status).toBe("completed");
+		expect(jobs.get(id)?.status).toBe("completed");
 	});
 });
 
@@ -1396,9 +1341,10 @@ describe("watchdog activity", () => {
 			launchedAt: new Date(now - 2 * 3_600_000).toISOString(),
 			readyAt: new Date(now - 2 * 3_600_000).toISOString(),
 		});
+		const activity = createActivityRing({ now: () => now });
 		const watchdog = createWatchdog({
-			queue: new DbQueueStore(store),
-			activity: storeActivity(store),
+			queue: jobs,
+			activity,
 			hub: harness.sse,
 			provisioner,
 			constants: makeConstants(),
@@ -1408,13 +1354,13 @@ describe("watchdog activity", () => {
 			clock: () => now,
 			sleep: immediateSleep,
 		});
-		const standalone = makeContext(store, { accounts: harness.accounts, watchdog });
+		const standalone = makeContext(store, jobs, { accounts: harness.accounts, watchdog });
 		expect(watchdog.evaluate(now).action).toBe("teardown");
 
 		const created = await createTelaFacade().handle(postVideo(), standalone.context);
 		const id = requireString((await jsonRecord(created)).id, "video id");
-		store.moveJob(id, "cancelled");
-		expect(store.recentActivity(1)[0]?.kind).toBe("submit");
+		jobs.settle(id, "cancelled");
+		expect(activity.recent(1)[0]?.kind).toBe("submit");
 		expect(watchdog.evaluate(now + 1_000).action).toBe("none");
 	});
 });

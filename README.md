@@ -28,7 +28,7 @@ A signed-in user mints, rotates, and revokes their own Tela link in the Tela lin
 curl -sS "https://<host>/tela/v1/videos" -H "Authorization: Bearer <secret>" -H 'content-type: application/json' -d '{"prompt": "a red fox in snow", "width": 1280, "height": 720, "frames": 81, "steps": 30, "seed": 7}'
 ```
 
-`first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 220 MiB of decoded media inside a body of at most 300 MiB); the control plane stages them as files under `/data/inputs` before queuing, so no base64 media lands in the database, while a value it cannot stage, including an array in a frame target, stays in the stored request.
+`first_frame`, `last_frame`, and `refs[]` take base64 `data:` URIs (at most 220 MiB of decoded media inside a body of at most 300 MiB); the control plane stages them in its memory under a reference the job names before queuing, so no base64 media lands in a job, and releases the bytes once the job settles, while a value it cannot stage, including an array in a frame target, stays in the stored request.
 The control plane stages and queues the request and lets the engine judge the rest, keeping only the caps it needs to do that: at most 64 staged inputs and at most 256 KiB of serialized `params.request`.
 Prompt length and the numeric field ranges of `width`, `height`, `frames`, `steps`, and `seed` are the engine's to refuse.
 The engine's refusal reaches the job error.

@@ -1,10 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Store } from "../src/db.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import type { Job, NewJob } from "../src/types.ts";
 
-let db: Store;
-let store: DbQueueStore;
+let store: JobStore;
 let alice: number;
 let bob: number;
 
@@ -19,14 +17,9 @@ function submit(overrides: Partial<NewJob> = {}): string {
 }
 
 beforeEach(() => {
-	db = Store.open(":memory:");
 	alice = 1;
 	bob = 2;
-	store = new DbQueueStore(db);
-});
-
-afterEach(() => {
-	db.close();
+	store = createJobStore({ now: () => Date.now() });
 });
 
 describe("queue ordering", () => {
@@ -42,12 +35,12 @@ describe("queue ordering", () => {
 	test("offers neither the next job nor a claim for a job the client deleted", () => {
 		const a = submit({ kind: "a" });
 		const b = submit({ kind: "b" });
-		db.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		store.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
 
 		expect(store.next()?.id).toBe(b);
 		expect(store.claimNext()?.id).toBe(b);
 
-		db.updateJob(b, { deletedAt: "2026-01-02T00:00:00.000Z" });
+		store.updateJob(b, { deletedAt: "2026-01-02T00:00:00.000Z" });
 		expect(store.next()).toBeNull();
 		expect(store.claimNext()).toBeNull();
 	});
@@ -68,7 +61,7 @@ describe("queue ordering", () => {
 		const b = submit({ kind: "b" });
 		store.reorder(a, 99);
 		expect(store.list().map((job) => job.id)).toEqual([b, a]);
-		db.moveJob(a, "running");
+		store.setStatus(a, "running");
 		expect(() => store.reorder(a, 0)).toThrow();
 	});
 });

@@ -39,7 +39,7 @@ for f in host/*.sh; do bash -n "$f"; done
 ## Definition of done
 
 - Business logic is covered by tests that run without a GPU, Docker, or network.
-- The queue is persistent and resumable: killing and restarting the control plane must not corrupt state or lose completed work.
+- Work state lives in memory and on the instance, never on the control plane's disk: restarting the control plane clears the jobs, the queue, the staged inputs, and the activity ring, and must never corrupt the configuration or the instance record.
 - Migrations are immutable once shipped; a new data change is a new numbered migration.
 - Timings are recorded as data, not inferred from log scraping where a structured value is available.
 

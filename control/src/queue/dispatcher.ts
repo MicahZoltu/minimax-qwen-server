@@ -3,7 +3,6 @@ import { AdapterError, isRetryableError } from "../models/support.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
 import { redactText } from "../redaction.ts";
 import { outputView } from "../sse.ts";
-import type { StagedInputDiscard } from "../staged-inputs.ts";
 import { isTerminalJobStatus } from "../types.ts";
 import type {
 	AdapterContext,
@@ -69,7 +68,7 @@ export interface DispatcherDeps {
 	outputsDir: string;
 	fetch: typeof fetch;
 	clock: () => number;
-	discardStaged: (job: Job) => Promise<StagedInputDiscard>;
+	discardStaged: (job: Job) => void;
 	discardOutputs: (jobId: string) => Promise<void>;
 	config?: Partial<DispatcherConfig>;
 }
@@ -106,7 +105,7 @@ export class QueueDispatcher implements Dispatcher {
 	private readonly outputsDir: string;
 	private readonly fetchImpl: typeof fetch;
 	private readonly clock: () => number;
-	private readonly discard: (job: Job) => Promise<StagedInputDiscard>;
+	private readonly discard: (job: Job) => void;
 	private readonly discardOutputs: (jobId: string) => Promise<void>;
 	private readonly config: DispatcherConfig;
 
@@ -195,7 +194,7 @@ export class QueueDispatcher implements Dispatcher {
 		const job = this.store.get(id);
 		if (job === null || isTerminalJobStatus(job.status)) return "finished";
 		if (this.store.cancel(id)) return "cancelled";
-		// A running row no active run owns is a leftover no writer finalized, so it is settled here rather than left impossible to cancel.
+		// A running job no active run owns is a leftover no writer finalized, so it is settled here rather than left impossible to cancel.
 		const settled = this.store.settle(id, "cancelled", { error: null, finishedAt: this.nowIso() });
 		if (settled) return "cancelled";
 		const current = this.store.get(id);
@@ -225,15 +224,15 @@ export class QueueDispatcher implements Dispatcher {
 		if (interrupted.length === 0) return 0;
 		let changed = 0;
 		for (const candidate of interrupted) {
-			// The list is a snapshot taken before this loop's awaits, so each job is decided from a fresh read: a cancel or delete that landed on a later row leaves it no longer runnable, and it is skipped instead of resumed.
+			// The list is a snapshot taken before this loop's awaits, so each job is decided from a fresh read: a cancel or delete that landed on a later job leaves it no longer runnable, and it is skipped instead of resumed.
 			const job = this.store.get(candidate.id);
 			if (job === null) continue;
-			// A deleted job never runs again, so a row the delete left reading interrupted is settled as cancelled here instead of being resumed.
+			// A deleted job never runs again, so a job the delete left reading interrupted is settled as cancelled here instead of being resumed.
 			if (job.deletedAt !== null) {
 				this.store.settle(job.id, "cancelled", { error: null, finishedAt: this.nowIso() });
 				const reclaimed = this.store.get(job.id) ?? job;
 				this.emitJob(reclaimed);
-				await this.discardStaged(reclaimed);
+				this.discard(reclaimed);
 				changed += 1;
 				continue;
 			}
@@ -247,7 +246,7 @@ export class QueueDispatcher implements Dispatcher {
 					changed += 1;
 					continue;
 				}
-				// The guarded write refused the resume, so the row left interrupted while the handle was being re-established and no retry is scheduled for a job that can no longer run.
+				// The guarded write refused the resume, so the job left interrupted while the handle was being re-established and no retry is scheduled for a job that can no longer run.
 				const current = this.store.get(job.id);
 				if (current === null || current.status !== "interrupted") continue;
 			}
@@ -276,7 +275,7 @@ export class QueueDispatcher implements Dispatcher {
 				: { jobId: job.id, model: job.model, remoteId: job.remoteId };
 		if (handle === null || handle.remoteId === null) return null;
 		const scheduled = this.store.setStatus(job.id, "running", { remoteId: handle.remoteId, error: null, finishedAt: null });
-		// A refused write means the row reached a terminal status while the handle was being re-established, so the run is not published and the session the resume opened is released instead of polling a job the client was told is gone.
+		// A refused write means the job reached a terminal status while the handle was being re-established, so the run is not published and the session the resume opened is released instead of polling a job the client was told is gone.
 		if (!scheduled) {
 			adapter.release?.(handle);
 			return null;
@@ -399,7 +398,7 @@ export class QueueDispatcher implements Dispatcher {
 			deadlineAt: this.clock() + this.jobTimeoutMs(),
 			cancelled: false,
 		};
-		// The run is published before the health probe awaits, so a cancel that lands during the probe is seen by the dispatcher instead of finding nothing active while the row reads running.
+		// The run is published before the health probe awaits, so a cancel that lands during the probe is seen by the dispatcher instead of finding nothing active while the job reads running.
 		this.active = run;
 		this.setPhase({ phase: "dispatching", jobId: job.id });
 		try {
@@ -445,7 +444,7 @@ export class QueueDispatcher implements Dispatcher {
 		}
 		run.handle = handle;
 		const published = this.store.setStatus(job.id, "running", { remoteId: handle.remoteId });
-		// A refused write means the row reached a terminal status while the engine request was in flight, so the submitted run is stopped instead of polled, downloaded, and announced for a job the client was told is gone.
+		// A refused write means the job reached a terminal status while the engine request was in flight, so the submitted run is stopped instead of polled, downloaded, and announced for a job the client was told is gone.
 		if (!published) {
 			this.stopSubmitted(run);
 			return;
@@ -463,7 +462,7 @@ export class QueueDispatcher implements Dispatcher {
 		await this.advance(run);
 	}
 
-	// The refused write left the row owned by the writer that finalized it, so nothing of this submit stays live: the engine cancel is issued before the handle is released and not awaited, so a hung engine cannot hold the queue behind it.
+	// The refused write left the job owned by the writer that finalized it, so nothing of this submit stays live: the engine cancel is issued before the handle is released and not awaited, so a hung engine cannot hold the queue behind it.
 	private stopSubmitted(run: ActiveRun): void {
 		void this.cancelEngineRun(run);
 		this.release(run);
@@ -573,7 +572,7 @@ export class QueueDispatcher implements Dispatcher {
 		const job = this.store.get(run.job.id);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
-		if (job !== null) await this.discardStaged(job);
+		if (job !== null) this.discard(job);
 	}
 
 	// The bytes an abandoned collect downloaded are removed together with their rows, so a video the client was told is gone is not still listed and served; a failed removal is logged rather than escaping, because the job's fate is already settled.
@@ -598,12 +597,12 @@ export class QueueDispatcher implements Dispatcher {
 			...this.terminalPatch(status),
 		});
 		this.active = null;
-		// A refused settle means another writer already finalized the row, so this run does not announce its outcome.
+		// A refused settle means another writer already finalized the job, so this run does not announce its outcome.
 		if (settled) this.logTerminal(run.job.id, run.job.model, status, recorded);
 		const job = this.store.get(run.job.id);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
-		if (job !== null) await this.discardStaged(job);
+		if (job !== null) this.discard(job);
 	}
 
 	// The abort signal is the authoritative cancellation channel, so the engine cancel is best-effort: a typed adapter failure is logged, while any other error propagates as an unhandled rejection rather than being mislabeled as a cancel failure.
@@ -621,7 +620,7 @@ export class QueueDispatcher implements Dispatcher {
 		run.adapter.release?.(run.handle);
 	}
 
-	// A programming error still propagates, but the job must be finalized first so the row cannot remain running forever and block the watchdog from tearing the instance down.
+	// A programming error still propagates, but the job must be finalized first so it cannot remain running forever and block the watchdog from tearing the instance down.
 	private async failUnexpected(run: ActiveRun, error: unknown): Promise<void> {
 		await this.complete(run, "failed", `unexpected adapter error: ${errorMessage(error)}`);
 	}
@@ -636,7 +635,7 @@ export class QueueDispatcher implements Dispatcher {
 		if (settled && job !== null) this.logTerminal(job.id, job.model, status, job.error);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
-		if (job !== null) await this.discardStaged(job);
+		if (job !== null) this.discard(job);
 	}
 
 	// A failed completion is terminal — the dispatcher never runs that job again — so it spends the remaining attempt budget instead of leaving a retry count on a job that will not be retried.
@@ -692,7 +691,7 @@ export class QueueDispatcher implements Dispatcher {
 			if (settled) this.logTerminal(failed.id, failed.model, "failed", failed.error);
 			this.emitJob(failed);
 			this.emitQueue();
-			await this.discardStaged(failed);
+			this.discard(failed);
 			// The caller reports this job, so it is re-read after the release instead of naming staged inputs that are already gone.
 			return { kind: "exhausted", job: this.store.get(job.id) ?? failed };
 		}
@@ -710,18 +709,6 @@ export class QueueDispatcher implements Dispatcher {
 		this.emitJob(updated);
 		this.emitQueue();
 		return { kind: "requeued", job: updated };
-	}
-
-	// The cleanup runs after the job's fate is settled, so its failure is logged rather than escaping: the rejection reaches the process-level handler from the retry path and would restart the control plane over a cleanup.
-	private async discardStaged(job: Job): Promise<void> {
-		try {
-			const result = await this.discard(job);
-			if (result.kind === "failed") {
-				this.log.warn("staged input cleanup failed", { jobId: job.id, error: result.description });
-			}
-		} catch (error) {
-			this.log.warn("staged input cleanup failed", { jobId: job.id, error: errorMessage(error) });
-		}
 	}
 
 	private async preflight(adapter: ModelAdapter): Promise<void> {

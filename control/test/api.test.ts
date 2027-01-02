@@ -4,6 +4,7 @@ import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
 import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
+import { createJobStore, type JobStore } from "../src/jobs.ts";
 import type { AppContext } from "../src/context.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
@@ -11,7 +12,6 @@ import { MassedPermissionError, MassedTransportError } from "../src/massed/types
 import { publicKeyLineOf } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
-import { DbQueueStore } from "../src/queue/store.ts";
 import { removeJobOutputs } from "../src/outputs/removal.ts";
 import { createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
@@ -37,6 +37,7 @@ import {
 } from "./fakes.ts";
 
 let store: Store;
+let jobs: JobStore;
 let harness: Harness;
 let context: AppContext;
 let adminId: number;
@@ -87,7 +88,7 @@ async function errorBodyOf(res: Response): Promise<string> {
 // The requeue route delegates to the dispatcher, so these tests install a real one; its admission refuses to start work, which keeps a requeued job queued for the assertion.
 function useRealDispatcher(): void {
 	context.dispatcher = new QueueDispatcher({
-		store: new DbQueueStore(store),
+		store: jobs,
 		accounts: harness.accounts,
 		admission: {
 			admit: async () => ({ ok: false, reason: "instance-down", detail: "the instance is not ready" }),
@@ -99,10 +100,16 @@ function useRealDispatcher(): void {
 		logger: new Logger("error", () => {}, null),
 		fetch: harness.fetch.fetch,
 		clock: () => Date.now(),
-		discardStaged: createStagedInputDiscarder(harness.files, context.paths.inputs, store),
+		discardStaged: createStagedInputDiscarder(harness.stagedInputs, jobs),
 		discardOutputs: (jobId) =>
 			removeJobOutputs(
-				{ store, files: harness.files, outputsDir: context.paths.outputs, logger: new Logger("error", () => {}, null) },
+				{
+					store,
+					jobs,
+					files: harness.files,
+					outputsDir: context.paths.outputs,
+					logger: new Logger("error", () => {}, null),
+				},
 				jobId,
 			),
 		outputsDir: context.paths.outputs,
@@ -177,7 +184,8 @@ function seedFiles(): void {
 
 beforeEach(async () => {
 	store = Store.open(":memory:");
-	harness = makeContext(store);
+	jobs = createJobStore({ now: () => Date.now() });
+	harness = makeContext(store, jobs);
 	context = harness.context;
 	registerRoutes(context.router);
 	seedFiles();
@@ -506,7 +514,8 @@ describe("tela links", () => {
 	});
 
 	test("the minted link takes the scheme of the configured origin", async () => {
-		const plain = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const plain = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }),
 		});
 		registerRoutes(plain.context.router);
@@ -743,7 +752,8 @@ describe("instance routes", () => {
 
 	test("logs a detached launch rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			logger: new Logger("error", (line) => lines.push(line), null),
 		});
 		registerRoutes(local.context.router);
@@ -769,7 +779,8 @@ describe("instance routes", () => {
 
 	test("logs a detached restart rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
 		registerRoutes(local.context.router);
@@ -1021,7 +1032,7 @@ describe("instance routes", () => {
 	});
 
 	test("accepts a restart immediately after a previous restart", async () => {
-		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions });
+		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions });
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		const first = await local.context.router.handle(
@@ -1425,7 +1436,7 @@ describe("queue routes", () => {
 			}),
 		);
 		expect(cancelled.status).toBe(200);
-		expect(store.getJob(jobId)?.status).toBe("cancelled");
+		expect(jobs.get(jobId)?.status).toBe("cancelled");
 	});
 
 	test("rejects invalid submissions and enforces max depth", async () => {
@@ -1486,18 +1497,16 @@ describe("queue routes", () => {
 		);
 		expect(created.status).toBe(201);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		expect(JSON.stringify(job?.params)).not.toContain("base64");
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 		const listed = await context.router.handle(authed(ADMIN_TOKEN, "/api/jobs"));
 		const listedText = await listed.text();
 		expect(listedText).toContain(ref);
-		expect(listedText).not.toContain(context.paths.inputs);
 		const removed = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, {
 				method: "DELETE",
@@ -1505,7 +1514,7 @@ describe("queue routes", () => {
 			}),
 		);
 		expect(removed.status).toBe(200);
-		expect(harness.files.files.has(staged)).toBe(false);
+		expect(harness.stagedInputs.read(ref)).toBeNull();
 	});
 
 	test("releases a failed job's staged inputs and answers the delete as finished, matching the cancel route", async () => {
@@ -1517,13 +1526,12 @@ describe("queue routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
 
 		const released = await context.router.handle(
@@ -1531,9 +1539,9 @@ describe("queue routes", () => {
 		);
 		expect(released.status).toBe(409);
 		await errorBodyOf(released);
-		expect(harness.files.files.has(staged)).toBe(false);
-		expect(store.getJob(id)?.params.inputs).toBeUndefined();
-		expect(store.getJob(id)?.status).toBe("failed");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
+		expect(jobs.get(id)?.params.inputs).toBeUndefined();
+		expect(jobs.get(id)?.status).toBe("failed");
 	});
 
 	test("answers the delete of an already cancelled job as finished instead of success", async () => {
@@ -1549,8 +1557,8 @@ describe("queue routes", () => {
 
 		expect(res.status).toBe(409);
 		await errorBodyOf(res);
-		expect(store.getJob(id)?.status).toBe("cancelled");
-		expect(store.getJob(id)?.deletedAt).toBeNull();
+		expect(jobs.get(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.deletedAt).toBeNull();
 	});
 
 	test("settles a running job the dispatcher does not own instead of refusing forever", async () => {
@@ -1564,7 +1572,7 @@ describe("queue routes", () => {
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
 		);
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 	});
 
 	test("only the owner or an admin may cancel", async () => {
@@ -1592,9 +1600,9 @@ describe("queue routes", () => {
 		);
 		const id = await createdJobId(created);
 		expect(created.status).toBe(201);
-		store.updateJob(id, { remoteId: "admin-remote-id" });
+		jobs.updateJob(id, { remoteId: "admin-remote-id" });
 		const ref = requireString(
-			requireRecord(requireArray(store.getJob(id)?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
+			requireRecord(requireArray(jobs.get(id)?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
 
@@ -1618,7 +1626,7 @@ describe("queue routes", () => {
 			expect(text).not.toContain(ref);
 			expect(text).not.toContain("admin-remote-id");
 		}
-		expect(store.getJob(id)?.position).toBe(0);
+		expect(jobs.get(id)?.position).toBe(0);
 	});
 
 	test("reclaims an interrupted job through the queue delete and releases its staged inputs", async () => {
@@ -1630,12 +1638,11 @@ describe("queue routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
 		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
 
 		const res = await context.router.handle(
@@ -1643,9 +1650,9 @@ describe("queue routes", () => {
 		);
 
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
-		expect(harness.files.files.has(staged)).toBe(false);
-		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+		expect(jobs.get(id)?.status).toBe("cancelled");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
+		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 	});
 });
 
@@ -1725,7 +1732,7 @@ describe("job routes", () => {
 		);
 		expect(res.status).toBe(200);
 		expect(harness.dispatcher.cancelled).toContain(id);
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 	});
 
 	test("settles a running job the dispatcher does not own when cancelled through the job route", async () => {
@@ -1743,11 +1750,11 @@ describe("job routes", () => {
 		);
 
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 	});
 
 	test("emits a queue update when a job is cancelled through the job route", async () => {
-		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: { prompt: "x" } } });
+		const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: { prompt: "x" } } });
 		const id = job.id;
 		const reader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
 		try {
@@ -1783,8 +1790,8 @@ describe("job routes", () => {
 			}),
 		);
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("queued");
-		expect(store.getJob(id)?.attempt).toBe(2);
+		expect(jobs.get(id)?.status).toBe("queued");
+		expect(jobs.get(id)?.attempt).toBe(2);
 	});
 
 	test("fails a requeue at the attempt cap", async () => {
@@ -1802,7 +1809,7 @@ describe("job routes", () => {
 			}),
 		);
 		expect(res.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("failed");
+		expect(jobs.get(id)?.status).toBe("failed");
 	});
 
 	test("a requeued job keeps the staged inputs it still needs and a capped one releases them", async () => {
@@ -1815,13 +1822,12 @@ describe("job routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		context.queue.setStatus(id, "interrupted", { attempt: 1, error: "the engine died" });
 		const requeued = await context.router.handle(
@@ -1831,8 +1837,8 @@ describe("job routes", () => {
 			}),
 		);
 		expect(requeued.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("queued");
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(jobs.get(id)?.status).toBe("queued");
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
 		const capped = await context.router.handle(
@@ -1842,8 +1848,8 @@ describe("job routes", () => {
 			}),
 		);
 		expect(capped.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("failed");
-		expect(harness.files.files.has(staged)).toBe(false);
+		expect(jobs.get(id)?.status).toBe("failed");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
 		const cappedJob = requireRecord(requireRecord(await capped.json(), "response body").job, "job");
 		expect(requireRecord(cappedJob.params, "params")).not.toHaveProperty("inputs");
 	});
@@ -1867,7 +1873,7 @@ describe("job routes", () => {
 			}),
 		);
 		expect(res.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("failed");
+		expect(jobs.get(id)?.status).toBe("failed");
 	});
 
 	test("asks the dispatcher to stop a running job and keeps it running with its staged inputs", async () => {
@@ -1879,12 +1885,11 @@ describe("job routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
 		context.queue.setStatus(id, "running");
 		harness.dispatcher.activeJobIds.add(id);
 
@@ -1897,15 +1902,15 @@ describe("job routes", () => {
 
 		expect(cancelled.status).toBe(409);
 		expect(harness.dispatcher.cancelled).toContain(id);
-		expect(store.getJob(id)?.status).toBe("running");
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(jobs.get(id)?.status).toBe("running");
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		const deleted = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
 		);
 		expect(deleted.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("running");
-		expect(harness.files.files.has(staged)).toBe(true);
+		expect(jobs.get(id)?.status).toBe("running");
+		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 	});
 
 	test("cancels an interrupted job and releases its staged inputs", async () => {
@@ -1917,12 +1922,11 @@ describe("job routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
 		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
 
 		const res = await context.router.handle(
@@ -1933,9 +1937,9 @@ describe("job routes", () => {
 		);
 
 		expect(res.status).toBe(200);
-		expect(store.getJob(id)?.status).toBe("cancelled");
-		expect(harness.files.files.has(staged)).toBe(false);
-		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+		expect(jobs.get(id)?.status).toBe("cancelled");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
+		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 
 		const again = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
@@ -1944,9 +1948,9 @@ describe("job routes", () => {
 			}),
 		);
 		expect(again.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("cancelled");
+		expect(jobs.get(id)?.status).toBe("cancelled");
 
-		const finishedJob = store.enqueue({
+		const finishedJob = jobs.enqueue({
 			ownerUserId: memberId,
 			model: "tela",
 			kind: "t2va",
@@ -1960,7 +1964,7 @@ describe("job routes", () => {
 			}),
 		);
 		expect(refused.status).toBe(409);
-		expect(store.getJob(finishedJob.id)?.status).toBe("completed");
+		expect(jobs.get(finishedJob.id)?.status).toBe("completed");
 	});
 	test("releases a finished job's staged inputs through the cancel route", async () => {
 		const created = await context.router.handle(
@@ -1971,12 +1975,11 @@ describe("job routes", () => {
 			}),
 		);
 		const id = await createdJobId(created);
-		const job = store.getJob(id);
+		const job = jobs.get(id);
 		const ref = requireString(
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		const staged = join(context.paths.inputs, ref);
 		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
 
 		const res = await context.router.handle(
@@ -1987,9 +1990,9 @@ describe("job routes", () => {
 		);
 
 		expect(res.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("failed");
-		expect(harness.files.files.has(staged)).toBe(false);
-		expect(store.getJob(id)?.params.inputs).toBeUndefined();
+		expect(jobs.get(id)?.status).toBe("failed");
+		expect(harness.stagedInputs.read(ref)).toBeNull();
+		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 	});
 
 	test("refuses to requeue a completed job whose output was lost", async () => {
@@ -2024,7 +2027,7 @@ describe("job routes", () => {
 		);
 
 		expect(res.status).toBe(409);
-		expect(store.getJob(id)?.status).toBe("completed");
+		expect(jobs.get(id)?.status).toBe("completed");
 	});
 	test("rejects requeueing a queued job", async () => {
 		const created = await context.router.handle(
@@ -2251,7 +2254,7 @@ describe("output routes", () => {
 	});
 
 	test("does not mark another member's output lost from a foreign content request", async () => {
-		const job = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		const job = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
 		context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
 		const output = store.upsertOutput({
 			jobId: job.id,
@@ -2269,13 +2272,13 @@ describe("output routes", () => {
 
 		expect(res.status).toBe(403);
 		expect(store.getOutput(output.id)?.state).toBe("available");
-		expect(store.getJob(job.id)?.status).toBe("completed");
+		expect(jobs.get(job.id)?.status).toBe("completed");
 		expect(harness.sse.bufferedCount).toBe(0);
 	});
 
 	test("marks an available output lost when its file is missing and leaves the job completed", async () => {
-		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.moveJob(job.id, "completed");
+		const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+		jobs.settle(job.id, "completed");
 		const output = store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: memberId,
@@ -2294,12 +2297,12 @@ describe("output routes", () => {
 
 		expect(res.status).toBe(410);
 		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(store.getJob(job.id)?.status).toBe("completed");
+		expect(jobs.get(job.id)?.status).toBe("completed");
 	});
 
 	test("keeps the stored media path out of the output and job views", async () => {
 		const id = seedOutput();
-		const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+		const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
 		store.upsertOutput({
 			jobId: job.id,
 			ownerUserId: memberId,
@@ -2364,11 +2367,11 @@ describe("status", () => {
 	});
 
 	test("counts every user's work for a member who owns none of it", async () => {
-		store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		const running = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.moveJob(running.id, "running");
-		const interrupted = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.moveJob(interrupted.id, "interrupted");
+		jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		const running = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		jobs.setStatus(running.id, "running");
+		const interrupted = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		jobs.setStatus(interrupted.id, "interrupted");
 		// The member's own queue is empty, so a confirmation that read the queue the page holds would report an idle shared instance while the admin's job runs.
 		const ownQueue = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/queue")));
 		expect(requireArray(ownQueue.jobs, "jobs")).toHaveLength(0);
@@ -2383,9 +2386,9 @@ describe("status", () => {
 	// The host status read is an SSH probe that can take its whole timeout against an instance that stopped answering, which is when the Restart and Terminate confirmations are reached, so their read leaves it out and answers with the counts alone.
 	test("answers the shared work counts without waiting on the host status probe", async () => {
 		harness.provisioner.record = makeReady();
-		store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		const interrupted = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.moveJob(interrupted.id, "interrupted");
+		jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		const interrupted = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		jobs.setStatus(interrupted.id, "interrupted");
 		harness.hostStatus.status = () => new Promise<never>(() => {});
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const res = await Promise.race([
@@ -2513,8 +2516,8 @@ describe("sse events", () => {
 		try {
 			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
 			expect(await readStreamChunks(adminReader, 1)).toContain(": connected");
-			const adminJob = store.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: {} });
-			const memberJob = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: {} });
+			const adminJob = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: {} });
+			const memberJob = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: {} });
 			context.sse.emit({
 				type: "job.updated",
 				jobId: adminJob.id,
@@ -2578,7 +2581,7 @@ describe("sse events", () => {
 		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
 		try {
 			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
-			const job = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+			const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
 			context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
 			const output = store.upsertOutput({
 				jobId: job.id,
@@ -2601,7 +2604,7 @@ describe("sse events", () => {
 			expect(text).not.toContain("/control-test/outputs");
 
 			// A queue snapshot names the same output, and it drops the stored path as well.
-			const queued = store.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
+			const queued = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
 			store.upsertOutput({
 				jobId: queued.id,
 				ownerUserId: memberId,
@@ -2639,7 +2642,7 @@ describe("settings and secrets routes", () => {
 	beforeEach(async () => {
 		secrets = new MemorySecretsStore();
 		settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
-		local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
+		local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
 		registerRoutes(local.context.router);
 		const admin = await local.context.auth.createUser("settings-admin", "secret", true);
 		grantSession(local.sessions, admin.id, SETTINGS_ADMIN);
@@ -2760,7 +2763,8 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("reports a settings store write failure to the client with its redacted reason", async () => {
-		const failing = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const failing = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			settingsStore: {
 				get: () => makeSettings(),
 				runtime: () => defaultRuntimeSettings(),
@@ -3196,7 +3200,8 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const logged = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3226,7 +3231,8 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
+		const logged = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3347,7 +3353,7 @@ describe("control plane logs route", () => {
 		const logs = createLogBuffer();
 		const stdout: string[] = [];
 		const logger = new Logger("info", (line) => stdout.push(line), (line) => logs.record(line));
-		const wired = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
+		const wired = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
 		registerRoutes(wired.context.router);
 
 		wired.context.logger.warn("host push failed", { path: "/opt/tela-control", reason: "missing", token: "secret-token" });

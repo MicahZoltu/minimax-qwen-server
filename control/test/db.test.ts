@@ -77,184 +77,6 @@ describe("instances", () => {
 	});
 });
 
-describe("jobs", () => {
-	test("enqueues with increasing positions and reads them back", () => {
-		const first = store.enqueue({
-			ownerUserId: userId,
-			model: "tela",
-			kind: "video",
-			params: { prompt: "a" },
-		});
-		const second = store.enqueue({
-			ownerUserId: userId,
-			model: "tela",
-			kind: "image",
-			params: { prompt: "b" },
-			tag: "demo",
-			priority: 3,
-		});
-		expect(first.status).toBe("queued");
-		expect(first.position).toBe(0);
-		expect(second.position).toBe(1);
-		expect(second.params.tag).toBe("demo");
-		expect(second.params.priority).toBe(3);
-		expect(first.params.priority).toBe(0);
-		expect(store.getJob(first.id)?.id).toBe(first.id);
-		expect(store.getJob("missing")).toBeNull();
-		expect(store.depth()).toBe(2);
-	});
-
-	test("lists jobs by filter in position order", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "image", params: {} });
-		const c = store.enqueue({ ownerUserId: BOB_ID, model: "tela", kind: "video", params: {} });
-
-		expect(store.listJobs().map((j) => j.id)).toEqual([a.id, b.id, c.id]);
-		expect(store.listJobs({ model: "tela" }).map((j) => j.id)).toEqual([a.id, b.id, c.id]);
-		expect(store.listJobs({ ownerUserId: BOB_ID }).map((j) => j.id)).toEqual([c.id]);
-		expect(store.listJobs({ status: "queued" })).toHaveLength(3);
-		expect(store.listJobs({ status: "running" })).toHaveLength(0);
-	});
-
-	test("updates job fields", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: {} });
-		expect(
-			store.moveJob(job.id, "running", {
-				remoteId: "remote-1",
-				attempt: 1,
-				startedAt: "2026-01-01T00:00:00.000Z",
-			}),
-		).toBe(true);
-		store.updateJob(job.id, { params: { prompt: "changed" } });
-		const updated = store.getJob(job.id);
-		expect(updated?.status).toBe("running");
-		expect(updated?.remoteId).toBe("remote-1");
-		expect(updated?.attempt).toBe(1);
-		expect(updated?.params).toEqual({ prompt: "changed" });
-	});
-
-	test("persists a job error exactly as the writer supplied it", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "video", params: {} });
-		const error = "upstream rejected token=job-secret";
-		store.updateJob(job.id, { error });
-		expect(store.getJob(job.id)?.error).toBe(error);
-		expect(store.moveJob(job.id, "failed", { error })).toBe(true);
-		expect(store.getJob(job.id)?.error).toBe(error);
-	});
-
-	test("reorders queued jobs and keeps positions dense", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const c = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-
-		store.reorder(c.id, 0);
-		expect(store.listJobs().map((j) => j.id)).toEqual([c.id, a.id, b.id]);
-		expect(store.listJobs().map((j) => j.position)).toEqual([0, 1, 2]);
-
-		store.reorder(c.id, 2);
-		expect(store.listJobs().map((j) => j.id)).toEqual([a.id, b.id, c.id]);
-		expect(store.listJobs().map((j) => j.position)).toEqual([0, 1, 2]);
-
-		store.reorder(a.id, 99);
-		expect(store.listJobs().map((j) => j.id)).toEqual([b.id, c.id, a.id]);
-	});
-
-	test("rejects reordering a non-queued job", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.claimNext();
-		expect(() => store.reorder(job.id, 0)).toThrow();
-	});
-
-	test("claimNext claims the lowest position and marks it running", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-
-		const claimed = store.claimNext();
-		expect(claimed?.id).toBe(a.id);
-		expect(claimed?.status).toBe("running");
-		expect(claimed?.admittedAt).not.toBeNull();
-		expect(claimed?.startedAt).not.toBeNull();
-		expect(store.depth()).toBe(1);
-
-		expect(store.claimNext()?.id).toBe(b.id);
-		expect(store.claimNext()).toBeNull();
-	});
-
-	test("claimNext respects reordering", () => {
-		store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.reorder(b.id, 0);
-		expect(store.claimNext()?.id).toBe(b.id);
-	});
-
-	test("cancel only cancels queued jobs", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		expect(store.cancel(a.id)).toBe(true);
-		expect(store.getJob(a.id)?.status).toBe("cancelled");
-		store.claimNext();
-		expect(store.getJob(b.id)?.status).toBe("running");
-		expect(store.cancel(b.id)).toBe(false);
-	});
-
-	test("cancels an interrupted job and never overwrites a finished one", () => {
-		const interrupted = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(interrupted.id, "interrupted");
-		expect(store.cancel(interrupted.id)).toBe(true);
-		expect(store.getJob(interrupted.id)?.status).toBe("cancelled");
-
-		const completed = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		expect(store.moveJob(completed.id, "completed", { finishedAt: "2026-01-01T00:00:00.000Z" })).toBe(true);
-		expect(store.moveJob(completed.id, "queued")).toBe(false);
-		expect(store.moveJob(completed.id, "cancelled")).toBe(false);
-		expect(store.cancel(completed.id)).toBe(false);
-		expect(store.getJob(completed.id)?.status).toBe("completed");
-	});
-
-	test("deleting a job reclaims a job that can still run in the same write as the marker", () => {
-		const queued = store.enqueue({
-			ownerUserId: userId,
-			model: "tela",
-			kind: "v",
-			params: { request: { prompt: "a fox in snow" } },
-		});
-		const running = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(running.id, "running", { remoteId: "remote-1" });
-		const completed = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(completed.id, "completed", { finishedAt: "2026-01-01T00:00:00.000Z" });
-
-		const deletedQueued = store.markJobDeleted(queued.id);
-		expect(deletedQueued?.status).toBe("cancelled");
-		expect(deletedQueued?.deletedAt).not.toBeNull();
-		expect(deletedQueued?.finishedAt).not.toBeNull();
-		// The stored request is dropped with the marker, so a deleted job retains no prompt.
-		expect(deletedQueued?.params).toEqual({});
-
-		const deletedRunning = store.markJobDeleted(running.id);
-		expect(deletedRunning?.status).toBe("cancelled");
-		expect(deletedRunning?.remoteId).toBeNull();
-
-		const deletedCompleted = store.markJobDeleted(completed.id);
-		expect(deletedCompleted?.status).toBe("completed");
-		expect(deletedCompleted?.deletedAt).not.toBeNull();
-		expect(deletedCompleted?.finishedAt).toBe("2026-01-01T00:00:00.000Z");
-
-		expect(store.markJobDeleted("missing")).toBeNull();
-	});
-
-	test("marks only running jobs interrupted", () => {
-		const running = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const queued = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(running.id, "running");
-		store.moveJob(queued.id, "completed");
-
-		expect(store.markRunningJobsInterrupted()).toBe(1);
-		expect(store.getJob(running.id)?.status).toBe("interrupted");
-		expect(store.getJob(running.id)?.finishedAt).not.toBeNull();
-		expect(store.getJob(queued.id)?.status).toBe("completed");
-	});
-});
-
 describe("outputs", () => {
 	function createOutput(jobId: string | null, overrides: Partial<OutputInput> = {}) {
 		return store.upsertOutput({
@@ -272,8 +94,7 @@ describe("outputs", () => {
 	}
 
 	test("creates, gets and updates outputs", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const output = createOutput(job.id);
+		const output = createOutput("job-1");
 		expect(output.id).toBeGreaterThan(0);
 		expect(store.getOutput(output.id)?.filename).toBe("out.mp4");
 		expect(store.getOutput(999)).toBeNull();
@@ -284,13 +105,12 @@ describe("outputs", () => {
 	});
 
 	test("upserts a repeated collect for the same job and filename", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const first = createOutput(job.id, {
+		const first = createOutput("job-1", {
 			filename: "clip.mp4",
 			state: "copying",
 			sizeBytes: null,
 		});
-		const second = createOutput(job.id, {
+		const second = createOutput("job-1", {
 			filename: "clip.mp4",
 			state: "available",
 			sizeBytes: 2048,
@@ -298,32 +118,27 @@ describe("outputs", () => {
 		});
 
 		expect(second.id).toBe(first.id);
-		expect(store.listOutputs({ jobId: job.id })).toHaveLength(1);
+		expect(store.listOutputs({ jobId: "job-1" })).toHaveLength(1);
 		expect(store.getOutput(first.id)?.state).toBe("available");
 		expect(store.getOutput(first.id)?.sizeBytes).toBe(2048);
 	});
 
 	test("keeps separate rows for different files of one job", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const first = createOutput(job.id, { filename: "one.png" });
-		const second = createOutput(job.id, { filename: "two.png" });
+		const first = createOutput("job-1", { filename: "one.png" });
+		const second = createOutput("job-1", { filename: "two.png" });
 
 		expect(second.id).not.toBe(first.id);
-		expect(store.listOutputs({ jobId: job.id })).toHaveLength(2);
+		expect(store.listOutputs({ jobId: "job-1" })).toHaveLength(2);
 	});
 
-	test("marking an output lost leaves the completed job as it finished", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		store.moveJob(job.id, "completed");
-		const output = createOutput(job.id);
+	test("marking an output lost reports the loss and leaves the output's job untouched", () => {
+		const output = createOutput("job-1");
 
 		const lost = store.markOutputLost(output.id);
 
 		expect(lost?.state).toBe("lost");
 		expect(store.markOutputLost(9999)).toBeNull();
-		const updated = store.getJob(job.id);
-		expect(updated?.status).toBe("completed");
-		expect(updated?.error).toBeNull();
+		expect(store.getOutput(output.id)?.state).toBe("lost");
 	});
 
 	test("deletes an output and reports whether a row was removed", () => {
@@ -334,41 +149,15 @@ describe("outputs", () => {
 	});
 
 	test("filters outputs by owner, model, job and state", () => {
-		const job = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		createOutput(job.id);
+		createOutput("job-1");
 		createOutput(null, { model: "tela", filename: "img.png", state: "copying" });
 		createOutput(null, { ownerUserId: BOB_ID, model: "tela" });
 
 		expect(store.listOutputs()).toHaveLength(3);
 		expect(store.listOutputs({ model: "tela" })).toHaveLength(3);
-		expect(store.listOutputs({ jobId: job.id })).toHaveLength(1);
+		expect(store.listOutputs({ jobId: "job-1" })).toHaveLength(1);
 		expect(store.listOutputs({ state: "copying" })).toHaveLength(1);
 		expect(store.listOutputs({ ownerUserId: BOB_ID })).toHaveLength(1);
-	});
-});
-
-describe("activity", () => {
-	test("appends and reads recent activity", () => {
-		store.appendActivity(userId, "submit", "job-1");
-		store.appendActivity(userId, "job-start", null);
-		store.appendActivity(null, "instance-op", "launch");
-		const recent = store.recentActivity();
-		expect(recent).toHaveLength(3);
-		expect(recent[0]?.kind).toBe("instance-op");
-		expect(recent[0]?.userId).toBeNull();
-		expect(store.recentActivity(1)).toHaveLength(1);
-	});
-
-	test("computes the last activity per user", () => {
-		store.appendActivity(userId, "submit", null);
-		store.appendActivity(userId, "ui", null);
-		store.appendActivity(BOB_ID, "login", null);
-		store.appendActivity(null, "instance-op", null);
-
-		const last = store.lastActivityPerUser();
-		expect(last.size).toBe(2);
-		expect(typeof last.get(userId)).toBe("string");
-		expect(typeof last.get(BOB_ID)).toBe("string");
 	});
 });
 
@@ -378,26 +167,6 @@ describe("kv", () => {
 		store.setKv("cursor", "1");
 		store.setKv("cursor", "2");
 		expect(store.getKv("cursor")).toBe("2");
-	});
-});
-
-describe("resumability", () => {
-	test("queue order and statuses are preserved on one connection", () => {
-		const a = store.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const b = store.enqueue({ ownerUserId: userId, model: "tela", kind: "i", params: {} });
-		const c = store.enqueue({ ownerUserId: userId, model: "tela", kind: "w", params: {} });
-		expect(store.claimNext()?.id).toBe(a.id);
-		expect(store.cancel(c.id)).toBe(true);
-
-		expect(store.listJobs().map((job) => job.id)).toEqual([a.id, b.id, c.id]);
-		expect(store.getJob(a.id)?.status).toBe("running");
-		expect(store.getJob(b.id)?.status).toBe("queued");
-		expect(store.getJob(c.id)?.status).toBe("cancelled");
-		expect(store.depth()).toBe(1);
-
-		expect(store.markRunningJobsInterrupted()).toBe(1);
-		expect(store.getJob(a.id)?.status).toBe("interrupted");
-		expect(store.getJob(a.id)?.finishedAt).not.toBeNull();
 	});
 });
 
@@ -446,19 +215,8 @@ describe("row decoding", () => {
 		expect(instance?.status).toBe("ready");
 		expect(instance?.degraded).toBe(true);
 
-		const job = store.enqueue({
-			ownerUserId: userId,
-			model: "tela",
-			kind: "image",
-			params: { prompt: "x" },
-		});
-		const readJob = store.getJob(job.id);
-		expect(readJob?.model).toBe("tela");
-		expect(readJob?.status).toBe("queued");
-		expect(readJob?.params).toEqual({ prompt: "x", priority: 0 });
-
 		const output = store.upsertOutput({
-			jobId: job.id,
+			jobId: "job-1",
 			ownerUserId: userId,
 			model: "tela",
 			filename: "o.png",
@@ -469,8 +227,5 @@ describe("row decoding", () => {
 			createdAt: "2026-01-01T00:00:00.000Z",
 		});
 		expect(store.getOutput(output.id)?.state).toBe("copying");
-
-		store.appendActivity(userId, "job-end", null);
-		expect(store.recentActivity()[0]?.kind).toBe("job-end");
 	});
 });

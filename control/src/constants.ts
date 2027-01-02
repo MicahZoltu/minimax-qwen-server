@@ -16,7 +16,7 @@ export const MAX_TELA_MEDIA_TYPE_CHARS = 256;
 export const TELA_SUBMISSION_LIMIT = 20;
 export const TELA_SUBMISSION_WINDOW_MS = 60 * 60_000;
 
-// Staged inputs are client-supplied media that stays on the single control-data volume until its job settles or is deleted, so the bytes one user may hold at once are capped; a gigabyte holds four requests at the decoded-input limit and is returned to the volume as jobs finish.
+// Staged inputs are client-supplied media the control plane holds in memory until its job settles or is deleted, and the container is capped at 2 GiB of memory, so the bytes one user may hold at once are capped; a gigabyte holds four requests at the decoded-input limit and is released as jobs finish.
 export const MAX_STAGED_INPUT_BYTES = 1024 * 1024 * 1024;
 
 // Collected engine media above this size could never be served back, so the adapter refuses to collect it instead of storing something undownloadable.
@@ -27,6 +27,9 @@ export const MAX_RETAINED_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024;
 
 // Five hundred lines keeps several pages of recent activity reachable from the Logs view without letting a long-running process grow memory without bound.
 export const MAX_RETAINED_LOG_LINES = 500;
+
+// The activity ring keeps as many entries as the log ring keeps lines, so the recent activity the idle clock reads stays reachable without letting a long-running process grow memory without bound.
+export const MAX_RETAINED_ACTIVITY_ENTRIES = 500;
 
 // Each retained line is the JSON record the stdout sink received, cut to this many characters when it is longer and marked with a trailing `...` so an admin can tell a truncated record from a complete one; the cap keeps one pathological record from filling the buffer's whole budget, and 4096 characters covers ordinary records with room for an error detail.
 export const MAX_RETAINED_LOG_LINE_CHARS = 4096;

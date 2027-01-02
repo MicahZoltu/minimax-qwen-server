@@ -1,8 +1,6 @@
-import { join, relative, resolve, sep } from "node:path";
 import { MAX_STAGED_INPUT_BYTES, MAX_TELA_MEDIA_TYPE_CHARS } from "./constants.ts";
 import { newId } from "./ids.ts";
-import { describeFileSystemError, isFileSystemError, isRecord } from "./models/support.ts";
-import { confinePath } from "./path-guard.ts";
+import { isRecord } from "./models/support.ts";
 import {
 	STAGED_INPUT_TARGETS,
 	hasControlCharacters,
@@ -12,7 +10,7 @@ import {
 } from "./tela-request.ts";
 import { isTerminalJobStatus, type Job } from "./types.ts";
 
-// A staged input is an opaque reference the control plane issues; `ref` names one file directly under the inputs root and no caller ever chooses it.
+// A staged input is an opaque reference the control plane issues; `ref` keys this process's staged bytes and no caller ever chooses it.
 export interface StagedInputRecord {
 	index: number;
 	// Null marks a value the client sent as a bare string, which restores the target's own string value.
@@ -30,33 +28,47 @@ export class StagedInputError extends Error {
 	}
 }
 
-// A staging failure answers the caller with a fixed `description` and keeps the reason staging failed in `detail`, which only the log line that reports the failure reads: the filesystem's own error, which names where the control plane keeps its media, this module's refusal of a reference it will not write, or the rollback's own failure to remove something this request may have left under the inputs root.
-export type StagingResult =
-	| { kind: "staged"; inputs: StagedInputRecord[] }
-	| { kind: "over-cap"; description: string }
-	| { kind: "failed"; description: string; detail: string };
-
-export type StagedInputDiscard = { kind: "discarded" } | { kind: "failed"; description: string };
-
-export type StagedInputFileResult = { kind: "ok" } | { kind: "failed"; description: string };
-
-// The staged-input lifecycle performs only these file operations, so the module states the port it needs instead of borrowing the web layer's file access.
-export interface StagedInputFiles {
-	writeFile(path: string, bytes: Uint8Array): Promise<StagedInputFileResult>;
-	removeTree(path: string): Promise<StagedInputFileResult>;
-	// The leaf throws the platform's errno when the root is absent or cannot be listed, never answering an empty listing, so a caller that tolerates an absent root branches on that errno from the listing itself.
-	listFiles(root: string): string[];
-	fileSize(path: string): number | null;
+// The staged media bytes live in this process's memory only, keyed by the reference that names them, so nothing a client uploads reaches the control plane's disk and a restart clears them with the jobs that referenced them.
+export interface StagedInputBytes {
+	store(ref: string, bytes: Uint8Array): void;
+	// Null answers for a reference this process holds no bytes for, which is what a job whose media was already released reads.
+	read(ref: string): Uint8Array | null;
+	// The size the byte budget counts, so accounting for a user's held media reads no bytes it does not serve.
+	sizeOf(ref: string): number | null;
+	release(ref: string): void;
 }
 
-// The job row is the only record of which staged files a job references, so releasing the files also clears those references through this port.
+export function createStagedInputBytes(): StagedInputBytes {
+	const held = new Map<string, Uint8Array>();
+	return {
+		store(ref, bytes) {
+			held.set(ref, bytes);
+		},
+		read(ref) {
+			return held.get(ref) ?? null;
+		},
+		sizeOf(ref) {
+			return held.get(ref)?.byteLength ?? null;
+		},
+		release(ref) {
+			held.delete(ref);
+		},
+	};
+}
+
+// Staging holds every draft under its own reference or refuses the whole submission on the byte cap, which is the only way holding bytes in memory can fail.
+export type StagingResult =
+	| { kind: "staged"; inputs: StagedInputRecord[] }
+	| { kind: "over-cap"; description: string };
+
+// The job store is the only record of which staged bytes a job references, so releasing the bytes also clears those references through this port.
 export type StagedInputParamsWriter = (jobId: string, params: Record<string, unknown>) => void;
 
 export interface StagedInputJobStore {
 	updateJob(id: string, patch: { params: Record<string, unknown> }): void;
 }
 
-// The one place a job's released references are persisted, so a change to how params reaches the store reaches every caller.
+// The one place a job's released references are written, so a change to how params reaches the store reaches every caller.
 export function stagedInputParamsWriter(store: StagedInputJobStore): StagedInputParamsWriter {
 	return (jobId, params) => store.updateJob(jobId, { params });
 }
@@ -65,19 +77,7 @@ function isStagedInputTarget(value: unknown): value is StagedInputTarget {
 	return typeof value === "string" && STAGED_INPUT_TARGETS.some((target) => target === value);
 }
 
-const STAGED_REF_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-function isStagedRef(ref: string): boolean {
-	return STAGED_REF_NAME.test(ref);
-}
-
-// The inputs root layout is private to this module: a reference resolves to one file directly under the root, so a nested or absolute reference is refused rather than resolved.
-function stagedInputPath(inputsRoot: string, ref: string): string | null {
-	if (!isStagedRef(ref)) return null;
-	return confinePath(inputsRoot, join(inputsRoot, ref));
-}
-
-// A row stored before positions were recorded omits the field; normalization below gives it its rank within the target group ordered by index, and null for a single-value target, which carries no position.
+// A job stored before positions were recorded omits the field; normalization below gives it its rank within the target group ordered by index, and null for a single-value target, which carries no position.
 interface StagedInputRow {
 	index: number;
 	position: number | null | undefined;
@@ -121,9 +121,6 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 		}
 		if (typeof ref !== "string" || ref.length === 0) {
 			throw new StagedInputError(`tela params.inputs[${entryIndex}].ref is invalid`);
-		}
-		if (!isStagedRef(ref)) {
-			throw new StagedInputError(`tela params.inputs[${entryIndex}].ref is not a single file name`);
 		}
 		if (seenRefs.has(ref)) {
 			throw new StagedInputError(`tela params.inputs has duplicate ref ${ref}`);
@@ -201,14 +198,9 @@ export function parseStagedInputs(value: unknown, ownerUserId: number): StagedIn
 	});
 }
 
-export function resolveStagedInputPath(inputsRoot: string, record: StagedInputRecord): string | null {
-	return stagedInputPath(inputsRoot, record.ref);
-}
-
-// The bytes one user already holds: staging is the only thing that writes to the inputs directory, so the files its live jobs still reference are the whole of that user's staged footprint.
+// The bytes one user already holds: staging is the only thing that holds staged bytes, so the references its live jobs still name are the whole of that user's staged footprint.
 function stagedInputTotalBytes(
-	files: StagedInputFiles,
-	inputsRoot: string,
+	bytes: StagedInputBytes,
 	jobs: readonly Job[],
 	ownerUserId: number,
 ): number {
@@ -216,30 +208,20 @@ function stagedInputTotalBytes(
 	for (const job of jobs) {
 		if (job.ownerUserId !== ownerUserId) continue;
 		if (!retainsStagedInputs(job)) continue;
-		for (const record of stagedRecordsOf(job)) {
-			const path = stagedInputPath(inputsRoot, record.ref);
-			if (path === null) continue;
-			total += files.fileSize(path) ?? 0;
-		}
+		for (const record of stagedRecordsOf(job)) total += bytes.sizeOf(record.ref) ?? 0;
 	}
 	return total;
 }
 
-// The routes compose these descriptions after their own prefix, so each names only what the refusal leaves behind, and a submission carrying several inputs reads no differently from one carrying a single input.
-const STAGING_FAILED = "nothing was stored";
-// A rollback that failed leaves it unsettled whether anything this request wrote is still under the inputs root, so the caller is not told nothing was stored.
-const STAGING_CLEANUP_FAILED = "something this request may have left under the inputs root could not be removed";
-
-export async function stageInputs(
-	files: StagedInputFiles,
-	inputsRoot: string,
+export function stageInputs(
+	bytes: StagedInputBytes,
 	ownerUserId: number,
 	drafts: readonly StagedInputDraft[],
 	jobs: readonly Job[],
-): Promise<StagingResult> {
+): StagingResult {
 	const incomingBytes = drafts.reduce((total, draft) => total + draft.bytes.length, 0);
 	if (incomingBytes > 0) {
-		const heldBytes = stagedInputTotalBytes(files, inputsRoot, jobs, ownerUserId);
+		const heldBytes = stagedInputTotalBytes(bytes, jobs, ownerUserId);
 		if (heldBytes + incomingBytes > MAX_STAGED_INPUT_BYTES) {
 			return {
 				kind: "over-cap",
@@ -250,52 +232,17 @@ export async function stageInputs(
 	const staged: StagedInputRecord[] = [];
 	for (const draft of drafts) {
 		const ref = newId();
-		const path = stagedInputPath(inputsRoot, ref);
-		if (path === null) {
-			const discard = await removeStagedFiles(files, inputsRoot, staged);
-			return stagingFailure("staged input reference is outside the inputs directory", discard);
-		}
-		const record: StagedInputRecord = {
+		bytes.store(ref, draft.bytes);
+		staged.push({
 			index: draft.index,
 			position: draft.position,
 			ref,
 			mime: draft.mime,
 			target: draft.target,
 			ownerUserId,
-		};
-		const written = await files.writeFile(path, draft.bytes);
-		if (written.kind === "failed") {
-			// The leaf opens the file before the bytes go down, so a failed write can leave a partial file under the inputs root that only the rollback removes.
-			const discard = await removeStagedFiles(files, inputsRoot, [...staged, record]);
-			return stagingFailure(written.description, discard);
-		}
-		staged.push(record);
+		});
 	}
 	return { kind: "staged", inputs: staged };
-}
-
-async function removeStagedFiles(
-	files: StagedInputFiles,
-	inputsRoot: string,
-	records: readonly StagedInputRecord[],
-): Promise<StagedInputDiscard> {
-	for (const record of records) {
-		const path = stagedInputPath(inputsRoot, record.ref);
-		if (path === null) continue;
-		const removed = await files.removeTree(path);
-		if (removed.kind === "failed") return { kind: "failed", description: removed.description };
-	}
-	return { kind: "discarded" };
-}
-
-// The rollback's own outcome belongs to the failure, so a file the rollback could not remove reaches the log line beside the reason staging failed instead of being discarded.
-function stagingFailure(detail: string, discard: StagedInputDiscard): Extract<StagingResult, { kind: "failed" }> {
-	if (discard.kind === "discarded") return { kind: "failed", description: STAGING_FAILED, detail };
-	return {
-		kind: "failed",
-		description: STAGING_CLEANUP_FAILED,
-		detail: `${detail}; removing the staged files failed: ${discard.description}`,
-	};
 }
 
 // The one staged-input lifecycle rule: a job keeps its staged inputs until it is permanently finished or the client deleted it.
@@ -319,75 +266,17 @@ function paramsWithoutInputs(params: Record<string, unknown>): Record<string, un
 	return rest;
 }
 
-// Removing the files and clearing the references that named them is one operation: a job left naming a released reference would later read a file the cleanup step itself deleted.
-async function discardStagedInputs(
-	files: StagedInputFiles,
-	inputsRoot: string,
-	job: Job,
-	saveParams: StagedInputParamsWriter,
-): Promise<StagedInputDiscard> {
-	if (retainsStagedInputs(job)) return { kind: "discarded" };
-	const records = stagedRecordsOf(job);
-	const result = await removeStagedFiles(files, inputsRoot, records);
+// Releasing the bytes and clearing the references that named them is one operation: a job left naming a released reference would later read bytes the cleanup step itself dropped.
+function discardStagedInputs(bytes: StagedInputBytes, job: Job, saveParams: StagedInputParamsWriter): void {
+	if (retainsStagedInputs(job)) return;
+	for (const record of stagedRecordsOf(job)) bytes.release(record.ref);
 	if (job.params.inputs !== undefined) saveParams(job.id, paramsWithoutInputs(job.params));
-	return result;
 }
 
 // Both the routes and the dispatcher release a settled job's staged inputs through this closure, so the store wiring lives here once.
 export function createStagedInputDiscarder(
-	files: StagedInputFiles,
-	inputsRoot: string,
+	bytes: StagedInputBytes,
 	store: StagedInputJobStore,
-): (job: Job) => Promise<StagedInputDiscard> {
-	return (job) => discardStagedInputs(files, inputsRoot, job, stagedInputParamsWriter(store));
-}
-
-export async function pruneUnreferencedStagedInputs(
-	files: StagedInputFiles,
-	inputsRoot: string,
-	jobs: readonly Job[],
-	saveParams: StagedInputParamsWriter,
-): Promise<StagedInputDiscard> {
-	const root = resolve(inputsRoot);
-	const keep = new Set<string>();
-	for (const job of jobs) {
-		if (!retainsStagedInputs(job)) continue;
-		for (const record of stagedRecordsOf(job)) {
-			const path = stagedInputPath(inputsRoot, record.ref);
-			if (path !== null) keep.add(path);
-		}
-	}
-	// A deployment that has staged nothing has no inputs directory yet, which the listing reports as an absent root rather than as an empty directory; any other errno is a root this process may not list, and the prune reports that as a failure instead of ending the boot that called it.
-	let listing: string[] = [];
-	let listingFailure: string | null = null;
-	try {
-		listing = files.listFiles(inputsRoot);
-	} catch (error) {
-		if (!isFileSystemError(error)) throw error;
-		if (error.code !== "ENOENT") listingFailure = `the staged inputs directory ${inputsRoot} could not be listed: ${describeFileSystemError(error)}`;
-	}
-	const candidates = new Set<string>();
-	for (const file of listing) {
-		const rel = relative(root, resolve(file));
-		// Only the files the inputs root holds directly are staged inputs; a nested entry is not something this module ever wrote and is left alone.
-		if (rel.length === 0 || rel.startsWith("..") || rel.includes(sep)) continue;
-		const path = stagedInputPath(inputsRoot, rel);
-		if (path !== null) candidates.add(path);
-	}
-	let result: StagedInputDiscard = { kind: "discarded" };
-	if (listingFailure !== null) result = { kind: "failed", description: listingFailure };
-	for (const candidate of candidates) {
-		if (keep.has(candidate)) continue;
-		const removed = await files.removeTree(candidate);
-		if (removed.kind === "failed") {
-			result = { kind: "failed", description: removed.description };
-			break;
-		}
-	}
-	// The pruned files belonged to released jobs, so the references that named them are cleared in the same pass.
-	for (const job of jobs) {
-		if (retainsStagedInputs(job) || job.params.inputs === undefined) continue;
-		saveParams(job.id, paramsWithoutInputs(job.params));
-	}
-	return result;
+): (job: Job) => void {
+	return (job) => discardStagedInputs(bytes, job, stagedInputParamsWriter(store));
 }

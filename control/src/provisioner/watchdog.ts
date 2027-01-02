@@ -1,6 +1,5 @@
 import { hostScriptPath } from "../config.ts";
 import type { ControlConstants } from "../constants.ts";
-import type { Store } from "../db.ts";
 import { Logger, errorMessage } from "../logger.ts";
 import { MassedNotFoundError } from "../massed/types.ts";
 import { hostScriptCommand, isSshError, shellQuote, type Sleep } from "../remote/ssh.ts";
@@ -82,25 +81,6 @@ export class TeardownGate implements ExclusiveGate {
 	release(): void {
 		this.held = false;
 	}
-}
-
-export function storeActivity(store: Store): ActivitySource {
-	return {
-		lastActivityAt(): number | null {
-			const latest = store.recentActivity(1)[0];
-			return latest === undefined ? null : Date.parse(latest.ts);
-		},
-		lastActivityPerUser(): Map<number, number> {
-			const out = new Map<number, number>();
-			for (const [userId, ts] of store.lastActivityPerUser()) {
-				out.set(userId, Date.parse(ts));
-			}
-			return out;
-		},
-		record(userId: number, kind: ActivityKind, detail?: string): void {
-			store.appendActivity(userId, kind, detail ?? null);
-		},
-	};
 }
 
 export class IdleWatchdog implements Watchdog {
