@@ -11,9 +11,7 @@ import { createLogBuffer } from "../src/log-buffer.ts";
 import { MassedPermissionError, MassedTransportError } from "../src/massed/types.ts";
 import { publicKeyLineOf } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
-import { QueueDispatcher } from "../src/queue/dispatcher.ts";
 import { listOutputs } from "../src/outputs.ts";
-import { createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
@@ -88,30 +86,6 @@ async function errorBodyOf(res: Response): Promise<string> {
 	const message = requireString(body.error, "error");
 	expect(message).not.toBe("");
 	return message;
-}
-
-// The requeue route delegates to the dispatcher, so these tests install a real one; its admission refuses to start work, which keeps a requeued job queued for the assertion.
-function useRealDispatcher(): void {
-	context.dispatcher = new QueueDispatcher({
-		store: jobs,
-		accounts: harness.accounts,
-		admission: {
-			admit: async () => ({ ok: false, reason: "instance-down", detail: "the instance is not ready" }),
-		},
-		adapters: { get: () => undefined },
-		instance: { status: () => "absent", exclusive: () => false, ensureInstance: async () => makeInstanceRecord() },
-		hub: harness.sse,
-		presenter: { queue: () => [] },
-		logger: new Logger("error", () => {}, null),
-		fetch: harness.fetch.fetch,
-		clock: () => Date.now(),
-		discardStaged: createStagedInputDiscarder(harness.stagedInputs, jobs),
-		config: {
-			pollIntervalMs: 1_000_000,
-			backoffBaseMs: 0,
-			maxAttempts: context.constants.queue.maxAttempts,
-		},
-	});
 }
 
 function linkSecret(link: string): string {
@@ -1721,7 +1695,7 @@ describe("queue routes", () => {
 		expect(jobs.get(id)?.position).toBe(0);
 	});
 
-	test("reclaims an interrupted job through the queue delete and releases its staged inputs", async () => {
+	test("reclaims a queued job through the queue delete and releases its staged inputs", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
 				model: "tela",
@@ -1735,8 +1709,6 @@ describe("queue routes", () => {
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
-
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/queue/${id}`, { method: "DELETE", headers: { [CSRF_HEADER]: "1" } }),
 		);
@@ -1867,107 +1839,6 @@ describe("job routes", () => {
 		}
 	});
 
-	test("requeues an interrupted job and increments the attempt", async () => {
-		useRealDispatcher();
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
-		);
-		const id = await createdJobId(created);
-		context.queue.setStatus(id, "interrupted", { attempt: 1 });
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(res.status).toBe(200);
-		expect(jobs.get(id)?.status).toBe("queued");
-		expect(jobs.get(id)?.attempt).toBe(2);
-	});
-
-	test("fails a requeue at the attempt cap", async () => {
-		useRealDispatcher();
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
-		);
-		const id = await createdJobId(created);
-		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(res.status).toBe(409);
-		expect(jobs.get(id)?.status).toBe("failed");
-	});
-
-	test("a requeued job keeps the staged inputs it still needs and a capped one releases them", async () => {
-		useRealDispatcher();
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", {
-				model: "tela",
-				kind: "t2va",
-				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
-			}),
-		);
-		const id = await createdJobId(created);
-		const job = jobs.get(id);
-		const ref = requireString(
-			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
-			"ref",
-		);
-		expect(harness.stagedInputs.read(ref)).not.toBeNull();
-
-		context.queue.setStatus(id, "interrupted", { attempt: 1, error: "the engine died" });
-		const requeued = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(requeued.status).toBe(200);
-		expect(jobs.get(id)?.status).toBe("queued");
-		expect(harness.stagedInputs.read(ref)).not.toBeNull();
-
-		context.queue.setStatus(id, "interrupted", { attempt: context.constants.queue.maxAttempts - 1 });
-		const capped = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(capped.status).toBe(409);
-		expect(jobs.get(id)?.status).toBe("failed");
-		expect(harness.stagedInputs.read(ref)).toBeNull();
-		const cappedJob = requireRecord(requireRecord(await capped.json(), "response body").job, "job");
-		expect(requireRecord(cappedJob.params, "params")).not.toHaveProperty("inputs");
-	});
-
-	test("refuses to requeue a failed job whose staged inputs were released", async () => {
-		useRealDispatcher();
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", {
-				model: "tela",
-				kind: "t2va",
-				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
-			}),
-		);
-		const id = await createdJobId(created);
-		context.queue.settle(id, "failed", { error: "the engine rejected the request" });
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(res.status).toBe(409);
-		expect(jobs.get(id)?.status).toBe("failed");
-	});
-
 	test("asks the dispatcher to stop a running job and keeps it running with its staged inputs", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
@@ -2005,7 +1876,7 @@ describe("job routes", () => {
 		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 	});
 
-	test("cancels an interrupted job and releases its staged inputs", async () => {
+	test("cancels a queued job and releases its staged inputs", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
 				model: "tela",
@@ -2019,8 +1890,6 @@ describe("job routes", () => {
 			requireRecord(requireArray(job?.params.inputs, "params.inputs")[0], "inputs[0]").ref,
 			"ref",
 		);
-		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
-
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/cancel`, {
 				method: "POST",
@@ -2088,43 +1957,6 @@ describe("job routes", () => {
 		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 	});
 
-	test("refuses to requeue a completed job", async () => {
-		useRealDispatcher();
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", {
-				model: "tela",
-				kind: "t2va",
-				params: { request: { prompt: "x" } },
-			}),
-		);
-		const id = await createdJobId(created);
-		context.queue.setStatus(id, "running", { remoteId: "video-1" });
-		context.queue.settle(id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-
-		expect(res.status).toBe(409);
-		expect(jobs.get(id)?.status).toBe("completed");
-	});
-
-	test("rejects requeueing a queued job", async () => {
-		const created = await context.router.handle(
-			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
-		);
-		const id = await createdJobId(created);
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
-				method: "POST",
-				headers: { [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(res.status).toBe(409);
-	});
 });
 
 describe("output routes", () => {
@@ -2383,7 +2215,6 @@ describe("status", () => {
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(0);
 		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(0);
 		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
-		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(0);
 		const prerequisites = requireRecord(snapshot.prerequisites, "prerequisites");
 		expect(requireBoolean(prerequisites.ok, "ok")).toBe(false);
 		expect(requireArray(prerequisites.items, "items")).toHaveLength(1);
@@ -2391,18 +2222,17 @@ describe("status", () => {
 
 	test("counts every user's work for a member who owns none of it", async () => {
 		jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		const running = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		jobs.setStatus(running.id, "running");
-		const interrupted = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		jobs.setStatus(interrupted.id, "interrupted");
-		// The member's own queue is empty, so a confirmation that read the queue the page holds would report an idle shared instance while the admin's job runs.
+		for (const index of [0, 1]) {
+			const running = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: { index } } });
+			jobs.setStatus(running.id, "running");
+		}
+		// The member's own queue is empty, so a confirmation that read the queue the page holds would report an idle shared instance while the admin's jobs run.
 		const ownQueue = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/queue")));
 		expect(requireArray(ownQueue.jobs, "jobs")).toHaveLength(0);
 		const snapshot = await jsonRecord(await context.router.handle(authed(MEMBER_TOKEN, "/api/status")));
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
-		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(1);
-		// The interrupted job is a state of its own, so the individual count separates it from the queued job that pendingJobs also totals.
-		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(1);
+		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(2);
+		// The running jobs are a state of their own, so the individual count separates them from the queued job that pendingJobs also totals.
 		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(3);
 	});
 
@@ -2410,15 +2240,14 @@ describe("status", () => {
 	test("answers the shared work counts without reading the host status", async () => {
 		harness.provisioner.record = makeInstanceRecord();
 		jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		const interrupted = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		jobs.setStatus(interrupted.id, "interrupted");
+		const running = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
+		jobs.setStatus(running.id, "running");
 		const res = await context.router.handle(authed(MEMBER_TOKEN, "/api/status?host=skip"));
 		const snapshot = await jsonRecord(res);
 		expect(res.status).toBe(200);
 		expect(harness.hostStatus.statusCalls).toBe(0);
 		expect(requireNumber(snapshot.queueDepth, "queueDepth")).toBe(1);
-		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(0);
-		expect(requireNumber(snapshot.interruptedJobs, "interruptedJobs")).toBe(1);
+		expect(requireNumber(snapshot.runningJobs, "runningJobs")).toBe(1);
 		expect(requireNumber(snapshot.pendingJobs, "pendingJobs")).toBe(2);
 		expect(requireArray(snapshot.models, "models")).toHaveLength(0);
 	});

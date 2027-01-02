@@ -50,7 +50,6 @@ export interface DispatcherConfig {
 	jobTimeoutMs: number;
 	backoffBaseMs: number;
 	backoffMaxMs: number;
-	resumeInterrupted: boolean;
 	maxAttempts: number;
 }
 
@@ -75,7 +74,6 @@ const DEFAULT_CONFIG: DispatcherConfig = {
 	jobTimeoutMs: 30 * 60_000,
 	backoffBaseMs: 1000,
 	backoffMaxMs: 60_000,
-	resumeInterrupted: true,
 	maxAttempts: 5,
 };
 
@@ -107,7 +105,6 @@ export class QueueDispatcher implements Dispatcher {
 	private active: ActiveRun | null = null;
 	private phase: DispatcherPhase = { phase: "idle", instance: "absent" };
 	private pumping = false;
-	private resumePending = false;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private failures = 0;
 	private retryAt: number | null = null;
@@ -139,7 +136,6 @@ export class QueueDispatcher implements Dispatcher {
 
 	start(): void {
 		if (this.timer !== null) return;
-		if (this.config.resumeInterrupted) this.resumePending = true;
 		this.timer = setInterval(() => {
 			void this.runTick();
 		}, this.config.pollIntervalMs);
@@ -212,95 +208,12 @@ export class QueueDispatcher implements Dispatcher {
 		return this.phase;
 	}
 
-	async resumeInterruptedJobs(): Promise<number> {
-		const interrupted = this.store.list({ status: "interrupted" });
-		if (interrupted.length === 0) return 0;
-		let changed = 0;
-		for (const candidate of interrupted) {
-			// The list is a snapshot taken before this loop's awaits, so each job is decided from a fresh read: a cancel or delete that landed on a later job leaves it no longer runnable, and it is skipped instead of resumed.
-			const job = this.store.get(candidate.id);
-			if (job === null) continue;
-			// A deleted job never runs again, so a job the delete left reading interrupted is settled as cancelled here instead of being resumed.
-			if (job.deletedAt !== null) {
-				this.store.settle(job.id, "cancelled", { error: null, finishedAt: this.nowIso() });
-				const reclaimed = this.store.get(job.id) ?? job;
-				this.emitJob(reclaimed);
-				this.discard(reclaimed);
-				changed += 1;
-				continue;
-			}
-			if (job.status !== "interrupted") continue;
-			if (this.instance.status() !== "ready") continue;
-			const adapter = this.adapters.get(job.model);
-			if (this.active === null && adapter !== undefined && this.resumable(job)) {
-				const run = this.buildResumeRun(job, adapter);
-				if (run !== null) {
-					this.active = run;
-					changed += 1;
-					continue;
-				}
-				// The guarded write refused the resume, so the job left interrupted while the handle was being re-established and no retry is scheduled for a job that can no longer run.
-				const current = this.store.get(job.id);
-				if (current === null || current.status !== "interrupted") continue;
-			}
-			await this.retryLater(job, job.error, "resume");
-			changed += 1;
-		}
-		if (changed > 0) this.emitQueue();
-		return changed;
-	}
-
-	private resumable(job: Job): boolean {
-		return job.remoteId !== null && job.deletedAt === null;
-	}
-
-	private resumeDue(): boolean {
-		return this.retryAt === null || this.clock() >= this.retryAt;
-	}
-
-	private buildResumeRun(job: Job, adapter: ModelAdapter): ActiveRun | null {
-		const controller = new AbortController();
-		const progress: AdapterProgress = { status: "running", current: null, total: null, step: null };
-		const ctx = this.makeContext(controller);
-		const handle =
-			adapter.resume !== undefined
-				? adapter.resume(job, ctx)
-				: { jobId: job.id, model: job.model, remoteId: job.remoteId };
-		if (handle === null || handle.remoteId === null) return null;
-		const scheduled = this.store.setStatus(job.id, "running", { remoteId: handle.remoteId, error: null, finishedAt: null });
-		// A refused write means the job reached a terminal status while the handle was being re-established, so the run is not published and the session the resume opened is released instead of polling a job the client was told is gone.
-		if (!scheduled) {
-			adapter.release?.(handle);
-			return null;
-		}
-		const updated = this.store.get(job.id) ?? job;
-		this.setPhase({ phase: "awaiting", jobId: job.id, remoteId: handle.remoteId });
-		this.emitJob(updated);
-		return {
-			job: updated,
-			adapter,
-			handle,
-			ctx,
-			controller,
-			progress,
-			deadlineAt: this.clock() + this.jobTimeoutMs(),
-			cancelled: false,
-		};
-	}
-
 	private async tick(): Promise<void> {
 		const status = this.instance.status();
 		if (status !== "ready") this.preflighted.clear();
 		if (this.instance.exclusive()) {
 			this.setPhase({ phase: "idle", instance: status });
 			return;
-		}
-		const pendingResume = this.resumePending;
-		if (pendingResume) this.resumePending = false;
-		// A boot resume and the poll loop share the pump's single flight, so an interrupted job keeps advancing even when the instance was not ready at boot or a restart interrupted the same job twice without the resume loop running twice.
-		if (this.config.resumeInterrupted && (pendingResume || (status === "ready" && this.resumeDue()))) {
-			await this.resumeInterruptedJobs();
-			if (this.active !== null) return;
 		}
 		const job = this.store.next();
 		if (job === null) {
@@ -594,11 +507,6 @@ export class QueueDispatcher implements Dispatcher {
 	// A failed completion is terminal — the dispatcher never runs that job again — so it spends the remaining attempt budget instead of leaving a retry count on a job that will not be retried.
 	private terminalPatch(status: TerminalJobStatus): JobPatch {
 		return status === "failed" ? { attempt: this.maxAttempts() } : {};
-	}
-
-	// A manual requeue from the API shares the attempt-cap decision with the automatic retry path, but skips its backoff and clears the recorded error.
-	requeue(job: Job): Promise<RequeueOutcome> {
-		return this.applyRequeue(job, null);
 	}
 
 	private async retryLater(job: Job, error: string | null, reason: string): Promise<void> {

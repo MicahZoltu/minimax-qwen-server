@@ -23,11 +23,9 @@ import type {
 	CredentialTester,
 	Dispatcher,
 	EngineHealthProbe,
-	Job,
 	MassedClient,
 	PrerequisiteReport,
 	Provisioner,
-	RequeueOutcome,
 	Settings,
 	SshTransport,
 	Tunnel,
@@ -38,7 +36,6 @@ export interface DispatcherHandle extends Dispatcher {
 	cancel(id: string): CancelOutcome;
 	isBusy(): boolean;
 	progress(jobId: string): number;
-	requeue(job: Job): Promise<RequeueOutcome>;
 }
 
 export interface AppContext extends RouterContext {

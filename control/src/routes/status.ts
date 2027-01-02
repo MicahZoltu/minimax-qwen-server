@@ -56,17 +56,15 @@ export function registerStatus(router: Router<AppContext>): void {
 		const record = ctx.provisioner.current();
 		const queued = ctx.queue.depth();
 		const runningJobs = ctx.queue.list({ status: "running" }).length;
-		const interruptedJobs = ctx.queue.list({ status: "interrupted" }).length;
 		const models: ModelsRead = skipsHostRead(req) ? { kind: "ok", models: [] } : await readModels(ctx);
 		const snapshot: StatusSnapshot = {
 			instance: instanceView(ctx),
 			models: models.kind === "ok" ? models.models : [],
 			modelsReadReason: models.kind === "failed" ? models.reason : null,
 			queueDepth: queued,
-			// The shared instance serves every user, so these counts span every owner's jobs: an interrupted job is work the dispatcher still owes, so pendingJobs totals all three states while the individual counts let a member's Restart and Terminate confirmation report each one instead of reading the caller's own queue.
-			pendingJobs: queued + runningJobs + interruptedJobs,
+			// The shared instance serves every user, so these counts span every owner's jobs: pendingJobs totals both states while the individual counts let a member's Restart and Terminate confirmation report each one instead of reading the caller's own queue.
+			pendingJobs: queued + runningJobs,
 			runningJobs,
-			interruptedJobs,
 			spendCents: computeSpendCents(record, ctx.now()),
 			prerequisites: ctx.prerequisites.current(),
 		};

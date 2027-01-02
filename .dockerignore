@@ -16,8 +16,7 @@
 /control/logs
 /control/secrets
 
-# Local databases, archives, and credential or certificate files never belong in the image.
-**/*.db
+# Local databases, archives, and credential or certificate files never belong in the image. A copy of the legacy SQLite store is one of those: it holds the accounts' password hashes and the engine API key, and its -wal and -shm siblings carry the same.
 **/*.sqlite
 **/*.sqlite-shm
 **/*.sqlite-wal

@@ -155,16 +155,6 @@ describe("buildApp wiring", () => {
 		expect(await res.text()).toContain("app");
 	});
 
-	test("marks running jobs interrupted on boot", async () => {
-		const user = { id: 1 };
-		const job = jobs.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		jobs.setStatus(job.id, "running");
-
-		const { deps } = makeDeps();
-		await buildApp(deps);
-		expect(jobs.get(job.id)?.status).toBe("interrupted");
-	});
-
 	// The engine probe reads the key file on every call, so a control plane that holds no key answers null rather than minting one an instance's engine was never started with, and the key a restart reads is the one it presents.
 	test("presents the deployment's stored engine api key to the engine health probe", async () => {
 		const configFiles = makeConfigFiles();

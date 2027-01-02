@@ -1277,16 +1277,14 @@ function countField(snapshot, name) {
 	return snapshot && typeof snapshot[name] === "number" ? snapshot[name] : 0;
 }
 
-// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some view happened to load; an interrupted job is work the dispatcher still owes, so it is named as its own state instead of being reported as queued.
+// The shared instance serves every user, while the queue the page holds carries only this user's jobs, so the counts come from the instance-wide work the status snapshot reports rather than from the queue some view happened to load.
 function sharedWorkSummary(snapshot) {
 	const queued = countField(snapshot, "queueDepth");
 	const running = countField(snapshot, "runningJobs");
-	const interrupted = countField(snapshot, "interruptedJobs");
 	const parts = [];
 	if (running > 0) parts.push(countText(running, "job is running", "jobs are running"));
 	if (queued > 0) parts.push(countText(queued, "job is queued", "jobs are queued"));
-	if (interrupted > 0) parts.push(countText(interrupted, "job is interrupted", "jobs are interrupted"));
-	if (parts.length === 0) return "No jobs are queued, running, or interrupted on the shared instance.";
+	if (parts.length === 0) return "No jobs are queued or running on the shared instance.";
 	const listed = parts.length === 1 ? parts[0] : parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
 	return "Currently " + listed + " on the shared instance.";
 }
@@ -1296,7 +1294,7 @@ function confirmInstanceAction(question) {
 	return api("api/status?host=skip").then(function (snapshot) {
 		return confirm(question + " " + sharedWorkSummary(snapshot));
 	}, function (err) {
-		return confirm(question + " The shared instance's queued, running, and interrupted jobs could not be read: " + err.message);
+		return confirm(question + " The shared instance's queued and running jobs could not be read: " + err.message);
 	});
 }
 

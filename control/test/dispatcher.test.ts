@@ -47,7 +47,6 @@ interface ScriptedOptions {
 	preflightError?: unknown;
 	submitError?: unknown;
 	pollError?: unknown;
-	onResume?: (job: Job) => void;
 }
 
 class ScriptedAdapter implements ModelAdapter {
@@ -79,15 +78,6 @@ class ScriptedAdapter implements ModelAdapter {
 		this.tracker.maxActive = Math.max(this.tracker.maxActive, this.tracker.active);
 		this.tracker.events.push(`submit:${job.id}`);
 		return { jobId: job.id, model: this.model, remoteId: `remote-${job.id}` };
-	}
-
-	resume(job: Job, _ctx: AdapterContext): AdapterHandle | null {
-		if (job.remoteId === null) return null;
-		this.options.onResume?.(job);
-		this.tracker.active += 1;
-		this.tracker.maxActive = Math.max(this.tracker.maxActive, this.tracker.active);
-		this.tracker.events.push(`resume:${job.id}`);
-		return { jobId: job.id, model: this.model, remoteId: job.remoteId };
 	}
 
 	release(handle: AdapterHandle): void {
@@ -451,177 +441,6 @@ describe("dispatcher state machine", () => {
 		expect(hub.types()).toContain("job.updated");
 		expect(hub.types()).toContain("queue.updated");
 		expect(hub.types()).toContain("output.updated");
-	});
-});
-
-describe("dispatcher resumability", () => {
-	test("does not auto-retry interrupted jobs unless configured", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map());
-		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("tela");
-		store.setStatus(a, "running");
-		store.markRunningJobsInterrupted();
-		instance.value = "booting";
-
-		dispatcher.start();
-		dispatcher.stop();
-		expect(store.get(a)?.status).toBe("interrupted");
-		expect(store.get(a)?.attempt).toBe(0);
-	});
-
-	test("leaves interrupted jobs alone when the instance is not ready", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map());
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{ config: { resumeInterrupted: true } },
-		);
-		const a = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.markRunningJobsInterrupted();
-		instance.value = "booting";
-
-		dispatcher.start();
-		dispatcher.stop();
-		expect(store.get(a)?.status).toBe("interrupted");
-		expect(store.get(a)?.attempt).toBe(0);
-	});
-
-	test("re-enters await for a live remote handle on a ready instance", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan);
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{ config: { resumeInterrupted: true } },
-		);
-		const a = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.markRunningJobsInterrupted();
-		plan.set(a, ["completed"]);
-
-		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
-		await drain(dispatcher);
-		expect(store.get(a)?.status).toBe("completed");
-		expect(tracker.events).toEqual([`resume:${a}`]);
-	});
-
-	test("settles an interrupted job the client deleted instead of resuming it", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan);
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{ config: { resumeInterrupted: true } },
-		);
-		const a = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.markRunningJobsInterrupted();
-		store.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
-		plan.set(a, ["completed"]);
-
-		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
-
-		expect(store.get(a)?.status).toBe("cancelled");
-		expect(tracker.events).toEqual([]);
-	});
-
-	test("requeues an interrupted job with no remote handle on a ready instance", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map());
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{ config: { resumeInterrupted: true } },
-		);
-		const a = enqueue("tela");
-		store.setStatus(a, "running");
-		store.markRunningJobsInterrupted();
-
-		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
-		expect(store.get(a)?.status).toBe("queued");
-		expect(store.get(a)?.attempt).toBe(1);
-	});
-
-	test("skips an interrupted job the client deletes while an earlier job's staged inputs are released", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan);
-		const a = enqueue("tela");
-		const b = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.setStatus(b, "running", { remoteId: "remote-b" });
-		store.markRunningJobsInterrupted();
-		// A row the delete left reading interrupted is the first job the loop acts on, which is what gives the later delete its window.
-		store.updateJob(a, { deletedAt: "2026-01-02T00:00:00.000Z" });
-		plan.set(b, ["completed"]);
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{
-				config: { resumeInterrupted: true },
-				discardStaged: (job) => {
-					// The delete of the later job lands while this job is reclaimed, which is the window the list of interrupted jobs is stale for.
-					if (job.id === a) store.markJobDeleted(b);
-				},
-			},
-		);
-
-		await dispatcher.resumeInterruptedJobs();
-
-		expect(dispatcher.isBusy()).toBe(false);
-		expect(tracker.events).toEqual([]);
-		expect(store.get(b)?.status).toBe("cancelled");
-		expect(store.get(b)?.deletedAt).not.toBeNull();
-	});
-
-	test("resumes interrupted jobs once when start boots with a ready instance", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan);
-		const discarded: string[] = [];
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{
-				config: { resumeInterrupted: true },
-				discardStaged: (job) => {
-					discarded.push(job.id);
-				},
-			},
-		);
-		const requeued = enqueue("tela");
-		store.setStatus(requeued, "running");
-		const deleted = enqueue("tela");
-		store.setStatus(deleted, "running", { remoteId: "remote-deleted" });
-		store.markRunningJobsInterrupted();
-		store.updateJob(deleted, { deletedAt: "2026-01-02T00:00:00.000Z" });
-		admission.result = { ok: false, reason: "vram", detail: "hold" };
-
-		dispatcher.start();
-		await until(() => discarded.includes(deleted) && store.get(requeued)?.status !== "interrupted");
-		for (let i = 0; i < 10; i += 1) await Promise.resolve();
-		dispatcher.stop();
-
-		expect(discarded.filter((id) => id === deleted)).toHaveLength(1);
-		expect(
-			hub.events.filter((event) => event.type === "job.updated" && event.jobId === deleted),
-		).toHaveLength(1);
-		expect(store.get(deleted)?.status).toBe("cancelled");
-	});
-
-	test("publishes no run and releases the handle when the guarded resume write is refused", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map(), {
-			// The row leaves interrupted while the adapter re-establishes its handle, which is the window the guarded write closes.
-			onResume: (job) => {
-				store.markJobDeleted(job.id);
-			},
-		});
-		const dispatcher = makeDispatcher(
-			{ get: () => adapter },
-			{ config: { resumeInterrupted: true } },
-		);
-		const a = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.markRunningJobsInterrupted();
-
-		expect(await dispatcher.resumeInterruptedJobs()).toBe(0);
-
-		expect(dispatcher.isBusy()).toBe(false);
-		expect(tracker.releases).toEqual([a]);
-		expect(store.get(a)?.status).toBe("cancelled");
-		expect(store.get(a)?.attempt).toBe(0);
 	});
 });
 
@@ -1352,20 +1171,29 @@ describe("dispatcher terminal ownership", () => {
 		expect(dispatcher.isBusy()).toBe(false);
 	});
 
-	test("reports a requeue the guarded write refused instead of a retry that was never scheduled", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map());
+	// A submit that fails retryably for a row another writer settled meanwhile: the guarded write refusing the retry leaves the job as that writer settled it, with no attempt spent.
+	test("never schedules a retry for a job the guarded write refuses to requeue", async () => {
+		class DeletingSubmitAdapter implements ModelAdapter {
+			readonly model: ModelId = "tela";
+			async preflight(): Promise<void> {}
+			async submit(job: Job): Promise<AdapterHandle> {
+				store.markJobDeleted(job.id);
+				throw adapterError("service unavailable", 503);
+			}
+			async poll(): Promise<AdapterProgress> {
+				return { status: "running", current: null, total: null, step: null };
+			}
+			async cancel(): Promise<void> {}
+		}
+		const adapter = new DeletingSubmitAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
-		const id = enqueue("tela");
-		const job = store.get(id);
-		if (job === null) throw new Error("expected the enqueued job");
-		expect(store.settle(id, "cancelled", { finishedAt: "2026-01-02T00:00:00.000Z" })).toBe(true);
+		const a = enqueue("tela");
 
-		const outcome = await dispatcher.requeue(job);
+		await dispatcher.pump();
 
-		expect(outcome.kind).toBe("refused");
-		expect(store.get(id)?.status).toBe("cancelled");
-		const queueEvent = hub.events.filter((event) => event.type === "queue.updated");
-		expect(queueEvent).toHaveLength(0);
+		expect(store.get(a)?.status).toBe("cancelled");
+		expect(store.get(a)?.attempt).toBe(0);
+		expect(hub.events.filter((event) => event.type === "queue.updated")).toHaveLength(0);
 	});
 
 	test("refuses a terminal write from a job that already finished", () => {
@@ -1376,38 +1204,6 @@ describe("dispatcher terminal ownership", () => {
 		expect(store.setStatus(a, "queued")).toBe(false);
 		expect(store.get(a)?.status).toBe("completed");
 		expect(store.get(a)?.finishedAt).toBe("2026-01-02T00:00:00.000Z");
-	});
-});
-
-describe("dispatcher interrupted-job recovery", () => {
-	test("advances an interrupted job with a live remote handle from the poll loop", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan);
-		const dispatcher = makeDispatcher({ get: () => adapter }, { config: { resumeInterrupted: true } });
-		const a = enqueue("tela");
-		store.setStatus(a, "running", { remoteId: "remote-a" });
-		store.markRunningJobsInterrupted();
-		plan.set(a, ["completed"]);
-
-		await dispatcher.pump();
-		await drain(dispatcher);
-
-		expect(store.get(a)?.status).toBe("completed");
-		expect(tracker.events).toEqual([`resume:${a}`]);
-	});
-
-	test("requeues an interrupted job with no remote handle on the next tick", async () => {
-		const adapter = new ScriptedAdapter("tela", tracker, new Map());
-		const dispatcher = makeDispatcher({ get: () => adapter }, { config: { resumeInterrupted: true } });
-		const a = enqueue("tela");
-		store.setStatus(a, "running");
-		store.markRunningJobsInterrupted();
-		admission.result = { ok: false, reason: "vram", detail: "hot" };
-
-		await dispatcher.pump();
-
-		expect(store.get(a)?.status).toBe("queued");
-		expect(store.get(a)?.attempt).toBe(1);
 	});
 });
 

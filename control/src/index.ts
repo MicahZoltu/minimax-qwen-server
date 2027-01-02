@@ -343,7 +343,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	});
 	registerRoutes(context.router);
 
-	deps.queue.markRunningJobsInterrupted();
 	const bootstrap = await deps.auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
 		logger.credential("initial admin password generated", {
@@ -665,7 +664,6 @@ export async function main(): Promise<void> {
 		clock: Date.now,
 		discardStaged: createStagedInputDiscarder(stagedInputs, queue),
 		config: {
-			resumeInterrupted: true,
 			jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
 			maxAttempts: constants.queue.maxAttempts,
 		},

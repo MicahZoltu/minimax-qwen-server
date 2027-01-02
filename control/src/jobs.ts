@@ -18,8 +18,6 @@ export interface JobStore extends QueueStore {
 	updateJob(id: string, patch: JobPatch): void;
 	// Marks a job deleted and reclaims it in the same step: a deleted job retains neither its request nor its staged-input references, and the queue never runs it again.
 	markJobDeleted(id: string): Job | null;
-	// Interrupts every job the process holds as running, through the guarded writer, so a job that reached a terminal status in between keeps its outcome.
-	markRunningJobsInterrupted(): number;
 }
 
 function compareOrder(left: Job, right: Job): number {
@@ -205,7 +203,7 @@ export function createJobStore(options: { now: () => number }): JobStore {
 			return settled;
 		},
 
-		// A queued or interrupted job is cancelled outright, while a running one belongs to the dispatcher and is refused here: the dispatcher is asked to stop it before this writer is reached.
+		// A queued job is cancelled outright, while a running one belongs to the dispatcher and is refused here: the dispatcher is asked to stop it before this writer is reached.
 		cancel(id: string): boolean {
 			const job = jobs.get(id);
 			if (job === undefined || job.status === "running") return false;
@@ -246,15 +244,6 @@ export function createJobStore(options: { now: () => number }): JobStore {
 			);
 			enforceRetainedCap();
 			return snapshot(job);
-		},
-
-		markRunningJobsInterrupted(): number {
-			const now = nowIso();
-			let changed = 0;
-			for (const job of listJobs({ status: "running" })) {
-				if (move(job.id, "interrupted", { finishedAt: now })) changed += 1;
-			}
-			return changed;
 		},
 	};
 }

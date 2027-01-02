@@ -14,17 +14,9 @@ import {
 	reachesOwner,
 	requireUser,
 	toJobView,
-	touch,
 } from "./shared.ts";
 
-const STATUSES: readonly JobStatus[] = [
-	"queued",
-	"running",
-	"completed",
-	"failed",
-	"cancelled",
-	"interrupted",
-];
+const STATUSES: readonly JobStatus[] = ["queued", "running", "completed", "failed", "cancelled"];
 
 interface LogLine {
 	ts: string | null;
@@ -92,28 +84,5 @@ export function registerJobs(router: Router<AppContext>): void {
 		if (outcome === "stopping") return conflict("job is still running");
 		const updated = ctx.queue.get(job.id);
 		return json({ job: updated === null ? null : toJobView(ctx.accounts, updated) });
-	});
-
-	router.add("POST", "/api/jobs/:id/requeue", async (_req, params, ctx, info) => {
-		const job = ctx.queue.get(params.id ?? "");
-		if (job === null) return notFound("job not found");
-		if (!reachesOwner(requireUser(info), job.ownerUserId)) return forbidden("not the job owner");
-		// A failed job is permanently finished and its staged inputs are already released, so requeueing it would run the request without its media; only an interrupted job still holds everything it names.
-		if (job.status !== "interrupted") return conflict("only interrupted jobs can be requeued");
-		// The dispatcher owns the attempt cap and the staged-input lifecycle, so the route only maps its decision onto a response.
-		const outcome = await ctx.dispatcher.requeue(job);
-		if (outcome.kind === "exhausted") {
-			return json(
-				{
-					error: outcome.job.error ?? "attempt cap reached; job failed",
-					job: toJobView(ctx.accounts, outcome.job),
-				},
-				409,
-			);
-		}
-		if (outcome.kind === "refused") return conflict("the job already reached a terminal status");
-		touch(info, ctx.watchdog);
-		void ctx.dispatcher.pump();
-		return json({ job: toJobView(ctx.accounts, outcome.job) });
 	});
 }

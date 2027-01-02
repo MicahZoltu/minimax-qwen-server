@@ -59,7 +59,6 @@ import type {
 	NewJob,
 	Provisioner,
 	QueueStore,
-	RequeueOutcome,
 	RestartStart,
 	Settings,
 	SshKey,
@@ -567,7 +566,6 @@ export class FakeDispatcher implements DispatcherHandle {
 	pumps = 0;
 	cancelled: string[] = [];
 	activeJobIds = new Set<string>();
-	requeued: string[] = [];
 	progressByJob = new Map<string, number>();
 	constructor(private readonly queue?: QueueStore) {}
 	start(): void {
@@ -598,11 +596,6 @@ export class FakeDispatcher implements DispatcherHandle {
 	}
 	progress(jobId: string): number {
 		return this.progressByJob.get(jobId) ?? 0;
-	}
-	// The route tests that assert a requeue outcome install a real QueueDispatcher; the fake only records that the route asked for one.
-	async requeue(job: Job): Promise<RequeueOutcome> {
-		this.requeued.push(job.id);
-		return { kind: "requeued", job };
 	}
 }
 

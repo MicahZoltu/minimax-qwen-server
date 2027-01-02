@@ -165,12 +165,7 @@ describe("jobs", () => {
 		expect(jobs.cancel(b.id)).toBe(false);
 	});
 
-	test("cancels an interrupted job and never overwrites a finished one", () => {
-		const interrupted = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		jobs.setStatus(interrupted.id, "interrupted");
-		expect(jobs.cancel(interrupted.id)).toBe(true);
-		expect(status(interrupted.id)).toBe("cancelled");
-
+	test("never overwrites a finished job's outcome", () => {
 		const completed = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		expect(
 			jobs.settle(completed.id, "completed", { finishedAt: "2026-01-01T00:00:00.000Z" }),
@@ -212,19 +207,7 @@ describe("jobs", () => {
 		expect(jobs.markJobDeleted("missing")).toBeNull();
 	});
 
-	test("marks only running jobs interrupted", () => {
-		const running = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		const queued = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		jobs.setStatus(running.id, "running");
-		jobs.settle(queued.id, "completed");
-
-		expect(jobs.markRunningJobsInterrupted()).toBe(1);
-		expect(status(running.id)).toBe("interrupted");
-		expect(jobs.get(running.id)?.finishedAt).not.toBeNull();
-		expect(status(queued.id)).toBe("completed");
-	});
-
-	test("queue order and statuses hold together across claim, cancel, and interruption", () => {
+	test("queue order and statuses hold together across claim and cancel", () => {
 		const a = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
 		const b = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "i", params: {} });
 		const c = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "w", params: {} });
@@ -236,10 +219,6 @@ describe("jobs", () => {
 		expect(status(b.id)).toBe("queued");
 		expect(status(c.id)).toBe("cancelled");
 		expect(jobs.depth()).toBe(1);
-
-		expect(jobs.markRunningJobsInterrupted()).toBe(1);
-		expect(status(a.id)).toBe("interrupted");
-		expect(jobs.get(a.id)?.finishedAt).not.toBeNull();
 	});
 
 	// A retained settled job holds up to a full request's params and the list clones them, so the settled history is capped and the oldest whole job goes as newer ones settle: the queue and the running job are never evicted, and a job evicted is gone from every read.

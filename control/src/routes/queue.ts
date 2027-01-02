@@ -84,7 +84,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		return json({ job: toJobView(ctx.accounts, outcome.job) }, 201);
 	});
 
-	// Queue order is shared: one global sequence decides which job runs next, so any signed-in member may move a queued job. The rules that settle a job's fate — delete here, cancel and requeue on the job routes — are owner-or-admin instead.
+	// Queue order is shared: one global sequence decides which job runs next, so any signed-in member may move a queued job. The rules that settle a job's fate — delete here and cancel on the job routes — are owner-or-admin instead.
 	router.add("PATCH", "/api/queue/:id", async (req, params, ctx, info) => {
 		const job = ctx.queue.get(params.id ?? "");
 		if (job === null) return notFound("job not found");

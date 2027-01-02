@@ -94,7 +94,7 @@ export function discardJobStagedInputs(ctx: AppContext, job: Job): void {
 	createStagedInputDiscarder(ctx.stagedInputs, ctx.queue)(job);
 }
 
-// The one rule for cancelling a job, shared by the session API's cancel, the queue delete, and the /tela façade: the dispatcher owns an in-flight run, so a job it owns is only asked to stop and keeps the staged inputs it still needs; a queued, interrupted, or unowned running job is cancelled and its staged inputs released; a job that already finished keeps its outcome but still releases the staged inputs it no longer needs.
+// The one rule for cancelling a job, shared by the session API's cancel, the queue delete, and the /tela façade: the dispatcher owns an in-flight run, so a job it owns is only asked to stop and keeps the staged inputs it still needs; a queued or unowned running job is cancelled and its staged inputs released; a job that already finished keeps its outcome but still releases the staged inputs it no longer needs.
 export function cancelJob(ctx: AppContext, job: Job): CancelOutcome {
 	// This rule relies on the invariant that a job reads running exactly while the dispatcher owns that run: the claim and publish writes precede the run, and every active = null sits synchronously after a settle, so an await inserted between a settle and the active clear would leave a running job the dispatcher does not own.
 	const outcome = ctx.dispatcher.cancel(job.id);

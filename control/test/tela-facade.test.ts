@@ -798,19 +798,6 @@ describe("video status", () => {
 		const cancelled = await jsonRecord(await facade.handle(authed(`/v1/videos/${cancelledId}`), context));
 		expect(cancelled.status).toBe("failed");
 		expect(requireRecord(cancelled.error, "error").message).toBe("cancelled");
-
-		// The boot transition interrupts a running row and stamps finished_at, so the façade must report that row as queued with no completion moment.
-		const interruptedId = await createVideo();
-		jobs.setStatus(interruptedId, "running");
-		jobs.markRunningJobsInterrupted();
-		expect(jobs.get(interruptedId)?.status).toBe("interrupted");
-		expect(jobs.get(interruptedId)?.finishedAt).not.toBeNull();
-		const interrupted = await jsonRecord(await facade.handle(authed(`/v1/videos/${interruptedId}`), context));
-		expect(interrupted.status).toBe("queued");
-		expect(interrupted.error).toBeNull();
-		expect(interrupted.completed_at).toBeNull();
-		const content = await facade.handle(authed(`/v1/videos/${interruptedId}/content`), context);
-		expect(content.status).toBe(409);
 	});
 
 	test("reports an undateable stored timestamp as absent instead of the current time", async () => {
@@ -986,12 +973,11 @@ describe("video status", () => {
 		expect(status.status).toBe(404);
 	});
 
-	test("reclaims an interrupted job through a delete and releases its staged inputs", async () => {
+	test("reclaims a queued job through a delete and releases its staged inputs", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
 		const job = jobs.get(id);
 		const inputs = requireArray(job?.params.inputs, "params.inputs");
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		context.queue.setStatus(id, "interrupted", { error: "the control plane restarted" });
 		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);

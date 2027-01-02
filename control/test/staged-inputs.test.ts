@@ -65,7 +65,7 @@ describe("staged-input retention rule", () => {
 	});
 
 	test("releases the staged inputs of a job the client deleted while its status can still run", () => {
-		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
+		for (const status of ["queued", "running"] as const satisfies readonly JobStatus[]) {
 			const bytes = bytesHolding("ref-a");
 			const saved: Array<Record<string, unknown>> = [];
 			const discard = createStagedInputDiscarder(bytes, {
@@ -88,7 +88,7 @@ describe("staged-input retention rule", () => {
 	});
 
 	test("keeps the staged inputs of a job that can still run again", () => {
-		for (const status of ["queued", "running", "interrupted"] as const satisfies readonly JobStatus[]) {
+		for (const status of ["queued", "running"] as const satisfies readonly JobStatus[]) {
 			const bytes = bytesHolding("ref-a");
 			const saved: Array<Record<string, unknown>> = [];
 			const discard = createStagedInputDiscarder(bytes, {

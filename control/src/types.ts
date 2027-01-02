@@ -2,15 +2,9 @@ import type { ModelId, TunnelName } from "./model-identity.ts";
 
 export type { ModelId, TunnelName } from "./model-identity.ts";
 
-export type JobStatus =
-	| "queued"
-	| "running"
-	| "completed"
-	| "failed"
-	| "cancelled"
-	| "interrupted";
+export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
-export type NonTerminalJobStatus = "queued" | "running" | "interrupted";
+export type NonTerminalJobStatus = "queued" | "running";
 
 export type TerminalJobStatus = Exclude<JobStatus, NonTerminalJobStatus>;
 
@@ -224,7 +218,6 @@ export interface ModelAdapter {
 	submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle>;
 	poll(handle: AdapterHandle): Promise<AdapterProgress>;
 	cancel(handle: AdapterHandle): Promise<void>;
-	resume?(job: Job, ctx: AdapterContext): AdapterHandle | null;
 	release?(handle: AdapterHandle): void;
 }
 
@@ -378,10 +371,9 @@ export interface StatusSnapshot {
 	// A failed host status read leaves the model rows empty, so the redacted reason it failed rides in the snapshot the Logs view prints; null means the read either answered or did not run.
 	modelsReadReason: string | null;
 	queueDepth: number;
-	// The shared instance serves every user, so these counts span every owner's jobs rather than the caller's own: pendingJobs totals queued, running, and interrupted jobs, which the three individual counts name.
+	// The shared instance serves every user, so these counts span every owner's jobs rather than the caller's own: pendingJobs totals the queued and running jobs the two individual counts name.
 	pendingJobs: number;
 	runningJobs: number;
-	interruptedJobs: number;
 	spendCents: number | null;
 	prerequisites: PrerequisiteReport | null;
 }

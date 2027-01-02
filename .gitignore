@@ -4,12 +4,10 @@ node_modules/
 /data/
 /logs/
 /models/
-/outputs/
 /control/secrets/
 /control/data/
 /control/logs/
 /control/models/
-/control/outputs/
 *.crt
 *.key
 password.hash

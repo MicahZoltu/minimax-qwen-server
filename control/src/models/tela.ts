@@ -334,14 +334,6 @@ export class TelaAdapter implements ModelAdapter {
 		return { jobId: job.id, model: TELA_MODEL, remoteId: id };
 	}
 
-	resume(job: Job, ctx: AdapterContext): AdapterHandle | null {
-		if (job.remoteId === null || !isUsableVideoId(job.remoteId)) return null;
-		const controller = new AbortController();
-		linkAbort(ctx.signal, controller);
-		this.sessions.set(job.id, { job, ctx, videoId: job.remoteId, controller });
-		return { jobId: job.id, model: TELA_MODEL, remoteId: job.remoteId };
-	}
-
 	async poll(handle: AdapterHandle): Promise<AdapterProgress> {
 		const session = this.require(handle.jobId);
 		const videoId = this.videoIdFor(session, handle);

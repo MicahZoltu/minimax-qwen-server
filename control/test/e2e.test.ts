@@ -231,7 +231,6 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		clock: now,
 		discardStaged: createStagedInputDiscarder(stagedInputs, queue),
 		config: {
-			resumeInterrupted: true,
 			jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
 			maxAttempts: constants.queue.maxAttempts,
 		},

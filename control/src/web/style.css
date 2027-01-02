@@ -430,7 +430,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .status-running { background: var(--accent-tint); color: var(--accent); }
 .status-completed { background: var(--ok-tint); color: var(--ok); }
 .status-cancelled { background: var(--warn-tint); color: var(--warn); }
-.status-failed, .status-interrupted { background: var(--bad-tint); color: var(--bad); }
+.status-failed { background: var(--bad-tint); color: var(--bad); }
 
 .tag {
 	background: var(--surface-4);

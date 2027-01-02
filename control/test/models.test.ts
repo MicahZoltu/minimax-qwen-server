@@ -11,7 +11,7 @@ import {
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
 import { configureEngineApiKey } from "../src/redaction.ts";
 import { parseTelaRequest } from "../src/tela-request.ts";
-import type { AdapterContext, Job } from "../src/types.ts";
+import type { AdapterContext, AdapterHandle, Job } from "../src/types.ts";
 import { defineFetch, requestUrl, requireRecord } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
 
@@ -107,6 +107,13 @@ function makeAdapter(
 		excerptReadDeadline: overrides.excerptReadDeadline ?? excerptDeadlineNotDue,
 		logger: overrides.logger ?? silentLog,
 	});
+}
+
+// A session the adapter holds belongs to the handle a submit returned, so a test that starts from a video the engine already has submits the job and keeps the handle it answers with.
+async function submittedHandle(adapter: TelaAdapter, fetchImpl: typeof fetch, videoId: string): Promise<AdapterHandle> {
+	const handle = await adapter.submit(makeJob(), makeCtx(fetchImpl));
+	if (handle.remoteId !== videoId) throw new Error(`expected the submit to answer video id ${videoId}`);
+	return handle;
 }
 
 describe("tela adapter", () => {
@@ -364,14 +371,14 @@ describe("tela adapter", () => {
 			{ status: "in_progress", progress: -3 },
 		];
 		const fetchImpl = fakeFetch([
+			[/\/v1\/videos$/, () => Response.json({ id: "vid-1" }, { status: 202 })],
 			[
 				/\/v1\/videos\/vid-1$/,
 				() => Response.json(responses.shift() ?? { status: "completed", progress: 100 }),
 			],
 		]);
 		const adapter = makeAdapter(fetchImpl);
-		const handle = adapter.resume(makeJob({ remoteId: "vid-1" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
+		const handle = await submittedHandle(adapter, fetchImpl, "vid-1");
 
 		const first = await adapter.poll(handle);
 		expect(first.status).toBe("running");
@@ -388,27 +395,28 @@ describe("tela adapter", () => {
 
 	test("maps a failed render to a failed progress status", async () => {
 		const fetchImpl = fakeFetch([
+			[/\/v1\/videos$/, () => Response.json({ id: "vid-2" }, { status: 202 })],
 			[/\/v1\/videos\/vid-2$/, () => Response.json({ status: "failed", progress: 25, error: { message: "boom" } })],
 		]);
 		const adapter = makeAdapter(fetchImpl);
-		const handle = adapter.resume(makeJob({ remoteId: "vid-2" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
+		const handle = await submittedHandle(adapter, fetchImpl, "vid-2");
 		expect((await adapter.poll(handle)).status).toBe("failed");
 	});
 
 	test("cancel sends DELETE and treats a 409 as accepted", async () => {
 		const captured: Captured[] = [];
 		const fetchImpl = fakeFetch(
-			[[/\/v1\/videos\/vid-5$/, () => new Response("", { status: 409 })]],
+			[
+				[/\/v1\/videos$/, () => Response.json({ id: "vid-5" }, { status: 202 })],
+				[/\/v1\/videos\/vid-5$/, () => new Response("", { status: 409 })],
+			],
 			captured,
 		);
 		const adapter = makeAdapter(fetchImpl);
-		const handle = adapter.resume(makeJob({ remoteId: "vid-5" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
+		const handle = await submittedHandle(adapter, fetchImpl, "vid-5");
 		await adapter.cancel(handle);
-		const call = captured[0];
+		const call = captured.find((entry) => entry.method === "DELETE");
 		if (call === undefined) throw new Error("expected a cancel request");
-		expect(call.method).toBe("DELETE");
 		expect(call.url).toBe("http://x/v1/videos/vid-5");
 	});
 
@@ -457,24 +465,10 @@ describe("tela adapter", () => {
 		await submitted;
 	});
 
-	test("resumes an existing remote id and rejects an invalid one", async () => {
-		const fetchImpl = fakeFetch([
-			[/\/v1\/videos\/p9$/, () => Response.json({ status: "completed", progress: 100 })],
-		]);
-		const adapter = makeAdapter(fetchImpl);
-		const job = makeJob({ remoteId: "p9" });
-		const handle = adapter.resume(job, makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a handle");
-		expect(handle).toEqual({ jobId: job.id, model: "tela", remoteId: "p9" });
-		expect((await adapter.poll(handle)).status).toBe("completed");
-		expect(adapter.resume(makeJob({ remoteId: "../bad" }), makeCtx(fetchImpl))).toBeNull();
-	});
-
 	test("releases a session so later polls see an unknown session", async () => {
-		const fetchImpl = fakeFetch([]);
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => Response.json({ id: "p9" }, { status: 202 })]]);
 		const adapter = makeAdapter(fetchImpl);
-		const handle = adapter.resume(makeJob({ remoteId: "p9" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a handle");
+		const handle = await submittedHandle(adapter, fetchImpl, "p9");
 		adapter.release(handle);
 		// A poll for a handle the adapter no longer holds is a caller defect rather than a classified engine failure, so the rejection is a plain Error and not an AdapterError a caller would retry or report as the engine's.
 		const failure: unknown = await adapter.poll(handle).catch((caught: unknown) => caught);
@@ -729,11 +723,11 @@ describe("malformed tela responses", () => {
 	test("poll rejects malformed JSON, unknown status, and invalid progress", async () => {
 		const response = async (body: string, status = 200) => {
 			const fetchImpl = fakeFetch([
+				[/\/v1\/videos$/, () => Response.json({ id: "vid-1" }, { status: 202 })],
 				[/\/v1\/videos\/vid-1$/, () => new Response(body, { status })],
 			]);
 			const adapter = makeAdapter(fetchImpl);
-			const handle = adapter.resume(makeJob({ remoteId: "vid-1" }), makeCtx(fetchImpl));
-			if (handle === null) throw new Error("expected a handle");
+			const handle = await submittedHandle(adapter, fetchImpl, "vid-1");
 			return adapter.poll(handle);
 		};
 

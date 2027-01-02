@@ -381,18 +381,15 @@ function videoResponse(ctx: AppContext, job: Job): Record<string, unknown> {
 	};
 }
 
-// Only a job that reached completed has a completion moment: a restart stamps finished_at on a job it interrupts, and dating that as the completion of a video would report a render that never happened.
+// Only a job that reached completed has a completion moment: a cancelled job stamps finished_at too, and dating that as the completion of a video would report a render that never happened.
 function completedAt(job: Job): number | null {
 	if (job.status !== "completed" || job.finishedAt === null) return null;
 	return epochSeconds(job.finishedAt);
 }
 
-// The job list lives in memory, so a control-plane restart clears it and an interrupted job can only come from an instance restart inside a live process.
-// Such a job is still pending — the dispatcher's poll loop resumes or requeues it — so the façade reports it as queued for the client to poll rather than as a permanent failure.
 function telaStatusOf(status: JobStatus): "queued" | "in_progress" | "completed" | "failed" {
 	switch (status) {
 		case "queued":
-		case "interrupted":
 			return "queued";
 		case "running":
 			return "in_progress";
