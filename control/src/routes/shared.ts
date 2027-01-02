@@ -1,3 +1,4 @@
+import type { AccountsStore } from "../accounts.ts";
 import type { AuthUser } from "../auth.ts";
 import { MAX_MEDIA_BYTES } from "../constants.ts";
 import type { AppContext } from "../context.ts";
@@ -69,24 +70,24 @@ export function queueAtCapacity(ctx: AppContext): boolean {
 }
 
 // The session API's view of a stored output row: the one output-view builder with the owner's username resolved, so no response reveals where the control plane keeps the media.
-export function toOutputView(store: Store, output: Output): OutputView {
-	return outputView(output, store.username(output.ownerUserId));
+export function toOutputView(accounts: AccountsStore, output: Output): OutputView {
+	return outputView(output, accounts.username(output.ownerUserId));
 }
 
-export function toJobView(store: Store, job: Job): JobView {
+export function toJobView(store: Store, accounts: AccountsStore, job: Job): JobView {
 	const tag = typeof job.params.tag === "string" ? job.params.tag : null;
 	return {
 		...job,
-		owner: store.username(job.ownerUserId),
+		owner: accounts.username(job.ownerUserId),
 		tag,
-		outputs: store.listOutputs({ jobId: job.id }).map((output) => toOutputView(store, output)),
+		outputs: store.listOutputs({ jobId: job.id }).map((output) => toOutputView(accounts, output)),
 	};
 }
 
 export function emitQueue(ctx: AppContext): void {
 	ctx.sse.emit({
 		type: "queue.updated",
-		jobs: ctx.queue.list().map((job) => toJobView(ctx.store, job)),
+		jobs: ctx.queue.list().map((job) => toJobView(ctx.store, ctx.accounts, job)),
 		depth: ctx.queue.depth(),
 	});
 }
@@ -154,11 +155,11 @@ export type OwnerFilter =
 	| { kind: "none" };
 
 // A numeric `?owner=` value is a user id, anything else a username that matches no records when unknown.
-export function parseOwnerFilter(store: Store, raw: string | null): OwnerFilter {
+export function parseOwnerFilter(accounts: AccountsStore, raw: string | null): OwnerFilter {
 	if (raw === null || raw.length === 0) return { kind: "all" };
 	const id = Number(raw);
 	if (Number.isInteger(id)) return { kind: "owner", ownerUserId: id };
-	const found = store.getUserByUsername(raw);
+	const found = accounts.getUserByUsername(raw);
 	return found === null ? { kind: "none" } : { kind: "owner", ownerUserId: found.id };
 }
 
@@ -173,7 +174,7 @@ export function narrowOwnerFilter(caller: RecordCaller, requested: OwnerFilter):
 function emitOutputLost(ctx: AppContext, lost: Output): void {
 	ctx.sse.emit({
 		type: "output.updated",
-		output: outputView(lost, ctx.store.username(lost.ownerUserId)),
+		output: outputView(lost, ctx.accounts.username(lost.ownerUserId)),
 	});
 	if (lost.jobId !== null) {
 		const job = ctx.store.getJob(lost.jobId);

@@ -2,7 +2,7 @@ import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { readBoundedBody, type BoundedRead, type ReadDeadline } from "../bounded-body.ts";
 import type { LogFields } from "../logger.ts";
-import { redactText } from "../redaction.ts";
+import { redactText, scrubEngineApiKey } from "../redaction.ts";
 import type { AdapterContext, Job, ModelId, OutputRef, OutputState } from "../types.ts";
 
 export interface OutputRecordInput {
@@ -74,9 +74,9 @@ export function requireOkResponse(res: Response, operation: string): void {
 	if (!res.ok) throw adapterError(`${operation} failed: ${res.status}`, res.status);
 }
 
-// The engine's error shape is not a contract the control plane owns, so the refusal excerpt is the flat response body; redaction runs before the cap because a secret-shaped value ending at the cap boundary would otherwise be cut and escape the scrubber.
-function engineResponseExcerpt(raw: string): string {
-	const excerpt = redactText(raw).replace(/\s+/g, " ").trim();
+// The engine's error shape is not a contract the control plane owns, so the refusal excerpt is the flat response body; redaction runs before the cap because a secret-shaped value ending at the cap boundary would otherwise be cut and escape the scrubber, and the deployment's own engine API key is scrubbed by value because the engine can echo it with no key naming it a secret.
+function engineResponseExcerpt(raw: string, engineApiKey: string | null): string {
+	const excerpt = scrubEngineApiKey(redactText(raw), engineApiKey).replace(/\s+/g, " ").trim();
 	if (excerpt.length <= MAX_ENGINE_RESPONSE_EXCERPT_CHARS) return excerpt;
 	return `${excerpt.slice(0, MAX_ENGINE_RESPONSE_EXCERPT_CHARS)}...`;
 }
@@ -93,6 +93,7 @@ export async function readAdapterJson(
 	res: Response,
 	operation: string,
 	excerptDeadline: () => ReadDeadline,
+	engineApiKey: string | null,
 ): Promise<unknown> {
 	if (!res.ok) {
 		let read: BoundedRead | null = null;
@@ -106,7 +107,7 @@ export async function readAdapterJson(
 			if (!isBodyReadFailure(error)) throw error;
 		}
 		const raw = read !== null && read.kind === "bytes" ? new TextDecoder().decode(read.bytes) : "";
-		const excerpt = engineResponseExcerpt(raw);
+		const excerpt = engineResponseExcerpt(raw, engineApiKey);
 		if (excerpt.length === 0) throw adapterError(`${operation} failed: ${res.status}`, res.status);
 		throw adapterError(`${operation} failed: ${res.status}: ${excerpt}`, res.status);
 	}

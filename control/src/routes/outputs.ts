@@ -37,10 +37,10 @@ export function registerOutputs(router: Router<AppContext>): void {
 			if (!isOneOf(status, STATES)) return badRequest("unknown status");
 			filter.state = status;
 		}
-		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.store, url.searchParams.get("owner")));
+		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.accounts, url.searchParams.get("owner")));
 		if (owner.kind === "none") return json({ outputs: [], items: [] });
 		if (owner.kind === "owner") filter.ownerUserId = owner.ownerUserId;
-		const outputs = ctx.store.listOutputs(filter).map((output) => toOutputView(ctx.store, output));
+		const outputs = ctx.store.listOutputs(filter).map((output) => toOutputView(ctx.accounts, output));
 		return json({ outputs, items: outputs });
 	});
 
@@ -51,7 +51,7 @@ export function registerOutputs(router: Router<AppContext>): void {
 		if (output === null) return notFound("output not found");
 		const signedIn = requireUser(info);
 		if (!reachesOwner(signedIn, output.ownerUserId)) return forbidden("not the output owner");
-		return json(toOutputView(ctx.store, output));
+		return json(toOutputView(ctx.accounts, output));
 	});
 
 	router.add("DELETE", "/api/outputs/:id", async (_req, params, ctx, info) => {

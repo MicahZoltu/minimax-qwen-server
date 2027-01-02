@@ -186,7 +186,7 @@ function matchTelaRoute(
 function authenticate(req: Request, ctx: AppContext): User | null {
 	const token = bearerToken(req);
 	if (token === null) return null;
-	return ctx.store.findUserByTelaSecretHash(hashToken(token));
+	return ctx.accounts.findUserByTelaSecretHash(hashToken(token));
 }
 
 function withCors(response: Response): Response {

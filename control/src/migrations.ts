@@ -434,6 +434,68 @@ const MIGRATION_V10 = `
 ALTER TABLE jobs ADD COLUMN deleted_at TEXT;
 `;
 
+// Accounts left the SQLite store, so the legacy tables carry their owner ids as plain values: a job, output, or activity row keeps the id of the account that owns it without the account having to exist in this database.
+const MIGRATION_V11 = `
+CREATE TABLE jobs_v11 (
+  id TEXT PRIMARY KEY,
+  owner_user_id INTEGER NOT NULL,
+  model TEXT NOT NULL CHECK (model IN ('tela')),
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+  position INTEGER NOT NULL,
+  params TEXT NOT NULL DEFAULT '{}',
+  remote_id TEXT,
+  output_id INTEGER,
+  error TEXT,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  submitted_at TEXT NOT NULL,
+  admitted_at TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  legacy_model TEXT,
+  deleted_at TEXT
+);
+INSERT INTO jobs_v11 (id, owner_user_id, model, kind, status, position, params, remote_id, output_id, error, attempt, submitted_at, admitted_at, started_at, finished_at, legacy_model, deleted_at)
+  SELECT id, owner_user_id, model, kind, status, position, params, remote_id, output_id, error, attempt, submitted_at, admitted_at, started_at, finished_at, legacy_model, deleted_at FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_v11 RENAME TO jobs;
+CREATE INDEX IF NOT EXISTS idx_jobs_status_position ON jobs (status, position);
+CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_user_id);
+
+CREATE TABLE outputs_v11 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT REFERENCES jobs(id),
+  owner_user_id INTEGER NOT NULL,
+  model TEXT NOT NULL CHECK (model IN ('tela')),
+  filename TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('copying', 'available', 'lost')),
+  local_path TEXT,
+  created_at TEXT NOT NULL,
+  legacy_model TEXT
+);
+INSERT INTO outputs_v11 (id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, created_at, legacy_model)
+  SELECT id, job_id, owner_user_id, model, filename, mime, size_bytes, state, local_path, created_at, legacy_model FROM outputs;
+DROP TABLE outputs;
+ALTER TABLE outputs_v11 RENAME TO outputs;
+CREATE INDEX IF NOT EXISTS idx_outputs_owner ON outputs (owner_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outputs_job_filename ON outputs (job_id, filename) WHERE job_id IS NOT NULL;
+
+CREATE TABLE activity_v11 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  kind TEXT NOT NULL CHECK (kind IN ('login', 'ui', 'submit', 'job-start', 'job-end', 'output-view', 'queue-reorder', 'instance-op')),
+  detail TEXT,
+  ts TEXT NOT NULL
+);
+INSERT INTO activity_v11 (id, user_id, kind, detail, ts)
+  SELECT id, user_id, kind, detail, ts FROM activity;
+DROP TABLE activity;
+ALTER TABLE activity_v11 RENAME TO activity;
+CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity (ts);
+`;
+
 interface Migration {
 	version: number;
 	sql: string;
@@ -450,6 +512,7 @@ const MIGRATIONS: readonly Migration[] = [
 	{ version: 8, sql: MIGRATION_V8 },
 	{ version: 9, sql: MIGRATION_V9 },
 	{ version: 10, sql: MIGRATION_V10 },
+	{ version: 11, sql: MIGRATION_V11 },
 ];
 
 export function migrate(db: Database): void {

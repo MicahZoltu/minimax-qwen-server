@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createAccountsStore, type AccountsStore } from "./accounts.ts";
 import { Auth } from "./auth.ts";
 import {
 	LISTEN_HOST,
@@ -13,16 +14,19 @@ import {
 	type Paths,
 } from "./config.ts";
 import { CONTROL_SSH_KEY_SUFFIX_ENV, MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./constants.ts";
+import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
 import { Store } from "./db.ts";
 import { newId } from "./ids.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
 import { createLogBuffer, type LogBuffer } from "./log-buffer.ts";
-import { createTelaApiKeys, type TelaApiKeys } from "./tela-api-key.ts";
+import { createLoginAttempts } from "./login-attempts.ts";
+import { createSessionStore, type SessionStore } from "./sessions.ts";
+import { createTelaApiKey, type TelaApiKey } from "./tela-api-key.ts";
 import { handleUnhandledRejection } from "./unhandled-rejection.ts";
 import { FileSecretsStore, MemorySecretsStore, type SecretsStore } from "./secrets.ts";
 import {
-	DbSettingsStore,
+	createRuntimeSettingsStore,
 	staticSettingsStore,
 	placeholderOriginWarning,
 	unconfiguredSettingsWarnings,
@@ -92,6 +96,9 @@ export interface AppDeps {
 	constants: ControlConstants;
 	settingsStore?: RuntimeSettingsStore;
 	secrets?: SecretsStore;
+	accounts?: AccountsStore;
+	sessions?: SessionStore;
+	configFiles?: ConfigFileAccess;
 	paths: Paths;
 	webDir?: string;
 	files?: FileAccess;
@@ -112,7 +119,7 @@ export interface AppDeps {
 	provisioner?: Provisioner;
 	watchdog?: Watchdog;
 	engine?: EngineHealthProbe;
-	telaApiKeys?: TelaApiKeys;
+	telaApiKey?: TelaApiKey;
 	prerequisites?: MutablePrerequisiteState;
 	fetch: typeof fetch;
 	now: () => number;
@@ -268,8 +275,8 @@ function createAdapters(
 	return { get: (model) => adapters[model] };
 }
 
-function createPresenter(store: Store): QueuePresenter {
-	return { queue: () => store.listJobs().map((job) => toJobView(store, job)) };
+function createPresenter(store: Store, accounts: AccountsStore): QueuePresenter {
+	return { queue: () => store.listJobs().map((job) => toJobView(store, accounts, job)) };
 }
 
 function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): InstanceState {
@@ -321,21 +328,31 @@ function createFileAccess(): FileAccess {
 }
 
 const SESSION_ID_KV_KEY = "control.session-id";
-const TELA_API_KEY_KV_PREFIX = "control.tela-api-key.";
 
 export async function buildApp(deps: AppDeps): Promise<App> {
 	const { settings, constants, paths } = deps;
 	const logger = deps.logger;
 	const settingsStore = deps.settingsStore ?? staticSettingsStore(settings);
 	const secrets = deps.secrets ?? new MemorySecretsStore();
+	const configFiles = deps.configFiles ?? createConfigFileAccess();
+	const accounts =
+		deps.accounts ?? createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now: deps.now });
 	const store = deps.store ?? Store.open(paths.dbPath);
 	const files = deps.files ?? createFileAccess();
+	const sessions = deps.sessions ?? createSessionStore({ now: deps.now });
+	const loginAttempts = createLoginAttempts({ now: deps.now });
 	const auth =
 		deps.auth ??
-		new Auth(store, {
-			sessionHours: constants.web.sessionHours,
-			maxLoginAttempts: constants.security.maxLoginAttempts,
-			lockoutMinutes: constants.security.lockoutMinutes,
+		new Auth({
+			accounts,
+			sessions,
+			loginAttempts,
+			now: deps.now,
+			config: {
+				sessionHours: constants.web.sessionHours,
+				maxLoginAttempts: constants.security.maxLoginAttempts,
+				lockoutMinutes: constants.security.lockoutMinutes,
+			},
 		});
 	const sse = deps.sse ?? new SseHub();
 	const massedConfig = {
@@ -361,12 +378,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const storedSessionId = store.getKv(SESSION_ID_KV_KEY);
 	const sessionId = storedSessionId !== null && storedSessionId.length > 0 ? storedSessionId : newId();
 	if (storedSessionId !== sessionId) store.setKv(SESSION_ID_KV_KEY, sessionId);
-	const telaApiKeyKvKey = (id: string): string => `${TELA_API_KEY_KV_PREFIX}${id}`;
-	const telaApiKeys =
-		deps.telaApiKeys ??
-		createTelaApiKeys({
-			load: (id) => store.getKv(telaApiKeyKvKey(id)),
-			save: (id, key) => store.setKv(telaApiKeyKvKey(id), key),
+	const telaApiKey =
+		deps.telaApiKey ??
+		createTelaApiKey({
+			path: paths.telaApiKeyPath,
+			files: configFiles,
 			randomKey: () => randomBytes(32).toString("hex"),
 		});
 	const prerequisites = deps.prerequisites ?? new MutablePrerequisiteState();
@@ -395,7 +411,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			telaBaseUrl,
 			recorder,
 			deps.fetch,
-			() => telaApiKeys.telaApiKey(sessionId),
+			() => telaApiKey.telaApiKey(),
 			paths.inputs,
 			files,
 			logger,
@@ -406,7 +422,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		createTelaHealthProbe({
 			fetch: deps.fetch,
 			baseUrl: telaBaseUrl,
-			apiKey: () => telaApiKeys.telaApiKey(sessionId),
+			apiKey: () => telaApiKey.telaApiKey(),
 			clock: deps.now,
 		});
 	const provisioner =
@@ -426,7 +442,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			sleep: defaultSleep,
 			random: Math.random,
 			sessionId,
-			telaApiKeys,
+			telaApiKey,
 			hfTokenProvider: () => secrets.read("hfToken"),
 			hostDelivery: createHostDelivery({
 				ssh,
@@ -463,11 +479,12 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		deps.dispatcher ??
 		new QueueDispatcher({
 			store: queue,
+			accounts,
 			admission,
 			adapters,
 			instance: createInstanceState(provisioner, gate),
 			hub: sse,
-			presenter: createPresenter(store),
+			presenter: createPresenter(store, accounts),
 			logger,
 			fetch: deps.fetch,
 			clock: deps.now,
@@ -485,6 +502,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const webDir = deps.webDir ?? join(paths.control, "src", "web");
 	const context = createContext({
 		settings,
+		accounts,
 		constants,
 		settingsStore,
 		secrets,
@@ -643,21 +661,30 @@ export async function main(): Promise<void> {
 	}
 	const config = loadConfig(resolveRoot());
 	const secrets = new FileSecretsStore(config.paths.secrets);
-	const store = Store.open(config.paths.dbPath);
-	let settingsStore: DbSettingsStore;
+	const configFiles = createConfigFileAccess();
+	let settingsStore: RuntimeSettingsStore;
 	let settings: Settings;
-	// The settings store re-validates the persisted runtime document when it opens, so a stored document that fails validation after a deploy exits non-zero with a structured log rather than a raw stack trace.
+	let accounts: AccountsStore;
+	let telaApiKey: TelaApiKey;
+	// Every configuration file is read and validated when it opens, so a file that cannot be parsed or fails its validation stops the boot with a structured log naming the fault rather than starting on defaults or empty.
 	try {
-		settingsStore = new DbSettingsStore(
-			store,
+		settingsStore = createRuntimeSettingsStore({
+			path: config.paths.runtimeConfigPath,
+			files: configFiles,
 			secrets,
-			config.paths.secrets,
-			config.runtime,
-		);
+			secretsDir: config.paths.secrets,
+			defaults: config.runtime,
+		});
 		settings = settingsStore.get();
+		accounts = createAccountsStore({ path: config.paths.usersConfigPath, files: configFiles, now: Date.now });
+		telaApiKey = createTelaApiKey({
+			path: config.paths.telaApiKeyPath,
+			files: configFiles,
+			randomKey: () => randomBytes(32).toString("hex"),
+		});
 	} catch (error) {
 		if (!isPlainError(error)) throw error;
-		logger.error("runtime settings are invalid", { error: error.message });
+		logger.error("configuration could not be loaded", { error: error.message });
 		process.exitCode = 1;
 		return;
 	}
@@ -674,6 +701,9 @@ export async function main(): Promise<void> {
 		constants: { ...controlConstants, massed: { ...controlConstants.massed, controlKeyName: controlKeyNameChoice.name } },
 		settingsStore,
 		secrets,
+		accounts,
+		configFiles,
+		telaApiKey,
 		paths: config.paths,
 		logger,
 		logs,

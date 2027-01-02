@@ -1,58 +1,79 @@
 import { describe, expect, test } from "bun:test";
-import { createTelaApiKeys } from "../src/tela-api-key.ts";
+import { createTelaApiKey, type TelaApiKey } from "../src/tela-api-key.ts";
+import type { MemoryConfigFiles } from "./fakes.ts";
+import { makeConfigFiles } from "./fakes.ts";
 
-function store(): { persisted: Map<string, string>; load: (id: string) => string | null; save: (id: string, key: string) => void } {
-	const persisted = new Map<string, string>();
-	return {
-		persisted,
-		load: (sessionId) => persisted.get(sessionId) ?? null,
-		save: (sessionId, key) => {
-			persisted.set(sessionId, key);
-		},
-	};
+const PATH = "/control-test/secrets/tela_api_key";
+const KEY_ONE = "a".repeat(64);
+const KEY_TWO = "b".repeat(64);
+
+function open(files: MemoryConfigFiles, randomKey: () => string = () => KEY_TWO): TelaApiKey {
+	return createTelaApiKey({ path: PATH, files, randomKey });
 }
 
-describe("tela api key", () => {
-	test("generates and stores a key for a session that has none", () => {
-		const backing = store();
-		const keys = createTelaApiKeys({ ...backing, randomKey: () => "key-1" });
+describe("tela engine api key", () => {
+	test("holds no key until a launch mints one, and writes it through", () => {
+		const files = makeConfigFiles();
+		const keys = open(files, () => KEY_ONE);
 
-		expect(keys.telaApiKey("session-1")).toBeNull();
-		expect(keys.ensureTelaApiKey("session-1")).toBe("key-1");
-		expect(keys.telaApiKey("session-1")).toBe("key-1");
-		expect(backing.persisted.get("session-1")).toBe("key-1");
+		expect(keys.telaApiKey()).toBeNull();
+		expect(keys.ensureTelaApiKey()).toBe(KEY_ONE);
+		expect(keys.telaApiKey()).toBe(KEY_ONE);
+		expect(files.files.get(PATH)).toBe(`${KEY_ONE}\n`);
 	});
 
-	// The engine is started with the key the control plane pushes to the instance, so returning the stored key rather than minting another is what keeps the two the same across every call and every control-plane restart.
-	test("returns the stored key instead of generating another", () => {
-		let generated = 0;
-		const backing = store();
-		const keys = createTelaApiKeys({
-			...backing,
-			randomKey: () => `key-${(generated += 1)}`,
-		});
+	test("returns the held key instead of minting another", () => {
+		let minted = 0;
+		const files = makeConfigFiles();
+		const keys = open(files, () => (minted += 1) === 1 ? KEY_ONE : KEY_TWO);
 
-		expect(keys.ensureTelaApiKey("session-1")).toBe("key-1");
-		expect(keys.ensureTelaApiKey("session-1")).toBe("key-1");
-		expect(keys.ensureTelaApiKey("session-2")).toBe("key-2");
-		expect(generated).toBe(2);
+		expect(keys.ensureTelaApiKey()).toBe(KEY_ONE);
+		expect(keys.ensureTelaApiKey()).toBe(KEY_ONE);
+		expect(minted).toBe(1);
 	});
 
-	test("reads a key a previous control-plane process stored", () => {
-		const backing = store();
-		backing.persisted.set("session-1", "stored-key");
-		const keys = createTelaApiKeys({ ...backing, randomKey: () => "fresh-key" });
+	test("reads the key a previous control plane wrote rather than minting one", () => {
+		const files = makeConfigFiles();
+		files.files.set(PATH, `${KEY_ONE}\n`);
+		const keys = open(files, () => KEY_TWO);
 
-		expect(keys.telaApiKey("session-1")).toBe("stored-key");
-		expect(keys.ensureTelaApiKey("session-1")).toBe("stored-key");
+		expect(keys.telaApiKey()).toBe(KEY_ONE);
+		expect(keys.ensureTelaApiKey()).toBe(KEY_ONE);
 	});
 
-	test("stores a key again when the stored value is empty", () => {
-		const backing = store();
-		backing.persisted.set("session-1", "");
-		const keys = createTelaApiKeys({ ...backing, randomKey: () => "fresh-key" });
+	test("keeps its held key when the file is deleted, so a live instance stays reachable", () => {
+		const files = makeConfigFiles();
+		const keys = open(files);
+		keys.ensureTelaApiKey();
 
-		expect(keys.telaApiKey("session-1")).toBeNull();
-		expect(keys.ensureTelaApiKey("session-1")).toBe("fresh-key");
+		files.files.delete(PATH);
+
+		expect(keys.telaApiKey()).toBe(KEY_TWO);
+		expect(keys.ensureTelaApiKey()).toBe(KEY_TWO);
+		expect(files.files.has(PATH)).toBe(false);
+	});
+
+	// Deleting the file is how a deployment rotates the key, and the next boot mints the replacement an instance started after it is launched with.
+	test("mints a replacement key on the next boot after the file is deleted", () => {
+		const files = makeConfigFiles();
+		open(files, () => KEY_ONE).ensureTelaApiKey();
+
+		files.files.delete(PATH);
+		const rotated = open(files, () => KEY_TWO);
+
+		expect(rotated.telaApiKey()).toBeNull();
+		expect(rotated.ensureTelaApiKey()).toBe(KEY_TWO);
+		expect(files.files.get(PATH)).toBe(`${KEY_TWO}\n`);
+	});
+
+	test("refuses a stored key that is not 64 hexadecimal characters without overwriting it", () => {
+		const files = makeConfigFiles();
+		files.files.set(PATH, "not-a-key\n");
+
+		expect(() => open(files)).toThrow(/tela_api_key/);
+		expect(files.files.get(PATH)).toBe("not-a-key\n");
+
+		files.files.set(PATH, `${"z".repeat(64)}\n`);
+		expect(() => open(files)).toThrow(/64 hexadecimal characters/);
 	});
 });

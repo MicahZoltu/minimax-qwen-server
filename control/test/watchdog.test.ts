@@ -179,9 +179,6 @@ class FakeQueue implements QueueStore {
 	depth(): number {
 		return this.list({ status: "queued" }).length;
 	}
-	username(userId: number): string {
-		return `user-${userId}`;
-	}
 }
 
 function makeJob(model: ModelId, status: JobStatus, id: string, ownerUserId = 1): Job {
@@ -907,16 +904,15 @@ describe("IdleWatchdog idle_since tracking", () => {
 describe("storeActivity", () => {
 	test("reads the latest global and per-user activity", () => {
 		const db = Store.open(":memory:");
-		const user = db.createUser({ username: "alice", passwordHash: "h" });
-		db.appendActivity(user.id, "login");
+		db.appendActivity(1, "login");
 		const source = storeActivity(db);
 		const global = source.lastActivityAt();
 		expect(global).not.toBeNull();
 		if (global === null) throw new Error("expected recorded activity");
-		expect(source.lastActivityPerUser().get(user.id)).toBe(global);
-		source.record?.(user.id, "ui");
+		expect(source.lastActivityPerUser().get(1)).toBe(global);
+		source.record?.(1, "ui");
 		expect(source.lastActivityAt()).not.toBeNull();
-		source.record?.(user.id, "instance-op", "terminate");
+		source.record?.(1, "instance-op", "terminate");
 		expect(db.recentActivity(1)[0]?.detail).toBe("terminate");
 		db.close();
 	});

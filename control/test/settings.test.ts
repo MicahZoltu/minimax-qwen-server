@@ -1,11 +1,9 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import { Store } from "../src/db.ts";
-import { MemorySecretsStore } from "../src/secrets.ts";
-import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
+import { describe, expect, test } from "bun:test";
+import type { ConfigFileAccess } from "../src/config-files.ts";
 import { parseJsonText } from "../src/json.ts";
+import { MemorySecretsStore } from "../src/secrets.ts";
 import {
-	DbSettingsStore,
-	SETTINGS_KV_KEY,
+	createRuntimeSettingsStore,
 	defaultRuntimeSettings,
 	mergeSettings,
 	parseHuggingFaceLoraLink,
@@ -13,10 +11,10 @@ import {
 	runtimeFromSettings,
 	unconfiguredSettingsWarnings,
 	validateRuntimeSettings,
+	type RuntimeSettingsStore,
 } from "../src/settings.ts";
-import type { SettingsKvStore } from "../src/settings.ts";
 import type { RuntimeSettings, Settings } from "../src/types.ts";
-import { makeControlKeyPair, makeSettings } from "./fakes.ts";
+import { CONTROL_KEY_LINE, makeConfigFiles, makeControlKeyPair, makePaths, makeSettings } from "./fakes.ts";
 
 const SECRETS_DIR = "/control-test/secrets";
 const SSH_PRIVATE_KEY = [
@@ -28,51 +26,60 @@ const PUBLIC_ORIGIN_FIELD = /settings\.web\.publicOrigin/;
 const EXAMPLE_LORA_LINK =
 	"https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors";
 
-class FlakyKvStore implements SettingsKvStore {
-	private readonly values = new Map<string, string>();
+class FlakyConfigFiles implements ConfigFileAccess {
+	readonly files = new Map<string, string>();
 	failWrites = false;
 
-	getKv(key: string): string | null {
-		return this.values.get(key) ?? null;
+	readText(path: string): string | null {
+		return this.files.get(path) ?? null;
 	}
 
-	setKv(key: string, value: string): void {
-		if (this.failWrites) throw new Error("kv write failed");
-		this.values.set(key, value);
+	writeTextAtomic(path: string, contents: string): void {
+		if (this.failWrites) throw new Error("config write failed");
+		this.files.set(path, contents);
 	}
 }
 
-function makeStore(secrets: MemorySecretsStore = new MemorySecretsStore()): DbSettingsStore {
-	return new DbSettingsStore(
-		store,
+const RUNTIME_PATH = makePaths("/control-test").runtimeConfigPath;
+
+function makeStore(
+	files: ConfigFileAccess = makeConfigFiles(),
+	secrets: MemorySecretsStore = new MemorySecretsStore(),
+): RuntimeSettingsStore {
+	return createRuntimeSettingsStore({
+		path: RUNTIME_PATH,
+		files,
 		secrets,
-		SECRETS_DIR,
-		defaultRuntimeSettings(),
-	);
+		secretsDir: SECRETS_DIR,
+		defaults: defaultRuntimeSettings(),
+	});
 }
 
-let store: Store;
+function storedDocument(files: ConfigFileAccess): unknown {
+	const text = files.readText(RUNTIME_PATH);
+	if (text === null) throw new Error("expected a stored runtime document");
+	return JSON.parse(text);
+}
 
-beforeEach(() => {
-	store = Store.open(":memory:");
-});
-
-describe("DbSettingsStore", () => {
-	test("seeds the built-in runtime defaults on a fresh database", () => {
-		const settingsStore = makeStore();
+describe("runtime settings store", () => {
+	test("seeds the built-in runtime defaults and no key claim on a fresh deployment", () => {
+		const files = makeConfigFiles();
+		const settingsStore = makeStore(files);
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "http://localhost" },
 			massed: { extraSshKeyName: null },
 			tela: defaultRuntimeSettings().tela,
 		});
-		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(settingsStore.runtime()));
+		expect(storedDocument(files)).toEqual({ ...settingsStore.runtime(), controlKeyPublicLine: null });
+		expect(settingsStore.controlKeyPublicLine()).toBeNull();
 
-		const reopened = makeStore();
+		const reopened = makeStore(files);
 		expect(reopened.runtime()).toEqual(settingsStore.runtime());
 	});
 
 	test("updates runtime settings and validates the merged document", () => {
-		const settingsStore = makeStore();
+		const files = makeConfigFiles();
+		const settingsStore = makeStore(files);
 		const next = settingsStore.update({
 			web: { publicOrigin: "https://control.example" },
 			massed: { extraSshKeyName: "laptop" },
@@ -80,7 +87,7 @@ describe("DbSettingsStore", () => {
 		expect(next.web.publicOrigin).toBe("https://control.example");
 		expect(next.massed.extraSshKeyName).toBe("laptop");
 
-		const reopened = makeStore();
+		const reopened = makeStore(files);
 		expect(reopened.runtime().web.publicOrigin).toBe("https://control.example");
 		expect(reopened.runtime().massed.extraSshKeyName).toBe("laptop");
 	});
@@ -100,35 +107,92 @@ describe("DbSettingsStore", () => {
 	});
 
 	test("leaves the stored document unchanged when a patch is invalid", () => {
-		const settingsStore = makeStore();
-		const storedBefore = store.getKv(SETTINGS_KV_KEY);
+		const files = makeConfigFiles();
+		const settingsStore = makeStore(files);
+		const storedBefore = files.readText(RUNTIME_PATH);
 		expect(() => settingsStore.update({ web: { publicOrigin: "not-an-origin" } })).toThrow(PUBLIC_ORIGIN_FIELD);
-		expect(store.getKv(SETTINGS_KV_KEY)).toBe(storedBefore);
+		expect(files.readText(RUNTIME_PATH)).toBe(storedBefore);
 		expect(settingsStore.runtime()).toEqual(defaultRuntimeSettings());
 	});
 
 	test("keeps the previous cache when persisting an update fails", () => {
-		const kv = new FlakyKvStore();
-		const settingsStore = new DbSettingsStore(
-			kv,
-			new MemorySecretsStore(),
-			SECRETS_DIR,
-			defaultRuntimeSettings(),
-		);
+		const files = new FlakyConfigFiles();
+		const settingsStore = makeStore(files);
 		const previous = settingsStore.update({ web: { publicOrigin: "https://control.example" } });
-		const storedBefore = kv.getKv(SETTINGS_KV_KEY);
+		const storedBefore = files.readText(RUNTIME_PATH);
 
-		kv.failWrites = true;
+		files.failWrites = true;
 		expect(() => settingsStore.update({ massed: { extraSshKeyName: "laptop" } })).toThrow(
-			"kv write failed",
+			"config write failed",
 		);
 
 		expect(settingsStore.runtime()).toEqual(previous);
-		expect(kv.getKv(SETTINGS_KV_KEY)).toBe(storedBefore);
+		expect(files.readText(RUNTIME_PATH)).toBe(storedBefore);
 	});
 });
 
-describe("stored legacy settings", () => {
+describe("the SSH-key ownership claim", () => {
+	test("rides the same document as the settings and is read back on the next boot", () => {
+		const files = makeConfigFiles();
+		const settingsStore = makeStore(files);
+		settingsStore.setControlKeyPublicLine(CONTROL_KEY_LINE);
+
+		expect(makeStore(files).controlKeyPublicLine()).toBe(CONTROL_KEY_LINE);
+	});
+
+	test("survives a settings write that carries a claim of its own", () => {
+		const files = makeConfigFiles();
+		const settingsStore = makeStore(files);
+		settingsStore.setControlKeyPublicLine(CONTROL_KEY_LINE);
+
+		settingsStore.update({ web: { publicOrigin: "https://control.example" } });
+		expect(settingsStore.controlKeyPublicLine()).toBe(CONTROL_KEY_LINE);
+		// A patch naming the claim reaches the settings validator as an unknown field it drops, so a settings save can neither claim nor drop a stored key.
+		settingsStore.update({ web: { publicOrigin: "https://control.example" }, controlKeyPublicLine: "ssh-ed25519 AAAAforged" });
+		expect(settingsStore.controlKeyPublicLine()).toBe(CONTROL_KEY_LINE);
+		expect(makeStore(files).controlKeyPublicLine()).toBe(CONTROL_KEY_LINE);
+	});
+
+	test("decides which stored key the control plane owns through the merged settings", async () => {
+		const files = makeConfigFiles();
+		const secrets = new MemorySecretsStore();
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		const settingsStore = makeStore(files, secrets);
+		expect(settingsStore.get().ssh.keyOwner).toBe("operator");
+
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
+
+		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
+		expect(makeStore(files, secrets).get().ssh.keyOwner).toBe("control-plane");
+	});
+
+	test("reads a blank claim an operator cleared by hand as no claim at all", () => {
+		const files = makeConfigFiles();
+		files.files.set(
+			RUNTIME_PATH,
+			JSON.stringify({ ...defaultRuntimeSettings(), controlKeyPublicLine: "   " }),
+		);
+
+		expect(makeStore(files).controlKeyPublicLine()).toBeNull();
+	});
+
+	test("clearing it leaves a stored key belonging to the operator again", async () => {
+		const files = makeConfigFiles();
+		const secrets = new MemorySecretsStore();
+		const pair = await makeControlKeyPair();
+		secrets.write("sshPrivateKey", pair.privateKeyPem);
+		const settingsStore = makeStore(files, secrets);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
+
+		settingsStore.setControlKeyPublicLine(null);
+
+		expect(settingsStore.controlKeyPublicLine()).toBeNull();
+		expect(settingsStore.get().ssh.keyOwner).toBe("operator");
+	});
+});
+
+describe("stored runtime settings", () => {
 	test("reads only the retained keys from an existing stored document", () => {
 		const legacy = {
 			web: { publicOrigin: "https://control.example", sessionHours: 168 },
@@ -142,21 +206,31 @@ describe("stored legacy settings", () => {
 			queue: { concurrency: 1, maxDepth: 1000 },
 			artifacts: { models: { source: "massed-persistent" } },
 		};
-		store.setKv(SETTINGS_KV_KEY, JSON.stringify(legacy));
-		const settingsStore = makeStore();
+		const files = makeConfigFiles();
+		files.files.set(RUNTIME_PATH, JSON.stringify(legacy));
+		const settingsStore = makeStore(files);
 		expect(settingsStore.runtime()).toEqual({
 			web: { publicOrigin: "https://control.example" },
 			massed: { extraSshKeyName: "laptop" },
 			tela: defaultRuntimeSettings().tela,
 		});
-		expect(store.getKv(SETTINGS_KV_KEY)).toBe(JSON.stringify(legacy));
+		expect(files.files.get(RUNTIME_PATH)).toBe(JSON.stringify(legacy));
 	});
 
 	test("rejects a stored document that is not valid JSON without overwriting it", () => {
 		const corrupt = "{not json";
-		store.setKv(SETTINGS_KV_KEY, corrupt);
-		expect(() => makeStore()).toThrow();
-		expect(store.getKv(SETTINGS_KV_KEY)).toBe(corrupt);
+		const files = makeConfigFiles();
+		files.files.set(RUNTIME_PATH, corrupt);
+		expect(() => makeStore(files)).toThrow(/runtime settings at .*runtime\.json is not valid JSON/);
+		expect(files.files.get(RUNTIME_PATH)).toBe(corrupt);
+	});
+
+	test("rejects a stored document whose settings do not validate without overwriting it", () => {
+		const broken = JSON.stringify({ web: { publicOrigin: "not-an-origin" } });
+		const files = makeConfigFiles();
+		files.files.set(RUNTIME_PATH, broken);
+		expect(() => makeStore(files)).toThrow(PUBLIC_ORIGIN_FIELD);
+		expect(files.files.get(RUNTIME_PATH)).toBe(broken);
 	});
 });
 
@@ -646,19 +720,14 @@ describe("mergeSettings", () => {
 		expect(settings.ssh.storedPublicKeyLine).toBeNull();
 	});
 
-	test("reads the recorded public line from the kv row to decide ownership", async () => {
+	test("reads the recorded public line from the settings store to decide ownership", async () => {
 		const pair = await makeControlKeyPair();
 		const secrets = new MemorySecretsStore();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		const settingsStore = new DbSettingsStore(
-			store,
-			secrets,
-			SECRETS_DIR,
-			defaultRuntimeSettings(),
-		);
+		const settingsStore = makeStore(makeConfigFiles(), secrets);
 		expect(settingsStore.get().ssh.keyOwner).toBe("operator");
 
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 
 		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 	});

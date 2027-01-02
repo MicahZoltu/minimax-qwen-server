@@ -3,9 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createIdGenerator, randomIdBits, type IdGenerator } from "./ids.ts";
 import { parseJsonText } from "./json.ts";
-import { MODEL_IDS } from "./model-identity.ts";
+import { MODEL_IDS, type ModelId } from "./model-identity.ts";
 import { migrate } from "./migrations.ts";
-import { isTerminalJobStatus } from "./types.ts";
 import type {
 	Activity,
 	ActivityKind,
@@ -15,15 +14,12 @@ import type {
 	JobFilter,
 	JobPatch,
 	JobStatus,
-	LoginAttempt,
-	ModelId,
 	NewJob,
 	Output,
 	OutputFilter,
 	OutputState,
-	Session,
-	User,
 } from "./types.ts";
+import { isTerminalJobStatus } from "./types.ts";
 
 type BindValue = string | number | bigint | boolean | null | Uint8Array;
 
@@ -158,41 +154,6 @@ function requireJsonObject(row: Row, table: string, column: string): Record<stri
 	return parsed.value;
 }
 
-function decodeUser(value: unknown): User {
-	const row = requireRow(value, "users");
-	return {
-		id: requireInteger(row, "users", "id"),
-		username: requireString(row, "users", "username"),
-		passwordHash: requireString(row, "users", "password_hash"),
-		telaSecretHash: requireNullableString(row, "users", "tela_secret_hash"),
-		telaSecretCreatedAt: requireNullableString(row, "users", "tela_secret_created_at"),
-		isAdmin: requireBooleanFlag(row, "users", "is_admin"),
-		disabled: requireBooleanFlag(row, "users", "disabled"),
-		mustChangePassword: requireBooleanFlag(row, "users", "must_change_password"),
-		createdAt: requireString(row, "users", "created_at"),
-		updatedAt: requireString(row, "users", "updated_at"),
-	};
-}
-
-function decodeSession(value: unknown): Session {
-	const row = requireRow(value, "sessions");
-	return {
-		tokenHash: requireString(row, "sessions", "token_hash"),
-		userId: requireInteger(row, "sessions", "user_id"),
-		expiresAt: requireString(row, "sessions", "expires_at"),
-		createdAt: requireString(row, "sessions", "created_at"),
-		lastSeenAt: requireString(row, "sessions", "last_seen_at"),
-	};
-}
-
-function decodeLoginAttempt(value: unknown): { count: number; lockedUntil: string | null } {
-	const row = requireRow(value, "login_attempts");
-	return {
-		count: requireInteger(row, "login_attempts", "count"),
-		lockedUntil: requireNullableString(row, "login_attempts", "locked_until"),
-	};
-}
-
 function decodeInstance(value: unknown): InstanceRecord {
 	const row = requireRow(value, "instances");
 	return {
@@ -301,20 +262,6 @@ function decodeKvValue(value: unknown): string {
 	return requireString(row, "kv", "value");
 }
 
-export interface NewUser {
-	username: string;
-	passwordHash: string;
-	isAdmin?: boolean;
-	mustChangePassword?: boolean;
-}
-
-export interface UserPatch {
-	passwordHash?: string;
-	isAdmin?: boolean;
-	disabled?: boolean;
-	mustChangePassword?: boolean;
-}
-
 export interface OutputInput {
 	jobId: string | null;
 	ownerUserId: number;
@@ -355,174 +302,6 @@ export class Store {
 
 	close(): void {
 		this.db.close();
-	}
-
-	createUser(input: NewUser): User {
-		const now = nowIso();
-		const result = this.db
-			.query(
-				"INSERT INTO users (username, password_hash, is_admin, disabled, must_change_password, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)",
-			)
-			.run(
-				input.username,
-				input.passwordHash,
-				input.isAdmin === true ? 1 : 0,
-				input.mustChangePassword === true ? 1 : 0,
-				now,
-				now,
-			);
-		const user = this.getUser(Number(result.lastInsertRowid));
-		if (user === null) throw new Error("failed to read created user");
-		return user;
-	}
-
-	getUser(id: number): User | null {
-		const row = this.db.query("SELECT * FROM users WHERE id = ?").get(id);
-		return row === null ? null : decodeUser(row);
-	}
-
-	username(id: number): string {
-		return this.getUser(id)?.username ?? `user-${id}`;
-	}
-
-	getUserByUsername(username: string): User | null {
-		const row = this.db.query("SELECT * FROM users WHERE username = ?").get(username);
-		return row === null ? null : decodeUser(row);
-	}
-
-	listUsers(): User[] {
-		const rows = this.db.query("SELECT * FROM users ORDER BY username ASC").all();
-		return rows.map(decodeUser);
-	}
-
-	updateUser(id: number, patch: UserPatch): User | null {
-		const sets: string[] = [];
-		const values: BindValue[] = [];
-		if (patch.passwordHash !== undefined) {
-			sets.push("password_hash = ?");
-			values.push(patch.passwordHash);
-		}
-		if (patch.isAdmin !== undefined) {
-			sets.push("is_admin = ?");
-			values.push(patch.isAdmin ? 1 : 0);
-		}
-		if (patch.disabled !== undefined) {
-			sets.push("disabled = ?");
-			values.push(patch.disabled ? 1 : 0);
-			// A disabled user keeps no Tela secret, so a later re-enable cannot restore a link the disable revoked.
-			if (patch.disabled) sets.push("tela_secret_hash = NULL", "tela_secret_created_at = NULL");
-		}
-		if (patch.mustChangePassword !== undefined) {
-			sets.push("must_change_password = ?");
-			values.push(patch.mustChangePassword ? 1 : 0);
-		}
-		if (sets.length === 0) return this.getUser(id);
-		sets.push("updated_at = ?");
-		values.push(nowIso());
-		values.push(id);
-		this.db.query(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).run(...values);
-		return this.getUser(id);
-	}
-
-	deleteUser(id: number): boolean {
-		const tx = this.db.transaction((): boolean => {
-			const result = this.db
-				.query("UPDATE users SET disabled = 1, tela_secret_hash = NULL, tela_secret_created_at = NULL, updated_at = ? WHERE id = ?")
-				.run(nowIso(), id);
-			if (Number(result.changes) === 0) return false;
-			this.db.query("DELETE FROM sessions WHERE user_id = ?").run(id);
-			return true;
-		});
-		return tx();
-	}
-
-	setTelaSecret(userId: number, secretHash: string): User | null {
-		const now = nowIso();
-		const result = this.db
-			.query(
-				"UPDATE users SET tela_secret_hash = ?, tela_secret_created_at = ?, updated_at = ? WHERE id = ? AND disabled = 0",
-			)
-			.run(secretHash, now, now, userId);
-		if (Number(result.changes) === 0) return null;
-		return this.getUser(userId);
-	}
-
-	clearTelaSecret(userId: number): boolean {
-		const result = this.db
-			.query(
-				"UPDATE users SET tela_secret_hash = NULL, tela_secret_created_at = NULL, updated_at = ? WHERE id = ?",
-			)
-			.run(nowIso(), userId);
-		return Number(result.changes) > 0;
-	}
-
-	findUserByTelaSecretHash(secretHash: string): User | null {
-		const row = this.db
-			.query("SELECT * FROM users WHERE tela_secret_hash = ? AND disabled = 0")
-			.get(secretHash);
-		return row === null ? null : decodeUser(row);
-	}
-
-	createSession(tokenHash: string, userId: number, expiresAt: string): Session {
-		const now = nowIso();
-		this.db
-			.query(
-				"INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
-			)
-			.run(tokenHash, userId, expiresAt, now, now);
-		const session = this.getSession(tokenHash);
-		if (session === null) throw new Error("failed to read created session");
-		return session;
-	}
-
-	getSession(tokenHash: string): Session | null {
-		const row = this.db
-			.query("SELECT * FROM sessions WHERE token_hash = ?")
-			.get(tokenHash);
-		return row === null ? null : decodeSession(row);
-	}
-
-	deleteSession(tokenHash: string): void {
-		this.db.query("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
-	}
-
-	// A password written over an account's old one ends every session that old password opened, so a stolen session does not outlive the reset meant to evict it.
-	deleteUserSessions(userId: number): void {
-		this.db.query("DELETE FROM sessions WHERE user_id = ?").run(userId);
-	}
-
-	deleteExpiredSessions(now: string): number {
-		const result = this.db.query("DELETE FROM sessions WHERE expires_at <= ?").run(now);
-		return Number(result.changes);
-	}
-
-	getLoginAttempts(clientKey: string): LoginAttempt {
-		const row = this.db
-			.query("SELECT count, locked_until FROM login_attempts WHERE client_key = ?")
-			.get(clientKey);
-		if (row === null) return { clientKey, count: 0, lockedUntil: null };
-		const attempt = decodeLoginAttempt(row);
-		return { clientKey, count: attempt.count, lockedUntil: attempt.lockedUntil };
-	}
-
-	recordLoginFailure(clientKey: string, max: number, lockoutMinutes: number): void {
-		const now = Date.now();
-		const existing = this.getLoginAttempts(clientKey);
-		if (existing.lockedUntil !== null && Date.parse(existing.lockedUntil) > now) return;
-		let count = existing.count;
-		if (existing.lockedUntil !== null) count = 0;
-		count += 1;
-		const lockedUntil =
-			count >= max ? new Date(now + lockoutMinutes * 60_000).toISOString() : null;
-		this.db
-			.query(
-				"INSERT INTO login_attempts (client_key, count, locked_until) VALUES (?, ?, ?) ON CONFLICT(client_key) DO UPDATE SET count = excluded.count, locked_until = excluded.locked_until",
-			)
-			.run(clientKey, count, lockedUntil);
-	}
-
-	clearLoginFailures(clientKey: string): void {
-		this.db.query("DELETE FROM login_attempts WHERE client_key = ?").run(clientKey);
 	}
 
 	upsertInstance(record: InstanceRecord): void {

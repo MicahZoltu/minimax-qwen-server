@@ -79,7 +79,7 @@ export function registerAuth(router: Router<AppContext>): void {
 				return errorResponse("current password is incorrect", 401);
 			}
 			touch(info, "ui", ctx.watchdog);
-			const updated = ctx.store.getUser(user.id);
+			const updated = ctx.accounts.getUser(user.id);
 			return json({ user: updated === null ? null : toAuthUser(updated) });
 		},
 		{ passwordChangeAllowed: true },

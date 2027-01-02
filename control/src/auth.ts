@@ -1,6 +1,8 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import type { Store, NewUser } from "./db.ts";
+import type { AccountsStore, NewUser } from "./accounts.ts";
+import type { LoginAttempts } from "./login-attempts.ts";
 import { Semaphore } from "./semaphore.ts";
+import type { SessionStore } from "./sessions.ts";
 import type { User } from "./types.ts";
 
 function deriveKey(
@@ -46,7 +48,14 @@ export interface AuthConfig {
 	maxLoginAttempts: number;
 	lockoutMinutes: number;
 	maxConcurrentHashes?: number;
-	now?: () => number;
+}
+
+export interface AuthDeps {
+	accounts: AccountsStore;
+	sessions: SessionStore;
+	loginAttempts: LoginAttempts;
+	now: () => number;
+	config: AuthConfig;
 }
 
 export interface AdminBootstrap {
@@ -125,16 +134,20 @@ export function hashToken(token: string): string {
 }
 
 export class Auth {
-	private readonly store: Store;
+	private readonly accounts: AccountsStore;
+	private readonly sessions: SessionStore;
+	private readonly loginAttempts: LoginAttempts;
 	private readonly config: AuthConfig;
 	private readonly now: () => number;
 	private readonly semaphore: Semaphore;
 
-	constructor(store: Store, config: AuthConfig) {
-		this.store = store;
-		this.config = config;
-		this.now = config.now ?? Date.now;
-		this.semaphore = new Semaphore(config.maxConcurrentHashes ?? MAX_CONCURRENT_HASHES);
+	constructor(deps: AuthDeps) {
+		this.accounts = deps.accounts;
+		this.sessions = deps.sessions;
+		this.loginAttempts = deps.loginAttempts;
+		this.config = deps.config;
+		this.now = deps.now;
+		this.semaphore = new Semaphore(deps.config.maxConcurrentHashes ?? MAX_CONCURRENT_HASHES);
 	}
 
 	private sessionHours(): number {
@@ -162,16 +175,16 @@ export class Auth {
 		const name = username.trim();
 		if (name.length === 0) throw new Error("username must not be empty");
 		if (password.length === 0) throw new Error("password must not be empty");
-		if (this.store.getUserByUsername(name) !== null) {
+		if (this.accounts.getUserByUsername(name) !== null) {
 			throw new Error("username already exists");
 		}
 		const passwordHash = await this.withSlot(() => hashPassword(password));
 		const input: NewUser = { username: name, passwordHash, isAdmin, mustChangePassword };
-		return toAuthUser(this.store.createUser(input));
+		return toAuthUser(this.accounts.createUser(input));
 	}
 
 	async bootstrapAdmin(password?: string): Promise<AdminBootstrap | null> {
-		if (this.store.listUsers().length > 0) return null;
+		if (this.accounts.listUsers().length > 0) return null;
 		const initial = password !== undefined && password.length > 0 ? password : generatePassword();
 		const user = await this.createUser(ADMIN_USERNAME, initial, true, true);
 		return { user, password: initial };
@@ -183,13 +196,13 @@ export class Auth {
 		newPassword: string,
 	): Promise<{ ok: true } | { error: "invalid" | "weak" }> {
 		if (weakPasswordMessage(newPassword) !== null) return { error: "weak" };
-		const user = this.store.getUser(userId);
+		const user = this.accounts.getUser(userId);
 		if (user === null || user.disabled) return { error: "invalid" };
 		const valid = await this.withSlot(() => verifyPassword(currentPassword, user.passwordHash));
 		if (!valid) return { error: "invalid" };
 		const passwordHash = await this.withSlot(() => hashPassword(newPassword));
 		// The admin reset route ends every session of the account it resets, while this path leaves the caller's own session in place because the user just proved the current password and the UI continues into the app view on this answer, so ending the session would force a second login on the person who made the change.
-		this.store.updateUser(userId, { passwordHash, mustChangePassword: false });
+		this.accounts.updateUser(userId, { passwordHash, mustChangePassword: false });
 		return { ok: true };
 	}
 
@@ -199,40 +212,40 @@ export class Auth {
 		clientKey: string,
 	): Promise<LoginResult> {
 		const now = this.now();
-		const attempts = this.store.getLoginAttempts(clientKey);
+		const attempts = this.loginAttempts.get(clientKey);
 		if (attempts.lockedUntil !== null && Date.parse(attempts.lockedUntil) > now) {
 			return { error: "locked" };
 		}
-		const user = this.store.getUserByUsername(username.trim());
+		const user = this.accounts.getUserByUsername(username.trim());
 		if (user === null || user.disabled) {
-			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
+			this.loginAttempts.recordFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
 			return { error: "invalid" };
 		}
 		const valid = await this.withSlot(() => verifyPassword(password, user.passwordHash));
 		if (!valid) {
-			this.store.recordLoginFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
+			this.loginAttempts.recordFailure(clientKey, this.maxLoginAttempts(), this.lockoutMinutes());
 			return { error: "invalid" };
 		}
-		this.store.clearLoginFailures(clientKey);
-		this.store.deleteExpiredSessions(new Date(now).toISOString());
+		this.loginAttempts.clear(clientKey);
+		this.sessions.deleteExpired(now);
 		const token = randomBytes(TOKEN_BYTES).toString("hex");
 		const expiresAt = new Date(now + this.sessionHours() * 3_600_000).toISOString();
-		this.store.createSession(hashToken(token), user.id, expiresAt);
+		this.sessions.create(hashToken(token), user.id, expiresAt);
 		return { token, user: toAuthUser(user), expiresAt };
 	}
 
 	async validate(token: string | undefined): Promise<AuthUser | null> {
 		if (token === undefined || token.length === 0) return null;
 		const hashed = hashToken(token);
-		const session = this.store.getSession(hashed);
+		const session = this.sessions.get(hashed);
 		if (session === null) return null;
 		if (Date.parse(session.expiresAt) <= this.now()) {
-			this.store.deleteSession(hashed);
+			this.sessions.delete(hashed);
 			return null;
 		}
-		const user = this.store.getUser(session.userId);
+		const user = this.accounts.getUser(session.userId);
 		if (user === null || user.disabled) {
-			this.store.deleteSession(hashed);
+			this.sessions.delete(hashed);
 			return null;
 		}
 		return toAuthUser(user);
@@ -240,14 +253,19 @@ export class Auth {
 
 	expiry(token: string | undefined): string | null {
 		if (token === undefined || token.length === 0) return null;
-		const session = this.store.getSession(hashToken(token));
+		const session = this.sessions.get(hashToken(token));
 		if (session === null) return null;
 		if (Date.parse(session.expiresAt) <= this.now()) return null;
 		return session.expiresAt;
 	}
 
 	logout(token: string): void {
-		this.store.deleteSession(hashToken(token));
+		this.sessions.delete(hashToken(token));
+	}
+
+	// A password written over an account's old one ends every session that old password opened, so a stolen session does not outlive the reset meant to evict it.
+	deleteUserSessions(userId: number): void {
+		this.sessions.deleteUserSessions(userId);
 	}
 
 	private async withSlot<T>(fn: () => Promise<T>): Promise<T> {

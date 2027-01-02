@@ -204,7 +204,7 @@ async function readTelaHealth(options: TelaHealthOptions): Promise<TelaHealthRea
 			timeoutMs: options.timeoutMs ?? HEALTH_TIMEOUT_MS,
 		},
 	);
-	const parsed = await readAdapterJson(res, "tela health", options.excerptDeadline);
+	const parsed = await readAdapterJson(res, "tela health", options.excerptDeadline, apiKey);
 	if (!isRecord(parsed)) throw new AdapterError("tela health response is not an object");
 	const status = parsed.status;
 	if (typeof status !== "string" || status.length === 0) {
@@ -376,7 +376,7 @@ export class TelaAdapter implements ModelAdapter {
 			},
 			{ fetch: ctx.fetch, signal: controller.signal, timeoutMs: this.requestTimeoutMs },
 		);
-		const parsed = await readAdapterJson(res, "tela submit", this.excerptReadDeadline);
+		const parsed = await readAdapterJson(res, "tela submit", this.excerptReadDeadline, this.apiKey());
 		const id = isRecord(parsed) ? parsed.id : undefined;
 		if (typeof id !== "string" || !VIDEO_ID_PATTERN.test(id)) {
 			throw new AdapterError("tela submit response missing a valid video id");
@@ -406,7 +406,7 @@ export class TelaAdapter implements ModelAdapter {
 				timeoutMs: this.requestTimeoutMs,
 			},
 		);
-		const parsed = await readAdapterJson(res, "tela poll", this.excerptReadDeadline);
+		const parsed = await readAdapterJson(res, "tela poll", this.excerptReadDeadline, this.apiKey());
 		if (!isRecord(parsed)) throw new AdapterError("tela poll response is not an object");
 		const status = mapStatus(parsed.status);
 		const progress = clampProgress(parsed.progress);

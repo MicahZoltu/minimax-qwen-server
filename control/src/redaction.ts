@@ -1,7 +1,7 @@
 const REDACTED = "[redacted]";
 
 // A vendor or host message can echo a credential, or the startup command Massed stores and echoes back, which carries the TELA launch settings, so every key naming a secret-shaped field carries a secret and the TELA settings ride the same scrub: an echo can reach lastError, which every signed-in member reads.
-const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key|private[_-]?key|command[_-]?startup|tela[_-]lora[_-]download|tela[_-]lora[_-]strength|tela[_-]sampler|tela[_-]sigma[_-]knots|tela[_-]steps|tela[_-]shift|tela[_-]cfg";
+const SECRET_KEY_NAMES = "token|password|secret|authorization|cookie|api[_-]?key|engine[_-]?key|private[_-]?key|command[_-]?startup|tela[_-]lora[_-]download|tela[_-]lora[_-]strength|tela[_-]sampler|tela[_-]sigma[_-]knots|tela[_-]steps|tela[_-]shift|tela[_-]cfg";
 
 const SECRET_KEY = new RegExp(SECRET_KEY_NAMES, "i");
 
@@ -51,6 +51,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// A configured value matches only where it stands as its own token, so a short common value inside a longer word or path survives while the positions a message carries it in still match.
+const TOKEN_CHAR_CLASS = "[A-Za-z0-9_./-]";
+
+// The engine API key is a configured value the control plane starts the engine with and presents on every engine request, so an engine or vendor message can echo it with no key naming it a secret; the deployment's own key is replaced wherever a caller that holds the key scrubs text.
+export const ENGINE_API_KEY_PLACEHOLDER = "<engine api key>";
+
+export function scrubEngineApiKey(text: string, engineApiKey: string | null): string {
+	if (engineApiKey === null || engineApiKey.length === 0) return text;
+	const pattern = new RegExp(`(?<!${TOKEN_CHAR_CLASS})${escapeRegExpLiteral(engineApiKey)}(?!${TOKEN_CHAR_CLASS})`, "g");
+	return text.replace(pattern, ENGINE_API_KEY_PLACEHOLDER);
+}
+
 // The values ssh carries on its own command line, which is what makes it echo them back in its stderr. None of them is a credential; they are the operator's local paths and login user.
 export interface OperatorLocalValues {
 	readonly privateKeyPath: string | null;
@@ -67,9 +79,6 @@ const OPERATOR_LOCAL_PLACEHOLDERS = {
 } as const;
 
 const PATH_SHAPED_PLACEHOLDER = "<path>";
-
-// A configured value matches only where it stands as its own token, so a short common login user inside a longer word or hostname survives while ssh's quoted, bracketed, and `user@host` positions still match.
-const TOKEN_CHAR_CLASS = "[A-Za-z0-9_./-]";
 
 // OpenSSH writes operator-local values to stderr, and that stderr reaches a log line, a tunnel failure, a run error, and the admission event every signed-in member reads, so each configured value is replaced with a placeholder that names what was removed and every remaining path-shaped token follows it into a placeholder too.
 export function scrubOperatorLocalValues(text: string, values: OperatorLocalValues): string {

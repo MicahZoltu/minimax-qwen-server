@@ -22,7 +22,7 @@ import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { createMassedClient } from "../src/massed/client.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
-import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
+
 import { hostPayloadArchivePath, hostSecretsPath } from "../src/provisioner/host-delivery.ts";
 import { IdleWatchdog, storeActivity, TeardownGate } from "../src/provisioner/watchdog.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
@@ -33,8 +33,10 @@ import {
 	FakeHostSsh,
 	FakeTunnel,
 	immediateSleep,
+	makeConfigFiles,
 	makePaths,
 	makeConstants,
+	makeRuntimeSettingsStore,
 	RecordingFetch,
 	requireArray,
 	requireRecord,
@@ -103,12 +105,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		join(paths.host, "bootstrap.sh"),
 		new TextEncoder().encode("#!/usr/bin/env bash\n"),
 	);
-	const settingsStore = new DbSettingsStore(
-		store,
-		secrets,
-		"/control-e2e-test/secrets",
-		defaultRuntimeSettings(),
-	);
+	const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
 	settingsStore.update({ web: { publicOrigin: "https://control.example:8443" } });
 	const settings = settingsStore.get();
 	const constants = makeConstants({
@@ -124,6 +121,7 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		settings,
 		settingsStore,
 		secrets,
+		configFiles: makeConfigFiles(),
 		constants,
 		paths,
 		webDir: WEB_DIR,
@@ -138,8 +136,8 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		adminPassword: "secret",
 		logger: new Logger("error", () => {}, null),
 	});
-	const admin = store.getUserByUsername("admin");
-	if (admin !== null) store.updateUser(admin.id, { mustChangePassword: false });
+	const admin = app.context.accounts.getUserByUsername("admin");
+	if (admin !== null) app.context.accounts.updateUser(admin.id, { mustChangePassword: false });
 	return { store, massed, tela, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
 }
 
@@ -257,8 +255,8 @@ describe("e2e: queue with real adapters", () => {
 	test("runs two tela renders at global concurrency 1 and attributes outputs", async () => {
 		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
-		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
-		const bob = e2e.store.createUser({ username: "bob", passwordHash: "h" }).id;
+		const alice = e2e.app.context.accounts.createUser({ username: "alice", passwordHash: "h" }).id;
+		const bob = e2e.app.context.accounts.createUser({ username: "bob", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const dispatcher = e2e.app.context.dispatcher;
 
@@ -299,8 +297,8 @@ describe("e2e: queue with real adapters", () => {
 		const secondOutput = byJob.get(second.id);
 		expect(firstOutput?.mime).toBe("video/mp4");
 		expect(secondOutput?.mime).toBe("video/mp4");
-		expect(e2e.store.getUser(firstOutput?.ownerUserId ?? 0)?.username).toBe("alice");
-		expect(e2e.store.getUser(secondOutput?.ownerUserId ?? 0)?.username).toBe("bob");
+		expect(e2e.app.context.accounts.getUser(firstOutput?.ownerUserId ?? 0)?.username).toBe("alice");
+		expect(e2e.app.context.accounts.getUser(secondOutput?.ownerUserId ?? 0)?.username).toBe("bob");
 		expect(firstOutput?.state).toBe("available");
 		expect(secondOutput?.state).toBe("available");
 	});
@@ -308,7 +306,7 @@ describe("e2e: queue with real adapters", () => {
 	test("runs a tela render against the mock tela endpoints", async () => {
 		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
-		const carol = e2e.store.createUser({ username: "carol", passwordHash: "h" }).id;
+		const carol = e2e.app.context.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const job = queue.enqueue({
 			ownerUserId: carol,
@@ -328,13 +326,13 @@ describe("e2e: queue with real adapters", () => {
 		expect(outputs).toHaveLength(1);
 		expect(outputs[0]?.mime).toBe("video/mp4");
 		expect(outputs[0]?.filename).toBe(`${job.id}.mp4`);
-		expect(e2e.store.getUser(outputs[0]?.ownerUserId ?? 0)?.username).toBe("carol");
+		expect(e2e.app.context.accounts.getUser(outputs[0]?.ownerUserId ?? 0)?.username).toBe("carol");
 	});
 
 	test("fails the job and marks the output lost when the durable write fails", async () => {
 		e2e = await setup();
 		await e2e.app.context.provisioner.ensureInstance();
-		const dave = e2e.store.createUser({ username: "dave", passwordHash: "h" }).id;
+		const dave = e2e.app.context.accounts.createUser({ username: "dave", passwordHash: "h" }).id;
 		const queue = e2e.app.context.queue;
 		const job = queue.enqueue({
 			ownerUserId: dave,
@@ -357,7 +355,7 @@ describe("e2e: queue with real adapters", () => {
 describe("e2e: on-demand provisioning", () => {
 	test("provisions the instance from the dispatcher when a job is queued", async () => {
 		e2e = await setup();
-		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
+		const alice = e2e.app.context.accounts.createUser({ username: "alice", passwordHash: "h" }).id;
 		const job = e2e.app.context.queue.enqueue({
 			ownerUserId: alice,
 			model: "tela",
@@ -397,7 +395,7 @@ describe("e2e: idle teardown", () => {
 			sleep: clock.sleep,
 		});
 
-		const alice = e2e.store.createUser({ username: "alice", passwordHash: "h" }).id;
+		const alice = e2e.app.context.accounts.createUser({ username: "alice", passwordHash: "h" }).id;
 		const job = queue.enqueue({ ownerUserId: alice, model: "tela", kind: "t2va", params: {} });
 
 		const past = base + (e2e.constants.watchdog.idleMinutes + 1) * MINUTE;

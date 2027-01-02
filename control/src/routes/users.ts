@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hashPassword, hashToken, weakPasswordMessage } from "../auth.ts";
 import type { AppContext } from "../context.ts";
-import type { UserPatch } from "../db.ts";
+import type { UserPatch } from "../accounts.ts";
 import { body, json, type Router } from "../router.ts";
 import { tryParseUrl } from "../settings.ts";
 import type { User } from "../types.ts";
@@ -12,7 +12,7 @@ type MintedTelaLink = { link: string; createdAt: string | null };
 
 function mintTelaLink(ctx: AppContext, userId: number): MintedTelaLink | null {
 	const secret = randomBytes(32).toString("base64url");
-	const updated = ctx.store.setTelaSecret(userId, hashToken(secret));
+	const updated = ctx.accounts.setTelaSecret(userId, hashToken(secret));
 	if (updated === null) return null;
 	const origin = tryParseUrl(ctx.settings.web.publicOrigin);
 	// The settings store validates the origin before it serves it, so an unparsable one here is a defect rather than a missing user.
@@ -34,7 +34,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"GET",
 		"/api/users",
 		(_req, _params, ctx) => {
-			const users = ctx.store.listUsers().map(userView);
+			const users = ctx.accounts.listUsers().map(userView);
 			return json({ users, items: users });
 		},
 		{ admin: true },
@@ -53,7 +53,7 @@ export function registerUsers(router: Router<AppContext>): void {
 			}
 			const weak = weakPasswordMessage(password);
 			if (weak !== null) return badRequest(weak);
-			if (ctx.store.getUserByUsername(username.trim()) !== null) {
+			if (ctx.accounts.getUserByUsername(username.trim()) !== null) {
 				return conflict("username already exists");
 			}
 			const user = await ctx.auth.createUser(username, password, isAdmin);
@@ -67,7 +67,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"/api/users/me/tela-secret",
 		(_req, _params, ctx, info) => {
 			const user = requireUser(info);
-			const current = ctx.store.getUser(user.id);
+			const current = ctx.accounts.getUser(user.id);
 			if (current === null) return notFound("user not found");
 			// A cached answer here would report a link state a rotation or revocation has already changed, so the read answers no-store like the mint does.
 			return json({ telaSecretCreatedAt: current.telaSecretCreatedAt }, 200, { "cache-control": "no-store" });
@@ -79,7 +79,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"/api/users/me/tela-secret",
 		(_req, _params, ctx, info) => {
 			const user = requireUser(info);
-			return telaLinkResponse(ctx, ctx.store.getUser(user.id));
+			return telaLinkResponse(ctx, ctx.accounts.getUser(user.id));
 		},
 	);
 
@@ -88,7 +88,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		"/api/users/me/tela-secret",
 		(_req, _params, ctx, info) => {
 			const user = requireUser(info);
-			ctx.store.clearTelaSecret(user.id);
+			ctx.accounts.clearTelaSecret(user.id);
 			return json({ ok: true });
 		},
 	);
@@ -99,7 +99,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		async (req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			if (ctx.store.getUser(id) === null) return notFound("user not found");
+			if (ctx.accounts.getUser(id) === null) return notFound("user not found");
 			const payload = await body(req);
 			const patch: UserPatch = {};
 			if (payload?.isAdmin !== undefined) {
@@ -112,7 +112,7 @@ export function registerUsers(router: Router<AppContext>): void {
 				}
 				patch.disabled = payload.disabled;
 			}
-			const updated = ctx.store.updateUser(id, patch);
+			const updated = ctx.accounts.updateUser(id, patch);
 			if (updated === null) return notFound("user not found");
 			return json({ user: userView(updated) });
 		},
@@ -125,16 +125,16 @@ export function registerUsers(router: Router<AppContext>): void {
 		async (req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			if (ctx.store.getUser(id) === null) return notFound("user not found");
+			if (ctx.accounts.getUser(id) === null) return notFound("user not found");
 			const payload = await body(req);
 			const password = typeof payload?.password === "string" ? payload.password : "";
 			if (password.length === 0) return badRequest("password is required");
 			const weak = weakPasswordMessage(password);
 			if (weak !== null) return badRequest(weak);
-			ctx.store.updateUser(id, { passwordHash: await hashPassword(password) });
+			ctx.accounts.updateUser(id, { passwordHash: await hashPassword(password) });
 			// A reset is how an administrator evicts someone else's access to the account, so every session the account already has ends with the old password, and the Tela link's bearer secret ends with them because it authenticates without a session.
-			ctx.store.deleteUserSessions(id);
-			ctx.store.clearTelaSecret(id);
+			ctx.auth.deleteUserSessions(id);
+			ctx.accounts.clearTelaSecret(id);
 			return json({ ok: true });
 		},
 		{ admin: true },
@@ -146,7 +146,7 @@ export function registerUsers(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			return telaLinkResponse(ctx, ctx.store.getUser(id));
+			return telaLinkResponse(ctx, ctx.accounts.getUser(id));
 		},
 		{ admin: true },
 	);
@@ -157,8 +157,8 @@ export function registerUsers(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			if (ctx.store.getUser(id) === null) return notFound("user not found");
-			ctx.store.clearTelaSecret(id);
+			if (ctx.accounts.getUser(id) === null) return notFound("user not found");
+			ctx.accounts.clearTelaSecret(id);
 			return json({ ok: true });
 		},
 		{ admin: true },
@@ -170,7 +170,8 @@ export function registerUsers(router: Router<AppContext>): void {
 		(_req, params, ctx) => {
 			const id = Number(params.id);
 			if (!Number.isInteger(id)) return badRequest("invalid user id");
-			if (!ctx.store.deleteUser(id)) return notFound("user not found");
+			if (!ctx.accounts.deleteUser(id)) return notFound("user not found");
+			ctx.auth.deleteUserSessions(id);
 			return json({ ok: true });
 		},
 		{ admin: true },

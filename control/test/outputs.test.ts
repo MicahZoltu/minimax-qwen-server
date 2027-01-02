@@ -11,7 +11,7 @@ let userId: number;
 
 beforeEach(() => {
 	store = Store.open(":memory:");
-	userId = store.createUser({ username: "alice", passwordHash: "h" }).id;
+	userId = 1;
 });
 
 afterEach(() => {
@@ -184,7 +184,7 @@ describe("retained output budget", () => {
 	});
 
 	test("counts only the owner's files inside the outputs directory", () => {
-		const other = store.createUser({ username: "bob", passwordHash: "h" }).id;
+		const other = 2;
 		output({ filename: "mine.mp4", localPath: "/outputs/mine.mp4" });
 		output({ filename: "theirs.mp4", localPath: "/outputs/theirs.mp4", ownerUserId: other });
 		output({ filename: "escaped.mp4", localPath: "/elsewhere/escaped.mp4" });

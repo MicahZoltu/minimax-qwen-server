@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+	ENGINE_API_KEY_PLACEHOLDER,
 	redactFields,
 	redactText,
+	scrubEngineApiKey,
 	scrubOperatorLocalValues,
 	type OperatorLocalValues,
 } from "../src/redaction.ts";
@@ -79,6 +81,14 @@ describe("redaction", () => {
 		expect(scrubbed).not.toContain("hf_secret");
 	});
 
+	test("redacts a field named for the engine key without knowing its value", () => {
+		expect(redactFields({ engineKey: "an-engine-key", engine_key: "another" })).toEqual({
+			engineKey: "[redacted]",
+			engine_key: "[redacted]",
+		});
+		expect(redactText("ENGINE_KEY='an-engine-key'")).toBe("ENGINE_KEY=[redacted]");
+	});
+
 	test("scrubs the TELA launch settings a vendor can echo in a startup command", () => {
 		const command = [
 			"TELA_LORA_DOWNLOAD='Ideogram-4.6|loras/pika.safetensors|loras/pika.safetensors|main'",
@@ -94,6 +104,27 @@ describe("redaction", () => {
 			"TELA_LORA_DOWNLOAD=[redacted] TELA_LORA_STRENGTH=[redacted] TELA_SAMPLER=[redacted] TELA_SIGMA_KNOTS=[redacted] TELA_STEPS=[redacted] TELA_SHIFT=[redacted] TELA_CFG=[redacted]",
 		);
 		expect(redactFields({ TELA_SAMPLER: "euler" })).toEqual({ TELA_SAMPLER: "[redacted]" });
+	});
+});
+
+// The engine API key is a deployment credential an engine or vendor message can echo bare, with nothing beside it naming it a secret, so a caller holding the key scrubs its value wherever it stands as its own token.
+describe("engine api key scrub", () => {
+	const ENGINE_API_KEY = "4f".repeat(32);
+
+	test("replaces the deployment's own key wherever it stands as a token", () => {
+		const scrubbed = scrubEngineApiKey(
+			`invalid key ${ENGINE_API_KEY} for /v1/videos`,
+			ENGINE_API_KEY,
+		);
+		expect(scrubbed).toBe(`invalid key ${ENGINE_API_KEY_PLACEHOLDER} for /v1/videos`);
+		expect(scrubbed).not.toContain(ENGINE_API_KEY);
+	});
+
+	test("leaves another key, a longer run carrying the key, and a control plane holding no key alone", () => {
+		const otherKey = "5f".repeat(32);
+		expect(scrubEngineApiKey(`invalid key ${otherKey}`, ENGINE_API_KEY)).toBe(`invalid key ${otherKey}`);
+		expect(scrubEngineApiKey(`invalid key 9${ENGINE_API_KEY}`, ENGINE_API_KEY)).toBe(`invalid key 9${ENGINE_API_KEY}`);
+		expect(scrubEngineApiKey(`invalid key ${ENGINE_API_KEY}`, null)).toBe(`invalid key ${ENGINE_API_KEY}`);
 	});
 });
 

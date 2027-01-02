@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import type { AccountsStore } from "../src/accounts.ts";
 import { Auth, hashToken } from "../src/auth.ts";
-import { CONTROL_KEY_MARKER_KV_KEY } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
+import { createLoginAttempts } from "../src/login-attempts.ts";
+import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
@@ -11,7 +13,7 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { TELA_MODEL } from "../src/model-identity.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
-import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
+
 import { handleUnhandledRejection } from "../src/unhandled-rejection.ts";
 import { MemorySecretsStore, secretValueProblem } from "../src/secrets.ts";
 import { SseHub } from "../src/sse.ts";
@@ -32,9 +34,12 @@ import {
 	grantSession,
 	immediateSleep,
 	jsonRecord,
+	makeAccountsStore,
+	makeConfigFiles,
 	makeConstants,
 	makeInstanceRecord,
 	makePaths,
+	makeRuntimeSettingsStore,
 	makeSettings,
 	WEB_DIR,
 } from "./fakes.ts";
@@ -43,6 +48,8 @@ let store: Store;
 
 interface Built {
 	deps: AppDeps;
+	accounts: AccountsStore;
+	sessions: SessionStore;
 	dispatcher: FakeDispatcher;
 	watchdog: FakeWatchdog;
 	tunnels: FakeTunnel;
@@ -58,15 +65,27 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 	const watchdog = new FakeWatchdog(provisioner);
 	const sse = new SseHub();
 	const fetch = new FakeFetch();
+	const accounts = overrides.accounts ?? makeAccountsStore();
+	const sessions = createSessionStore({ now: () => Date.now() });
+	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
 	const deps: AppDeps = {
 		settings: makeSettings(),
+		accounts,
+		configFiles: makeConfigFiles(),
 		constants: makeConstants(),
 		paths: makePaths("/control-test"),
 		webDir: WEB_DIR,
 		logger: new Logger("error", () => {}, null),
 		logs: createLogBuffer(),
 		store,
-		auth: new Auth(store, { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 }),
+		auth: new Auth({
+			accounts,
+			sessions,
+			loginAttempts,
+			now: () => Date.now(),
+			config: { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 },
+		}),
+		sessions,
 		sse,
 		massed: new FakeMassed(),
 		billing: new FakeBilling(),
@@ -83,7 +102,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		adminPassword: "pw",
 		...overrides,
 	};
-	return { deps, dispatcher, watchdog, tunnels, provisioner, sse };
+	return { deps, accounts, sessions, dispatcher, watchdog, tunnels, provisioner, sse };
 }
 
 async function waitFor(predicate: () => boolean, max = 200): Promise<void> {
@@ -111,13 +130,13 @@ afterEach(() => {
 
 describe("buildApp wiring", () => {
 	test("constructs an app with the injected dependencies and routes", async () => {
-		const { deps } = makeDeps();
+		const { deps, accounts, sessions } = makeDeps();
 		const app = await buildApp(deps);
 		expect(app.context.settings).toBe(deps.settings);
 		expect(app.context.router).toBeDefined();
 
-		const user = store.createUser({ username: "member", passwordHash: "h" });
-		grantSession(store, user.id, "token");
+		const user = accounts.createUser({ username: "member", passwordHash: "h" });
+		grantSession(sessions, user.id, "token");
 		const res = await app.context.router.handle(
 			new Request("https://localhost/api/instance", { headers: { cookie: `${COOKIE_NAME}=token` } }),
 		);
@@ -125,10 +144,10 @@ describe("buildApp wiring", () => {
 	});
 
 	test("serves the tela façade through the same handler as the session router", async () => {
-		const { deps } = makeDeps();
+		const { deps, accounts } = makeDeps();
 		const app = await buildApp(deps);
-		const user = store.createUser({ username: "member", passwordHash: "h" });
-		store.setTelaSecret(user.id, hashToken("tela-secret"));
+		const user = accounts.createUser({ username: "member", passwordHash: "h" });
+		accounts.setTelaSecret(user.id, hashToken("tela-secret"));
 
 		const tela = await app.handle(
 			new Request(`https://localhost/${TELA_MODEL}/health`, {
@@ -164,7 +183,7 @@ describe("buildApp wiring", () => {
 	});
 
 	test("marks running jobs interrupted on boot", async () => {
-		const user = store.createUser({ username: "member", passwordHash: "h" });
+		const user = { id: 1 };
 		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
 		store.moveJob(job.id, "running");
 
@@ -174,7 +193,7 @@ describe("buildApp wiring", () => {
 	});
 
 	test("reconciles available outputs with missing files on boot", async () => {
-		const user = store.createUser({ username: "member", passwordHash: "h" });
+		const user = { id: 1 };
 		const job = store.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
 		store.moveJob(job.id, "completed");
 		const output = store.upsertOutput({
@@ -207,7 +226,7 @@ describe("buildApp wiring", () => {
 		files.files.set(cancelled, new Uint8Array([2]));
 		files.files.set(failed, new Uint8Array([3]));
 		files.files.set(live, new Uint8Array([4]));
-		const user = store.createUser({ username: "staged", passwordHash: "h" });
+		const user = { id: 1 };
 		const record = (ref: string) => ({
 			index: 0,
 			ref,
@@ -246,36 +265,35 @@ describe("buildApp wiring", () => {
 		expect(files.files.has(live)).toBe(true);
 	});
 
-	test("presents the session's persisted tela api key to the engine health probe after a restart", async () => {
+	test("presents the deployment's stored engine api key to the engine health probe after a restart", async () => {
+		const configFiles = makeConfigFiles();
 		const firstFetch = new FakeFetch();
-		const first = await buildApp(makeDeps({ fetch: firstFetch.fetch }).deps);
-		const sessionId = store.getKv("control.session-id");
-		if (sessionId === null) throw new Error("expected a persisted session id");
-		// A control plane that has issued no key for the session answers null rather than minting one an instance's engine was never started with.
+		const first = await buildApp(makeDeps({ fetch: firstFetch.fetch, configFiles }).deps);
+		// A control plane that holds no key yet answers null rather than minting one an instance's engine was never started with.
 		expect(await first.context.engine.health()).toBeNull();
 		expect(firstFetch.calls).toHaveLength(0);
 
-		store.setKv(`control.tela-api-key.${sessionId}`, "persisted-key");
+		const persistedKey = "a".repeat(64);
+		configFiles.files.set(makePaths("/control-test").telaApiKeyPath, `${persistedKey}\n`);
 		const secondFetch = new FakeFetch();
-		const second = await buildApp(makeDeps({ fetch: secondFetch.fetch }).deps);
+		const second = await buildApp(makeDeps({ fetch: secondFetch.fetch, configFiles }).deps);
 		await second.context.engine.health();
 
-		expect(store.getKv("control.session-id")).toBe(sessionId);
 		expect(secondFetch.calls).toHaveLength(1);
 		const headers = secondFetch.calls[0]?.init?.headers;
-		expect(new Headers(headers).get("authorization")).toBe("Bearer persisted-key");
+		expect(new Headers(headers).get("authorization")).toBe(`Bearer ${persistedKey}`);
 	});
 
 	test("creates the first admin only once and forces a password change", async () => {
 		const first = makeDeps({ adminPassword: "pw" });
 		await buildApp(first.deps);
-		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
-		expect(store.getUserByUsername("admin")?.isAdmin).toBe(true);
-		expect(store.getUserByUsername("admin")?.mustChangePassword).toBe(true);
+		expect(first.accounts.listUsers().map((user) => user.username)).toEqual(["admin"]);
+		expect(first.accounts.getUserByUsername("admin")?.isAdmin).toBe(true);
+		expect(first.accounts.getUserByUsername("admin")?.mustChangePassword).toBe(true);
 
-		const second = makeDeps({ adminPassword: "other" });
+		const second = makeDeps({ adminPassword: "other", accounts: first.accounts });
 		await buildApp(second.deps);
-		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
+		expect(first.accounts.listUsers().map((user) => user.username)).toEqual(["admin"]);
 	});
 
 	test("recovers a live instance when asked and leaves an absent one alone", async () => {
@@ -384,7 +402,7 @@ describe("buildApp control-plane SSH key", () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
 		// The settings store derives the stored key's public line when it is read, so the probe after the boot compares the vendor listing against the key this boot generated.
-		const settingsStore = new DbSettingsStore(store, secrets, "/control-test/secrets", defaultRuntimeSettings());
+		const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
 		const base = makeConstants();
 		const constants = { ...base, massed: { ...base.massed, controlKeyName: "tela control local" } };
 		const app = await buildApp(
@@ -392,7 +410,7 @@ describe("buildApp control-plane SSH key", () => {
 		);
 		await waitFor(() => app.context.prerequisites.current() !== null);
 
-		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		const publicKeyLine = settingsStore.controlKeyPublicLine();
 		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
 		expect(massed.sshKeyCreations).toEqual([{ name: "tela control local", publicKey: publicKeyLine }]);
 		expect(sshKeyItem(app.context.prerequisites.current())).toEqual({
@@ -427,7 +445,7 @@ describe("buildApp control-plane SSH key", () => {
 
 	test("registers the boot key when the Massed token is saved after a boot without one", async () => {
 		const secrets = new MemorySecretsStore();
-		const settingsStore = new DbSettingsStore(store, secrets, "/control-test/secrets", defaultRuntimeSettings());
+		const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
 		const massed = new FakeMassed();
 		// The vendor refuses every call until a token is stored, which is the state a fresh install boots in.
 		const refuseWithoutToken = (): void => {
@@ -455,12 +473,11 @@ describe("buildApp control-plane SSH key", () => {
 			refuseWithoutToken();
 			return inventory();
 		};
-		const operator = store.createUser({ username: "operator", passwordHash: "h", isAdmin: true });
-		grantSession(store, operator.id, "operator-token");
+		const built = makeDeps({ massed, secrets, settingsStore, settings: settingsStore.get() });
+		const operator = built.accounts.createUser({ username: "operator", passwordHash: "h", isAdmin: true });
+		grantSession(built.sessions, operator.id, "operator-token");
 
-		const app = await buildApp(
-			makeDeps({ massed, secrets, settingsStore, settings: settingsStore.get() }).deps,
-		);
+		const app = await buildApp(built.deps);
 
 		// The boot generated the control-plane key and kept it, but the registration had no token to go through.
 		const storedKey = secrets.read("sshPrivateKey");
@@ -487,7 +504,7 @@ describe("buildApp control-plane SSH key", () => {
 		});
 
 		expect(secrets.read("sshPrivateKey")).toBe(storedKey);
-		const publicKeyLine = store.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		const publicKeyLine = settingsStore.controlKeyPublicLine();
 		if (publicKeyLine === null) throw new Error("expected a recorded control-key public line");
 		expect(massed.sshKeyCreations).toEqual([{ name: "tela control", publicKey: publicKeyLine }]);
 		const sshKey = sshKeyItem(app.context.prerequisites.current());

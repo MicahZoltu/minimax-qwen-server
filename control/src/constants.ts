@@ -31,9 +31,6 @@ export const MAX_RETAINED_LOG_LINES = 500;
 // Each retained line is the JSON record the stdout sink received, cut to this many characters when it is longer and marked with a trailing `...` so an admin can tell a truncated record from a complete one; the cap keeps one pathological record from filling the buffer's whole budget, and 4096 characters covers ordinary records with room for an error detail.
 export const MAX_RETAINED_LOG_LINE_CHARS = 4096;
 
-// The kv row holding the public line of the private key the control plane generated itself: a later boot compares it against the public line the stored key yields, which is how it tells its own key from one an operator pasted, and it sits outside the settings document so no settings write can claim or drop ownership of a stored key. An empty value is the cleared marker that deleting the stored key leaves behind, and it names no key.
-export const CONTROL_KEY_MARKER_KV_KEY = "control.ssh-key-public-line";
-
 // The environment variable that appends a suffix to the name the control plane registers its own generated key under: a second control plane sharing the same Massed account, such as a local test deployment beside production, needs a name of its own, and an absent or empty value leaves the name exactly as an earlier build registered it.
 export const CONTROL_SSH_KEY_SUFFIX_ENV = "CONTROL_SSH_KEY_SUFFIX";
 

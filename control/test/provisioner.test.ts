@@ -25,9 +25,9 @@ import {
 	hostStateRecordPath,
 	type HostDelivery,
 } from "../src/provisioner/host-delivery.ts";
-import { createTelaApiKeys, type TelaApiKeys } from "../src/tela-api-key.ts";
+import { createTelaApiKey, type TelaApiKey } from "../src/tela-api-key.ts";
 import { MutableControlKeyRegistrationState } from "../src/provisioner/control-key.ts";
-import { FakeFileAccess } from "./fakes.ts";
+import { FakeFileAccess, makeConfigFiles, makePaths } from "./fakes.ts";
 import {
 	MAX_STDERR_EXCERPT_CHARS,
 	SshDestinationError,
@@ -452,18 +452,27 @@ function hostFiles(bootstrap = "#!/usr/bin/env bash\n"): FakeFileAccess {
 	return files;
 }
 
-// A control plane that already holds the session's engine API key, which is what a record left by an earlier launch of the same control plane is read against.
-function storedTelaApiKeys(): TelaApiKeys {
-	return createTelaApiKeys({
-		load: (sessionId) => `stored-key-${sessionId}`,
-		save: () => {},
-		randomKey: () => "generated-key",
-	});
+const ENGINE_KEY_PATH = makePaths("/control-test").telaApiKeyPath;
+const FIRST_MINTED_ENGINE_KEY = "a".repeat(64);
+const SECOND_MINTED_ENGINE_KEY = "b".repeat(64);
+const STORED_ENGINE_KEY = "1".repeat(64);
+const GENERATED_ENGINE_KEY = "2".repeat(64);
+
+// A control plane that already holds its engine API key, which is what a record left by an earlier launch of the same control plane is read against.
+function storedTelaApiKey(): TelaApiKey {
+	const files = makeConfigFiles();
+	files.files.set(ENGINE_KEY_PATH, `${STORED_ENGINE_KEY}\n`);
+	return createTelaApiKey({ path: ENGINE_KEY_PATH, files, randomKey: () => GENERATED_ENGINE_KEY });
+}
+
+// A control plane whose engine key file holds no key yet: the next launch mints one.
+function emptyTelaApiKey(randomKey: () => string = () => GENERATED_ENGINE_KEY): TelaApiKey {
+	return createTelaApiKey({ path: ENGINE_KEY_PATH, files: makeConfigFiles(), randomKey });
 }
 
 function makeProvisioner(
 	overrides: Partial<Settings> = {},
-	telaApiKeys: TelaApiKeys = storedTelaApiKeys(),
+	telaApiKey: TelaApiKey = storedTelaApiKey(),
 	logger: Logger = new Logger("error", () => {}, null),
 	hfToken: string | null = "hf-secret",
 ): InstanceProvisioner {
@@ -485,7 +494,7 @@ function makeProvisioner(
 		random: () => 1,
 		sessionId: "session-1",
 		instanceName: "tela-control-test",
-		telaApiKeys,
+		telaApiKey,
 		hfTokenProvider: () => hfToken,
 		hostDelivery:
 			hostDeliveryOverride ??
@@ -724,7 +733,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const first = makeProvisioner(
 			{},
-			createTelaApiKeys({ load: () => null, save: () => {}, randomKey: () => "first-secret" }),
+			emptyTelaApiKey(() => FIRST_MINTED_ENGINE_KEY),
 		);
 		await first.ensureInstance();
 
@@ -732,7 +741,7 @@ describe("InstanceProvisioner launch sequence", () => {
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
 		const restarted = makeProvisioner(
 			{},
-			createTelaApiKeys({ load: () => null, save: () => {}, randomKey: () => "second-secret" }),
+			emptyTelaApiKey(() => SECOND_MINTED_ENGINE_KEY),
 		);
 		const record = await restarted.ensureInstance();
 
@@ -1796,8 +1805,7 @@ describe("InstanceProvisioner failure modes", () => {
 
 	test("restarts while a job is running", async () => {
 		db.upsertInstance(seededRecord({ uuid: "uuid-1", status: "ready" }));
-		const user = db.createUser({ username: "member", passwordHash: "h" });
-		const job = db.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
+		const job = db.enqueue({ ownerUserId: 1, model: "tela", kind: "t2va", params: {} });
 		db.moveJob(job.id, "running");
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
@@ -2547,29 +2555,23 @@ describe("InstanceProvisioner host delivery", () => {
 	test("delivers the engine api key the adapters present and the configured Hugging Face token", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const provisioner = makeProvisioner({}, storedTelaApiKeys(), new Logger("error", () => {}, null), "hf_configured");
+		const provisioner = makeProvisioner({}, storedTelaApiKey(), new Logger("error", () => {}, null), "hf_configured");
 
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
 		const document = new TextDecoder().decode(ssh.pushes[0]?.bytes ?? new Uint8Array());
-		expect(document).toBe("HF_TOKEN='hf_configured'\nTELA_API_KEY='stored-key-session-1'\n");
+		expect(document).toBe(`HF_TOKEN='hf_configured'\nTELA_API_KEY='${STORED_ENGINE_KEY}'\n`);
 	});
 
-	// A control plane that has issued no key for the session mints one at the push, so the key the engine is started with and the key every adapter presents afterwards are the same.
-	test("generates and stores the engine api key when the push needs one", async () => {
+	// A deployment that holds no engine key yet mints one at the push and writes it through, so the key the engine is started with and the key every adapter presents afterwards are the same.
+	test("mints and stores the engine api key when the deployment holds none", async () => {
 		massed.instance = massedInstance();
 		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
-		const saved = new Map<string, string>();
+		const files = makeConfigFiles();
 		const provisioner = makeProvisioner(
 			{},
-			createTelaApiKeys({
-				load: (sessionId) => saved.get(sessionId) ?? null,
-				save: (sessionId, key) => {
-					saved.set(sessionId, key);
-				},
-				randomKey: () => "fresh-key",
-			}),
+			createTelaApiKey({ path: ENGINE_KEY_PATH, files, randomKey: () => GENERATED_ENGINE_KEY }),
 			new Logger("error", () => {}, null),
 			null,
 		);
@@ -2577,9 +2579,9 @@ describe("InstanceProvisioner host delivery", () => {
 		const record = await provisioner.ensureInstance();
 
 		expect(record.status).toBe("ready");
-		expect(saved.get("session-1")).toBe("fresh-key");
+		expect(files.files.get(ENGINE_KEY_PATH)).toBe(`${GENERATED_ENGINE_KEY}\n`);
 		expect(new TextDecoder().decode(ssh.pushes[0]?.bytes ?? new Uint8Array())).toBe(
-			"TELA_API_KEY='fresh-key'\n",
+			`TELA_API_KEY='${GENERATED_ENGINE_KEY}'\n`,
 		);
 	});
 
@@ -2635,7 +2637,7 @@ describe("InstanceProvisioner host delivery", () => {
 		expect(ssh.pushes).toHaveLength(4);
 		// A boot that re-runs the startup command keeps the engine key an earlier boot stored, and the fresh document carries that same key.
 		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toContain(
-			"TELA_API_KEY='stored-key-session-1'",
+			`TELA_API_KEY='${STORED_ENGINE_KEY}'`,
 		);
 	});
 });
@@ -2661,7 +2663,7 @@ describe("InstanceProvisioner host delivery reconcile", () => {
 		expect(ssh.pushes[2]?.command).toContain("host-secrets.env");
 		expect(ssh.pushes[3]?.command).toContain("host-payload.tar.gz");
 		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toBe(
-			"HF_TOKEN='hf-secret'\nTELA_API_KEY='stored-key-session-1'\n",
+			`HF_TOKEN='hf-secret'\nTELA_API_KEY='${STORED_ENGINE_KEY}'\n`,
 		);
 	});
 
@@ -2759,7 +2761,7 @@ describe("InstanceProvisioner host delivery reconcile", () => {
 
 		expect(ssh.pushes).toHaveLength(4);
 		expect(new TextDecoder().decode(ssh.pushes[2]?.bytes ?? new Uint8Array())).toContain(
-			"TELA_API_KEY='stored-key-session-1'",
+			`TELA_API_KEY='${STORED_ENGINE_KEY}'`,
 		);
 		// The tick asked the instance what it holds rather than trusting the record.
 		expect(ssh.stateRecordReads).toBe(1);

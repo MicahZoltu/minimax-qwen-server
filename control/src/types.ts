@@ -187,7 +187,6 @@ export interface QueueStore {
 	settle(id: string, status: TerminalJobStatus, patch?: JobPatch): boolean;
 	cancel(id: string): boolean;
 	depth(): number;
-	username(userId: number): string;
 }
 
 export interface Dispatcher {

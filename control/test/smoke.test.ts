@@ -6,7 +6,7 @@ import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { DbQueueStore } from "../src/queue/store.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
-import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
+
 import {
 	FakeAdapters,
 	FakeAdmission,
@@ -19,8 +19,10 @@ import {
 	FakeSsh,
 	FakeTunnel,
 	FakeWatchdog,
+	makeConfigFiles,
 	makeConstants,
 	makePaths,
+	makeRuntimeSettingsStore,
 	WEB_DIR,
 } from "./fakes.ts";
 
@@ -49,17 +51,13 @@ describe("startup smoke test", () => {
 			new TextEncoder().encode("<html><body>app</body></html>"),
 		);
 		const secrets = new MemorySecretsStore();
-		const settingsStore = new DbSettingsStore(
-			store,
-			secrets,
-			paths.secrets,
-			defaultRuntimeSettings(),
-		);
+		const settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
 		const app = await buildApp({
 			settings: settingsStore.get(),
 			constants: makeConstants(),
 			settingsStore,
 			secrets,
+			configFiles: makeConfigFiles(),
 			paths,
 			webDir: WEB_DIR,
 			files,

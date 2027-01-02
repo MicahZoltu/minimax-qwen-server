@@ -205,6 +205,7 @@ function makeDispatcher(
 	const logger = options.logger ?? new Logger("error", () => {}, null);
 	return new QueueDispatcher({
 		store: queueStore,
+		accounts: { username: (id: number) => (id === userId ? "alice" : `user-${id}`) },
 		admission,
 		adapters,
 		instance,
@@ -231,7 +232,7 @@ function presenterFor(queueStore: QueueStore): QueuePresenter {
 		queue: () =>
 			queueStore.list().map((job) => ({
 				...job,
-				owner: queueStore.username(job.ownerUserId),
+				owner: job.ownerUserId === userId ? "alice" : `user-${job.ownerUserId}`,
 				tag: typeof job.params.tag === "string" ? job.params.tag : null,
 				outputs: [],
 			})),
@@ -255,7 +256,7 @@ async function drain(dispatcher: QueueDispatcher, max = 50): Promise<void> {
 
 beforeEach(() => {
 	db = Store.open(":memory:");
-	userId = db.createUser({ username: "alice", passwordHash: "h" }).id;
+	userId = 1;
 	store = new DbQueueStore(db);
 	tracker = { active: 0, maxActive: 0, events: [], preflights: [], releases: [] };
 	admission = new FakeAdmission();

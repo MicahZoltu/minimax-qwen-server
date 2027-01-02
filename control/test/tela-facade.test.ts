@@ -197,9 +197,9 @@ beforeEach(async () => {
 	context = harness.context;
 	const owner = await context.auth.createUser("alice", "pw-alice");
 	ownerId = owner.id;
-	store.setTelaSecret(ownerId, hashToken(SECRET));
-	otherId = store.createUser({ username: "bob", passwordHash: "h" }).id;
-	store.setTelaSecret(otherId, hashToken("bob-secret"));
+	harness.accounts.setTelaSecret(ownerId, hashToken(SECRET));
+	otherId = harness.accounts.createUser({ username: "bob", passwordHash: "h" }).id;
+	harness.accounts.setTelaSecret(otherId, hashToken("bob-secret"));
 	harness.provisioner.record = makeInstanceRecord();
 	facade = createTelaFacade();
 	registerRoutes(context.router);
@@ -241,7 +241,7 @@ describe("façade envelope", () => {
 	});
 
 	test("refuses a bearer whose account is flagged must-change-password", async () => {
-		store.updateUser(ownerId, { mustChangePassword: true });
+		harness.accounts.updateUser(ownerId, { mustChangePassword: true });
 
 		const health = await facade.handle(authed("/health"), context);
 		expect(health.status).toBe(403);
@@ -274,7 +274,7 @@ describe("façade envelope", () => {
 		});
 		expect((await facade.handle(outside.request, context)).status).toBe(404);
 		expect(outside.cancelled()).toBe(true);
-		store.updateUser(ownerId, { mustChangePassword: true });
+		harness.accounts.updateUser(ownerId, { mustChangePassword: true });
 		const gated = cancelProbe(SECRET, "/v1/videos", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -389,7 +389,7 @@ describe("health", () => {
 	});
 
 	test("reports draining while the queue is at its depth cap, the one state that refuses a submission", async () => {
-		const full = makeContext(store, { constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		const full = makeContext(store, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
 		enqueueJob(store, otherId);
 		const res = await facade.handle(authed("/health"), full.context);
 		expect(res.status).toBe(200);
@@ -538,7 +538,7 @@ describe("video submission", () => {
 		expectCors(tooLarge);
 		expect(requireRecord((await jsonRecord(tooLarge)).error, "error").code).toBe("request_too_large");
 
-		const full = makeContext(store, { constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		const full = makeContext(store, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
 		const rejected = await facade.handle(postVideo(), full.context);
 		expect(rejected.status).toBe(429);
 		expectCors(rejected);
@@ -561,7 +561,7 @@ describe("video submission", () => {
 
 	test("caps one user's submissions over a sliding window and leaves another user's alone", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, { now: () => now });
+		const clocked = makeContext(store, { accounts: harness.accounts, now: () => now });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const accepted = await windowed.handle(postVideo(), clocked.context);
@@ -597,9 +597,9 @@ describe("video submission", () => {
 
 	test("shares one submission window with the session queue route", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, { now: () => now });
+		const clocked = makeContext(store, { accounts: harness.accounts, now: () => now });
 		registerRoutes(clocked.context.router);
-		grantSession(store, ownerId, "owner-session");
+		grantSession(clocked.sessions, ownerId, "owner-session");
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const accepted = await windowed.handle(postVideo(), clocked.context);
@@ -618,7 +618,7 @@ describe("video submission", () => {
 	});
 
 	test("applies the same retention cap and staging to the session queue route", async () => {
-		grantSession(store, ownerId, "owner-session");
+		grantSession(harness.sessions, ownerId, "owner-session");
 		const retained = "/tmp/control-test/outputs/held.mp4";
 		harness.files.files.set(retained, new Uint8Array());
 		harness.files.sizes.set(retained, MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1);
@@ -664,8 +664,8 @@ describe("video submission", () => {
 		expectCors(sameUser);
 		expect(requireRecord((await jsonRecord(sameUser)).error, "error").code).toBe("too_many_requests");
 
-		const carolId = store.createUser({ username: "carol", passwordHash: "h" }).id;
-		store.setTelaSecret(carolId, hashToken("carol-secret"));
+		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
+		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
 		const second = slowVideoRequest("bob-secret");
 		held.push(facade.handle(second.request, context));
 		await Promise.resolve();
@@ -689,6 +689,7 @@ describe("video submission", () => {
 
 	test("cancels the body of a submission it refuses before reading it", async () => {
 		const full = makeContext(store, {
+			accounts: harness.accounts,
 			constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }),
 		});
 		enqueueJob(store, otherId);
@@ -716,7 +717,7 @@ describe("video submission", () => {
 		inFlight.finish(videoBody());
 		expect((await Promise.all(held)).map((res) => res.status)).toEqual([202]);
 
-		const clocked = makeContext(store, { now: () => 1_800_000_000_000 });
+		const clocked = makeContext(store, { accounts: harness.accounts, now: () => 1_800_000_000_000 });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			expect((await windowed.handle(postVideo(), clocked.context)).status).toBe(202);
@@ -733,8 +734,8 @@ describe("video submission", () => {
 	});
 
 	test("holds the body-read slots until the submissions have staged their inputs", async () => {
-		const carolId = store.createUser({ username: "carol", passwordHash: "h" }).id;
-		store.setTelaSecret(carolId, hashToken("carol-secret"));
+		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
+		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
 		let releaseWrites: () => void = () => {};
 		const writeGate = new Promise<void>((resolve) => {
 			releaseWrites = resolve;
@@ -780,6 +781,7 @@ describe("video submission", () => {
 		// The clock steps five minutes per read, past the two-minute body-read deadline, so the read ends without two minutes of wall time.
 		let clock = 1_800_000_000_000;
 		const pastDeadline = makeContext(store, {
+			accounts: harness.accounts,
 			now: () => {
 				clock += 5 * 60_000;
 				return clock;
@@ -825,7 +827,7 @@ describe("video submission", () => {
 	});
 
 	test("refuses new videos once a user's retained outputs fill the byte cap, and frees the budget when they are deleted", async () => {
-		grantSession(store, ownerId, "owner-session");
+		grantSession(harness.sessions, ownerId, "owner-session");
 		const retained = "/tmp/control-test/outputs/held.mp4";
 		harness.files.files.set(retained, new Uint8Array());
 		harness.files.sizes.set(retained, MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1);
@@ -873,8 +875,8 @@ describe("video submission", () => {
 	});
 
 	test("spends an admission on a malformed body but not on a body refused because the slots are held", async () => {
-		const carolId = store.createUser({ username: "carol", passwordHash: "h" }).id;
-		store.setTelaSecret(carolId, hashToken("carol-secret"));
+		const carolId = harness.accounts.createUser({ username: "carol", passwordHash: "h" }).id;
+		harness.accounts.setTelaSecret(carolId, hashToken("carol-secret"));
 		const heldByOwner = slowVideoRequest();
 		const heldByOther = slowVideoRequest("bob-secret");
 		const inFlight = [
@@ -901,8 +903,8 @@ describe("video submission", () => {
 	});
 
 	test("spends an admission on a malformed body it reads", async () => {
-		// A fresh context keeps the window empty while the users and Tela secrets stay in the shared store.
-		const fresh = makeContext(store);
+		// A fresh context keeps the window empty while the accounts and Tela secrets stay in the shared accounts store.
+		const fresh = makeContext(store, { accounts: harness.accounts });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const malformed = await windowed.handle(
@@ -1018,7 +1020,7 @@ describe("video status", () => {
 	});
 
 	test("surfaces the deleted marker on the session job views while a merely cancelled job carries none", async () => {
-		grantSession(store, ownerId, "owner-session");
+		grantSession(harness.sessions, ownerId, "owner-session");
 		const deletedId = await createVideo();
 		const removed = await facade.handle(authed(`/v1/videos/${deletedId}`, { method: "DELETE" }), context);
 		expect(removed.status).toBe(200);
@@ -1406,7 +1408,7 @@ describe("watchdog activity", () => {
 			clock: () => now,
 			sleep: immediateSleep,
 		});
-		const standalone = makeContext(store, { watchdog });
+		const standalone = makeContext(store, { accounts: harness.accounts, watchdog });
 		expect(watchdog.evaluate(now).action).toBe("teardown");
 
 		const created = await createTelaFacade().handle(postVideo(), standalone.context);

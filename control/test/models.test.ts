@@ -896,6 +896,20 @@ describe("malformed tela responses", () => {
 		expect(error.message).not.toContain("topsecretvalue");
 	});
 
+	// The engine holds the key it was started with, so an engine error can carry it bare with nothing beside it naming it a secret.
+	test("scrubs the deployment's own engine api key out of an engine refusal excerpt", async () => {
+		const body = `rejected key ${API_KEY} for this request`;
+		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);
+		const adapter = makeAdapter(fetchImpl);
+		const error: unknown = await adapter
+			.submit(makeJob(), makeCtx(fetchImpl))
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(AdapterError);
+		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
+		expect(error.message).toContain("rejected key");
+		expect(error.message).not.toContain(API_KEY);
+	});
+
 	test("drops an engine refusal excerpt when the body exceeds the bounded read", async () => {
 		const body = `excerpt-${"x".repeat(MAX_ENGINE_RESPONSE_EXCERPT_CHARS * 100)}`;
 		const fetchImpl = fakeFetch([[/\/v1\/videos$/, () => new Response(body, { status: 400 })]]);

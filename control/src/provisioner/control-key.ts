@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { CONTROL_KEY_MARKER_KV_KEY, CONTROL_SSH_KEY_SUFFIX_ENV, type ControlConstants } from "../constants.ts";
+import { CONTROL_SSH_KEY_SUFFIX_ENV, type ControlConstants } from "../constants.ts";
 import { errorMessage, type Logger } from "../logger.ts";
 import { isMassedError } from "../massed/types.ts";
 import { redactText } from "../redaction.ts";
@@ -186,18 +186,23 @@ export class MutableControlKeyRegistrationState implements ControlKeyRegistratio
 	}
 }
 
+// The ownership claim records the public line of the key the control plane generated, so deleting that key would leave a claim over a key that is gone; clearing it leaves no claim, which names no key.
+export interface ControlKeyClaim {
+	controlKeyPublicLine(): string | null;
+	setControlKeyPublicLine(line: string | null): void;
+}
+
 export interface ControlKeyDeps {
 	keyName: string;
 	massed: MassedClient;
 	secrets: SecretsStore;
-	kv: { getKv(key: string): string | null; setKv(key: string, value: string): void };
+	claim: ControlKeyClaim;
 	registration: ControlKeyRegistrationState;
 	logger: Logger;
 }
 
-// The marker records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone; the kv port offers only get and set, and an empty value is the cleared marker, which names no key.
-export function clearControlKeyMarker(kv: { setKv(key: string, value: string): void }): void {
-	kv.setKv(CONTROL_KEY_MARKER_KV_KEY, "");
+export function clearControlKeyMarker(claim: { setControlKeyPublicLine(line: string | null): void }): void {
+	claim.setControlKeyPublicLine(null);
 }
 
 // The control plane registers one key of its own under the control-plane key name and reuses it on every later boot, so a first boot needs no SSH configuration and a control-plane restart adds no second key; a stored key it did not generate is left exactly as the operator supplied it, and a registration failure is logged rather than stopping the boot because the prerequisite probe reports the same state on the dashboard.
@@ -209,7 +214,7 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 	if (storedPem !== null) {
 		const publicKeyLine = controlledPublicKeyLine(
 			publicKeyLineOf(storedPem),
-			deps.kv.getKv(CONTROL_KEY_MARKER_KV_KEY),
+			deps.claim.controlKeyPublicLine(),
 		);
 		if (publicKeyLine === null) {
 			// The control plane owns no key here, so a refusal recorded for the key it would have registered describes a state that is no longer its own.
@@ -220,8 +225,8 @@ export async function ensureControlKey(deps: ControlKeyDeps): Promise<void> {
 		return;
 	}
 	const pair = generateControlKeyPair();
-	// The marker lands before the key itself, so a failure between the two writes leaves no stored key that a later boot would mistake for one the operator supplied.
-	deps.kv.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+	// The claim lands before the key itself, so a failure between the two writes leaves no stored key that a later boot would mistake for one the operator supplied.
+	deps.claim.setControlKeyPublicLine(pair.publicKeyLine);
 	deps.secrets.write("sshPrivateKey", pair.privateKeyPem);
 	deps.logger.info("control-plane SSH key generated", { key: deps.keyName });
 	await registerControlKey(deps, pair.publicKeyLine);

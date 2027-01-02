@@ -80,10 +80,12 @@ The container contract is fixed in the image: non-root `bun` user, listen `0.0.0
 
 | Mount | Contents |
 | --- | --- |
-| `/data` | `control.sqlite` (queue, users, jobs, outputs, settings, the running instance's engine API key), `inputs/`, `outputs/`, `known_hosts` (one pinned host key per instance uuid the deployment has launched; never pruned) |
-| `/secrets` | `massed.token`, `ssh_key`, `hf_token` |
+| `/data` | `config/runtime.json` (the runtime settings and the SSH-key ownership claim), `control.sqlite` (queue, jobs, outputs), `inputs/`, `outputs/`, `known_hosts` (one pinned host key per instance uuid the deployment has launched; never pruned) |
+| `/secrets` | `massed.token`, `ssh_key`, `hf_token`, `users.json` (the accounts), `tela_api_key` (the engine API key) |
 
-Both volumes outlive the container, so the durable control-plane state is the whole of `/data` and `/secrets`; back up `control.sqlite` while the service is stopped.
+Both volumes outlive the container, so the durable control-plane state is the whole of `/data` and `/secrets`; back up the configuration files and `known_hosts`, and back up `control.sqlite` while the service is stopped.
+One control plane runs against a volume at a time: each process reads its configuration at boot and rewrites a file whole on every change, so a second control plane on the same volume would silently erase the other's accounts and settings.
+A configuration file that is unreadable, malformed, or fails its validation stops the boot with the reason rather than starting on defaults.
 With no job running and the queue empty, the idle watchdog (`watchdog` in `control/src/constants.ts`) polls every 30 s, reminds at 15, 10, and 5 minutes idle, and terminates the instance at 20 minutes idle.
 The same tick asks an instance whose record says `ready` what its own state record holds — the `host.env` file "How an instance boots" describes, which the startup command writes under `/scratch/state` before any host script exists and which is the one reading the control plane still gets when the payload archive and the secrets document it was given are gone — and pushes that payload archive and the secrets document to it again when it holds no state record at all, when the state record's phase is `awaiting-payload`, or when that phase is `ready` with its ready flag `true` while the state-record probe found either delivered file gone, so a Massed-initiated restart that lost them, an instance that lost what it was given, or a control plane restarted since the launch is served with no operator action.
 A running job or another instance operation holding the shared gate — the instance-wide gate "A user who queues without administering" describes — leaves the instance alone until it settles.
@@ -232,7 +234,7 @@ Set `web.publicOrigin` to the exact external HTTPS origin the browser uses: it i
 
 ## First-run admin and users
 
-While the `users` table is empty the service creates the `admin` user with a random password and logs it once:
+While `/secrets/users.json` holds no account the service creates the `admin` user with a random password and logs it once:
 
 ```bash
 docker service logs control_control | grep "initial admin password"
@@ -241,6 +243,7 @@ docker service logs control_control | grep "initial admin password"
 Log in as `admin`; the user is flagged `mustChangePassword`, so every authenticated route except `POST /api/auth/logout`, `GET /api/auth/session`, and `POST /api/auth/change-password` is rejected until you change the password, and a Tela link minted for such a user is refused the same way.
 The account menu in the top bar — the button showing the signed-in username, holding "Change password" and "Log out" — opens that same form for a voluntary change at any time after sign-in, where the form carries Cancel and returns to the app; a forced change offers no way past it.
 A wrong current password keeps that form open with the route's own message, while a session that has expired meanwhile answers `401 unauthorized` and returns the page to the sign-in form, so the two failures are told apart.
+Sessions live in the control plane's memory rather than in a file, so restarting the control plane signs every user out while the accounts and their Tela links keep working.
 Create further users in Admin -> Users with a username, a password of at least 8 characters, and an administrator box that stays unticked for a normal user, or over the API with `POST /api/users` as `{username, password, isAdmin}`, which holds the password to the same minimum as `POST /api/users/{id}/password` and the change-password route; disable or re-password them with `PATCH /api/users/{id}` and `POST /api/users/{id}/password`; every mutating `/api` call other than `POST /api/auth/login` needs the session cookie plus the `x-control-csrf: 1` header, while `/tela/*` authenticates with its bearer secret alone.
 
 ## A user who queues without administering
@@ -289,15 +292,15 @@ Every later boot finds that same key, reuses it, and registers nothing more, so 
 A suffix set or changed after the key was registered registers that same stored key under the new name on the next boot or re-check and leaves the entry under the previous name in the Massed account, where it is yours to delete; nothing is regenerated, and the ownership marker records no key name, so a suffix change neither loses the stored key nor claims a key of yours.
 A launch attaches the control-plane key's name — `tela control`, or `tela control <suffix>` where `CONTROL_SSH_KEY_SUFFIX` is set — which is what lets the control plane run its host scripts and its tunnel over SSH with no user setup at all.
 The suffix belongs to that key alone: a key of your own named in `massed.extraSshKeyName` is attached under the name you gave it at Massed, never suffixed.
-The kv row `control.ssh-key-public-line` in `control.sqlite` holds the public line of the key the control plane generated, which is how a later boot tells its own key from one an operator pasted: a stored `ssh_key` the control plane did not generate — a key pasted before this behavior, or one in a format it cannot read — is left exactly as it is and is never registered or overwritten.
+The `controlKeyPublicLine` field of `/data/config/runtime.json` holds the public line of the key the control plane generated, which is how a later boot tells its own key from one an operator pasted: a stored `ssh_key` the control plane did not generate — a key pasted before this behavior, or one in a format it cannot read — is left exactly as it is and is never registered or overwritten.
 Deleting the `sshPrivateKey` secret with `DELETE /api/settings/secrets/sshPrivateKey` (admin session cookie plus the `x-control-csrf: 1` header) empties that marker with it, so the control plane never claims ownership of a key it no longer holds, and the re-check that delete starts generates a fresh pair and tries to register it under the control-plane key name: an entry the vendor already holds under that name is not this new key, so the registration logs the collision, the SSH-key prerequisite row reads `Massed holds a different key under that name` followed by the name this deployment registers (`tela control` on a deployment with no suffix), and launches refuse until the vendor's entry under that name is deleted in the Massed console and the next re-check registers the new key.
-The ownership marker is a `kv` row in `control.sqlite` on the `control-data` volume while the key itself is the `ssh_key` file on `control-secrets`, so recreating `control-data` while `control-secrets` survives leaves the stored key with no marker: the control plane then reads the key it generated as one an operator supplied, registers nothing, and refuses every launch until you either set `massed.extraSshKeyName` to that key's Massed name or delete the `sshPrivateKey` secret with `DELETE /api/settings/secrets/sshPrivateKey` so the re-check that delete starts generates and registers a fresh pair.
+The ownership claim sits in `config/runtime.json` on the `control-data` volume while the key itself is the `ssh_key` file on `control-secrets`, so recreating `control-data` while `control-secrets` survives leaves the stored key with no claim: the control plane then reads the key it generated as one an operator supplied, registers nothing, and refuses every launch until you either set `massed.extraSshKeyName` to that key's Massed name or delete the `sshPrivateKey` secret with `DELETE /api/settings/secrets/sshPrivateKey` so the re-check that delete starts generates and registers a fresh pair.
 
 Your own SSH key is optional and is for reaching the instance yourself when you need to troubleshoot.
 Register it in the Massed console or with `POST https://vm.massedcompute.com/api/v1/ssh-keys` as `{name, publicKey}` using the account token as `Authorization: Bearer <token>`, pick it in Admin -> Runtime from the "SSH key to attach to every instance" dropdown, which sets `massed.extraSshKeyName` to that key's `name`, and every launch attaches it beside the control plane's key.
 A stored key of your own needs that setting: the control plane attaches no key it cannot name, so the SSH-key prerequisite row reports a stored key it did not generate until `massed.extraSshKeyName` names it.
 
-The Admin view edits the nine runtime settings, which live in SQLite:
+The Admin view edits the nine runtime settings, which live in `/data/config/runtime.json` beside the public line of the SSH key the control plane generated itself: that claim is carried through every settings write unchanged, so no settings save can claim a key it did not generate or drop the claim on its own.
 
 | Setting | Meaning |
 | --- | --- |
@@ -329,14 +332,14 @@ The Admin view's SSH-key dropdown offers that same listing through `GET /api/set
 
 The three secrets are `massedToken`, `sshPrivateKey`, and `hfToken` (`PUT /api/settings/secrets/{name}`), stored as mode-`0600` files under `/secrets`; the Admin view's Secrets table carries `massedToken` and `hfToken` only, while `sshPrivateKey` is written by the control plane itself and is set or cleared over the API with `PUT` and `DELETE /api/settings/secrets/sshPrivateKey`, so it has no row there, and a pasted value must be PEM/OpenSSH private-key text (a `.ppk` or any other format is refused when it is saved).
 The service reads them at use time and never writes them to the database or the logs, and no response carries any of the three: the one credential of the three that leaves the control plane is `hfToken`, in the secrets document the provisioner pushes to the instance over SSH beside the engine's own `TELA_API_KEY`, where `HF_TOKEN` authenticates the model download. The document travels on the connection's standard input rather than on a command line, so no credential reaches the instance's process list or the startup command Massed stores and echoes back.
-The engine API key it generates for the instance (`TELA_API_KEY`) is not one of the three; the service keeps it under `control.tela-api-key.<session-id>` in the `kv` table of `control.sqlite` so a restarted control plane can still reach the instance it launched.
-That `kv` table also holds the runtime settings (`runtime.settings`), the control plane's own session id (`control.session-id`), and the public line of the SSH key it generated (`control.ssh-key-public-line`), which deleting the `ssh_key` secret empties along with the key.
+The engine API key (`TELA_API_KEY`) is not one of the three: it is one key per deployment, stored as 64 hexadecimal characters in `/secrets/tela_api_key` so a restarted control plane can still reach the instance it launched. The service reads it once at boot: a deployment that holds none mints one at its next launch and writes it through, and deleting the file rotates the key at the next boot while the running process keeps the key it holds, so a live instance stays reachable.
+The legacy `kv` table still holds the control plane's own session id (`control.session-id`) while the queue lives in SQLite.
 `POST /api/prerequisites` (Admin -> "Re-check prerequisites") re-runs the token, product, image, SSH-key, and launch probe; the probe also re-runs automatically after any settings or secret write, and the next `GET /api/status` waits for the probe that write started so the dashboard rows show the new settings instead of the report the write invalidated. The Overview's Refresh button runs that same re-check before it reloads the instance and status reads, and keeps the button disabled with a spinner until the re-check and that reload settle; the re-check is admin-only, so a member's Refresh reloads the instance and status reads alone.
 
 ## Tela links
 
 A Tela link is one user's credential for the façade: `https://<secret>@<host>/tela`, and the same secret is the bearer secret for `/tela/*`.
-Only a SHA-256 hash is stored in `users.tela_secret_hash`, so a link cannot be recovered after the response that minted it.
+Only a SHA-256 hash is stored in that account's `telaSecretHash` in `/secrets/users.json`, so a link cannot be recovered after the response that minted it.
 
 - An admin mints or rotates another user's link in Admin -> Users, which also lists every user with their role and whether they are disabled, or with `POST /api/users/{id}/tela-secret`, which returns `201` with the link; the freshly minted link shows in that user's row beside a Copy button, and a link minted earlier shows only that it exists.
 - Any signed-in user manages their own link in the Tela link view: the view reports whether the user holds a link and when it was created, from `GET /api/users/me/tela-secret`, whose answer carries neither the secret nor its hash, and its Reload re-reads that response.

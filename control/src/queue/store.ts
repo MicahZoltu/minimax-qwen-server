@@ -57,8 +57,4 @@ export class DbQueueStore implements QueueStore {
 	claimNext(): Job | null {
 		return this.db.claimNext();
 	}
-
-	username(userId: number): string {
-		return this.db.username(userId);
-	}
 }

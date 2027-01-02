@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, MAX_MEDIA_BYTES } from "../src/constants.ts";
+import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Store } from "../src/db.ts";
 import type { AppContext } from "../src/context.ts";
 import { Logger } from "../src/logger.ts";
@@ -15,7 +15,7 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import { removeJobOutputs } from "../src/outputs/removal.ts";
 import { createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
-import { DbSettingsStore, defaultRuntimeSettings } from "../src/settings.ts";
+import { defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
 import type { InstanceRecord } from "../src/types.ts";
 import {
@@ -24,7 +24,9 @@ import {
 	jsonRecord,
 	makeContext,
 	makeControlKeyPair,
+	makeConfigFiles,
 	makeInstanceRecord,
+	makeRuntimeSettingsStore,
 	makeSettings,
 	requireArray,
 	requireBoolean,
@@ -41,7 +43,6 @@ let adminId: number;
 let memberId: number;
 const ADMIN_TOKEN = "admin-token";
 const MEMBER_TOKEN = "member-token";
-const SECRETS_DIR = "/control-test/secrets";
 const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -87,6 +88,7 @@ async function errorBodyOf(res: Response): Promise<string> {
 function useRealDispatcher(): void {
 	context.dispatcher = new QueueDispatcher({
 		store: new DbQueueStore(store),
+		accounts: harness.accounts,
 		admission: {
 			admit: async () => ({ ok: false, reason: "instance-down", detail: "the instance is not ready" }),
 		},
@@ -183,8 +185,8 @@ beforeEach(async () => {
 	const member = await context.auth.createUser("member", "secret", false);
 	adminId = admin.id;
 	memberId = member.id;
-	grantSession(store, adminId, ADMIN_TOKEN);
-	grantSession(store, memberId, MEMBER_TOKEN);
+	grantSession(harness.sessions, adminId, ADMIN_TOKEN);
+	grantSession(harness.sessions, memberId, MEMBER_TOKEN);
 });
 
 afterEach(() => {
@@ -405,7 +407,7 @@ describe("user management", () => {
 			}),
 		);
 		expect(removed.status).toBe(200);
-		expect(store.getUser(carolId)?.disabled).toBe(true);
+		expect(harness.accounts.getUser(carolId)?.disabled).toBe(true);
 
 		const missing = await context.router.handle(
 			authed(ADMIN_TOKEN, "/api/users/9999", {
@@ -422,7 +424,7 @@ describe("user management", () => {
 		);
 		expect(shortCreate.status).toBe(400);
 		await errorBodyOf(shortCreate);
-		expect(store.getUserByUsername("erin")).toBeNull();
+		expect(harness.accounts.getUserByUsername("erin")).toBeNull();
 
 		const shortReset = await context.router.handle(
 			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "short" }),
@@ -448,7 +450,7 @@ describe("user management", () => {
 		);
 		expect(link.status).toBe(201);
 		const secret = linkSecret(requireString((await jsonRecord(link)).link, "link"));
-		expect(store.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
 
 		const reset = await context.router.handle(
 			jsonPost(ADMIN_TOKEN, `/api/users/${memberId}/password`, { password: "member-new-password" }),
@@ -460,7 +462,7 @@ describe("user management", () => {
 		expect((await context.router.handle(authed(ADMIN_TOKEN, "/api/users"))).status).toBe(200);
 
 		// A Tela link authenticates without a session, so the reset ends that bearer secret as well.
-		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
 	});
 });
 
@@ -478,7 +480,7 @@ describe("tela links", () => {
 		const first = linkSecret(link);
 		expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/);
 		expect(link).toBe(`https://${first}@control.example:8443/tela`);
-		expect(store.findUserByTelaSecretHash(hashToken(first))?.id).toBe(memberId);
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(first))?.id).toBe(memberId);
 
 		const rotated = await context.router.handle(
 			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
@@ -489,8 +491,8 @@ describe("tela links", () => {
 		expect(rotated.status).toBe(201);
 		const second = linkSecret(requireString((await jsonRecord(rotated)).link, "link"));
 		expect(second).not.toBe(first);
-		expect(store.findUserByTelaSecretHash(hashToken(first))).toBeNull();
-		expect(store.findUserByTelaSecretHash(hashToken(second))?.id).toBe(memberId);
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(first))).toBeNull();
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(second))?.id).toBe(memberId);
 
 		const revoked = await context.router.handle(
 			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
@@ -499,12 +501,12 @@ describe("tela links", () => {
 			}),
 		);
 		expect(revoked.status).toBe(200);
-		expect(store.findUserByTelaSecretHash(hashToken(second))).toBeNull();
-		expect(store.getUser(memberId)?.telaSecretHash).toBeNull();
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(second))).toBeNull();
+		expect(harness.accounts.getUser(memberId)?.telaSecretHash).toBeNull();
 	});
 
 	test("the minted link takes the scheme of the configured origin", async () => {
-		const plain = makeContext(store, {
+		const plain = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }),
 		});
 		registerRoutes(plain.context.router);
@@ -528,7 +530,7 @@ describe("tela links", () => {
 		);
 		expect(created.status).toBe(201);
 		const secret = linkSecret(requireString((await jsonRecord(created)).link, "link"));
-		expect(store.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(secret))?.id).toBe(memberId);
 
 		const revoked = await context.router.handle(
 			authed(MEMBER_TOKEN, "/api/users/me/tela-secret", {
@@ -537,7 +539,7 @@ describe("tela links", () => {
 			}),
 		);
 		expect(revoked.status).toBe(200);
-		expect(store.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
+		expect(harness.accounts.findUserByTelaSecretHash(hashToken(secret))).toBeNull();
 	});
 
 	test("reports only whether a user holds a link and when it was created", async () => {
@@ -619,7 +621,7 @@ describe("tela links", () => {
 	});
 
 	test("rejects a link for a disabled user", async () => {
-		store.updateUser(memberId, { disabled: true });
+		harness.accounts.updateUser(memberId, { disabled: true });
 		const res = await context.router.handle(
 			authed(ADMIN_TOKEN, `/api/users/${memberId}/tela-secret`, {
 				method: "POST",
@@ -741,7 +743,7 @@ describe("instance routes", () => {
 
 	test("logs a detached launch rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, {
+		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			logger: new Logger("error", (line) => lines.push(line), null),
 		});
 		registerRoutes(local.context.router);
@@ -767,7 +769,7 @@ describe("instance routes", () => {
 
 	test("logs a detached restart rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, {
+		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
 		registerRoutes(local.context.router);
@@ -1019,7 +1021,7 @@ describe("instance routes", () => {
 	});
 
 	test("accepts a restart immediately after a previous restart", async () => {
-		const local = makeContext(store);
+		const local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions });
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		const first = await local.context.router.handle(
@@ -1067,7 +1069,7 @@ describe("instance routes", () => {
 	});
 
 	test("refuses an instance operation while a password change is pending", async () => {
-		store.updateUser(memberId, { mustChangePassword: true });
+		harness.accounts.updateUser(memberId, { mustChangePassword: true });
 
 		const refused = await context.router.handle(
 			authed(MEMBER_TOKEN, "/api/instance/launch", {
@@ -2630,22 +2632,17 @@ describe("sse events", () => {
 
 describe("settings and secrets routes", () => {
 	let local: Harness;
-	let settingsStore: DbSettingsStore;
+	let settingsStore: RuntimeSettingsStore;
 	let secrets: MemorySecretsStore;
 	const SETTINGS_ADMIN = "settings-admin-token";
 
 	beforeEach(async () => {
 		secrets = new MemorySecretsStore();
-		settingsStore = new DbSettingsStore(
-			store,
-			secrets,
-			SECRETS_DIR,
-			defaultRuntimeSettings(),
-		);
-		local = makeContext(store, { settingsStore, secrets });
+		settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
+		local = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
 		registerRoutes(local.context.router);
 		const admin = await local.context.auth.createUser("settings-admin", "secret", true);
-		grantSession(store, admin.id, SETTINGS_ADMIN);
+		grantSession(local.sessions, admin.id, SETTINGS_ADMIN);
 	});
 
 	test("returns the runtime settings for admins", async () => {
@@ -2763,13 +2760,15 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("reports a settings store write failure to the client with its redacted reason", async () => {
-		const failing = makeContext(store, {
+		const failing = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			settingsStore: {
 				get: () => makeSettings(),
 				runtime: () => defaultRuntimeSettings(),
 				update: () => {
 					throw new Error("settings write failed: token=settings-store-token");
 				},
+				controlKeyPublicLine: () => null,
+				setControlKeyPublicLine: () => {},
 			},
 		});
 		registerRoutes(failing.context.router);
@@ -2876,7 +2875,7 @@ describe("settings and secrets routes", () => {
 	test("replaces the stored SSH private key with a freshly generated one when it is deleted", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 
 		const removed = await local.context.router.handle(
@@ -2890,7 +2889,7 @@ describe("settings and secrets routes", () => {
 		if (regenerated === null) throw new Error("expected the control plane to regenerate its key");
 		expect(regenerated).not.toBe(pair.privateKeyPem);
 		// The deleted marker belonged to the removed key, so the fresh key is recorded under its own line instead of claiming the old one.
-		expect(store.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(publicKeyLineOf(regenerated) ?? "");
+		expect(settingsStore.controlKeyPublicLine()).toBe(publicKeyLineOf(regenerated));
 		expect(settingsStore.get().ssh.keyOwner).toBe("control-plane");
 
 		// A key the operator pastes back afterwards is theirs, not one the control plane claims to have generated.
@@ -2962,7 +2961,7 @@ describe("settings and secrets routes", () => {
 	test("re-runs the prerequisite probe on demand for admins", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const forbidden = await local.context.router.handle(
 			authed(MEMBER_TOKEN, "/api/prerequisites", {
 				method: "POST",
@@ -3017,7 +3016,7 @@ describe("settings and secrets routes", () => {
 		// The control plane owns the stored key here, so the ssh-key row waits on the vendor listing the probe reads rather than refusing before it.
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		// The vendor refuses the registration, so the probe that follows it still sees a key Massed does not list.
 		local.massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 		const primed = await local.context.router.handle(
@@ -3069,7 +3068,7 @@ describe("settings and secrets routes", () => {
 	test("registers the stored control key on a settings write so a following probe reports it usable", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		local.massed.sshKeysResult = [];
 
 		const saved = await local.context.router.handle(
@@ -3096,7 +3095,7 @@ describe("settings and secrets routes", () => {
 	test("attempts the control-plane key registration once per trigger without regenerating the stored key", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		local.massed.sshKeysResult = [];
 		let attempts = 0;
 		local.massed.createSshKey = async () => {
@@ -3124,7 +3123,7 @@ describe("settings and secrets routes", () => {
 	test("coalesces concurrent registration triggers into one create-key call", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		local.massed.sshKeysResult = [];
 		// The listing the registration reads is held, so the second trigger arrives while the first registration is still in flight.
 		let listingReached: () => void = () => {};
@@ -3160,7 +3159,7 @@ describe("settings and secrets routes", () => {
 	test("starts a fresh registration attempt when the stored Massed token changes while one is in flight", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		local.massed.sshKeysResult = [];
 		// The first attempt's listing is held, so the second trigger arrives while the attempt the token-less state started is still in flight.
 		let listingReached: () => void = () => {};
@@ -3195,9 +3194,9 @@ describe("settings and secrets routes", () => {
 	test("logs an unexpected re-check defect instead of letting it escape the background chain", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, {
+		const logged = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3225,9 +3224,9 @@ describe("settings and secrets routes", () => {
 	test("probes even when the registration rejects, so a status read sees a fresh report", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, {
+		const logged = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions, 
 			settingsStore,
 			secrets,
 			logger: new Logger("debug", (line) => lines.push(line), null),
@@ -3258,7 +3257,7 @@ describe("settings and secrets routes", () => {
 	test("keeps a settings write successful and the probe honest when Massed refuses the registration", async () => {
 		const pair = await makeControlKeyPair();
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
-		store.setKv(CONTROL_KEY_MARKER_KV_KEY, pair.publicKeyLine);
+		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		local.massed.sshKeysResult = [];
 		local.massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 
@@ -3298,7 +3297,7 @@ describe("settings and secrets routes", () => {
 describe("forced password change", () => {
 	test("blocks other actions until the password is changed", async () => {
 		const forced = await context.auth.createUser("forced", "initial-pw", false, true);
-		grantSession(store, forced.id, "forced-token");
+		grantSession(harness.sessions, forced.id, "forced-token");
 
 		const blocked = await context.router.handle(authed("forced-token", "/api/status"));
 		expect(blocked.status).toBe(403);
@@ -3322,7 +3321,7 @@ describe("forced password change", () => {
 			}),
 		);
 		expect(changed.status).toBe(200);
-		expect(store.getUser(forced.id)?.mustChangePassword).toBe(false);
+		expect(harness.accounts.getUser(forced.id)?.mustChangePassword).toBe(false);
 
 		const allowed = await context.router.handle(authed("forced-token", "/api/status"));
 		expect(allowed.status).toBe(200);
@@ -3348,7 +3347,7 @@ describe("control plane logs route", () => {
 		const logs = createLogBuffer();
 		const stdout: string[] = [];
 		const logger = new Logger("info", (line) => stdout.push(line), (line) => logs.record(line));
-		const wired = makeContext(store, { logs, logger });
+		const wired = makeContext(store, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
 		registerRoutes(wired.context.router);
 
 		wired.context.logger.warn("host push failed", { path: "/opt/tela-control", reason: "missing", token: "secret-token" });

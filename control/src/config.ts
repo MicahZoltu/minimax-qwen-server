@@ -15,6 +15,10 @@ export interface Paths {
 	outputs: string;
 	host: string;
 	dbPath: string;
+	runtimeConfigPath: string;
+	usersConfigPath: string;
+	telaApiKeyPath: string;
+	instancePath: string;
 }
 
 export interface LoadedConfig {
@@ -34,15 +38,20 @@ export function hostScriptPath(payloadDir: string, script: string): string {
 function resolvePaths(root: string): Paths {
 	const control = join(root, "control");
 	const data = "/data";
+	const secrets = "/secrets";
 	return {
 		root,
 		control,
 		data,
-		secrets: "/secrets",
+		secrets,
 		inputs: join(data, "inputs"),
 		outputs: join(data, "outputs"),
 		host: join(root, "host"),
 		dbPath: join(data, "control.sqlite"),
+		runtimeConfigPath: join(data, "config", "runtime.json"),
+		usersConfigPath: join(secrets, "users.json"),
+		telaApiKeyPath: join(secrets, "tela_api_key"),
+		instancePath: join(data, "instance.json"),
 	};
 }
 

@@ -37,7 +37,7 @@ import {
 	type Sleep,
 } from "../remote/ssh.ts";
 import { parseHuggingFaceLoraLink, type SettingsProvider } from "../settings.ts";
-import type { TelaApiKeys } from "../tela-api-key.ts";
+import type { TelaApiKey } from "../tela-api-key.ts";
 import type {
 	GpuSku,
 	HostDeliveryReconcile,
@@ -130,7 +130,7 @@ export interface ProvisionerDeps {
 	pollIntervalMs?: number;
 	maxLaunchAttempts?: number;
 	maxTeardownAttempts?: number;
-	telaApiKeys: TelaApiKeys;
+	telaApiKey: TelaApiKey;
 	hfTokenProvider: () => string | null;
 	hostDelivery: HostDelivery;
 	controlKeyRegistration: ControlKeyRegistrationState;
@@ -366,7 +366,7 @@ export class InstanceProvisioner implements Provisioner {
 	private readonly pollIntervalMs: number;
 	private readonly maxLaunchAttempts: number;
 	private readonly maxTeardownAttempts: number;
-	private readonly telaApiKeys: TelaApiKeys;
+	private readonly telaApiKey: TelaApiKey;
 	private readonly hfTokenProvider: () => string | null;
 	private readonly hostDelivery: HostDelivery;
 	private readonly controlKeyRegistration: ControlKeyRegistrationState;
@@ -398,7 +398,7 @@ export class InstanceProvisioner implements Provisioner {
 		this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 		this.maxLaunchAttempts = deps.maxLaunchAttempts ?? DEFAULT_MAX_LAUNCH_ATTEMPTS;
 		this.maxTeardownAttempts = deps.maxTeardownAttempts ?? DEFAULT_MAX_TEARDOWN_ATTEMPTS;
-		this.telaApiKeys = deps.telaApiKeys;
+		this.telaApiKey = deps.telaApiKey;
 		this.hfTokenProvider = deps.hfTokenProvider;
 		this.hostDelivery = deps.hostDelivery;
 		this.controlKeyRegistration = deps.controlKeyRegistration;
@@ -997,7 +997,7 @@ export class InstanceProvisioner implements Provisioner {
 	private hostSecrets(): HostSecrets {
 		return {
 			hfToken: this.hfTokenProvider(),
-			telaApiKey: this.telaApiKeys.ensureTelaApiKey(this.sessionId),
+			telaApiKey: this.telaApiKey.ensureTelaApiKey(),
 		};
 	}
 
@@ -1078,7 +1078,7 @@ export class InstanceProvisioner implements Provisioner {
 
 	// No stored Tela API key means the engine a live instance was started with cannot be reached with the key this control plane holds, which is what a control plane that lost its own state sees, so a caller holding one relaunches it through launchFresh: a refresh terminates running infrastructure and downloads the models again.
 	private hasTelaApiKey(): boolean {
-		return this.telaApiKeys.telaApiKey(this.sessionId) !== null;
+		return this.telaApiKey.telaApiKey() !== null;
 	}
 
 	private async launchFresh(reason: string, requestedRegion: string | undefined): Promise<InstanceRecord> {

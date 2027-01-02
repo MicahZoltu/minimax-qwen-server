@@ -1,3 +1,4 @@
+import type { AccountsStore } from "./accounts.ts";
 import type { Auth } from "./auth.ts";
 import { TRUST_PROXY, type Paths } from "./config.ts";
 import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants } from "./constants.ts";
@@ -40,6 +41,7 @@ export interface DispatcherHandle extends Dispatcher {
 
 export interface AppContext extends RouterContext {
 	settings: Settings;
+	accounts: AccountsStore;
 	constants: ControlConstants;
 	settingsStore: RuntimeSettingsStore;
 	secrets: SecretsStore;
@@ -80,6 +82,7 @@ export interface AppContext extends RouterContext {
 
 export interface AppContextDeps {
 	settings: Settings;
+	accounts: AccountsStore;
 	constants: ControlConstants;
 	settingsStore?: RuntimeSettingsStore;
 	secrets?: SecretsStore;
@@ -150,7 +153,7 @@ export function createContext(deps: AppContextDeps): AppContext {
 			keyName: deps.constants.massed.controlKeyName,
 			massed: deps.massed,
 			secrets,
-			kv: deps.store,
+			claim: settingsStore,
 			registration: deps.controlKeyRegistration,
 			logger: deps.logger,
 		}).finally(() => {

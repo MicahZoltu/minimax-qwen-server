@@ -157,8 +157,8 @@ export function registerSettings(router: Router<AppContext>): void {
 			const name = params.name ?? "";
 			if (!isSecretName(name)) return badRequest("unknown secret name");
 			ctx.secrets.remove(name);
-			// The marker records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone.
-			if (name === "sshPrivateKey") clearControlKeyMarker(ctx.store);
+			// The claim records the public line of the key the control plane generated, so deleting that key would leave an ownership claim over a key that is gone.
+			if (name === "sshPrivateKey") clearControlKeyMarker(ctx.settingsStore);
 			refreshPrerequisitesInBackground(ctx);
 			return json({ ok: true });
 		},

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { CONTROL_KEY_MARKER_KV_KEY, CONTROL_SSH_KEY_SUFFIX_ENV } from "../src/constants.ts";
+import { CONTROL_SSH_KEY_SUFFIX_ENV } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedPermissionError } from "../src/massed/types.ts";
 import {
@@ -98,15 +98,15 @@ function publicKeyLineMaterial(publicKeyLine: string): Buffer {
 	return encoded.subarray(keyOffset + 4, keyOffset + 4 + keyLength);
 }
 
-class FakeKv {
-	readonly values = new Map<string, string>();
+class FakeClaim {
+	line: string | null = null;
 
-	getKv(key: string): string | null {
-		return this.values.get(key) ?? null;
+	controlKeyPublicLine(): string | null {
+		return this.line;
 	}
 
-	setKv(key: string, value: string): void {
-		this.values.set(key, value);
+	setControlKeyPublicLine(line: string | null): void {
+		this.line = line;
 	}
 }
 
@@ -115,11 +115,11 @@ function makeLogger(): { logger: Logger; lines: string[] } {
 	return { logger: new Logger("debug", (line) => lines.push(line), null), lines };
 }
 
-function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, kv: FakeKv): {
+function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, claim: FakeClaim): {
 	keyName: string;
 	massed: FakeMassed;
 	secrets: MemorySecretsStore;
-	kv: FakeKv;
+	claim: FakeClaim;
 	registration: MutableControlKeyRegistrationState;
 	logger: Logger;
 	lines: string[];
@@ -129,7 +129,7 @@ function makeDeps(massed: FakeMassed, secrets: MemorySecretsStore, kv: FakeKv): 
 		keyName: KEY_NAME,
 		massed,
 		secrets,
-		kv,
+		claim,
 		registration: new MutableControlKeyRegistrationState(),
 		logger,
 		lines,
@@ -475,9 +475,9 @@ describe("first-run control-plane key registration", () => {
 	test("generates a key, records it, and registers it once", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		const stored = secrets.read("sshPrivateKey");
 		if (stored === null) throw new Error("expected a stored private key");
@@ -485,17 +485,17 @@ describe("first-run control-plane key registration", () => {
 		expect(massed.sshKeyCreations).toHaveLength(1);
 		expect(massed.sshKeyCreations[0]?.name).toBe(KEY_NAME);
 		expect(massed.sshKeyCreations[0]?.publicKey).toBe(publicKeyLineOf(stored) ?? "");
-		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(publicKeyLineOf(stored) ?? "");
+		expect(claim.controlKeyPublicLine()).toBe(publicKeyLineOf(stored) ?? "");
 	});
 
 	test("reuses the registered key on the next boot without registering it again", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const claim = new FakeClaim();
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const stored = secrets.read("sshPrivateKey");
 
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		expect(massed.sshKeyCreations).toHaveLength(1);
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
@@ -505,15 +505,15 @@ describe("first-run control-plane key registration", () => {
 		const massed = new FakeMassed();
 		massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const stored = secrets.read("sshPrivateKey");
 		expect(stored).not.toBeNull();
 		expect(massed.sshKeyCreations).toHaveLength(0);
 
 		massed.createSshKeyError = null;
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
 		expect(massed.sshKeyCreations).toHaveLength(1);
@@ -523,9 +523,9 @@ describe("first-run control-plane key registration", () => {
 	test("records the vendor refusal for the dashboard and clears it once the key registers", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 		const registration = new MutableControlKeyRegistrationState();
-		const deps = { ...makeDeps(massed, secrets, kv), registration };
+		const deps = { ...makeDeps(massed, secrets, claim), registration };
 		massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 
 		await ensureControlKey(deps);
@@ -540,8 +540,8 @@ describe("first-run control-plane key registration", () => {
 		const massed = new FakeMassed();
 		massed.createSshKeyError = new MassedPermissionError(403, "forbidden", "token lacks ssh key scope");
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		const deps = makeDeps(massed, secrets, kv);
+		const claim = new FakeClaim();
+		const deps = makeDeps(massed, secrets, claim);
 
 		await ensureControlKey(deps);
 
@@ -555,8 +555,8 @@ describe("first-run control-plane key registration", () => {
 		const massed = new FakeMassed();
 		massed.sshKeysResult = [{ id: "key-1", name: KEY_NAME, publicKey: "ssh-ed25519 AAAAdifferent" }];
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		const deps = makeDeps(massed, secrets, kv);
+		const claim = new FakeClaim();
+		const deps = makeDeps(massed, secrets, claim);
 
 		await ensureControlKey(deps);
 
@@ -572,8 +572,8 @@ describe("first-run control-plane key registration", () => {
 		const massed = new FakeMassed();
 		massed.sshKeysResult = [{ id: "key-1", name: KEY_NAME, publicKey: null }];
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		const deps = makeDeps(massed, secrets, kv);
+		const claim = new FakeClaim();
+		const deps = makeDeps(massed, secrets, claim);
 
 		await ensureControlKey(deps);
 
@@ -590,13 +590,13 @@ describe("first-run control-plane key registration", () => {
 	test("reuses a listing entry whose whitespace the vendor collapsed instead of registering a second time", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const claim = new FakeClaim();
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const own = publicKeyLineOf(secrets.read("sshPrivateKey") ?? "");
 		if (own === null) throw new Error("expected a readable stored key");
 		massed.sshKeysResult = [{ id: "key-1", name: "  tela  control ", publicKey: own }];
 
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		expect(massed.sshKeyCreations).toHaveLength(1);
 	});
@@ -604,12 +604,12 @@ describe("first-run control-plane key registration", () => {
 	test("registers nothing and logs nothing when Massed holds this control plane's own key", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const claim = new FakeClaim();
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const stored = secrets.read("sshPrivateKey");
 		const own = publicKeyLineOf(stored ?? "");
 		if (own === null) throw new Error("expected a readable stored key");
-		const deps = makeDeps(massed, secrets, kv);
+		const deps = makeDeps(massed, secrets, claim);
 
 		await ensureControlKey(deps);
 
@@ -621,13 +621,13 @@ describe("first-run control-plane key registration", () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
 		secrets.write("sshPrivateKey", OPENSSH_PRIVATE_KEY);
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		expect(secrets.read("sshPrivateKey")).toBe(`${OPENSSH_PRIVATE_KEY}\n`);
 		expect(massed.sshKeyCreations).toHaveLength(0);
-		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBeNull();
+		expect(claim.controlKeyPublicLine()).toBeNull();
 	});
 
 	test("propagates a failure the vendor did not report as a Massed error", async () => {
@@ -636,9 +636,9 @@ describe("first-run control-plane key registration", () => {
 			throw new TypeError("vendor client is broken");
 		};
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 
-		await expect(ensureControlKey(makeDeps(massed, secrets, kv))).rejects.toBeInstanceOf(TypeError);
+		await expect(ensureControlKey(makeDeps(massed, secrets, claim))).rejects.toBeInstanceOf(TypeError);
 		expect(massed.sshKeyCreations).toHaveLength(0);
 		expect(secrets.read("sshPrivateKey")).not.toBeNull();
 	});
@@ -646,12 +646,12 @@ describe("first-run control-plane key registration", () => {
 	test("leaves a key the operator replaced after the control plane generated one untouched", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const claim = new FakeClaim();
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		const replacement = OPENSSH_PRIVATE_KEY;
 		secrets.write("sshPrivateKey", replacement);
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 
 		expect(secrets.read("sshPrivateKey")).toBe(`${replacement}\n`);
 		expect(massed.sshKeyCreations).toHaveLength(1);
@@ -669,13 +669,13 @@ describe("control-plane key name", () => {
 	test("refuses a name outside the charset without calling the vendor", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
+		const claim = new FakeClaim();
 		let listings = 0;
 		massed.listSshKeys = async () => {
 			listings += 1;
 			return [];
 		};
-		const deps = { ...makeDeps(massed, secrets, kv), keyName: INVALID_KEY_NAME };
+		const deps = { ...makeDeps(massed, secrets, claim), keyName: INVALID_KEY_NAME };
 
 		await expect(ensureControlKey(deps)).rejects.toThrow();
 		expect(listings).toBe(0);
@@ -762,16 +762,16 @@ describe("control-plane key name suffix", () => {
 	test("registers the stored key under the new name when a suffix is introduced after it was registered", async () => {
 		const massed = new FakeMassed();
 		const secrets = new MemorySecretsStore();
-		const kv = new FakeKv();
-		await ensureControlKey(makeDeps(massed, secrets, kv));
+		const claim = new FakeClaim();
+		await ensureControlKey(makeDeps(massed, secrets, claim));
 		const stored = secrets.read("sshPrivateKey");
-		const marker = kv.getKv(CONTROL_KEY_MARKER_KV_KEY);
+		const marker = claim.controlKeyPublicLine();
 		if (marker === null) throw new Error("expected a recorded control-key public line");
 
-		await ensureControlKey({ ...makeDeps(massed, secrets, kv), keyName: SUFFIXED_KEY_NAME });
+		await ensureControlKey({ ...makeDeps(massed, secrets, claim), keyName: SUFFIXED_KEY_NAME });
 
 		expect(secrets.read("sshPrivateKey")).toBe(stored);
-		expect(kv.getKv(CONTROL_KEY_MARKER_KV_KEY)).toBe(marker);
+		expect(claim.controlKeyPublicLine()).toBe(marker);
 		expect(massed.sshKeyCreations).toEqual([
 			{ name: KEY_NAME, publicKey: marker },
 			{ name: SUFFIXED_KEY_NAME, publicKey: marker },

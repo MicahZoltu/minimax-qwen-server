@@ -20,8 +20,8 @@ function submit(overrides: Partial<NewJob> = {}): string {
 
 beforeEach(() => {
 	db = Store.open(":memory:");
-	alice = db.createUser({ username: "alice", passwordHash: "h" }).id;
-	bob = db.createUser({ username: "bob", passwordHash: "h" }).id;
+	alice = 1;
+	bob = 2;
 	store = new DbQueueStore(db);
 });
 
@@ -111,10 +111,6 @@ describe("queue lifecycle", () => {
 		expect(store.claimNext()).toBeNull();
 	});
 
-	test("resolves usernames and falls back for unknown ids", () => {
-		expect(store.username(alice)).toBe("alice");
-		expect(store.username(999)).toBe("user-999");
-	});
 });
 
 describe("per-user tagging and filters", () => {

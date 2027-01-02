@@ -1,27 +1,28 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Auth, hashToken } from "../src/auth.ts";
-import type { AuthConfig } from "../src/auth.ts";
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { AccountsStore } from "../src/accounts.ts";
+import { Auth, hashToken, type AuthConfig } from "../src/auth.ts";
+import { createLoginAttempts, type LoginAttempts } from "../src/login-attempts.ts";
 import { Semaphore } from "../src/semaphore.ts";
-import { Store } from "../src/db.ts";
-import { immediateSleep } from "./fakes.ts";
+import { createSessionStore, type SessionStore } from "../src/sessions.ts";
+import { immediateSleep, makeAccountsStore } from "./fakes.ts";
 
-let store: Store;
+let accounts: AccountsStore;
+let sessions: SessionStore;
+let loginAttempts: LoginAttempts;
 
-function makeAuth(overrides: Partial<AuthConfig> = {}): Auth {
+function makeAuth(overrides: Partial<AuthConfig> = {}, now: () => number = () => Date.now()): Auth {
 	const config: AuthConfig = {
 		sessionHours: 1,
 		maxLoginAttempts: 5,
 		lockoutMinutes: 15,
 	};
-	return new Auth(store, { ...config, ...overrides });
+	return new Auth({ accounts, sessions, loginAttempts, now, config: { ...config, ...overrides } });
 }
 
 beforeEach(() => {
-	store = Store.open(":memory:");
-});
-
-afterEach(() => {
-	store.close();
+	accounts = makeAccountsStore();
+	sessions = createSessionStore({ now: () => Date.now() });
+	loginAttempts = createLoginAttempts({ now: () => Date.now() });
 });
 
 describe("createUser", () => {
@@ -33,7 +34,7 @@ describe("createUser", () => {
 		expect(user.disabled).toBe(false);
 		expect("passwordHash" in user).toBe(false);
 
-		const stored = store.getUserByUsername("alice");
+		const stored = accounts.getUserByUsername("alice");
 		expect(stored).not.toBeNull();
 		expect(stored?.passwordHash).not.toBe("secret");
 		expect(stored?.passwordHash.startsWith("scrypt$")).toBe(true);
@@ -51,7 +52,7 @@ describe("createUser", () => {
 		const auth = makeAuth();
 		const user = await auth.createUser("  dave  ", "pw");
 		expect(user.username).toBe("dave");
-		expect(store.getUserByUsername("dave")?.id).toBe(user.id);
+		expect(accounts.getUserByUsername("dave")?.id).toBe(user.id);
 	});
 });
 
@@ -79,8 +80,8 @@ describe("verifyLogin", () => {
 		await auth.createUser("alice", "secret");
 		const result = await auth.verifyLogin("alice", "secret", "1.1.1.1");
 		if (!("token" in result)) throw new Error("expected a token");
-		expect(store.getSession(result.token)).toBeNull();
-		expect(store.getSession(hashToken(result.token))).not.toBeNull();
+		expect(sessions.get(result.token)).toBeNull();
+		expect(sessions.get(hashToken(result.token))).not.toBeNull();
 	});
 
 	test("keeps sessions independent across users", async () => {
@@ -106,7 +107,7 @@ describe("verifyLogin", () => {
 	});
 
 	test("treats a stored hash with malformed scrypt parameters as an invalid login", async () => {
-		store.createUser({
+		accounts.createUser({
 			username: "broken",
 			passwordHash: "scrypt$3$8$1$00112233445566778899aabbccddeeff$deadbeef",
 		});
@@ -117,7 +118,7 @@ describe("verifyLogin", () => {
 	test("refuses disabled users", async () => {
 		const auth = makeAuth();
 		const user = await auth.createUser("alice", "secret");
-		store.updateUser(user.id, { disabled: true });
+		accounts.updateUser(user.id, { disabled: true });
 		expect(await auth.verifyLogin("alice", "secret", "1.1.1.1")).toEqual({ error: "invalid" });
 	});
 
@@ -125,10 +126,10 @@ describe("verifyLogin", () => {
 		const auth = makeAuth();
 		await auth.createUser("alice", "secret");
 		await auth.verifyLogin("alice", "wrong", "1.1.1.1");
-		expect(store.getLoginAttempts("1.1.1.1").count).toBe(1);
+		expect(loginAttempts.get("1.1.1.1").count).toBe(1);
 		const result = await auth.verifyLogin("alice", "secret", "1.1.1.1");
 		expect("token" in result).toBe(true);
-		expect(store.getLoginAttempts("1.1.1.1").count).toBe(0);
+		expect(loginAttempts.get("1.1.1.1").count).toBe(0);
 	});
 
 	test("locks out the client key after the maximum attempts", async () => {
@@ -143,7 +144,7 @@ describe("verifyLogin", () => {
 
 	test("expires sessions by the configured lifetime", async () => {
 		let now = 1_000_000;
-		const auth = makeAuth({ sessionHours: 1, now: () => now });
+		const auth = makeAuth({ sessionHours: 1 }, () => now);
 		await auth.createUser("alice", "secret");
 		const result = await auth.verifyLogin("alice", "secret", "1.1.1.1");
 		if (!("token" in result)) throw new Error("expected a token");
@@ -152,6 +153,20 @@ describe("verifyLogin", () => {
 		expect(await auth.validate(result.token)).toBeNull();
 		expect(auth.expiry(result.token)).toBeNull();
 	});
+
+	test("ends every session an account holds when an administrator resets it", async () => {
+		const auth = makeAuth();
+		const alice = await auth.createUser("alice", "secret");
+		const bob = await auth.createUser("bob", "secret");
+		const aliceLogin = await auth.verifyLogin("alice", "secret", "k1");
+		const bobLogin = await auth.verifyLogin("bob", "secret", "k2");
+		if (!("token" in aliceLogin) || !("token" in bobLogin)) throw new Error("expected tokens");
+
+		auth.deleteUserSessions(alice.id);
+
+		expect(await auth.validate(aliceLogin.token)).toBeNull();
+		expect((await auth.validate(bobLogin.token))?.id).toBe(bob.id);
+	});
 });
 
 describe("admin bootstrap", () => {
@@ -159,9 +174,9 @@ describe("admin bootstrap", () => {
 		const auth = makeAuth();
 		const created = await auth.bootstrapAdmin("pw");
 		expect(created).toMatchObject({ user: { username: "admin", isAdmin: true } });
-		expect(store.getUserByUsername("admin")?.mustChangePassword).toBe(true);
+		expect(accounts.getUserByUsername("admin")?.mustChangePassword).toBe(true);
 		expect(await auth.bootstrapAdmin("other")).toBeNull();
-		expect(store.listUsers().map((user) => user.username)).toEqual(["admin"]);
+		expect(accounts.listUsers().map((user) => user.username)).toEqual(["admin"]);
 	});
 
 	test("generates a random password when none is supplied", async () => {
@@ -174,7 +189,7 @@ describe("admin bootstrap", () => {
 	test("changes the password and clears the must-change flag", async () => {
 		const auth = makeAuth();
 		await auth.bootstrapAdmin("initial-pw");
-		const admin = store.getUserByUsername("admin");
+		const admin = accounts.getUserByUsername("admin");
 		if (admin === null) throw new Error("admin missing");
 
 		expect(await auth.changePassword(admin.id, "wrong", "new-password")).toEqual({
@@ -186,7 +201,7 @@ describe("admin bootstrap", () => {
 		expect(await auth.changePassword(admin.id, "initial-pw", "new-password")).toEqual({
 			ok: true,
 		});
-		expect(store.getUser(admin.id)?.mustChangePassword).toBe(false);
+		expect(accounts.getUser(admin.id)?.mustChangePassword).toBe(false);
 		expect("token" in (await auth.verifyLogin("admin", "new-password", "1.1.1.1"))).toBe(true);
 	});
 });

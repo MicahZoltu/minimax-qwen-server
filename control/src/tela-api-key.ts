@@ -1,47 +1,55 @@
-// The engine API key is the one credential the control plane keeps in its own store instead of in `/secrets`: the engine is started with it, every adapter presents it over the tunnel, and both must be the same value across a control-plane restart, so it is stored per session and handed out from one place.
-export interface TelaApiKeys {
-	// The stored key for a session, or null when this control plane holds none, so a caller deciding whether a running instance can still be used reads the answer that was stored rather than minting a key the engine never saw.
-	telaApiKey(sessionId: string): string | null;
-	ensureTelaApiKey(sessionId: string): string;
+import type { ConfigFileAccess } from "./config-files.ts";
+
+// The engine API key is one credential per deployment: the engine is started with it and every adapter presents it over the tunnel, so it is deployment configuration rather than session state and an instance adopted after a control-plane restart stays reachable.
+export interface TelaApiKey {
+	// The key this deployment holds, or null when it holds none yet, so a caller deciding whether a running instance can still be used reads the stored answer rather than minting a key the engine never saw.
+	telaApiKey(): string | null;
+	// The key a launch starts the engine with: the held one, or a freshly minted one written to its file.
+	ensureTelaApiKey(): string;
 }
 
 export interface TelaApiKeyOptions {
-	load: (sessionId: string) => string | null;
-	save: (sessionId: string, apiKey: string) => void;
+	path: string;
+	files: ConfigFileAccess;
 	randomKey: () => string;
 }
 
-class StoredTelaApiKeys implements TelaApiKeys {
-	private readonly load: (sessionId: string) => string | null;
-	private readonly save: (sessionId: string, apiKey: string) => void;
-	private readonly randomKey: () => string;
-	private readonly cache = new Map<string, string>();
+const ENGINE_API_KEY_SHAPE = /^[0-9a-fA-F]{64}$/;
 
-	constructor(options: TelaApiKeyOptions) {
-		this.load = options.load;
-		this.save = options.save;
-		this.randomKey = options.randomKey;
+// The file is read once at boot and written through on change, so deleting it rotates the key at the next boot: this process keeps its held key so a live instance stays reachable, and a launch that finds none mints one.
+class StoredTelaApiKey implements TelaApiKey {
+	private key: string | null;
+
+	constructor(private readonly options: TelaApiKeyOptions) {
+		const stored = options.files.readText(options.path);
+		if (stored === null) {
+			this.key = null;
+			return;
+		}
+		// A key of the wrong shape is refused here rather than failing every engine request later, and the message names the file and the rule without echoing what it holds.
+		const key = stored.trim();
+		if (!ENGINE_API_KEY_SHAPE.test(key)) {
+			throw new Error(`the engine API key at ${options.path} must be 64 hexadecimal characters`);
+		}
+		this.key = key;
 	}
 
-	telaApiKey(sessionId: string): string | null {
-		const cached = this.cache.get(sessionId);
-		if (cached !== undefined) return cached;
-		const stored = this.load(sessionId);
-		if (stored === null || stored.length === 0) return null;
-		this.cache.set(sessionId, stored);
-		return stored;
+	telaApiKey(): string | null {
+		return this.key;
 	}
 
-	ensureTelaApiKey(sessionId: string): string {
-		const stored = this.telaApiKey(sessionId);
-		if (stored !== null) return stored;
-		const apiKey = this.randomKey();
-		this.save(sessionId, apiKey);
-		this.cache.set(sessionId, apiKey);
-		return apiKey;
+	ensureTelaApiKey(): string {
+		if (this.key !== null) return this.key;
+		const minted = this.options.randomKey();
+		if (!ENGINE_API_KEY_SHAPE.test(minted)) {
+			throw new Error("the minted engine API key must be 64 hexadecimal characters");
+		}
+		this.options.files.writeTextAtomic(this.options.path, `${minted}\n`);
+		this.key = minted;
+		return minted;
 	}
 }
 
-export function createTelaApiKeys(options: TelaApiKeyOptions): TelaApiKeys {
-	return new StoredTelaApiKeys(options);
+export function createTelaApiKey(options: TelaApiKeyOptions): TelaApiKey {
+	return new StoredTelaApiKey(options);
 }

@@ -57,6 +57,8 @@ export interface DispatcherConfig {
 
 export interface DispatcherDeps {
 	store: QueueStore;
+	// The account directory an output event names its owner from.
+	accounts: { username(userId: number): string };
 	admission: Admission;
 	adapters: AdapterRegistry;
 	instance: InstanceState;
@@ -94,6 +96,7 @@ interface ActiveRun {
 
 export class QueueDispatcher implements Dispatcher {
 	private readonly store: QueueStore;
+	private readonly accounts: { username(userId: number): string };
 	private readonly admission: Admission;
 	private readonly adapters: AdapterRegistry;
 	private readonly instance: InstanceState;
@@ -119,6 +122,7 @@ export class QueueDispatcher implements Dispatcher {
 
 	constructor(deps: DispatcherDeps) {
 		this.store = deps.store;
+		this.accounts = deps.accounts;
 		this.admission = deps.admission;
 		this.adapters = deps.adapters;
 		this.instance = deps.instance;
@@ -561,7 +565,7 @@ export class QueueDispatcher implements Dispatcher {
 		for (const output of outputs) {
 			this.emit({
 				type: "output.updated",
-				output: outputView(output, this.store.username(output.ownerUserId)),
+				output: outputView(output, this.accounts.username(output.ownerUserId)),
 			});
 		}
 		this.release(run);

@@ -1,5 +1,4 @@
-import { CONTROL_KEY_MARKER_KV_KEY } from "./constants.ts";
-import { parseJsonText } from "./json.ts";
+import { createConfigDocument, type ConfigFileAccess } from "./config-files.ts";
 import { controlledPublicKeyLine, publicKeyLineOf } from "./provisioner/control-key.ts";
 import { secretPath, type SecretsStore } from "./secrets.ts";
 import type {
@@ -11,8 +10,6 @@ import type {
 	TelaRuntimeSettings,
 	WebRuntimeSettings,
 } from "./types.ts";
-
-export const SETTINGS_KV_KEY = "runtime.settings";
 
 const PUBLIC_ORIGIN_MESSAGE = "must be an absolute http or https origin";
 
@@ -400,61 +397,97 @@ export function mergeSettings(
 	};
 }
 
-export interface SettingsKvStore {
-	getKv(key: string): string | null;
-	setKv(key: string, value: string): void;
+export interface RuntimeConfigDocument {
+	runtime: RuntimeSettings;
+	// The public line of the private key the control plane generated itself: a stored key whose derived line matches it is this control plane's own, and any other stored key belongs to the operator. It lives in this document so no settings write can claim or drop ownership of a stored key.
+	controlKeyPublicLine: string | null;
 }
 
-export class DbSettingsStore implements RuntimeSettingsStore {
-	private cache: RuntimeSettings;
-
-	constructor(
-		private readonly store: SettingsKvStore,
-		private readonly secrets: SecretsStore,
-		private readonly secretsDir: string,
-		seed: RuntimeSettings,
-	) {
-		const existing = store.getKv(SETTINGS_KV_KEY);
-		if (existing === null) {
-			const seeded = validateRuntimeSettings(seed, seed);
-			store.setKv(SETTINGS_KV_KEY, JSON.stringify(seeded));
-			this.cache = seeded;
-			return;
-		}
-		const parsed = parseJsonText(existing);
-		if (parsed.kind === "not-json") {
-			throw new Error(`stored runtime settings are not valid JSON: ${parsed.description}`);
-		}
-		this.cache = validateRuntimeSettings(parsed.value, seed);
-	}
-
-	runtime(): RuntimeSettings {
-		return this.cache;
-	}
-
-	get(): Settings {
-		return mergeSettings(
-			this.cache,
-			this.secrets,
-			this.secretsDir,
-			this.store.getKv(CONTROL_KEY_MARKER_KV_KEY),
-		);
-	}
-
-	update(patch: unknown): RuntimeSettings {
-		const next = validateRuntimeSettings(patch, this.cache);
-		this.store.setKv(SETTINGS_KV_KEY, JSON.stringify(next));
-		this.cache = next;
-		return next;
-	}
+// A blank claim names no key, which is what clearing it by hand leaves behind, so it reads back as no claim rather than failing the boot.
+function optionalClaim(value: unknown): string | null {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "string") throw new Error("settings.controlKeyPublicLine must be a string or null");
+	return value.trim() === "" ? null : value;
 }
 
+export function validateRuntimeConfigDocument(
+	input: unknown,
+	defaults: RuntimeSettings,
+): RuntimeConfigDocument {
+	const record = requireRecord(input, "settings");
+	return {
+		runtime: validateRuntimeSettings(input, defaults),
+		controlKeyPublicLine: optionalClaim(record.controlKeyPublicLine),
+	};
+}
+
+export function runtimeConfigDocumentText(document: RuntimeConfigDocument): string {
+	return `${JSON.stringify({ ...document.runtime, controlKeyPublicLine: document.controlKeyPublicLine }, null, "\t")}\n`;
+}
+
+export interface RuntimeSettingsStore extends SettingsProvider {
+	runtime(): RuntimeSettings;
+	update(patch: unknown): RuntimeSettings;
+	controlKeyPublicLine(): string | null;
+	setControlKeyPublicLine(line: string | null): void;
+}
+
+export interface RuntimeSettingsStoreOptions {
+	path: string;
+	files: ConfigFileAccess;
+	secrets: SecretsStore;
+	secretsDir: string;
+	defaults: RuntimeSettings;
+}
+
+export function createRuntimeSettingsStore(options: RuntimeSettingsStoreOptions): RuntimeSettingsStore {
+	const document = createConfigDocument<RuntimeConfigDocument>(
+		{
+			path: options.path,
+			label: "runtime settings",
+			seed: () => ({
+				runtime: validateRuntimeSettings(options.defaults, options.defaults),
+				controlKeyPublicLine: null,
+			}),
+			validate: (value) => validateRuntimeConfigDocument(value, options.defaults),
+			serialize: runtimeConfigDocumentText,
+		},
+		options.files,
+	);
+	let current = document.load();
+	const save = (next: RuntimeConfigDocument): void => {
+		document.save(next);
+		current = next;
+	};
+	return {
+		runtime: () => current.runtime,
+		get: () =>
+			mergeSettings(current.runtime, options.secrets, options.secretsDir, current.controlKeyPublicLine),
+		update(patch) {
+			const runtime = validateRuntimeSettings(patch, current.runtime);
+			// The ownership claim rides the same document and is carried over unchanged, so a settings write can neither claim a stored key nor drop the claim on it.
+			save({ runtime, controlKeyPublicLine: current.controlKeyPublicLine });
+			return runtime;
+		},
+		controlKeyPublicLine: () => current.controlKeyPublicLine,
+		setControlKeyPublicLine(line) {
+			save({ runtime: current.runtime, controlKeyPublicLine: line });
+		},
+	};
+}
+
+// The claim is not part of the fixed settings a caller hands in, so a static store keeps it in memory for the boot that records one.
 export function staticSettingsStore(settings: Settings): RuntimeSettingsStore {
+	let controlKeyPublicLine: string | null = null;
 	return {
 		get: () => settings,
 		runtime: () => runtimeFromSettings(settings),
 		update: () => {
 			throw new Error("settings store is read-only");
+		},
+		controlKeyPublicLine: () => controlKeyPublicLine,
+		setControlKeyPublicLine: (line) => {
+			controlKeyPublicLine = line;
 		},
 	};
 }

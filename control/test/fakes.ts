@@ -1,8 +1,12 @@
 import { join } from "node:path";
+import { createAccountsStore, type AccountsStore } from "../src/accounts.ts";
 import { Auth, hashToken } from "../src/auth.ts";
+import type { ConfigFileAccess } from "../src/config-files.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
 import type { Store } from "../src/db.ts";
+import { createLoginAttempts } from "../src/login-attempts.ts";
+import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
 import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
@@ -10,13 +14,14 @@ import { DbQueueStore } from "../src/queue/store.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import { CONTROL_KEY_MARKER_KV_KEY, controlConstants, type ControlConstants } from "../src/constants.ts";
+import { controlConstants, type ControlConstants } from "../src/constants.ts";
 import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
 } from "../src/provisioner/control-key.ts";
 import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
+import { createRuntimeSettingsStore, defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
 import type { FileAccess, FileResult } from "../src/router.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
@@ -61,16 +66,58 @@ const CONTROL_DIR = join(import.meta.dir, "..");
 export const WEB_DIR = join(CONTROL_DIR, "src", "web");
 
 export function makePaths(tmp: string): Paths {
+	const data = join(tmp, "data");
+	const secrets = join(tmp, "secrets");
 	return {
 		root: join(CONTROL_DIR, ".."),
 		control: CONTROL_DIR,
-		data: join(tmp, "data"),
-		secrets: join(tmp, "secrets"),
+		data,
+		secrets,
 		inputs: join(tmp, "inputs"),
 		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
 		dbPath: join(tmp, "control.sqlite"),
+		runtimeConfigPath: join(data, "config", "runtime.json"),
+		usersConfigPath: join(secrets, "users.json"),
+		telaApiKeyPath: join(secrets, "tela_api_key"),
+		instancePath: join(data, "instance.json"),
 	};
+}
+
+// The filesystem stand-in the configuration files are written through in memory, keyed by the path each file lives at.
+export interface MemoryConfigFiles extends ConfigFileAccess {
+	files: Map<string, string>;
+}
+
+export function makeConfigFiles(): MemoryConfigFiles {
+	const files = new Map<string, string>();
+	return {
+		files,
+		readText: (path) => files.get(path) ?? null,
+		writeTextAtomic: (path, contents) => {
+			files.set(path, contents);
+		},
+	};
+}
+
+export function makeAccountsStore(
+	files: ConfigFileAccess = makeConfigFiles(),
+	now: () => number = () => Date.now(),
+): AccountsStore {
+	return createAccountsStore({ path: makePaths("/control-test").usersConfigPath, files, now });
+}
+
+export function makeRuntimeSettingsStore(
+	files: ConfigFileAccess = makeConfigFiles(),
+	secrets: MemorySecretsStore = new MemorySecretsStore(),
+): RuntimeSettingsStore {
+	return createRuntimeSettingsStore({
+		path: makePaths("/control-test").runtimeConfigPath,
+		files,
+		secrets,
+		secretsDir: makePaths("/control-test").secrets,
+		defaults: defaultRuntimeSettings(),
+	});
 }
 
 // The public line of the key a test's control plane owns; a vendor listing that holds this key under the control-plane name is the one a launch can attach.
@@ -143,22 +190,22 @@ export function makeConstants(overrides: Partial<ControlConstants> = {}): Contro
 // A generated control-plane key pair is only reachable through the first boot that creates it, so a test that needs one lets that boot run and reads back the private PEM it stored and the public line it recorded beside it.
 export async function makeControlKeyPair(): Promise<{ privateKeyPem: string; publicKeyLine: string }> {
 	const secrets = new MemorySecretsStore();
-	const kvValues = new Map<string, string>();
+	let claim: string | null = null;
 	await ensureControlKey({
 		keyName: makeConstants().massed.controlKeyName,
 		massed: new FakeMassed(),
 		secrets,
-		kv: {
-			getKv: (key: string): string | null => kvValues.get(key) ?? null,
-			setKv: (key: string, value: string): void => {
-				kvValues.set(key, value);
+		claim: {
+			controlKeyPublicLine: (): string | null => claim,
+			setControlKeyPublicLine: (line: string | null): void => {
+				claim = line;
 			},
 		},
 		registration: new MutableControlKeyRegistrationState(),
 		logger: new Logger("error", () => {}, null),
 	});
 	const privateKeyPem = secrets.read("sshPrivateKey");
-	const publicKeyLine = kvValues.get(CONTROL_KEY_MARKER_KV_KEY) ?? "";
+	const publicKeyLine = claim ?? "";
 	if (privateKeyPem === null || publicKeyLine === "") {
 		throw new Error("the first boot stored no control-plane key pair");
 	}
@@ -675,6 +722,8 @@ export class RecordingFetch {
 
 export interface Harness {
 	context: AppContext;
+	accounts: AccountsStore;
+	sessions: SessionStore;
 	massed: FakeMassed;
 	billing: FakeBilling;
 	ssh: FakeSsh;
@@ -693,7 +742,7 @@ export interface Harness {
 
 export function makeContext(
 	store: Store,
-	overrides: Partial<AppContextDeps> = {},
+	overrides: Partial<AppContextDeps> & { sessions?: SessionStore } = {},
 ): Harness {
 	const massed = new FakeMassed();
 	const billing = new FakeBilling();
@@ -710,8 +759,12 @@ export function makeContext(
 	const fetch = new FakeFetch();
 	const files = new FakeFileAccess();
 	const sse = new SseHubImpl();
+	const accounts = overrides.accounts ?? makeAccountsStore();
+	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
+	const loginAttempts = createLoginAttempts({ now: () => Date.now() });
 	const context = createContext({
 		settings: makeSettings(),
+		accounts,
 		constants: makeConstants(),
 		paths: makePaths("/tmp/control-test"),
 		webDir: WEB_DIR,
@@ -719,7 +772,13 @@ export function makeContext(
 		logger: new Logger("error", () => {}, null),
 		logs: createLogBuffer(),
 		store,
-		auth: new Auth(store, { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 }),
+		auth: new Auth({
+			accounts,
+			sessions,
+			loginAttempts,
+			now: () => Date.now(),
+			config: { sessionHours: 1, maxLoginAttempts: 5, lockoutMinutes: 15 },
+		}),
 		sse,
 		massed,
 		billing,
@@ -741,6 +800,8 @@ export function makeContext(
 	});
 	return {
 		context,
+		accounts,
+		sessions,
 		massed,
 		billing,
 		ssh,
@@ -758,8 +819,8 @@ export function makeContext(
 	};
 }
 
-export function grantSession(store: Store, userId: number, token: string): void {
-	store.createSession(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
+export function grantSession(sessions: SessionStore, userId: number, token: string): void {
+	sessions.create(hashToken(token), userId, new Date(Date.now() + 3_600_000).toISOString());
 }
 
 export function enqueueJob(store: Store, ownerUserId: number, model: ModelId = "tela"): Job {

@@ -62,10 +62,10 @@ export function registerJobs(router: Router<AppContext>): void {
 			if (!isOneOf(model, MODEL_IDS)) return badRequest("unknown model");
 			filter.model = model;
 		}
-		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.store, url.searchParams.get("owner")));
+		const owner = narrowOwnerFilter(requireUser(info), parseOwnerFilter(ctx.accounts, url.searchParams.get("owner")));
 		if (owner.kind === "none") return json({ jobs: [], items: [] });
 		if (owner.kind === "owner") filter.ownerUserId = owner.ownerUserId;
-		const jobs = ctx.queue.list(filter).map((job) => toJobView(ctx.store, job));
+		const jobs = ctx.queue.list(filter).map((job) => toJobView(ctx.store, ctx.accounts, job));
 		return json({ jobs, items: jobs });
 	});
 
@@ -73,7 +73,7 @@ export function registerJobs(router: Router<AppContext>): void {
 		const job = ctx.queue.get(params.id ?? "");
 		if (job === null) return notFound("job not found");
 		if (!reachesOwner(requireUser(info), job.ownerUserId)) return forbidden("not the job owner");
-		return json(toJobView(ctx.store, job));
+		return json(toJobView(ctx.store, ctx.accounts, job));
 	});
 
 	router.add("GET", "/api/jobs/:id/log", (_req, params, ctx, info) => {
@@ -91,7 +91,7 @@ export function registerJobs(router: Router<AppContext>): void {
 		if (outcome === "finished") return conflict("job already finished");
 		if (outcome === "stopping") return conflict("job is still running");
 		const updated = ctx.queue.get(job.id);
-		return json({ job: updated === null ? null : toJobView(ctx.store, updated) });
+		return json({ job: updated === null ? null : toJobView(ctx.store, ctx.accounts, updated) });
 	});
 
 	router.add("POST", "/api/jobs/:id/requeue", async (_req, params, ctx, info) => {
@@ -106,7 +106,7 @@ export function registerJobs(router: Router<AppContext>): void {
 			return json(
 				{
 					error: outcome.job.error ?? "attempt cap reached; job failed",
-					job: toJobView(ctx.store, outcome.job),
+					job: toJobView(ctx.store, ctx.accounts, outcome.job),
 				},
 				409,
 			);
@@ -114,6 +114,6 @@ export function registerJobs(router: Router<AppContext>): void {
 		if (outcome.kind === "refused") return conflict("the job already reached a terminal status");
 		touch(info, "submit", ctx.watchdog);
 		void ctx.dispatcher.pump();
-		return json({ job: toJobView(ctx.store, outcome.job) });
+		return json({ job: toJobView(ctx.store, ctx.accounts, outcome.job) });
 	});
 }
