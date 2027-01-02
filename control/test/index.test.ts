@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { AccountsStore } from "../src/accounts.ts";
 import { Auth, hashToken } from "../src/auth.ts";
-import { Store } from "../src/db.ts";
 import { createLoginAttempts } from "../src/login-attempts.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
 import { buildApp, type AppDeps } from "../src/index.ts";
@@ -44,7 +43,6 @@ import {
 	WEB_DIR,
 } from "./fakes.ts";
 
-let store: Store;
 let jobs: JobStore;
 
 interface Built {
@@ -78,7 +76,6 @@ function makeDeps(overrides: Partial<AppDeps> = {}): Built {
 		webDir: WEB_DIR,
 		logger: new Logger("error", () => {}, null),
 		logs: createLogBuffer(),
-		store,
 		auth: new Auth({
 			accounts,
 			sessions,
@@ -122,12 +119,7 @@ function sshKeyItem(report: PrerequisiteReport | null): { ok: boolean; detail: s
 }
 
 beforeEach(() => {
-	store = Store.open(":memory:");
 	jobs = createJobStore({ now: () => Date.now() });
-});
-
-afterEach(() => {
-	store.close();
 });
 
 describe("buildApp wiring", () => {
@@ -192,29 +184,6 @@ describe("buildApp wiring", () => {
 		const { deps } = makeDeps();
 		await buildApp(deps);
 		expect(jobs.get(job.id)?.status).toBe("interrupted");
-	});
-
-	test("reconciles available outputs with missing files on boot", async () => {
-		const user = { id: 1 };
-		const job = jobs.enqueue({ ownerUserId: user.id, model: "tela", kind: "t2va", params: {} });
-		jobs.settle(job.id, "completed");
-		const output = store.upsertOutput({
-			jobId: job.id,
-			ownerUserId: user.id,
-			model: "tela",
-			filename: "gone.mp4",
-			mime: "video/mp4",
-			sizeBytes: 4,
-			state: "available",
-			localPath: "/control-test/outputs/gone.mp4",
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		const { deps } = makeDeps({ files: new FakeFileAccess() });
-		await buildApp(deps);
-
-		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(jobs.get(job.id)?.status).toBe("completed");
 	});
 
 	test("presents the deployment's stored engine api key to the engine health probe after a restart", async () => {

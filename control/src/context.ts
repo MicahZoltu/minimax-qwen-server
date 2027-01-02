@@ -2,7 +2,7 @@ import type { AccountsStore } from "./accounts.ts";
 import type { Auth } from "./auth.ts";
 import { TRUST_PROXY, type Paths } from "./config.ts";
 import { TELA_SUBMISSION_LIMIT, TELA_SUBMISSION_WINDOW_MS, type ControlConstants } from "./constants.ts";
-import type { Store } from "./db.ts";
+import type { ContentProxy } from "./content-proxy.ts";
 import type { JobStore } from "./jobs.ts";
 import { errorMessage, type Logger } from "./logger.ts";
 import type { LogBuffer } from "./log-buffer.ts";
@@ -51,7 +51,6 @@ export interface AppContext extends RouterContext {
 	files: FileAccess;
 	logger: Logger;
 	logs: LogBuffer;
-	store: Store;
 	// The staged media bytes a job still needs, held beside the jobs that name them so a settled job releases them.
 	stagedInputs: StagedInputBytes;
 	auth: Auth;
@@ -69,6 +68,7 @@ export interface AppContext extends RouterContext {
 	provisioner: Provisioner;
 	watchdog: Watchdog;
 	engine: EngineHealthProbe;
+	contentProxy: ContentProxy;
 	prerequisites: PrerequisiteState;
 	// Both submission paths draw on this one window, so a user cannot enqueue past the cap by switching from the façade to the session route.
 	submissions: SubmissionWindow;
@@ -94,7 +94,6 @@ export interface AppContextDeps {
 	files: FileAccess;
 	logger: Logger;
 	logs: LogBuffer;
-	store: Store;
 	stagedInputs: StagedInputBytes;
 	auth: Auth;
 	sse: SseHub;
@@ -110,6 +109,7 @@ export interface AppContextDeps {
 	provisioner: Provisioner;
 	watchdog: Watchdog;
 	engine: EngineHealthProbe;
+	contentProxy: ContentProxy;
 	prerequisites: PrerequisiteState;
 	controlKeyRegistration: ControlKeyRegistrationState;
 	submissions?: SubmissionWindow;

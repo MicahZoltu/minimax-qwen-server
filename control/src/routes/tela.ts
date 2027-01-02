@@ -5,22 +5,17 @@ import { MAX_TELA_BODY_BYTES } from "../constants.ts";
 import { parseJsonText } from "../json.ts";
 import { errorMessage } from "../logger.ts";
 import { TELA_MODEL } from "../model-identity.ts";
-import { redactText } from "../redaction.ts";
 import { json, matchRoute, readTextLimited, requestUrl, splitPath } from "../router.ts";
 import { Semaphore } from "../semaphore.ts";
 import { parseTelaRequest, type StagedInputDraft } from "../tela-request.ts";
 import type { Job, JobStatus, User } from "../types.ts";
+import { outputOfJob } from "../outputs.ts";
 import {
 	bearerToken,
 	cancelJob,
-	deleteStoredOutput,
 	emitQueue,
 	isRecord,
-	openOutputStream,
-	outputDownloadHeaders,
 	queueAtCapacity,
-	reachesOwner,
-	resolveOutputForContent,
 } from "./shared.ts";
 import { submitJob } from "./submission.ts";
 
@@ -282,7 +277,7 @@ async function getVideo(
 }
 
 async function getVideoContent(
-	_req: Request,
+	req: Request,
 	params: Record<string, string>,
 	ctx: AppContext,
 	user: User,
@@ -295,39 +290,33 @@ async function getVideoContent(
 	if (telaStatusOf(job.status) !== "completed") {
 		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still rendering");
 	}
-	// A completed job without a collected output will not become ready on its own, so it answers as unavailable rather than as still collecting and sends a poller round again.
-	if (job.outputId === null) {
-		return errorEnvelope(400, "video_failed", "video_failed", "no collected video is available");
-	}
-	// Ownership is checked before the output is resolved: resolving a missing file marks the row lost and emits events for it, so another member's request must not cause that state change.
-	const stored = ctx.store.getOutput(job.outputId);
-	if (stored === null) {
-		return videoUnavailable();
-	}
-	if (!reachesOwner({ id: user.id, isAdmin: false }, stored.ownerUserId)) {
-		return videoUnavailable();
-	}
-	const access = resolveOutputForContent(ctx, job.outputId);
-	if (access.kind === "not-ready") {
-		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still being collected");
-	}
-	if (access.kind !== "available") {
-		return videoUnavailable();
-	}
-	const output = access.output;
-	const opened = openOutputStream(ctx, access.path);
-	if (opened.kind === "too-large") {
+	const output = outputOfJob(job);
+	if (output === null) return videoUnavailable("no output is available for this video");
+	const proxied = await ctx.contentProxy.proxy({
+		videoId: output.videoId,
+		filename: output.filename,
+		mime: output.mime,
+		signal: req.signal,
+	});
+	if (proxied.kind === "unavailable") return videoUnavailable(proxied.reason);
+	if (proxied.kind === "too-large") {
 		return errorEnvelope(
 			400,
 			"video_failed",
 			"video_failed",
-			`the video exceeds ${opened.limitBytes / (1024 * 1024)} MiB`,
+			`the video exceeds ${proxied.limitBytes / (1024 * 1024)} MiB`,
 		);
 	}
+	if (proxied.kind === "busy") {
+		return errorEnvelope(503, "server_error", "video_busy", "too many video streams are in flight; retry later");
+	}
+	if (proxied.kind === "upstream-failed") {
+		return errorEnvelope(502, "server_error", "upstream_error", proxied.reason);
+	}
 	ctx.watchdog.touch(user.id, "output-view");
-	return new Response(opened.stream, {
+	return new Response(proxied.stream, {
 		status: 200,
-		headers: outputDownloadHeaders(output, opened.size),
+		headers: proxied.headers,
 	});
 }
 
@@ -339,20 +328,11 @@ async function deleteVideo(
 ): Promise<Response> {
 	const job = liveVideo(ctx, params.id, user);
 	if (job === null) return videoNotFound();
-	// The cancel rule settles the job out of the runnable set before any file is removed, so no collect can settle completed between the removal of an output and the deleted marker; a job that already finished keeps its outcome, because the guarded settle refuses a terminal job.
+	// A job that already finished keeps its outcome, because the guarded settle refuses a terminal job; a running job belongs to the dispatcher and is only asked to stop.
 	const outcome = cancelJob(ctx, job);
 	// The dispatcher owns a run that is still in flight and settles it once the adapter stops, so the client is told to retry instead of that the video is gone while the work continues.
 	if (outcome === "stopping") {
 		return errorEnvelope(409, "conflict", "video_not_ready", "the video is still rendering; retry the delete");
-	}
-	// A failed removal still answers 500 with the job visible to this client, so a retry reclaims the file instead of leaving an orphan behind a marker the client can no longer see.
-	for (const output of ctx.store.listOutputs({ jobId: job.id })) {
-		const removed = await deleteStoredOutput(ctx, output);
-		if (removed.kind === "failed") {
-			emitQueue(ctx);
-			// The client retries against what the message names, so the redacted file failure rides with the refusal instead of staying in the warn log.
-			return errorEnvelope(500, "server_error", "internal_error", `failed to delete the stored output: ${redactText(removed.description)}`);
-		}
 	}
 	// The marker and the reclaim of a job that can still run land in one store write, so no reader sees a deleted job the dispatcher would still pay for; a job that already finished keeps its outcome.
 	if (ctx.queue.markJobDeleted(job.id) === null) return videoNotFound();
@@ -364,9 +344,9 @@ function videoNotFound(): Response {
 	return errorEnvelope(404, "invalid_request_error", "not_found", "video not found");
 }
 
-// Every way a completed video's collected output can fail to be servable answers the same failure, so a poller sees one outcome whichever check refused it.
-function videoUnavailable(): Response {
-	return errorEnvelope(400, "video_failed", "video_failed", "the collected video is not available");
+// Every way a completed video cannot be served answers the same failure with its reason, so a poller sees one outcome whichever check refused it.
+function videoUnavailable(reason: string): Response {
+	return errorEnvelope(400, "video_failed", "video_failed", reason);
 }
 
 // The façade answers only for the bearer identity that owns the job — it carries no admin identity — and a deleted video is gone for that client, so the status and content routes answer 404 instead of reporting a render outcome the client did not wait for.
@@ -488,7 +468,7 @@ async function readAdmittedBody(ctx: AppContext, req: Request, userId: number): 
 	return await readJsonBody(ctx, req);
 }
 
-// The parsed body holds every data-URI string the client sent, which is hundreds of MiB for a maximal submission, so the body is read and parsed in this one step: only the request's pass-through params and the decoded inputs leave it, and those strings are collectable before the inputs are written to disk.
+// The parsed body holds every data-URI string the client sent, which is hundreds of MiB for a maximal submission, so the body is read and parsed in this one step: only the request's pass-through params and the decoded inputs leave it, and those strings are collectable before the inputs are staged in memory.
 async function readVideoRequest(ctx: AppContext, req: Request, userId: number): Promise<VideoRequest> {
 	const body = await readAdmittedBody(ctx, req, userId);
 	if (body.kind === "rejected") return body;

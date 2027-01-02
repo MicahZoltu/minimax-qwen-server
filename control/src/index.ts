@@ -1,8 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createAccountsStore, type AccountsStore } from "./accounts.ts";
 import { createActivityRing } from "./activity.ts";
 import { Auth } from "./auth.ts";
@@ -14,10 +13,17 @@ import {
 	resolveRoot,
 	type Paths,
 } from "./config.ts";
-import { CONTROL_SSH_KEY_SUFFIX_ENV, MAX_TELA_BODY_BYTES, controlConstants, type ControlConstants } from "./constants.ts";
+import {
+	CONTROL_SSH_KEY_SUFFIX_ENV,
+	MAX_CONCURRENT_CONTENT_STREAMS,
+	MAX_MEDIA_BYTES,
+	MAX_TELA_BODY_BYTES,
+	controlConstants,
+	type ControlConstants,
+} from "./constants.ts";
 import { createConfigFileAccess, type ConfigFileAccess } from "./config-files.ts";
+import { createContentProxy, type ContentProxy } from "./content-proxy.ts";
 import { createContext, type AppContext, type DispatcherHandle } from "./context.ts";
-import { Store } from "./db.ts";
 import { createInstanceRecordStore, type InstanceRecordStore } from "./instance-record.ts";
 import { createJobStore, type JobStore } from "./jobs.ts";
 import { Logger, errorMessage, parseLogLevel } from "./logger.ts";
@@ -39,7 +45,7 @@ import { createBillingClient } from "./massed/billing.ts";
 import { createMassedClient } from "./massed/client.ts";
 import { isMassedError } from "./massed/types.ts";
 import { TelaAdapter, createTelaHealthProbe } from "./models/tela.ts";
-import { describeFileSystemError, engineExcerptDeadline, writeOutputAtomically, type OutputRecorder } from "./models/support.ts";
+import { engineExcerptDeadline } from "./models/support.ts";
 import { HostAdmission, SshHostStatusProvider } from "./queue/admission.ts";
 import { MutableControlKeyRegistrationState, controlKeyNameForSuffix } from "./provisioner/control-key.ts";
 import { MutablePrerequisiteState } from "./provisioner/prerequisites.ts";
@@ -58,10 +64,7 @@ import { registerRoutes } from "./routes/index.ts";
 import { isPlainError } from "./routes/settings.ts";
 import { toJobView } from "./routes/shared.ts";
 import { createTelaFacade, isTelaPath } from "./routes/tela.ts";
-import { reconcileOutputs } from "./outputs/reconcile.ts";
-import { removeJobOutputs } from "./outputs/removal.ts";
 import { TELA_MODEL } from "./model-identity.ts";
-import { confinePath } from "./path-guard.ts";
 import { createStagedInputBytes, createStagedInputDiscarder, type StagedInputBytes } from "./staged-inputs.ts";
 import { requestUrl, type FileAccess } from "./router.ts";
 import { SseHub } from "./sse.ts";
@@ -75,8 +78,6 @@ import type {
 	MassedClient,
 	ModelAdapter,
 	ModelId,
-	Output,
-	OutputRef,
 	Provisioner,
 	Settings,
 	SshTarget,
@@ -105,7 +106,7 @@ export interface AppDeps {
 	logger: Logger;
 	// Must be the same buffer the logger's retain sink writes into, because `GET /api/logs` serves only this buffer.
 	logs: LogBuffer;
-	store?: Store;
+	contentProxy?: ContentProxy;
 	records?: InstanceRecordStore;
 	stagedInputs?: StagedInputBytes;
 	auth?: Auth;
@@ -235,24 +236,8 @@ class TunnelController implements TunnelControllerLike {
 	}
 }
 
-function toOutputRef(output: Output): OutputRef {
-	return {
-		id: output.id,
-		jobId: output.jobId,
-		ownerUserId: output.ownerUserId,
-		model: output.model,
-		filename: output.filename,
-		mime: output.mime,
-		sizeBytes: output.sizeBytes,
-		state: output.state,
-		localPath: output.localPath,
-		createdAt: output.createdAt,
-	};
-}
-
 function createAdapters(
 	telaBaseUrl: () => string,
-	recorder: OutputRecorder,
 	fetchImpl: typeof fetch,
 	apiKey: () => string | null,
 	stagedInputs: StagedInputBytes,
@@ -261,13 +246,10 @@ function createAdapters(
 ): AdapterRegistry {
 	const adapters: Record<ModelId, ModelAdapter> = {
 		[TELA_MODEL]: new TelaAdapter({
-			recorder,
 			baseUrl: telaBaseUrl,
 			apiKey,
 			fetch: fetchImpl,
-			sleep: defaultSleep,
 			stagedInputs,
-			writeOutput: writeOutputAtomically,
 			logger,
 			excerptReadDeadline: () => engineExcerptDeadline(clock),
 		}),
@@ -275,8 +257,8 @@ function createAdapters(
 	return { get: (model) => adapters[model] };
 }
 
-function createPresenter(store: Store, queue: JobStore, accounts: AccountsStore): QueuePresenter {
-	return { queue: () => queue.list().map((job) => toJobView(store, accounts, job)) };
+function createPresenter(queue: JobStore, accounts: AccountsStore): QueuePresenter {
+	return { queue: () => queue.list().map((job) => toJobView(accounts, job)) };
 }
 
 function createInstanceState(provisioner: Provisioner, gate: ExclusiveGate): InstanceState {
@@ -300,30 +282,7 @@ function createFileAccess(): FileAccess {
 	return {
 		exists: (path) => existsSync(path),
 		readFile: async (path) => readFileSync(path),
-		streamFile: (path) => {
-			const file = Bun.file(path);
-			return { stream: file.stream(), size: file.size };
-		},
 		listFiles: (root) => collectFiles(root),
-		fileSize: (path) => statSync(path, { throwIfNoEntry: false })?.size ?? null,
-		// The filesystem reports a failed write or removal only by throwing, so this boundary turns both into the same typed result the callers classify.
-		writeFile: async (path, bytes) => {
-			try {
-				await mkdir(dirname(path), { recursive: true });
-				await writeFile(path, bytes);
-				return { kind: "ok" };
-			} catch (error) {
-				return { kind: "failed", description: describeFileSystemError(error) };
-			}
-		},
-		removeTree: async (path) => {
-			try {
-				await rm(path, { recursive: true, force: true });
-				return { kind: "ok" };
-			} catch (error) {
-				return { kind: "failed", description: describeFileSystemError(error) };
-			}
-		},
 	};
 }
 
@@ -335,7 +294,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	const configFiles = deps.configFiles ?? createConfigFileAccess();
 	const accounts =
 		deps.accounts ?? createAccountsStore({ path: paths.usersConfigPath, files: configFiles, now: deps.now });
-	const store = deps.store ?? Store.open(paths.dbPath);
 	// The instance record is the one non-config file the control plane writes, and the file is how a restarted control plane finds the instance it launched.
 	const records =
 		deps.records ?? createInstanceRecordStore({ path: paths.instancePath, files: configFiles, now: deps.now });
@@ -400,15 +358,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		operatorLocalValues,
 	});
 	const admission = deps.admission ?? new HostAdmission(hostStatus);
-	const recorder: OutputRecorder = {
-		record: (input) => toOutputRef(store.upsertOutput(input)),
-	};
 	const telaBaseUrl = (): string => `http://127.0.0.1:${constants.ssh.tunnels[TELA_MODEL]}`;
 	const adapters =
 		deps.adapters ??
 		createAdapters(
 			telaBaseUrl,
-			recorder,
 			deps.fetch,
 			() => telaApiKey.telaApiKey(),
 			stagedInputs,
@@ -422,6 +376,15 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			baseUrl: telaBaseUrl,
 			apiKey: () => telaApiKey.telaApiKey(),
 			clock: deps.now,
+		});
+	const contentProxy: ContentProxy =
+		deps.contentProxy ??
+		createContentProxy({
+			fetch: deps.fetch,
+			baseUrl: telaBaseUrl,
+			apiKey: () => telaApiKey.telaApiKey(),
+			maxStreamBytes: MAX_MEDIA_BYTES,
+			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
 		});
 	const provisioner =
 		deps.provisioner ??
@@ -481,14 +444,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 			adapters,
 			instance: createInstanceState(provisioner, gate),
 			hub: sse,
-			presenter: createPresenter(store, queue, accounts),
+			presenter: createPresenter(queue, accounts),
 			logger,
 			fetch: deps.fetch,
 			clock: deps.now,
 			discardStaged,
-			discardOutputs: (jobId) =>
-				removeJobOutputs({ store, jobs: queue, files, outputsDir: paths.outputs, logger }, jobId),
-			outputsDir: paths.outputs,
 			config: {
 				resumeInterrupted: true,
 				jobTimeoutMs: constants.queue.defaultTimeoutSec * 1000,
@@ -508,7 +468,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		files,
 		logger,
 		logs: deps.logs,
-		store,
 		stagedInputs,
 		auth,
 		sse,
@@ -524,6 +483,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 		provisioner,
 		watchdog,
 		engine,
+		contentProxy,
 		prerequisites,
 		controlKeyRegistration,
 		fetch: deps.fetch,
@@ -531,21 +491,6 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 	});
 	registerRoutes(context.router);
 
-	// Reconciliation asks whether a stored output file is present, so the composition root confines the stored path the same way every other reader and remover does.
-	const reconciliation = reconcileOutputs({
-		store,
-		fileExists: (path) => {
-			const confined = confinePath(paths.outputs, path);
-			return confined !== null && files.exists(confined);
-		},
-	});
-	if (reconciliation.lost > 0 || reconciliation.recovered > 0) {
-		logger.warn("output reconciliation updated incomplete rows", {
-			checked: reconciliation.checked,
-			recovered: reconciliation.recovered,
-			lost: reconciliation.lost,
-		});
-	}
 	queue.markRunningJobsInterrupted();
 	const bootstrap = await auth.bootstrapAdmin(deps.adminPassword);
 	if (bootstrap !== null) {
@@ -726,7 +671,6 @@ export async function main(): Promise<void> {
 		logger.info("shutting down", { signal });
 		await app.stop();
 		server.stop(true);
-		app.context.store.close();
 	};
 	process.on("SIGINT", () => {
 		void shutdown("SIGINT");

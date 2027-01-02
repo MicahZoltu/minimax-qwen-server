@@ -4,7 +4,6 @@ import { Auth, hashToken } from "../src/auth.ts";
 import type { ConfigFileAccess } from "../src/config-files.ts";
 import type { AppContext, AppContextDeps, DispatcherHandle } from "../src/context.ts";
 import { createContext } from "../src/context.ts";
-import type { Store } from "../src/db.ts";
 import type { JobStore } from "../src/jobs.ts";
 import { createLoginAttempts } from "../src/login-attempts.ts";
 import { createSessionStore, type SessionStore } from "../src/sessions.ts";
@@ -14,7 +13,12 @@ import { MutablePrerequisiteState } from "../src/provisioner/prerequisites.ts";
 import type { GuardReport, HostStatusProvider, HostStatusReport } from "../src/queue/admission.ts";
 import type { AdapterRegistry } from "../src/queue/dispatcher.ts";
 import type { Paths } from "../src/config.ts";
-import { controlConstants, type ControlConstants } from "../src/constants.ts";
+import {
+	MAX_CONCURRENT_CONTENT_STREAMS,
+	MAX_MEDIA_BYTES,
+	controlConstants,
+	type ControlConstants,
+} from "../src/constants.ts";
 import {
 	MutableControlKeyRegistrationState,
 	ensureControlKey,
@@ -23,7 +27,8 @@ import type { ProvisionError } from "../src/provisioner/instance.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { createStagedInputBytes, type StagedInputBytes } from "../src/staged-inputs.ts";
 import { createRuntimeSettingsStore, defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
-import type { FileAccess, FileResult } from "../src/router.ts";
+import type { FileAccess } from "../src/router.ts";
+import { createContentProxy, type ContentProxy } from "../src/content-proxy.ts";
 import type { SseHub } from "../src/sse.ts";
 import { SseHub as SseHubImpl } from "../src/sse.ts";
 import { isTerminalJobStatus } from "../src/types.ts";
@@ -74,7 +79,6 @@ export function makePaths(tmp: string): Paths {
 		control: CONTROL_DIR,
 		data,
 		secrets,
-		outputs: join(tmp, "outputs"),
 		host: join(CONTROL_DIR, "..", "host"),
 		dbPath: join(tmp, "control.sqlite"),
 		runtimeConfigPath: join(data, "config", "runtime.json"),
@@ -624,16 +628,6 @@ function missingError(operation: string, path: string): Error & { code: string }
 
 export class FakeFileAccess implements FileAccess {
 	readonly files = new Map<string, Uint8Array>();
-	// A test overrides a file's reported size here, so a byte cap can be exercised without allocating the bytes it counts.
-	readonly sizes = new Map<string, number>();
-	readonly readFileCalls: string[] = [];
-	readonly removedTrees: string[] = [];
-	writeFailure: string | null = null;
-	writesUntilFailure: number | null = null;
-	// The real leaf opens the file before the bytes go down, so a write that fails can leave a partial file at the path; the number of bytes of the failed write that land before the failure is reported.
-	partialWriteBytes: number | null = null;
-	removeFailure: string | null = null;
-	private writes = 0;
 
 	exists(path: string): boolean {
 		if (this.files.has(path)) return true;
@@ -646,58 +640,19 @@ export class FakeFileAccess implements FileAccess {
 
 	// The real leaf reads through `readFileSync`, which reports a path it cannot open as an errno error, and the host key pin check branches on that code: ENOENT is an absent file while any other code is a read this process may not make.
 	async readFile(path: string): Promise<Uint8Array> {
-		this.readFileCalls.push(path);
 		const bytes = this.files.get(path);
 		if (bytes === undefined) throw missingError("open", path);
 		return bytes;
-	}
-
-	streamFile(path: string): { stream: ReadableStream<Uint8Array>; size: number } {
-		const bytes = this.files.get(path);
-		if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
-		return { stream: new Blob([bytes]).stream(), size: bytes.byteLength };
 	}
 
 	// The real leaf lists through `readdirSync`, which reports a root it cannot open as an errno error while an empty directory lists as nothing: a root this fake holds nothing under throws the same errno here, so a caller branches on the listing's own error rather than on a probe of its own.
 	listFiles(root: string): string[] {
 		if (!this.exists(root)) throw missingError("scandir", root);
 		const out: string[] = [];
-		for (const path of [...this.files.keys(), ...this.sizes.keys()]) {
+		for (const path of this.files.keys()) {
 			if (path === root || path.startsWith(`${root}/`)) out.push(path);
 		}
 		return out;
-	}
-
-	fileSize(path: string): number | null {
-		const override = this.sizes.get(path);
-		if (override !== undefined) return override;
-		return this.files.get(path)?.byteLength ?? null;
-	}
-
-	async writeFile(path: string, bytes: Uint8Array): Promise<FileResult> {
-		this.writes += 1;
-		if (
-			this.writeFailure !== null &&
-			(this.writesUntilFailure === null || this.writes > this.writesUntilFailure)
-		) {
-			if (this.partialWriteBytes !== null) this.files.set(path, bytes.subarray(0, this.partialWriteBytes));
-			return { kind: "failed", description: this.writeFailure };
-		}
-		this.files.set(path, bytes);
-		return { kind: "ok" };
-	}
-
-	async removeTree(path: string): Promise<FileResult> {
-		if (this.removeFailure !== null) return { kind: "failed", description: this.removeFailure };
-		this.removedTrees.push(path);
-		const prefix = `${path}/`;
-		for (const key of [...this.files.keys()]) {
-			if (key === path || key.startsWith(prefix)) this.files.delete(key);
-		}
-		for (const key of [...this.sizes.keys()]) {
-			if (key === path || key.startsWith(prefix)) this.sizes.delete(key);
-		}
-		return { kind: "ok" };
 	}
 }
 
@@ -744,7 +699,6 @@ export interface Harness {
 }
 
 export function makeContext(
-	store: Store,
 	jobs: JobStore,
 	overrides: Partial<AppContextDeps> & { sessions?: SessionStore } = {},
 ): Harness {
@@ -761,8 +715,18 @@ export function makeContext(
 	const watchdog = new FakeWatchdog(provisioner);
 	const engine = new FakeEngine();
 	const fetch = new FakeFetch();
+	const fetchImpl = overrides.fetch ?? fetch.fetch;
 	const files = new FakeFileAccess();
 	const stagedInputs = overrides.stagedInputs ?? createStagedInputBytes();
+	const contentProxy: ContentProxy =
+		overrides.contentProxy ??
+		createContentProxy({
+			fetch: fetchImpl,
+			baseUrl: () => "http://tela.test",
+			apiKey: () => "engine-test-key",
+			maxStreamBytes: MAX_MEDIA_BYTES,
+			maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+		});
 	const sse = new SseHubImpl();
 	const accounts = overrides.accounts ?? makeAccountsStore();
 	const sessions = overrides.sessions ?? createSessionStore({ now: () => Date.now() });
@@ -776,7 +740,6 @@ export function makeContext(
 		files,
 		logger: new Logger("error", () => {}, null),
 		logs: createLogBuffer(),
-		store,
 		stagedInputs,
 		auth: new Auth({
 			accounts,
@@ -798,9 +761,10 @@ export function makeContext(
 		provisioner,
 		watchdog,
 		engine,
+		contentProxy,
 		prerequisites: new MutablePrerequisiteState(),
 		controlKeyRegistration: new MutableControlKeyRegistrationState(),
-		fetch: fetch.fetch,
+		fetch: fetchImpl,
 		now: () => Date.now(),
 		...overrides,
 	});

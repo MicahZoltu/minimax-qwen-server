@@ -32,7 +32,7 @@ export function registerQueue(router: Router<AppContext>): void {
 		if (owner.kind === "none") return json({ jobs: [], items: [] });
 		const jobs = ctx.queue
 			.list(owner.kind === "owner" ? { ownerUserId: owner.ownerUserId } : {})
-			.map((job) => toJobView(ctx.store, ctx.accounts, job));
+			.map((job) => toJobView(ctx.accounts, job));
 		return json({ jobs, items: jobs });
 	});
 
@@ -82,7 +82,7 @@ export function registerQueue(router: Router<AppContext>): void {
 			return input;
 		});
 		if (outcome.kind === "over-cap") return json({ error: outcome.message }, 429);
-		return json({ job: toJobView(ctx.store, ctx.accounts, outcome.job) }, 201);
+		return json({ job: toJobView(ctx.accounts, outcome.job) }, 201);
 	});
 
 	// Queue order is shared: one global sequence decides which job runs next, so any signed-in member may move a queued job. The rules that settle a job's fate — delete here, cancel and requeue on the job routes — are owner-or-admin instead.

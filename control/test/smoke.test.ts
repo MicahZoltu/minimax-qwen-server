@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Store } from "../src/db.ts";
 import { buildApp } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
@@ -28,16 +27,6 @@ import {
 
 const TEST_ROOT = "/control-smoke-test";
 
-let store: Store;
-
-beforeEach(() => {
-	store = Store.open(":memory:");
-});
-
-afterEach(() => {
-	store.close();
-});
-
 function request(path: string, init: RequestInit = {}): Request {
 	return new Request(`https://control.test${path}`, init);
 }
@@ -61,7 +50,6 @@ describe("startup smoke test", () => {
 			paths,
 			webDir: WEB_DIR,
 			files,
-			store,
 			logger: new Logger("error", () => {}, null),
 			logs: createLogBuffer(),
 			adminPassword: "initial-pw",

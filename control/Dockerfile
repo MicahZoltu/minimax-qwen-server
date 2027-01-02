@@ -44,7 +44,7 @@ RUN <<-EOF
 EOF
 
 # Writable runtime state lives on the two volumes, owned by the non-root user.
-RUN mkdir -p /data/outputs /data/inputs /secrets \
+RUN mkdir -p /data /secrets \
 	&& chown -R bun:bun /data /secrets
 
 VOLUME /data

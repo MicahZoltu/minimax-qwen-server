@@ -1,12 +1,7 @@
 import type { AccountsStore } from "../accounts.ts";
 import type { AuthUser } from "../auth.ts";
-import { MAX_MEDIA_BYTES } from "../constants.ts";
 import type { AppContext } from "../context.ts";
-import type { Store } from "../db.ts";
-import { sanitizeFilename } from "../models/support.ts";
-import { confinedOutputPath } from "../path-guard.ts";
-import { missingOutputReason } from "../outputs/reconcile.ts";
-import { removeStoredOutput, type OutputRemovalResult } from "../outputs/removal.ts";
+import { outputsOfJob } from "../outputs.ts";
 import { json, type RequestInfo } from "../router.ts";
 import { outputView } from "../sse.ts";
 import { createStagedInputDiscarder } from "../staged-inputs.ts";
@@ -69,25 +64,25 @@ export function queueAtCapacity(ctx: AppContext): boolean {
 	return ctx.queue.depth() >= ctx.constants.queue.maxDepth;
 }
 
-// The session API's view of a stored output row: the one output-view builder with the owner's username resolved, so no response reveals where the control plane keeps the media.
+// The session API's view of an output: the one output-view builder with the owner's username resolved, so no response reveals the engine video id behind it.
 export function toOutputView(accounts: AccountsStore, output: Output): OutputView {
 	return outputView(output, accounts.username(output.ownerUserId));
 }
 
-export function toJobView(store: Store, accounts: AccountsStore, job: Job): JobView {
+export function toJobView(accounts: AccountsStore, job: Job): JobView {
 	const tag = typeof job.params.tag === "string" ? job.params.tag : null;
 	return {
 		...job,
 		owner: accounts.username(job.ownerUserId),
 		tag,
-		outputs: store.listOutputs({ jobId: job.id }).map((output) => toOutputView(accounts, output)),
+		outputs: outputsOfJob(job).map((output) => toOutputView(accounts, output)),
 	};
 }
 
 export function emitQueue(ctx: AppContext): void {
 	ctx.sse.emit({
 		type: "queue.updated",
-		jobs: ctx.queue.list().map((job) => toJobView(ctx.store, ctx.accounts, job)),
+		jobs: ctx.queue.list().map((job) => toJobView(ctx.accounts, job)),
 		depth: ctx.queue.depth(),
 	});
 }
@@ -106,34 +101,6 @@ export function cancelJob(ctx: AppContext, job: Job): CancelOutcome {
 	discardJobStagedInputs(ctx, current);
 	emitQueue(ctx);
 	return outcome;
-}
-
-export type OutputContentAccess =
-	| { kind: "not-found" }
-	| { kind: "not-ready"; output: Output }
-	| { kind: "lost"; output: Output; reason: string }
-	| { kind: "available"; output: Output; path: string };
-
-export type OutputStreamOpen =
-	| { kind: "ready"; stream: ReadableStream<Uint8Array>; size: number }
-	| { kind: "too-large"; limitBytes: number };
-
-// The one path that puts stored output bytes on a response: the /tela façade and the session API serve the same files, so both stream them and both refuse a file over the media cap instead of reading it into memory.
-export function openOutputStream(ctx: AppContext, path: string): OutputStreamOpen {
-	const file = ctx.files.streamFile(path);
-	if (file.size > MAX_MEDIA_BYTES) return { kind: "too-large", limitBytes: MAX_MEDIA_BYTES };
-	return { kind: "ready", stream: file.stream, size: file.size };
-}
-
-// The stored media type is the engine's, so the bytes leave as a download that a browser may not sniff into a type of its own choosing.
-export function outputDownloadHeaders(output: Output, sizeBytes: number): Record<string, string> {
-	return {
-		"content-type": output.mime,
-		"content-disposition": `attachment; filename="${sanitizeFilename(output.filename)}"`,
-		"x-content-type-options": "nosniff",
-		"content-length": String(sizeBytes),
-		"cache-control": "private, max-age=0",
-	};
 }
 
 export interface RecordCaller {
@@ -166,51 +133,6 @@ export function narrowOwnerFilter(caller: RecordCaller, requested: OwnerFilter):
 	if (caller.isAdmin) return requested;
 	if (requested.kind === "owner" && !reachesOwner(caller, requested.ownerUserId)) return { kind: "none" };
 	return { kind: "owner", ownerUserId: caller.id };
-}
-
-function emitOutputLost(ctx: AppContext, lost: Output): void {
-	ctx.sse.emit({
-		type: "output.updated",
-		output: outputView(lost, ctx.accounts.username(lost.ownerUserId)),
-	});
-	if (lost.jobId !== null) {
-		const job = ctx.queue.get(lost.jobId);
-		if (job !== null) {
-			ctx.sse.emit({
-				type: "job.updated",
-				jobId: job.id,
-				status: job.status,
-				admittedAt: job.admittedAt,
-				startedAt: job.startedAt,
-				finishedAt: job.finishedAt,
-				error: job.error,
-			});
-		}
-	}
-}
-
-export function resolveOutputForContent(ctx: AppContext, id: number): OutputContentAccess {
-	const output = ctx.store.getOutput(id);
-	if (output === null) return { kind: "not-found" };
-	const path = confinedOutputPath(ctx.paths.outputs, output);
-	if (output.state === "available" && (path === null || !ctx.files.exists(path))) {
-		const reason = missingOutputReason(output);
-		const lost = ctx.store.markOutputLost(output.id);
-		if (lost !== null) emitOutputLost(ctx, lost);
-		return { kind: "lost", output: lost ?? output, reason };
-	}
-	if (output.state === "copying") return { kind: "not-ready", output };
-	if (output.state !== "available" || path === null) {
-		return { kind: "lost", output, reason: `output "${output.filename}" is lost` };
-	}
-	return { kind: "available", output, path };
-}
-
-export async function deleteStoredOutput(ctx: AppContext, output: Output): Promise<OutputRemovalResult> {
-	return removeStoredOutput(
-		{ store: ctx.store, jobs: ctx.queue, files: ctx.files, outputsDir: ctx.paths.outputs, logger: ctx.logger },
-		output,
-	);
 }
 
 export function userView(user: User): Omit<User, "passwordHash" | "telaSecretHash"> {

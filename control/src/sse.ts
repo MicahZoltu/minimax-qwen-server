@@ -1,9 +1,9 @@
-import type { OutputRef, OutputView, SseEvent } from "./types.ts";
+import type { Output, OutputView, SseEvent } from "./types.ts";
 
 export type SseEventView = (event: SseEvent) => SseEvent | null;
 
-// The one builder of an output's API view: it names the output by its id, filename, size, state, and owner and never by the control plane's stored path, so the REST routes and every producer of an output event build the view here rather than shaping one by hand.
-export function outputView(output: OutputRef, owner: string): OutputView {
+// The one builder of an output's API view: it names the output by its id, filename, size, state, and owner and never by its engine video id, so the REST routes and every producer of an output event build the view here rather than shaping one by hand.
+export function outputView(output: Output, owner: string): OutputView {
 	return {
 		id: output.id,
 		jobId: output.jobId,

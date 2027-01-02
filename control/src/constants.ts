@@ -19,11 +19,11 @@ export const TELA_SUBMISSION_WINDOW_MS = 60 * 60_000;
 // Staged inputs are client-supplied media the control plane holds in memory until its job settles or is deleted, and the container is capped at 2 GiB of memory, so the bytes one user may hold at once are capped; a gigabyte holds four requests at the decoded-input limit and is released as jobs finish.
 export const MAX_STAGED_INPUT_BYTES = 1024 * 1024 * 1024;
 
-// Collected engine media above this size could never be served back, so the adapter refuses to collect it instead of storing something undownloadable.
+// One proxied video stream is bounded at this many bytes, so a runaway engine response cannot pull unbounded bytes through the control plane.
 export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 
-// Collected outputs share the control-data volume with the database and stay there until the client deletes them, so the bytes one user retains are capped; four gigabytes holds sixteen outputs at the media limit and is returned to the volume as outputs are deleted.
-export const MAX_RETAINED_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024;
+// The number of video streams the control plane relays at once is bounded, so the tunnel and the engine carry a limited number of them together.
+export const MAX_CONCURRENT_CONTENT_STREAMS = 4;
 
 // Five hundred lines keeps several pages of recent activity reachable from the Logs view without letting a long-running process grow memory without bound.
 export const MAX_RETAINED_LOG_LINES = 500;

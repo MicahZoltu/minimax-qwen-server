@@ -1,206 +1,113 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { MAX_MEDIA_BYTES, MAX_RETAINED_OUTPUT_BYTES } from "../src/constants.ts";
-import { Store } from "../src/db.ts";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
-import { reconcileOutputs } from "../src/outputs/reconcile.ts";
-import { checkRetainedOutputs, type RetainedOutputFiles } from "../src/outputs/retention.ts";
-import { removeStoredOutput } from "../src/outputs/removal.ts";
-import type { OutputInput } from "../src/db.ts";
+import { deleteOutput, getOutput, listOutputs, outputOfJob, outputsOfJob } from "../src/outputs.ts";
+import type { Job } from "../src/types.ts";
 
-let store: Store;
 let jobs: JobStore;
-let userId: number;
+let alice: number;
+let bob: number;
 
-beforeEach(() => {
-	store = Store.open(":memory:");
-	jobs = createJobStore({ now: () => Date.now() });
-	userId = 1;
-});
-
-afterEach(() => {
-	store.close();
-});
-
-function output(overrides: Partial<OutputInput> = {}) {
-	return store.upsertOutput({
-		jobId: null,
-		ownerUserId: userId,
-		model: "tela",
-		filename: "out.mp4",
-		mime: "video/mp4",
-		sizeBytes: 10,
-		state: "available",
-		localPath: "/outputs/out.mp4",
-		createdAt: "2026-01-01T00:00:00.000Z",
-		...overrides,
-	});
+function enqueueJob(ownerUserId: number, kind = "video"): Job {
+	return jobs.enqueue({ ownerUserId, model: "tela", kind, params: {} });
 }
 
-describe("stored output removal", () => {
-	test("keeps the row and reports the failure when the file cannot be removed", async () => {
-		const stored = output({ filename: "stuck.mp4", localPath: "/outputs/stuck.mp4" });
-		const warnings: string[] = [];
+function completeJob(ownerUserId: number, remoteId: string, finishedAt = "2026-01-01T00:10:00.000Z"): Job {
+	const job = enqueueJob(ownerUserId);
+	jobs.setStatus(job.id, "running", { remoteId });
+	jobs.settle(job.id, "completed", { finishedAt });
+	const completed = jobs.get(job.id);
+	if (completed === null) throw new Error("expected the completed job");
+	return completed;
+}
 
-		const result = await removeStoredOutput(
-			{
-				store,
-				jobs,
-				files: {
-					exists: () => true,
-					removeTree: async () => ({ kind: "failed", description: "device busy" }),
-				},
-				outputsDir: "/outputs",
-				logger: { warn: (message) => warnings.push(message) },
-			},
-			stored,
-		);
-
-		expect(result).toEqual({ kind: "failed", description: "device busy" });
-		expect(store.getOutput(stored.id)).not.toBeNull();
-		expect(warnings).toHaveLength(1);
-	});
-
-	test("deletes the row once the file is gone", async () => {
-		const stored = output({ filename: "free.mp4", localPath: "/outputs/free.mp4" });
-		const removed: string[] = [];
-
-		const result = await removeStoredOutput(
-			{
-				store,
-				jobs,
-				files: {
-					exists: () => true,
-					removeTree: async (path) => {
-						removed.push(path);
-						return { kind: "ok" };
-					},
-				},
-				outputsDir: "/outputs",
-				logger: { warn: () => {} },
-			},
-			stored,
-		);
-
-		expect(result).toEqual({ kind: "removed" });
-		expect(removed).toEqual(["/outputs/free.mp4"]);
-		expect(store.getOutput(stored.id)).toBeNull();
-	});
+beforeEach(() => {
+	jobs = createJobStore({ now: () => Date.parse("2026-01-01T00:00:00.000Z") });
+	alice = 1;
+	bob = 2;
 });
 
-describe("output reconciliation", () => {
-	test("recovers a copying row whose file exists and marks missing rows lost", () => {
-		const present = output({ filename: "present.mp4", localPath: "/outputs/present.mp4" });
-		const missing = output({ filename: "missing.mp4", localPath: "/outputs/missing.mp4" });
-		const copying = output({
-			filename: "copying.mp4",
-			localPath: "/outputs/copying.mp4",
-			state: "copying",
+describe("derived outputs", () => {
+	test("a completed job holding an engine video id becomes an output", () => {
+		const job = completeJob(alice, "vid-1");
+
+		const outputId = job.outputId;
+		if (outputId === null) throw new Error("expected a derived output id");
+		const output = outputOfJob(job);
+		expect(output).toEqual({
+			id: outputId,
+			jobId: job.id,
+			ownerUserId: alice,
+			model: "tela",
+			filename: `${job.id}.mp4`,
+			mime: "video/mp4",
+			sizeBytes: null,
+			state: "available",
+			createdAt: "2026-01-01T00:10:00.000Z",
+			videoId: "vid-1",
 		});
-		const noPath = output({ filename: "no-path.mp4", localPath: null });
-		const presentFiles = new Set(["/outputs/present.mp4", "/outputs/copying.mp4"]);
-
-		const result = reconcileOutputs({
-			store,
-			fileExists: (path) => presentFiles.has(path),
-		});
-
-		expect(result).toEqual({ checked: 4, recovered: 1, lost: 2 });
-		expect(store.getOutput(present.id)?.state).toBe("available");
-		expect(store.getOutput(missing.id)?.state).toBe("lost");
-		expect(store.getOutput(noPath.id)?.state).toBe("lost");
-		expect(store.getOutput(copying.id)?.state).toBe("available");
+		expect(outputsOfJob(job)).toHaveLength(1);
 	});
 
-	test("marks a copying row lost when the crash happened before the file existed", () => {
-		const copying = output({
-			filename: "partial.mp4",
-			localPath: "/outputs/partial.mp4",
-			state: "copying",
-		});
+	test("a job that is not completed, has no video id, or was deleted holds no output", () => {
+		const queued = enqueueJob(alice);
+		expect(outputOfJob(queued)).toBeNull();
 
-		const result = reconcileOutputs({
-			store,
-			fileExists: () => false,
-		});
+		const completedWithoutVideo = enqueueJob(alice);
+		jobs.settle(completedWithoutVideo.id, "completed", { finishedAt: "2026-01-01T00:10:00.000Z" });
+		const settled = jobs.get(completedWithoutVideo.id);
+		if (settled === null) throw new Error("expected the settled job");
+		expect(settled.outputId).toBeNull();
+		expect(outputOfJob(settled)).toBeNull();
 
-		expect(result).toEqual({ checked: 1, recovered: 0, lost: 1 });
-		expect(store.getOutput(copying.id)?.state).toBe("lost");
+		const deleted = completeJob(alice, "vid-2");
+		jobs.markJobDeleted(deleted.id);
+		const marked = jobs.get(deleted.id);
+		if (marked === null) throw new Error("expected the deleted job");
+		expect(marked.status).toBe("completed");
+		expect(marked.deletedAt).not.toBeNull();
+		expect(outputOfJob(marked)).toBeNull();
 	});
 
-	test("marks a completed job's disappeared output lost and leaves the job completed", () => {
-		const job = jobs.enqueue({ ownerUserId: userId, model: "tela", kind: "v", params: {} });
-		jobs.settle(job.id, "completed");
-		const lost = output({ jobId: job.id, filename: "gone.mp4", localPath: "/outputs/gone.mp4" });
+	test("lists outputs newest first and filters by owner, model, job and state", () => {
+		const first = completeJob(alice, "vid-1", "2026-01-01T00:10:00.000Z");
+		const second = completeJob(bob, "vid-2", "2026-01-01T00:20:00.000Z");
 
-		reconcileOutputs({
-			store,
-			fileExists: () => false,
-		});
-
-		expect(store.getOutput(lost.id)?.state).toBe("lost");
-		const updated = jobs.get(job.id);
-		expect(updated?.status).toBe("completed");
-		expect(jobs.list({ status: "interrupted" })).toHaveLength(0);
+		expect(listOutputs(jobs).map((output) => output.jobId)).toEqual([second.id, first.id]);
+		expect(listOutputs(jobs, { ownerUserId: alice }).map((output) => output.jobId)).toEqual([first.id]);
+		expect(listOutputs(jobs, { model: "tela" })).toHaveLength(2);
+		expect(listOutputs(jobs, { jobId: first.id }).map((output) => output.jobId)).toEqual([first.id]);
+		expect(listOutputs(jobs, { state: "available" })).toHaveLength(2);
+		expect(listOutputs(jobs, { state: "lost" })).toEqual([]);
 	});
 
-	test("is idempotent once a missing output is already lost", () => {
-		output({ localPath: "/outputs/missing.mp4" });
-		const dependencies = {
-			store,
-			fileExists: () => false,
-		};
-
-		expect(reconcileOutputs(dependencies).lost).toBe(1);
-		expect(reconcileOutputs(dependencies).lost).toBe(0);
-	});
-});
-
-describe("retained output budget", () => {
-	const outputsDir = "/outputs";
-
-	function filesReporting(sizes: Record<string, number>): RetainedOutputFiles {
-		return { fileSize: (path) => sizes[path] ?? null };
-	}
-
-	test("admits a job whose media still fits beside the outputs the user retains", () => {
-		output({ filename: "held.mp4", localPath: "/outputs/held.mp4" });
-
-		const budget = checkRetainedOutputs(
-			filesReporting({ "/outputs/held.mp4": MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES }),
-			outputsDir,
-			userId,
-			store.listOutputs(),
-		);
-
-		expect(budget).toEqual({ kind: "ok" });
+	test("looks an output up by its listing id", () => {
+		const job = completeJob(alice, "vid-1");
+		const output = outputOfJob(job);
+		if (output === null) throw new Error("expected an output");
+		expect(getOutput(jobs, output.id)?.jobId).toBe(job.id);
+		expect(getOutput(jobs, 999)).toBeNull();
 	});
 
-	test("refuses a job once the media it may add would exceed the cap", () => {
-		output({ filename: "held.mp4", localPath: "/outputs/held.mp4" });
+	test("deleting an output clears the job's output id and keeps the job in the list", () => {
+		const job = completeJob(alice, "vid-1");
+		const output = outputOfJob(job);
+		if (output === null) throw new Error("expected an output");
 
-		const budget = checkRetainedOutputs(
-			filesReporting({ "/outputs/held.mp4": MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1 }),
-			outputsDir,
-			userId,
-			store.listOutputs(),
-		);
+		expect(deleteOutput(jobs, output.id)).toBe(true);
 
-		expect(budget.kind).toBe("over-cap");
+		expect(getOutput(jobs, output.id)).toBeNull();
+		expect(listOutputs(jobs)).toEqual([]);
+		const remaining = jobs.get(job.id);
+		expect(remaining?.status).toBe("completed");
+		expect(remaining?.outputId).toBeNull();
+		expect(deleteOutput(jobs, output.id)).toBe(false);
 	});
 
-	test("counts only the owner's files inside the outputs directory", () => {
-		const other = 2;
-		output({ filename: "mine.mp4", localPath: "/outputs/mine.mp4" });
-		output({ filename: "theirs.mp4", localPath: "/outputs/theirs.mp4", ownerUserId: other });
-		output({ filename: "escaped.mp4", localPath: "/elsewhere/escaped.mp4" });
-		const sizes = {
-			"/outputs/mine.mp4": 1,
-			"/outputs/theirs.mp4": MAX_RETAINED_OUTPUT_BYTES,
-			"/elsewhere/escaped.mp4": MAX_RETAINED_OUTPUT_BYTES,
-		};
-
-		const budget = checkRetainedOutputs(filesReporting(sizes), outputsDir, userId, store.listOutputs());
-
-		expect(budget).toEqual({ kind: "ok" });
+	test("each completed job receives its own listing id", () => {
+		const first = completeJob(alice, "vid-1");
+		const second = completeJob(alice, "vid-2");
+		expect(first.outputId).not.toBeNull();
+		expect(second.outputId).not.toBeNull();
+		expect(first.outputId).not.toBe(second.outputId);
 	});
 });

@@ -2,6 +2,7 @@ import { Logger, errorMessage } from "../logger.ts";
 import { AdapterError, isRetryableError } from "../models/support.ts";
 import { ProvisionError } from "../provisioner/instance.ts";
 import { redactText } from "../redaction.ts";
+import { outputOfJob } from "../outputs.ts";
 import { outputView } from "../sse.ts";
 import { isTerminalJobStatus } from "../types.ts";
 import type {
@@ -20,7 +21,6 @@ import type {
 	JobView,
 	ModelAdapter,
 	ModelId,
-	OutputRef,
 	QueueStore,
 	RequeueOutcome,
 	SseEvent,
@@ -64,12 +64,9 @@ export interface DispatcherDeps {
 	hub: EventSink;
 	presenter: QueuePresenter;
 	logger: Logger;
-	// The composition root owns the outputs directory: a default here would write collected media outside the directory every confinement check guards.
-	outputsDir: string;
 	fetch: typeof fetch;
 	clock: () => number;
 	discardStaged: (job: Job) => void;
-	discardOutputs: (jobId: string) => Promise<void>;
 	config?: Partial<DispatcherConfig>;
 }
 
@@ -102,11 +99,9 @@ export class QueueDispatcher implements Dispatcher {
 	private readonly hub: EventSink;
 	private readonly presenter: QueuePresenter;
 	private readonly log: Logger;
-	private readonly outputsDir: string;
 	private readonly fetchImpl: typeof fetch;
 	private readonly clock: () => number;
 	private readonly discard: (job: Job) => void;
-	private readonly discardOutputs: (jobId: string) => Promise<void>;
 	private readonly config: DispatcherConfig;
 
 	private active: ActiveRun | null = null;
@@ -128,11 +123,9 @@ export class QueueDispatcher implements Dispatcher {
 		this.hub = deps.hub;
 		this.presenter = deps.presenter;
 		this.log = deps.logger;
-		this.outputsDir = deps.outputsDir;
 		this.fetchImpl = deps.fetch;
 		this.clock = deps.clock;
 		this.discard = deps.discardStaged;
-		this.discardOutputs = deps.discardOutputs;
 		this.config = { ...DEFAULT_CONFIG, ...deps.config };
 	}
 
@@ -503,7 +496,7 @@ export class QueueDispatcher implements Dispatcher {
 			step: run.progress.step,
 		});
 		if (progress.status === "completed") {
-			await this.collect(run);
+			await this.completeCompleted(run);
 			return;
 		}
 		if (progress.status === "failed") {
@@ -519,73 +512,33 @@ export class QueueDispatcher implements Dispatcher {
 		}
 	}
 
-	private async collect(run: ActiveRun): Promise<void> {
-		this.setPhase({ phase: "collecting", jobId: run.job.id });
-		let outputs: OutputRef[];
-		try {
-			outputs = await run.adapter.collect(run.handle);
-		} catch (error) {
-			if (run.cancelled || run.controller.signal.aborted) {
-				await this.abandonCollect(run);
-				return;
-			}
-			if (!(error instanceof AdapterError)) {
-				await this.failUnexpected(run, error);
-				throw error;
-			}
-			await this.complete(run, "failed", errorMessage(error));
-			return;
-		}
-		// A cancel or delete that lands while the bytes download owns the job's outcome, so this late collect drops what it recorded and lets the settled job stand.
-		if (run.cancelled || run.controller.signal.aborted) {
-			await this.abandonCollect(run);
-			return;
-		}
-		const settled = this.store.settle(run.job.id, "completed", {
-			outputId: outputs[0]?.id ?? null,
-			error: null,
-			finishedAt: this.nowIso(),
-		});
-		// A refused settle means another writer already finalized the job — a cancel or delete that raced the download — so the outputs this collect recorded are removed instead of being announced.
+	// A completed render is an output the control plane holds no bytes for: the job keeps the engine video id, and the output view is derived from it.
+	private async completeCompleted(run: ActiveRun): Promise<void> {
+		const settled = this.store.settle(run.job.id, "completed", { error: null, finishedAt: this.nowIso() });
+		// A refused settle means another writer already finalized the job — a cancel or delete that raced the completion — so this run announces nothing.
 		if (!settled) {
-			await this.abandonCollect(run);
+			await this.complete(run, "cancelled", null);
 			return;
 		}
+		this.release(run);
+		this.active = null;
+		const job = this.store.get(run.job.id);
+		const output = job === null ? null : outputOfJob(job);
 		this.log.info("job completed", {
 			jobId: run.job.id,
 			model: run.job.model,
-			outputs: outputs.map((output) => ({
-				id: output.id,
-				filename: output.filename,
-				sizeBytes: output.sizeBytes,
-				state: output.state,
-			})),
+			outputId: output?.id ?? null,
+			filename: output?.filename ?? null,
 		});
-		for (const output of outputs) {
+		if (output !== null) {
 			this.emit({
 				type: "output.updated",
 				output: outputView(output, this.accounts.username(output.ownerUserId)),
 			});
 		}
-		this.release(run);
-		this.active = null;
-		const job = this.store.get(run.job.id);
 		if (job !== null) this.emitJob(job);
 		this.emitQueue();
 		if (job !== null) this.discard(job);
-	}
-
-	// The bytes an abandoned collect downloaded are removed together with their rows, so a video the client was told is gone is not still listed and served; a failed removal is logged rather than escaping, because the job's fate is already settled.
-	private async abandonCollect(run: ActiveRun): Promise<void> {
-		try {
-			await this.discardOutputs(run.job.id);
-		} catch (error) {
-			this.log.warn("discarded output cleanup failed", {
-				jobId: run.job.id,
-				error: errorMessage(error),
-			});
-		}
-		await this.complete(run, "cancelled", null);
 	}
 
 	private async complete(run: ActiveRun, status: TerminalJobStatus, error: string | null): Promise<void> {
@@ -747,7 +700,6 @@ export class QueueDispatcher implements Dispatcher {
 
 	private makeContext(controller: AbortController): AdapterContext {
 		return {
-			outputsDir: this.outputsDir,
 			fetch: this.fetchImpl,
 			now: () => this.nowIso(),
 			signal: controller.signal,

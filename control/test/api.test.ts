@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { hashToken } from "../src/auth.ts";
-import { MAX_MEDIA_BYTES } from "../src/constants.ts";
-import { Store } from "../src/db.ts";
+import { createContentProxy } from "../src/content-proxy.ts";
+import { MAX_CONCURRENT_CONTENT_STREAMS, MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import type { AppContext } from "../src/context.ts";
 import { Logger } from "../src/logger.ts";
@@ -12,13 +12,15 @@ import { MassedPermissionError, MassedTransportError } from "../src/massed/types
 import { publicKeyLineOf } from "../src/provisioner/control-key.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import { QueueDispatcher } from "../src/queue/dispatcher.ts";
-import { removeJobOutputs } from "../src/outputs/removal.ts";
+import { listOutputs } from "../src/outputs.ts";
 import { createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import { MemorySecretsStore } from "../src/secrets.ts";
 import { defaultRuntimeSettings, type RuntimeSettingsStore } from "../src/settings.ts";
 import { registerRoutes } from "../src/routes/index.ts";
+import { outputView } from "../src/sse.ts";
 import type { InstanceRecord } from "../src/types.ts";
 import {
+	defineFetch,
 	grantSession,
 	immediateSleep,
 	jsonRecord,
@@ -32,11 +34,11 @@ import {
 	requireBoolean,
 	requireNumber,
 	requireRecord,
+	requestUrl,
 	requireString,
 	type Harness,
 } from "./fakes.ts";
 
-let store: Store;
 let jobs: JobStore;
 let harness: Harness;
 let context: AppContext;
@@ -101,18 +103,6 @@ function useRealDispatcher(): void {
 		fetch: harness.fetch.fetch,
 		clock: () => Date.now(),
 		discardStaged: createStagedInputDiscarder(harness.stagedInputs, jobs),
-		discardOutputs: (jobId) =>
-			removeJobOutputs(
-				{
-					store,
-					jobs,
-					files: harness.files,
-					outputsDir: context.paths.outputs,
-					logger: new Logger("error", () => {}, null),
-				},
-				jobId,
-			),
-		outputsDir: context.paths.outputs,
 		config: {
 			pollIntervalMs: 1_000_000,
 			backoffBaseMs: 0,
@@ -182,10 +172,34 @@ function seedFiles(): void {
 	harness.files.files.set(join(context.paths.root, "README.md"), encoder.encode("control plane readme"));
 }
 
+function seedOutput(ownerUserId: number = memberId, videoId?: string): { id: number; jobId: string; videoId: string } {
+	const job = jobs.enqueue({ ownerUserId, model: "tela", kind: "video", params: {} });
+	const id = videoId ?? `video-${job.id}`;
+	jobs.setStatus(job.id, "running", { remoteId: id });
+	jobs.settle(job.id, "completed", { finishedAt: "2026-01-01T00:10:00.000Z" });
+	const output = listOutputs(jobs, { jobId: job.id })[0];
+	if (output === undefined) throw new Error("expected a derived output");
+	return { id: output.id, jobId: job.id, videoId: id };
+}
+
+const ENGINE_API_KEY = "engine-test-key";
+
+function useEngineContent(
+	fetchImpl: typeof fetch,
+	limits: { maxStreamBytes?: number } = {},
+): void {
+	context.contentProxy = createContentProxy({
+		fetch: fetchImpl,
+		baseUrl: () => "http://tela.test",
+		apiKey: () => ENGINE_API_KEY,
+		maxStreamBytes: limits.maxStreamBytes ?? MAX_MEDIA_BYTES,
+		maxConcurrentStreams: MAX_CONCURRENT_CONTENT_STREAMS,
+	});
+}
+
 beforeEach(async () => {
-	store = Store.open(":memory:");
 	jobs = createJobStore({ now: () => Date.now() });
-	harness = makeContext(store, jobs);
+	harness = makeContext(jobs);
 	context = harness.context;
 	registerRoutes(context.router);
 	seedFiles();
@@ -195,10 +209,6 @@ beforeEach(async () => {
 	memberId = member.id;
 	grantSession(harness.sessions, adminId, ADMIN_TOKEN);
 	grantSession(harness.sessions, memberId, MEMBER_TOKEN);
-});
-
-afterEach(() => {
-	store.close();
 });
 
 describe("auth gating and csrf", () => {
@@ -514,7 +524,7 @@ describe("tela links", () => {
 	});
 
 	test("the minted link takes the scheme of the configured origin", async () => {
-		const plain = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const plain = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			settings: makeSettings({ web: { publicOrigin: "http://203.0.113.10" } }),
 		});
@@ -752,7 +762,7 @@ describe("instance routes", () => {
 
 	test("logs a detached launch rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			logger: new Logger("error", (line) => lines.push(line), null),
 		});
@@ -779,7 +789,7 @@ describe("instance routes", () => {
 
 	test("logs a detached restart rejection through the captured logger", async () => {
 		const lines: string[] = [];
-		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			logger: new Logger("warn", (line) => lines.push(line), null),
 		});
@@ -1032,7 +1042,7 @@ describe("instance routes", () => {
 	});
 
 	test("accepts a restart immediately after a previous restart", async () => {
-		const local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions });
+		const local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions });
 		registerRoutes(local.context.router);
 		local.provisioner.record = makeInstanceRecord();
 		const first = await local.context.router.handle(
@@ -1966,6 +1976,7 @@ describe("job routes", () => {
 		expect(refused.status).toBe(409);
 		expect(jobs.get(finishedJob.id)?.status).toBe("completed");
 	});
+
 	test("releases a finished job's staged inputs through the cancel route", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
@@ -1995,29 +2006,18 @@ describe("job routes", () => {
 		expect(jobs.get(id)?.params.inputs).toBeUndefined();
 	});
 
-	test("refuses to requeue a completed job whose output was lost", async () => {
+	test("refuses to requeue a completed job", async () => {
 		useRealDispatcher();
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", {
 				model: "tela",
 				kind: "t2va",
-				params: { request: { prompt: "x", first_frame: PNG_DATA_URI } },
+				params: { request: { prompt: "x" } },
 			}),
 		);
 		const id = await createdJobId(created);
-		const output = store.upsertOutput({
-			jobId: id,
-			ownerUserId: memberId,
-			model: "tela",
-			filename: `${id}.mp4`,
-			mime: "video/mp4",
-			sizeBytes: 4,
-			state: "available",
-			localPath: "/control-test/outputs/gone.mp4",
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		context.queue.settle(id, "completed", { outputId: output.id, finishedAt: "2026-01-02T00:00:00.000Z" });
-		store.markOutputLost(output.id);
+		context.queue.setStatus(id, "running", { remoteId: "video-1" });
+		context.queue.settle(id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
 
 		const res = await context.router.handle(
 			authed(MEMBER_TOKEN, `/api/jobs/${id}/requeue`, {
@@ -2029,6 +2029,7 @@ describe("job routes", () => {
 		expect(res.status).toBe(409);
 		expect(jobs.get(id)?.status).toBe("completed");
 	});
+
 	test("rejects requeueing a queued job", async () => {
 		const created = await context.router.handle(
 			mutate(MEMBER_TOKEN, "/api/queue", { model: "tela", kind: "t2va", params: { request: { prompt: "x" } } }),
@@ -2045,200 +2046,171 @@ describe("job routes", () => {
 });
 
 describe("output routes", () => {
-	const OUTPUT_LOCAL_PATH = "/tmp/control-test/outputs/out.png";
-
-	function seedOutput(): number {
-		harness.files.files.set(OUTPUT_LOCAL_PATH, new TextEncoder().encode("output-bytes"));
-		const output = store.upsertOutput({
-			jobId: null,
-			ownerUserId: memberId,
-			model: "tela",
-			filename: "out.png",
-			mime: "image/png",
-			sizeBytes: 7,
-			state: "available",
-			localPath: OUTPUT_LOCAL_PATH,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		return output.id;
-	}
-
-	test("lists with filters and cross-user visibility", async () => {
-		const id = seedOutput();
+	test("lists derived outputs with filters and cross-user visibility", async () => {
+		const seeded = seedOutput();
 		const all = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
 		const outputs = requireArray((await jsonRecord(all)).outputs, "outputs");
 		expect(outputs).toHaveLength(1);
-		expect(requireString(requireRecord(outputs[0], "output").owner, "owner")).toBe("member");
+		expect(outputs[0]).toMatchObject({
+			id: seeded.id,
+			jobId: seeded.jobId,
+			ownerUserId: memberId,
+			owner: "member",
+			model: "tela",
+			filename: `${seeded.jobId}.mp4`,
+			mime: "video/mp4",
+			sizeBytes: null,
+			state: "available",
+		});
 
 		const byUser = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?owner=member"));
 		expect(requireArray((await jsonRecord(byUser)).outputs, "outputs")).toHaveLength(1);
-
 		const byModel = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?model=tela"));
 		expect(requireArray((await jsonRecord(byModel)).outputs, "outputs")).toHaveLength(1);
+		const byState = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=available"));
+		expect(requireArray((await jsonRecord(byState)).outputs, "outputs")).toHaveLength(1);
+		const noneLost = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs?status=lost"));
+		expect(requireArray((await jsonRecord(noneLost)).outputs, "outputs")).toEqual([]);
 
-		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${id}`));
-		expect(await detail.json()).toMatchObject({ id, owner: "member" });
+		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${seeded.id}`));
+		expect(await detail.json()).toMatchObject({ id: seeded.id, owner: "member" });
 	});
 
-	test("deletes an output and its stored file for the owner or an admin", async () => {
-		const id = seedOutput();
+	test("deletes an output for its owner or an admin and keeps the job in the list", async () => {
+		const owned = seedOutput();
 		const ownerRes = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/outputs/${id}`, {
+			authed(MEMBER_TOKEN, `/api/outputs/${owned.id}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
 		expect(ownerRes.status).toBe(200);
-		expect(store.getOutput(id)).toBeNull();
-		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(false);
+		expect(listOutputs(jobs, { jobId: owned.jobId })).toEqual([]);
+		expect(jobs.get(owned.jobId)?.status).toBe("completed");
 
-		const other = seedOutput();
+		const adminOwned = seedOutput(adminId);
 		const adminRes = await context.router.handle(
-			authed(ADMIN_TOKEN, `/api/outputs/${other}`, {
+			authed(ADMIN_TOKEN, `/api/outputs/${adminOwned.id}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
 		expect(adminRes.status).toBe(200);
-		expect(store.getOutput(other)).toBeNull();
-		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(false);
+		expect(listOutputs(jobs, { jobId: adminOwned.jobId })).toEqual([]);
+		expect(jobs.get(adminOwned.jobId)?.status).toBe("completed");
 	});
 
 	test("rejects deleting an output owned by another non-admin", async () => {
-		const res = await context.router.handle(
-			authed(ADMIN_TOKEN, "/api/queue", {
-				method: "POST",
-				headers: { "content-type": "application/json", [CSRF_HEADER]: "1" },
-				body: JSON.stringify({ model: "tela", kind: "x", params: { request: { prompt: "x" } } }),
-			}),
-		);
-		expect(res.status).toBe(201);
-		const output = store.upsertOutput({
-			jobId: null,
-			ownerUserId: adminId,
-			model: "tela",
-			filename: "admin.mp4",
-			mime: "video/mp4",
-			sizeBytes: null,
-			state: "available",
-			localPath: null,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
+		const owned = seedOutput(adminId);
 		const forbiddenRes = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/outputs/${output.id}`, {
+			authed(MEMBER_TOKEN, `/api/outputs/${owned.id}`, {
 				method: "DELETE",
 				headers: { [CSRF_HEADER]: "1" },
 			}),
 		);
 		expect(forbiddenRes.status).toBe(403);
-		expect(store.getOutput(output.id)).not.toBeNull();
+		expect(listOutputs(jobs, { jobId: owned.jobId })).toHaveLength(1);
 	});
 
-	test("reports a failed file removal and keeps the output row", async () => {
-		const id = seedOutput();
-		harness.files.removeFailure = "device busy: token=output-removal-token";
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/outputs/${id}`, {
-				method: "DELETE",
-				headers: { [CSRF_HEADER]: "1" },
+	test("proxies available content with its own download headers", async () => {
+		const seeded = seedOutput(memberId, "video-1");
+		const captured: Array<{ url: string; authorization: string | null; headers: string[] }> = [];
+		useEngineContent(
+			defineFetch(async (input, init) => {
+				const headers = new Headers(init?.headers);
+				captured.push({
+					url: requestUrl(input),
+					authorization: headers.get("authorization"),
+					headers: [...headers.keys()],
+				});
+				return new Response("video-bytes", {
+					headers: {
+						"content-type": "text/html",
+						"set-cookie": "session=engine",
+						"content-encoding": "gzip",
+					},
+				});
 			}),
 		);
 
-		expect(res.status).toBe(500);
-		expect(store.getOutput(id)).not.toBeNull();
-		expect(harness.files.files.has(OUTPUT_LOCAL_PATH)).toBe(true);
-		const error = requireString((await jsonRecord(res)).error, "error");
-		expect(error).toContain("device busy");
-		expect(error).not.toContain("output-removal-token");
-	});
+		const content = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${seeded.id}/content`));
 
-	test("streams available content and rejects unavailable output", async () => {
-		const id = seedOutput();
-		const content = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
 		expect(content.status).toBe(200);
-		expect(content.headers.get("content-type")).toBe("image/png");
-		expect(content.headers.get("content-disposition")).toBe('attachment; filename="out.png"');
+		expect(content.headers.get("content-type")).toBe("video/mp4");
+		expect(content.headers.get("content-disposition")).toBe(`attachment; filename="${seeded.jobId}.mp4"`);
 		expect(content.headers.get("x-content-type-options")).toBe("nosniff");
-		expect(await content.text()).toBe("output-bytes");
-
-		const lost = store.upsertOutput({
-			jobId: null,
-			ownerUserId: memberId,
-			model: "tela",
-			filename: "gone.mp4",
-			mime: "video/mp4",
-			sizeBytes: null,
-			state: "lost",
-			localPath: null,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${lost.id}/content`));
-		expect(res.status).toBe(410);
+		expect(content.headers.get("set-cookie")).toBeNull();
+		expect(content.headers.get("content-encoding")).toBeNull();
+		expect(await content.text()).toBe("video-bytes");
+		expect(captured).toEqual([
+			{
+				url: "http://tela.test/v1/videos/video-1/content",
+				authorization: `Bearer ${ENGINE_API_KEY}`,
+				headers: ["authorization"],
+			},
+		]);
+		expect(harness.watchdog.touches).toContainEqual({ userId: memberId, kind: "output-view" });
 	});
 
-	test("refuses to stream an output larger than the media cap", async () => {
-		const id = seedOutput();
-		const streamFile = harness.files.streamFile.bind(harness.files);
-		harness.files.streamFile = (path) => {
-			const opened = streamFile(path);
-			return { stream: opened.stream, size: MAX_MEDIA_BYTES + 1 };
-		};
+	test("answers content for an admin as well as the owner", async () => {
+		const seeded = seedOutput(memberId, "video-admin");
+		useEngineContent(defineFetch(async () => new Response("video-bytes")));
 
-		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${id}/content`));
+		const res = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${seeded.id}/content`));
+
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("video-bytes");
+	});
+
+	test("refuses another member's content request before asking the engine", async () => {
+		const seeded = seedOutput(adminId, "video-admin");
+		let upstreamCalls = 0;
+		useEngineContent(
+			defineFetch(async () => {
+				upstreamCalls += 1;
+				return new Response("video-bytes");
+			}),
+		);
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${seeded.id}/content`));
+
+		expect(res.status).toBe(403);
+		expect(upstreamCalls).toBe(0);
+	});
+
+	test("answers unavailable with the reason when the engine no longer holds the video", async () => {
+		const seeded = seedOutput();
+		useEngineContent(defineFetch(async () => new Response("", { status: 404 })));
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${seeded.id}/content`));
+
+		expect(res.status).toBe(410);
+		expect(requireString((await jsonRecord(res)).error, "error")).toContain("no longer");
+		expect(jobs.get(seeded.jobId)?.status).toBe("completed");
+	});
+
+	test("refuses to stream a video larger than the media cap", async () => {
+		const seeded = seedOutput();
+		useEngineContent(
+			defineFetch(async () =>
+				new Response("video-bytes", { headers: { "content-length": "99" } }),
+			),
+			{ maxStreamBytes: 10 },
+		);
+
+		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${seeded.id}/content`));
 
 		expect(res.status).toBe(500);
-		await errorBodyOf(res);
-	});
-
-	test("serves collected bytes only to the output owner or an admin", async () => {
-		harness.files.files.set(OUTPUT_LOCAL_PATH, new TextEncoder().encode("output-bytes"));
-		const output = store.upsertOutput({
-			jobId: null,
-			ownerUserId: adminId,
-			model: "tela",
-			filename: "admin.mp4",
-			mime: "video/mp4",
-			sizeBytes: 12,
-			state: "available",
-			localPath: OUTPUT_LOCAL_PATH,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		const streamed: string[] = [];
-		const streamFile = harness.files.streamFile.bind(harness.files);
-		harness.files.streamFile = (path) => {
-			streamed.push(path);
-			return streamFile(path);
-		};
-
-		const foreign = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
-		expect(foreign.status).toBe(403);
-		expect(streamed).not.toContain(OUTPUT_LOCAL_PATH);
-
-		const owned = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${output.id}/content`));
-		expect(owned.status).toBe(200);
-		expect(streamed).toEqual([OUTPUT_LOCAL_PATH]);
-		expect(await owned.text()).toBe("output-bytes");
+		expect(requireString((await jsonRecord(res)).error, "error")).toContain("MiB");
 	});
 
 	test("hides another member's outputs from the list and the detail route", async () => {
-		const mine = seedOutput();
-		const others = store.upsertOutput({
-			jobId: null,
-			ownerUserId: adminId,
-			model: "tela",
-			filename: "admin.mp4",
-			mime: "video/mp4",
-			sizeBytes: 7,
-			state: "available",
-			localPath: OUTPUT_LOCAL_PATH,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
+		const mine = seedOutput(memberId);
+		const others = seedOutput(adminId);
 
 		const listed = await context.router.handle(authed(MEMBER_TOKEN, "/api/outputs"));
 		const visible = requireArray((await jsonRecord(listed)).outputs, "outputs");
-		expect(visible.map((entry) => requireNumber(requireRecord(entry, "output").id, "id"))).toEqual([mine]);
+		expect(visible.map((entry) => requireNumber(requireRecord(entry, "output").id, "id"))).toEqual([mine.id]);
 
 		const askedForOther = await context.router.handle(authed(MEMBER_TOKEN, "/api/outputs?owner=admin"));
 		expect(requireArray((await jsonRecord(askedForOther)).outputs, "outputs")).toEqual([]);
@@ -2246,84 +2218,26 @@ describe("output routes", () => {
 		const detail = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${others.id}`));
 		expect(detail.status).toBe(403);
 
-		const ownDetail = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${mine}`));
+		const ownDetail = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${mine.id}`));
 		expect(ownDetail.status).toBe(200);
 
 		const adminList = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
 		expect(requireArray((await jsonRecord(adminList)).outputs, "outputs")).toHaveLength(2);
 	});
 
-	test("does not mark another member's output lost from a foreign content request", async () => {
-		const job = jobs.enqueue({ ownerUserId: adminId, model: "tela", kind: "t2va", params: { request: {} } });
-		context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
-		const output = store.upsertOutput({
-			jobId: job.id,
-			ownerUserId: adminId,
-			model: "tela",
-			filename: "missing.mp4",
-			mime: "video/mp4",
-			sizeBytes: 10,
-			state: "available",
-			localPath: "/control-test/outputs/missing.mp4",
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
-
-		expect(res.status).toBe(403);
-		expect(store.getOutput(output.id)?.state).toBe("available");
-		expect(jobs.get(job.id)?.status).toBe("completed");
-		expect(harness.sse.bufferedCount).toBe(0);
-	});
-
-	test("marks an available output lost when its file is missing and leaves the job completed", async () => {
-		const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-		jobs.settle(job.id, "completed");
-		const output = store.upsertOutput({
-			jobId: job.id,
-			ownerUserId: memberId,
-			model: "tela",
-			filename: "missing.mp4",
-			mime: "video/mp4",
-			sizeBytes: 10,
-			state: "available",
-			localPath: "/control-test/outputs/missing.mp4",
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		const res = await context.router.handle(
-			authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`),
-		);
-
-		expect(res.status).toBe(410);
-		expect(store.getOutput(output.id)?.state).toBe("lost");
-		expect(jobs.get(job.id)?.status).toBe("completed");
-	});
-
-	test("keeps the stored media path out of the output and job views", async () => {
-		const id = seedOutput();
-		const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-		store.upsertOutput({
-			jobId: job.id,
-			ownerUserId: memberId,
-			model: "tela",
-			filename: "job.mp4",
-			mime: "video/mp4",
-			sizeBytes: 7,
-			state: "available",
-			localPath: `${OUTPUT_LOCAL_PATH}-job`,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
+	test("keeps the engine video id and any stored path out of the output views", async () => {
+		const seeded = seedOutput(memberId, "engine-video-id");
+		jobs.updateJob(seeded.jobId, { params: { request: { prompt: "x" } } });
 
 		const listed = await context.router.handle(authed(ADMIN_TOKEN, "/api/outputs"));
-		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${id}`));
-		const jobView = await context.router.handle(authed(ADMIN_TOKEN, `/api/jobs/${job.id}`));
-
-		for (const res of [listed, detail, jobView]) {
-			expect(res.status).toBe(200);
-			const text = await res.text();
-			expect(text).not.toContain(OUTPUT_LOCAL_PATH);
+		const detail = await context.router.handle(authed(ADMIN_TOKEN, `/api/outputs/${seeded.id}`));
+		const jobDetail = requireRecord(await (await context.router.handle(authed(MEMBER_TOKEN, `/api/jobs/${seeded.jobId}`))).json(), "job view");
+		const outputs = requireArray(jobDetail.outputs, "job outputs");
+		for (const body of [await listed.json(), await detail.json(), outputs]) {
+			const text = JSON.stringify(body);
+			expect(text).not.toContain("videoId");
 			expect(text).not.toContain("localPath");
+			expect(text).not.toContain("engine-video-id");
 		}
 	});
 });
@@ -2577,45 +2491,24 @@ describe("sse events", () => {
 		}
 	});
 
-	test("keeps the stored output path off the stream when an output is marked lost", async () => {
+	test("carries derived outputs on the stream without their engine video id", async () => {
 		const memberReader = streamReader(await context.router.handle(authed(MEMBER_TOKEN, "/api/events")));
 		try {
 			expect(await readStreamChunks(memberReader, 1)).toContain(": connected");
-			const job = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-			context.queue.settle(job.id, "completed", { finishedAt: "2026-01-02T00:00:00.000Z" });
-			const output = store.upsertOutput({
-				jobId: job.id,
-				ownerUserId: memberId,
-				model: "tela",
-				filename: "missing.mp4",
-				mime: "video/mp4",
-				sizeBytes: 10,
-				state: "available",
-				localPath: "/control-test/outputs/missing.mp4",
-				createdAt: "2026-01-01T00:00:00.000Z",
-			});
+			const seeded = seedOutput(memberId, "secret-video-id");
+			const output = listOutputs(jobs, { jobId: seeded.jobId })[0];
+			if (output === undefined) throw new Error("expected a derived output");
+			context.sse.emit({ type: "output.updated", output: outputView(output, "member") });
 
-			const res = await context.router.handle(authed(MEMBER_TOKEN, `/api/outputs/${output.id}/content`));
-			expect(res.status).toBe(410);
-
-			const text = await readStreamChunks(memberReader, 2);
+			const text = await readStreamChunks(memberReader, 1);
 			expect(text).toContain("output.updated");
-			expect(text).toContain("missing.mp4");
-			expect(text).not.toContain("/control-test/outputs");
+			expect(text).toContain(`${seeded.jobId}.mp4`);
+			expect(text).not.toContain("secret-video-id");
+			expect(text).not.toContain("videoId");
+			expect(text).not.toContain("localPath");
 
-			// A queue snapshot names the same output, and it drops the stored path as well.
+			// A queue snapshot names the same output, and it drops the engine video id and stored path from the output view as well.
 			const queued = jobs.enqueue({ ownerUserId: memberId, model: "tela", kind: "t2va", params: { request: {} } });
-			store.upsertOutput({
-				jobId: queued.id,
-				ownerUserId: memberId,
-				model: "tela",
-				filename: "queued.mp4",
-				mime: "video/mp4",
-				sizeBytes: 10,
-				state: "available",
-				localPath: "/control-test/outputs/queued.mp4",
-				createdAt: "2026-01-01T00:00:00.000Z",
-			});
 			const bumped = await context.router.handle(
 				authed(MEMBER_TOKEN, `/api/queue/${queued.id}/bump`, {
 					method: "POST",
@@ -2625,8 +2518,9 @@ describe("sse events", () => {
 			expect(bumped.status).toBe(200);
 			const queueText = await readStreamChunks(memberReader, 1);
 			expect(queueText).toContain("queue.updated");
-			expect(queueText).toContain("queued.mp4");
-			expect(queueText).not.toContain("/control-test/outputs");
+			expect(queueText).toContain(`${seeded.jobId}.mp4`);
+			expect(queueText).not.toContain("localPath");
+			expect(queueText).not.toContain("videoId");
 		} finally {
 			await memberReader.cancel();
 		}
@@ -2642,7 +2536,7 @@ describe("settings and secrets routes", () => {
 	beforeEach(async () => {
 		secrets = new MemorySecretsStore();
 		settingsStore = makeRuntimeSettingsStore(makeConfigFiles(), secrets);
-		local = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
+		local = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,  settingsStore, secrets });
 		registerRoutes(local.context.router);
 		const admin = await local.context.auth.createUser("settings-admin", "secret", true);
 		grantSession(local.sessions, admin.id, SETTINGS_ADMIN);
@@ -2763,7 +2657,7 @@ describe("settings and secrets routes", () => {
 	});
 
 	test("reports a settings store write failure to the client with its redacted reason", async () => {
-		const failing = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const failing = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			settingsStore: {
 				get: () => makeSettings(),
@@ -3200,7 +3094,7 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const logged = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			settingsStore,
 			secrets,
@@ -3231,7 +3125,7 @@ describe("settings and secrets routes", () => {
 		secrets.write("sshPrivateKey", pair.privateKeyPem);
 		settingsStore.setControlKeyPublicLine(pair.publicKeyLine);
 		const lines: string[] = [];
-		const logged = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,
+		const logged = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,
 
 			settingsStore,
 			secrets,
@@ -3353,7 +3247,7 @@ describe("control plane logs route", () => {
 		const logs = createLogBuffer();
 		const stdout: string[] = [];
 		const logger = new Logger("info", (line) => stdout.push(line), (line) => logs.record(line));
-		const wired = makeContext(store, jobs, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
+		const wired = makeContext(jobs, { accounts: harness.accounts, sessions: harness.sessions,  logs, logger });
 		registerRoutes(wired.context.router);
 
 		wired.context.logger.warn("host push failed", { path: "/opt/tela-control", reason: "missing", token: "secret-token" });

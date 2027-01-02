@@ -1,6 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
-import { Store } from "../src/db.ts";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Logger } from "../src/logger.ts";
 import { ProvisionError } from "../src/provisioner/instance.ts";
 import {
@@ -10,14 +8,8 @@ import {
 	type InstanceState,
 	type QueuePresenter,
 } from "../src/queue/dispatcher.ts";
-import {
-	AdapterError,
-	adapterError,
-	collectOutput,
-	type OutputRecorder,
-	type OutputWriter,
-} from "../src/models/support.ts";
-import { removeJobOutputs } from "../src/outputs/removal.ts";
+import { AdapterError, adapterError } from "../src/models/support.ts";
+import { listOutputs } from "../src/outputs.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { createStagedInputBytes, createStagedInputDiscarder } from "../src/staged-inputs.ts";
 import type {
@@ -34,11 +26,10 @@ import type {
 	ModelAdapter,
 	ModelId,
 	NonTerminalJobStatus,
-	OutputRef,
 	QueueStore,
 	SseEvent,
 } from "../src/types.ts";
-import { FakeFileAccess, defineFetch, makeInstanceRecord } from "./fakes.ts";
+import { defineFetch, makeInstanceRecord } from "./fakes.ts";
 
 const throwingFetch = defineFetch(async () => {
 	throw new Error("network is not available in dispatcher tests");
@@ -56,7 +47,6 @@ interface ScriptedOptions {
 	preflightError?: unknown;
 	submitError?: unknown;
 	pollError?: unknown;
-	collectError?: unknown;
 	onResume?: (job: Job) => void;
 }
 
@@ -108,30 +98,11 @@ class ScriptedAdapter implements ModelAdapter {
 		if (this.options.pollError !== undefined) throw this.options.pollError;
 		const plan = this.plan.get(handle.jobId) ?? [];
 		const status = plan.shift() ?? "completed";
+		if (status === "completed" || status === "failed" || status === "cancelled") this.tracker.active -= 1;
 		return { status, current: null, total: null, step: status };
 	}
 
 	async cancel(): Promise<void> {}
-
-	async collect(handle: AdapterHandle): Promise<OutputRef[]> {
-		if (this.options.collectError !== undefined) throw this.options.collectError;
-		this.tracker.active -= 1;
-		this.tracker.events.push(`collect:${handle.jobId}`);
-		return [
-			{
-				id: 1,
-				jobId: handle.jobId,
-				ownerUserId: 1,
-				model: this.model,
-				filename: "out.png",
-				mime: "image/png",
-				sizeBytes: 1,
-				state: "available",
-				localPath: `${OUTPUTS_DIR}/out.png`,
-				createdAt: "2026-01-01T00:00:00.000Z",
-			},
-		];
-	}
 }
 
 class FakeAdmission implements Admission {
@@ -179,16 +150,12 @@ class FakeHub implements EventSink {
 	}
 }
 
-const OUTPUTS_DIR = "/tmp/control-test/outputs";
-
-let db: Store;
 let store: JobStore;
 let userId: number;
 let tracker: RunTracker;
 let admission: FakeAdmission;
 let instance: FakeInstance;
 let hub: FakeHub;
-let files: FakeFileAccess;
 
 function makeDispatcher(
 	adapters: AdapterRegistry,
@@ -197,7 +164,6 @@ function makeDispatcher(
 		clock?: () => number;
 		store?: JobStore;
 		discardStaged?: (job: Job) => void;
-		discardOutputs?: (jobId: string) => Promise<void>;
 		logger?: Logger;
 	} = {},
 ): QueueDispatcher {
@@ -215,10 +181,6 @@ function makeDispatcher(
 		fetch: throwingFetch,
 		clock: options.clock ?? (() => Date.now()),
 		discardStaged: options.discardStaged ?? (() => {}),
-		discardOutputs:
-			options.discardOutputs ??
-			((jobId) => removeJobOutputs({ store: db, jobs: queueStore, files, outputsDir: OUTPUTS_DIR, logger }, jobId)),
-		outputsDir: OUTPUTS_DIR,
 		config: { pollIntervalMs: 1_000_000, backoffBaseMs: 0, ...options.config },
 	});
 }
@@ -255,18 +217,12 @@ async function drain(dispatcher: QueueDispatcher, max = 50): Promise<void> {
 }
 
 beforeEach(() => {
-	db = Store.open(":memory:");
 	userId = 1;
 	store = createJobStore({ now: () => Date.now() });
 	tracker = { active: 0, maxActive: 0, events: [], preflights: [], releases: [] };
 	admission = new FakeAdmission();
 	instance = new FakeInstance();
 	hub = new FakeHub();
-	files = new FakeFileAccess();
-});
-
-afterEach(() => {
-	db.close();
 });
 
 describe("dispatcher state machine", () => {
@@ -283,7 +239,7 @@ describe("dispatcher state machine", () => {
 		expect(store.get(a)?.status).toBe("completed");
 		expect(store.get(b)?.status).toBe("completed");
 		expect(tracker.maxActive).toBe(1);
-		expect(tracker.events).toEqual([`submit:${a}`, `collect:${a}`, `submit:${b}`, `collect:${b}`]);
+		expect(tracker.events).toEqual([`submit:${a}`, `submit:${b}`]);
 		expect(tracker.preflights).toEqual(["tela"]);
 	});
 
@@ -459,7 +415,7 @@ describe("dispatcher state machine", () => {
 		await drain(dispatcher);
 
 		expect(instance.provisionCalls).toBe(1);
-		expect(tracker.events).toEqual([`submit:${a}`, `collect:${a}`]);
+		expect(tracker.events).toEqual([`submit:${a}`]);
 		expect(store.get(a)?.status).toBe("completed");
 	});
 
@@ -546,7 +502,7 @@ describe("dispatcher resumability", () => {
 		expect(await dispatcher.resumeInterruptedJobs()).toBe(1);
 		await drain(dispatcher);
 		expect(store.get(a)?.status).toBe("completed");
-		expect(tracker.events).toEqual([`resume:${a}`, `collect:${a}`]);
+		expect(tracker.events).toEqual([`resume:${a}`]);
 	});
 
 	test("settles an interrupted job the client deleted instead of resuming it", async () => {
@@ -871,22 +827,6 @@ describe("dispatcher retry classification", () => {
 		expect(dispatcher.isBusy()).toBe(false);
 	});
 
-	test("finalizes and propagates a non-adapter programming error from collect", async () => {
-		const plan = new Map<string, JobStatus[]>();
-		const adapter = new ScriptedAdapter("tela", tracker, plan, {
-			collectError: new TypeError("collect bug"),
-		});
-		const dispatcher = makeDispatcher({ get: () => adapter });
-		const a = enqueue("tela");
-		plan.set(a, ["completed"]);
-
-		await expect(dispatcher.pump()).rejects.toThrow("collect bug");
-		expect(store.get(a)?.status).toBe("failed");
-		expect(store.get(a)?.error).toContain("collect bug");
-		expect(tracker.releases.filter((id) => id === a)).toHaveLength(1);
-		expect(dispatcher.isBusy()).toBe(false);
-	});
-
 	test("can continue with the next job after an unexpected adapter error", async () => {
 		const plan = new Map<string, JobStatus[]>();
 		const options: ScriptedOptions = { pollError: new TypeError("poll bug") };
@@ -1103,8 +1043,9 @@ describe("dispatcher failure backoff and cleanup", () => {
 		expect(queueEvent?.jobs.some((job) => job.id === a && job.owner === "alice")).toBe(true);
 		const outputEvent = hub.events.find((event) => event.type === "output.updated");
 		expect(outputEvent?.type === "output.updated" && outputEvent.output.owner).toBe("alice");
-		// The stream carries no stored path, so the event never reveals where the collected file lives.
+		// The stream carries no engine video id or stored path, so the event never reveals where the media lives.
 		expect(outputEvent?.type === "output.updated" && "localPath" in outputEvent.output).toBe(false);
+		expect(outputEvent?.type === "output.updated" && "videoId" in outputEvent.output).toBe(false);
 	});
 });
 
@@ -1133,9 +1074,6 @@ describe("dispatcher cancellation", () => {
 				return { status: "running", current: null, total: null, step: null };
 			}
 			async cancel(): Promise<void> {}
-			async collect(): Promise<OutputRef[]> {
-				return [];
-			}
 		}
 		const adapter = new BlockingAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
@@ -1168,7 +1106,7 @@ describe("dispatcher cancellation", () => {
 		expect(store.get(a)?.deletedAt).not.toBeNull();
 		// The refused write never stamped the engine handle on the row, so the deleted job carries no remote id.
 		expect(store.get(a)?.remoteId).toBeNull();
-		expect(db.listOutputs({ jobId: a })).toEqual([]);
+		expect(listOutputs(store, { jobId: a })).toEqual([]);
 	});
 
 	test("stops the run when a cancel settles the row while submit is in flight", async () => {
@@ -1186,7 +1124,7 @@ describe("dispatcher cancellation", () => {
 		expect(store.get(a)?.status).toBe("cancelled");
 		expect(store.get(a)?.finishedAt).toBe("2026-01-02T00:00:00.000Z");
 		expect(store.get(a)?.remoteId).toBeNull();
-		expect(db.listOutputs({ jobId: a })).toEqual([]);
+		expect(listOutputs(store, { jobId: a })).toEqual([]);
 	});
 
 	test("issues the engine cancel before releasing the handle without waiting for the engine", async () => {
@@ -1208,9 +1146,6 @@ describe("dispatcher cancellation", () => {
 					this.finishCancel = resolve;
 				});
 				calls.push(`cancelled:${handle.jobId}`);
-			}
-			async collect(): Promise<OutputRef[]> {
-				return [];
 			}
 			release(handle: AdapterHandle): void {
 				calls.push(`release:${handle.jobId}`);
@@ -1252,9 +1187,6 @@ describe("dispatcher cancellation", () => {
 				return { status: "running", current: null, total: null, step: null };
 			}
 			async cancel(): Promise<void> {}
-			async collect(): Promise<OutputRef[]> {
-				return [];
-			}
 			finishPreflight(): void {
 				this.releasePreflight?.();
 			}
@@ -1314,9 +1246,6 @@ describe("dispatcher cancellation", () => {
 				return { status: "running", current: null, total: null, step: null };
 			}
 			async cancel(): Promise<void> {}
-			async collect(): Promise<OutputRef[]> {
-				return [];
-			}
 		}
 		const adapter = new PollingAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
@@ -1357,115 +1286,73 @@ class RacingSubmitAdapter implements ModelAdapter {
 		this.calls.push(`cancel:${handle.jobId}`);
 	}
 
-	async collect(): Promise<OutputRef[]> {
-		this.calls.push("collect");
-		return [];
-	}
-
 	release(handle: AdapterHandle): void {
 		this.released.push(handle.jobId);
 	}
 }
 
-// An adapter whose download stays open until the test releases it and then records its output the way the real adapter does, so a cancel or delete landing mid-download leaves a row and a file behind.
-class RecordingCollectAdapter implements ModelAdapter {
+// An adapter whose completion poll stays open until the test releases it, so a cancel or delete landing before completion can be checked against the job the run settles.
+class GatedPollAdapter implements ModelAdapter {
 	readonly model: ModelId = "tela";
-	collecting = false;
-	readonly recorded: OutputRef[] = [];
-	private resumeCollect: (() => void) | null = null;
-	private job: Job | null = null;
-	private ctx: AdapterContext | null = null;
-
-	constructor(
-		private readonly recorder: OutputRecorder,
-		private readonly writeOutput: OutputWriter,
-	) {}
+	polling = false;
+	private resumePoll: (() => void) | null = null;
 
 	async preflight(): Promise<void> {}
 
-	async submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle> {
-		this.job = job;
-		this.ctx = ctx;
+	async submit(job: Job): Promise<AdapterHandle> {
 		return { jobId: job.id, model: "tela", remoteId: `remote-${job.id}` };
 	}
 
 	async poll(): Promise<AdapterProgress> {
+		this.polling = true;
+		await new Promise<void>((resolve) => {
+			this.resumePoll = resolve;
+		});
 		return { status: "completed", current: 100, total: 100, step: "completed" };
 	}
 
 	async cancel(): Promise<void> {}
 
-	async collect(): Promise<OutputRef[]> {
-		this.collecting = true;
-		await new Promise<void>((resolve) => {
-			this.resumeCollect = resolve;
-		});
-		const job = this.job;
-		const ctx = this.ctx;
-		if (job === null || ctx === null) throw new Error("collect ran before submit");
-		const output = await collectOutput(
-			{ recorder: this.recorder, writeOutput: this.writeOutput, logger: { warn: () => {} } },
-			ctx,
-			job,
-			{ filename: `${job.id}.mp4`, mime: "video/mp4", bytes: new Uint8Array([1, 2, 3]) },
-		);
-		this.recorded.push(output);
-		return [output];
-	}
+	release(): void {}
 
-	finishCollect(): void {
-		this.resumeCollect?.();
+	finishPoll(): void {
+		this.resumePoll?.();
 	}
-}
-
-function recordingAdapter(): RecordingCollectAdapter {
-	return new RecordingCollectAdapter(
-		{ record: (input) => db.upsertOutput(input) },
-		async (dir, filename, bytes) => {
-			const path = join(dir, filename);
-			const written = await files.writeFile(path, bytes);
-			return written.kind === "ok" ? { kind: "written" as const, path } : written;
-		},
-	);
 }
 
 describe("dispatcher terminal ownership", () => {
-	test("removes the output a cancel lands on while its bytes download", async () => {
-		const adapter = recordingAdapter();
+	test("keeps a cancel that lands before completion from leaving an output", async () => {
+		const adapter = new GatedPollAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
 		const a = enqueue("tela");
 
 		const pump = dispatcher.pump();
-		await until(() => adapter.collecting);
+		await until(() => adapter.polling);
 		expect(dispatcher.cancel(a)).toBe("stopping");
-		adapter.finishCollect();
+		adapter.finishPoll();
 		await pump;
 
-		expect(adapter.recorded).toHaveLength(1);
 		expect(store.get(a)?.status).toBe("cancelled");
 		expect(store.get(a)?.outputId).toBeNull();
-		expect(db.listOutputs({ jobId: a })).toHaveLength(0);
-		expect(files.exists(join(OUTPUTS_DIR, `${a}.mp4`))).toBe(false);
+		expect(listOutputs(store, { jobId: a })).toHaveLength(0);
 		expect(dispatcher.isBusy()).toBe(false);
 	});
 
-	test("removes the output a delete lands on while its bytes download", async () => {
-		const adapter = recordingAdapter();
+	test("keeps a delete that lands before completion from settling the job completed", async () => {
+		const adapter = new GatedPollAdapter();
 		const dispatcher = makeDispatcher({ get: () => adapter });
 		const a = enqueue("tela");
 
 		const pump = dispatcher.pump();
-		await until(() => adapter.collecting);
+		await until(() => adapter.polling);
 		if (store.markJobDeleted(a) === null) throw new Error("expected the enqueued job");
-		adapter.finishCollect();
+		adapter.finishPoll();
 		await pump;
 
-		expect(adapter.recorded).toHaveLength(1);
 		expect(store.get(a)?.status).toBe("cancelled");
 		expect(store.get(a)?.deletedAt).not.toBeNull();
 		expect(store.get(a)?.outputId).toBeNull();
-		expect(db.listOutputs({ jobId: a })).toHaveLength(0);
-		expect(files.exists(join(OUTPUTS_DIR, `${a}.mp4`))).toBe(false);
+		expect(listOutputs(store, { jobId: a })).toHaveLength(0);
 		expect(dispatcher.isBusy()).toBe(false);
 	});
 
@@ -1510,7 +1397,7 @@ describe("dispatcher interrupted-job recovery", () => {
 		await drain(dispatcher);
 
 		expect(store.get(a)?.status).toBe("completed");
-		expect(tracker.events).toEqual([`resume:${a}`, `collect:${a}`]);
+		expect(tracker.events).toEqual([`resume:${a}`]);
 	});
 
 	test("requeues an interrupted job with no remote handle on the next tick", async () => {
@@ -1549,7 +1436,7 @@ describe("dispatcher lifecycle logs", () => {
 		const completed = lines.find((line) => line.includes("job completed"));
 		if (completed === undefined) throw new Error("no completion log line");
 		expect(completed).toContain(a);
-		expect(completed).toContain("out.png");
+		expect(completed).toContain(".mp4");
 	});
 
 	test("logs the terminal outcome of a job that fails instead of completing", async () => {

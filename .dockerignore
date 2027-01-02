@@ -6,7 +6,7 @@
 /.orchestration
 
 # Runtime data directories live at the context root and under control/.
-# They are anchored to those locations because source directories are also named models and outputs (control/src/models and control/src/outputs), and an unanchored match would drop them from the build context.
+# They are anchored to those locations because a source directory is also named models (control/src/models), and an unanchored match would drop it from the build context.
 /data
 /models
 /outputs

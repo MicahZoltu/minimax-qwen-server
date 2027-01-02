@@ -1,7 +1,7 @@
 # Tela control plane
 
 A Bun service on an always-on host that provisions one transient Massed Compute `gpu_1x_pro_6000_blackwell_low_storage` instance on demand, falling back to `gpu_1x_pro_6000_blackwell` when the low-storage SKU has no capacity, runs the Tela engine on that GPU, and terminates the instance when it goes idle.
-Users submit through a queue-backed `/tela` HTTP façade: every submission becomes a queue job with an owner, and the control plane collects the resulting mp4 before the instance can be torn down.
+Users submit through a queue-backed `/tela` HTTP façade: every submission becomes a queue job with an owner, and the control plane proxies the engine's mp4 through its own routes while the instance that holds it runs.
 
 ## Repository layout
 
@@ -13,8 +13,8 @@ Users submit through a queue-backed `/tela` HTTP façade: every submission becom
 
 1. You submit over `POST /tela/v1/videos` and get a job id back.
 2. The dispatcher launches the instance when the queue is non-empty and submits the job to the Tela engine.
-3. The control plane collects the mp4 into its own `/data/outputs` directory and marks the job `completed`.
-4. You read `GET /tela/v1/videos/{id}` for status and `GET /tela/v1/videos/{id}/content` for the file.
+3. The engine reports the render `completed`; the job keeps the engine video id, and the control plane stores no media.
+4. You read `GET /tela/v1/videos/{id}` for status and `GET /tela/v1/videos/{id}/content`, which proxies the engine's content through the tunnel.
 
 Global concurrency is 1, so one job runs at a time and the rest wait in queue order; any user can reorder a queued job in the Queue view or with `PATCH /api/queue/{id}`.
 The instance's only public inbound port is SSH on 22, which the control plane uses for running its commands, for pushing the payload archive and the secrets document, and for forwarding the Tela port; the engine binds the instance's loopback only, and only the control plane terminates it.

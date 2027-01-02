@@ -1,5 +1,4 @@
-import { readBoundedBody, type ReadDeadline } from "../bounded-body.ts";
-import { MAX_MEDIA_BYTES } from "../constants.ts";
+import type { ReadDeadline } from "../bounded-body.ts";
 import { TELA_MODEL, type ModelId } from "../model-identity.ts";
 import { parseStagedInputs, StagedInputError, type StagedInputRecord } from "../staged-inputs.ts";
 import type { StagedInputTarget } from "../tela-request.ts";
@@ -12,35 +11,22 @@ import type {
 	Job,
 	JobStatus,
 	ModelAdapter,
-	OutputRef,
 } from "../types.ts";
 import {
 	AdapterError,
 	adapterError,
-	collectOutput,
 	engineExcerptDeadline,
 	isRecord,
 	linkAbort,
 	readAdapterJson,
 	request,
-	requireOkResponse,
-	type OutputRecorder,
 	type AdapterLogger,
-	type OutputWriter,
 } from "./support.ts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
-const CONTENT_RETRY_ATTEMPTS = 3;
-const CONTENT_RETRY_DELAY_MS = 1_500;
 const HEALTH_TIMEOUT_MS = 2_000;
 const HEALTH_CACHE_TTL_MS = 5_000;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
-// The engine's content-type header is untrusted text that both content routes serve back verbatim, so only a known video media type is stored and anything else is stored as the mp4 the collect writes.
-const OUTPUT_MEDIA_TYPES: ReadonlyMap<string, { mime: string; extension: string }> = new Map([
-	["video/mp4", { mime: "video/mp4", extension: ".mp4" }],
-	["video/webm", { mime: "video/webm", extension: ".webm" }],
-]);
-const FALLBACK_OUTPUT_MEDIA_TYPE = { mime: "video/mp4", extension: ".mp4" } as const;
 
 // The control plane generates the engine API key and stores it before the instance it launches is started with that same key, so a caller that finds none is reading a control plane that has not stored one yet: the same transient condition in the health probe and the request path, which both classify as retryable.
 function requireApiKey(apiKey: string | null): string {
@@ -48,11 +34,6 @@ function requireApiKey(apiKey: string | null): string {
 		throw new AdapterError("tela api key is not available", { retryable: true });
 	}
 	return apiKey;
-}
-
-// A cancelled collect aborts the session signal, so the content retry loop checks it instead of sleeping the retry delay and issuing another request.
-function requireNotAborted(signal: AbortSignal): void {
-	if (signal.aborted) throw new AdapterError("tela content cancelled");
 }
 
 interface TelaSession {
@@ -256,13 +237,10 @@ export function createTelaHealthProbe(options: TelaHealthProbeOptions): EngineHe
 }
 
 export interface TelaAdapterOptions {
-	recorder: OutputRecorder;
 	baseUrl: () => string;
 	apiKey: () => string | null;
 	fetch: typeof fetch;
-	sleep: (ms: number) => Promise<void>;
 	stagedInputs: StagedInputReader;
-	writeOutput: OutputWriter;
 	logger: AdapterLogger;
 	// The refusal excerpt bound is measured on the app clock the composition root supplies, so a test can hand the adapter a deadline that is already due instead of waiting out the engine bound.
 	excerptReadDeadline: () => ReadDeadline;
@@ -271,26 +249,20 @@ export interface TelaAdapterOptions {
 
 export class TelaAdapter implements ModelAdapter {
 	readonly model: ModelId = TELA_MODEL;
-	private readonly recorder: OutputRecorder;
 	private readonly baseUrl: () => string;
 	private readonly apiKey: () => string | null;
 	private readonly fetchImpl: typeof fetch;
-	private readonly sleep: (ms: number) => Promise<void>;
 	private readonly stagedInputs: StagedInputReader;
-	private readonly writeOutput: OutputWriter;
 	private readonly logger: AdapterLogger;
 	private readonly excerptReadDeadline: () => ReadDeadline;
 	private readonly requestTimeoutMs: number;
 	private readonly sessions = new Map<string, TelaSession>();
 
 	constructor(options: TelaAdapterOptions) {
-		this.recorder = options.recorder;
 		this.baseUrl = options.baseUrl;
 		this.apiKey = options.apiKey;
 		this.fetchImpl = options.fetch;
-		this.sleep = options.sleep;
 		this.stagedInputs = options.stagedInputs;
-		this.writeOutput = options.writeOutput;
 		this.logger = options.logger;
 		this.excerptReadDeadline = options.excerptReadDeadline;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -384,49 +356,10 @@ export class TelaAdapter implements ModelAdapter {
 		return { status, current: progress, total: 100, step: status };
 	}
 
-	async collect(handle: AdapterHandle): Promise<OutputRef[]> {
-		const session = this.require(handle.jobId);
-		const videoId = this.videoIdFor(session, handle);
-		const base = this.baseUrlValue();
-		for (let attempt = 0; ; attempt += 1) {
-			requireNotAborted(session.controller.signal);
-			const res = await request(
-				`${base}/v1/videos/${encodeURIComponent(videoId)}/content`,
-				{ method: "GET", headers: this.authHeaders() },
-				{
-					fetch: session.ctx.fetch,
-					signal: session.controller.signal,
-					timeoutMs: this.requestTimeoutMs,
-				},
-			);
-			if (res.status === 409) {
-				if (attempt >= CONTENT_RETRY_ATTEMPTS) throw adapterError("tela content failed: 409", 409);
-				requireNotAborted(session.controller.signal);
-				await this.sleep(CONTENT_RETRY_DELAY_MS);
-				continue;
-			}
-			requireOkResponse(res, "tela content");
-			const mimeHeader = (res.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
-			const outputMedia = OUTPUT_MEDIA_TYPES.get(mimeHeader) ?? FALLBACK_OUTPUT_MEDIA_TYPE;
-			const read = await readBoundedBody(res, MAX_MEDIA_BYTES);
-			if (read.kind === "too-large") {
-				throw new AdapterError(`tela content exceeds ${MAX_MEDIA_BYTES / (1024 * 1024)} MiB`);
-			}
-			const output = await collectOutput(
-				{ recorder: this.recorder, writeOutput: this.writeOutput, logger: this.logger },
-				session.ctx,
-				session.job,
-				{ filename: `${session.job.id}${outputMedia.extension}`, mime: outputMedia.mime, bytes: read.bytes },
-			);
-			this.sessions.delete(session.job.id);
-			return [output];
-		}
-	}
-
 	async cancel(handle: AdapterHandle): Promise<void> {
 		const session = this.sessions.get(handle.jobId);
 		if (session === undefined) {
-			// Without a session there is no engine client to issue a cancel through, so the engine may keep rendering a video the control plane can neither cancel nor collect.
+			// Without a session there is no engine client to issue a cancel through, so the engine may keep rendering a video the control plane can neither cancel nor reach.
 			this.logger.warn("tela cancel has no session; the engine may keep rendering an orphan", {
 				jobId: handle.jobId,
 			});
@@ -435,7 +368,7 @@ export class TelaAdapter implements ModelAdapter {
 		session.controller.abort();
 		const videoId = handle.remoteId ?? session.videoId;
 		if (videoId === null) {
-			// A cancel that lands while submit is in flight arrives before the engine names its video id, so the control plane has no id to cancel or collect the render with.
+			// A cancel that lands while submit is in flight arrives before the engine names its video id, so the control plane has no id to cancel the render with.
 			this.logger.warn("tela cancel has no video id; the engine may keep rendering an orphan", {
 				jobId: handle.jobId,
 			});

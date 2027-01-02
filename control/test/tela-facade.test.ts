@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { hashToken } from "../src/auth.ts";
 import type { AppContext } from "../src/context.ts";
 import { createActivityRing } from "../src/activity.ts";
-import { Store } from "../src/db.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
+import { listOutputs } from "../src/outputs.ts";
 import { Logger } from "../src/logger.ts";
 import { engineExcerptDeadline } from "../src/models/support.ts";
 import { TelaAdapter } from "../src/models/tela.ts";
@@ -12,8 +12,6 @@ import { registerRoutes } from "../src/routes/index.ts";
 import { COOKIE_NAME, CSRF_HEADER } from "../src/router.ts";
 import { createTelaFacade, isTelaPath, type TelaFacade } from "../src/routes/tela.ts";
 import {
-	MAX_MEDIA_BYTES,
-	MAX_RETAINED_OUTPUT_BYTES,
 	MAX_STAGED_INPUT_BYTES,
 	MAX_TELA_BODY_BYTES,
 	MAX_TELA_REQUEST_PARAMS_BYTES,
@@ -43,7 +41,6 @@ const PNG_URI = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString("base64
 const JPEG_URI = `data:image/jpeg;base64,${Buffer.from([255, 216, 255]).toString("base64")}`;
 const WAV_BYTES = new TextEncoder().encode("RIFF....WAVE");
 const WAV_URI = `data:audio/wav;base64,${Buffer.from(WAV_BYTES).toString("base64")}`;
-let store: Store;
 let jobs: JobStore;
 let harness: Harness;
 let context: AppContext;
@@ -156,27 +153,11 @@ async function createVideo(request: Request = postVideo()): Promise<string> {
 	return requireString(body.id, "video id");
 }
 
-function recordedOutput(jobId: string): string {
-	const job = jobs.get(jobId);
-	if (job === null) throw new Error("job not found");
-	const localPath = `/tmp/control-test/outputs/${jobId}.mp4`;
-	const output = store.upsertOutput({
-		jobId,
-		ownerUserId: job.ownerUserId,
-		model: "tela",
-		filename: `${jobId}.mp4`,
-		mime: "video/mp4",
-		sizeBytes: 8,
-		state: "available",
-		localPath,
-		createdAt: "2026-01-01T00:00:00.000Z",
-	});
-	harness.files.files.set(localPath, new TextEncoder().encode("mp4bytes"));
-	context.queue.settle(jobId, "completed", {
-		outputId: output.id,
-		finishedAt: "2026-01-01T00:10:00.000Z",
-	});
-	return localPath;
+function completeVideo(jobId: string, videoId?: string): string {
+	const id = videoId ?? `video-${jobId}`;
+	context.queue.setStatus(jobId, "running", { remoteId: id });
+	context.queue.settle(jobId, "completed", { finishedAt: "2026-01-01T00:10:00.000Z" });
+	return id;
 }
 
 function sessionRequest(path: string): Request {
@@ -192,9 +173,8 @@ function expectCors(res: Response): void {
 }
 
 beforeEach(async () => {
-	store = Store.open(":memory:");
 	jobs = createJobStore({ now: () => Date.now() });
-	harness = makeContext(store, jobs);
+	harness = makeContext(jobs);
 	context = harness.context;
 	const owner = await context.auth.createUser("alice", "pw-alice");
 	ownerId = owner.id;
@@ -204,10 +184,6 @@ beforeEach(async () => {
 	harness.provisioner.record = makeInstanceRecord();
 	facade = createTelaFacade();
 	registerRoutes(context.router);
-});
-
-afterEach(() => {
-	store.close();
 });
 
 describe("façade envelope", () => {
@@ -389,7 +365,7 @@ describe("health", () => {
 	});
 
 	test("reports draining while the queue is at its depth cap, the one state that refuses a submission", async () => {
-		const full = makeContext(store, jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		const full = makeContext(jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
 		enqueueJob(jobs, otherId);
 		const res = await facade.handle(authed("/health"), full.context);
 		expect(res.status).toBe(200);
@@ -473,18 +449,14 @@ describe("video submission", () => {
 		if (job === null) throw new Error("job not found");
 		const mock = new MockTela({ apiKey: "tela-engine-key" });
 		const adapter = new TelaAdapter({
-			recorder: { record: (recorded) => ({ id: 1, ...recorded }) },
 			baseUrl: () => "http://tela.test",
 			apiKey: () => "tela-engine-key",
 			fetch: mock.fetch,
-			sleep: async () => {},
 			stagedInputs: harness.stagedInputs,
-			writeOutput: async (dir, filename) => ({ kind: "written", path: `${dir}/${filename}` }),
 			logger: new Logger("error", () => {}, null),
 			excerptReadDeadline: () => engineExcerptDeadline(() => 0),
 		});
 		await adapter.submit(job, {
-			outputsDir: "/tmp/control-test/outputs",
 			fetch: mock.fetch,
 			now: () => "2026-01-01T00:00:00.000Z",
 			signal: new AbortController().signal,
@@ -535,7 +507,7 @@ describe("video submission", () => {
 		expectCors(tooLarge);
 		expect(requireRecord((await jsonRecord(tooLarge)).error, "error").code).toBe("request_too_large");
 
-		const full = makeContext(store, jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
+		const full = makeContext(jobs, { accounts: harness.accounts, constants: makeConstants({ queue: { maxDepth: 0, defaultTimeoutSec: 3600, maxAttempts: 5 } }) });
 		const rejected = await facade.handle(postVideo(), full.context);
 		expect(rejected.status).toBe(429);
 		expectCors(rejected);
@@ -557,7 +529,7 @@ describe("video submission", () => {
 
 	test("caps one user's submissions over a sliding window and leaves another user's alone", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => now });
+		const clocked = makeContext(jobs, { accounts: harness.accounts, now: () => now });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const accepted = await windowed.handle(postVideo(), clocked.context);
@@ -593,7 +565,7 @@ describe("video submission", () => {
 
 	test("shares one submission window with the session queue route", async () => {
 		let now = 1_800_000_000_000;
-		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => now });
+		const clocked = makeContext(jobs, { accounts: harness.accounts, now: () => now });
 		registerRoutes(clocked.context.router);
 		grantSession(clocked.sessions, ownerId, "owner-session");
 		const windowed = createTelaFacade();
@@ -611,42 +583,6 @@ describe("video submission", () => {
 		now += TELA_SUBMISSION_WINDOW_MS;
 		const afterWindow = await clocked.context.router.handle(queueRequest());
 		expect(afterWindow.status).toBe(201);
-	});
-
-	test("applies the same retention cap and staging to the session queue route", async () => {
-		grantSession(harness.sessions, ownerId, "owner-session");
-		const retained = "/tmp/control-test/outputs/held.mp4";
-		harness.files.files.set(retained, new Uint8Array());
-		harness.files.sizes.set(retained, MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1);
-		const held = store.upsertOutput({
-			jobId: null,
-			ownerUserId: ownerId,
-			model: "tela",
-			filename: "held.mp4",
-			mime: "video/mp4",
-			sizeBytes: 8,
-			state: "available",
-			localPath: retained,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		const withFrame = { prompt: "a fox in snow", first_frame: PNG_URI };
-
-		const refused = await context.router.handle(queueRequest(withFrame));
-		expect(refused.status).toBe(429);
-		expect(requireString((await jsonRecord(refused)).error, "error")).toContain("retained outputs");
-		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(0);
-		expect(harness.files.files.size).toBe(1);
-
-		store.deleteOutput(held.id);
-		harness.files.files.delete(retained);
-		const accepted = await context.router.handle(queueRequest(withFrame));
-		expect(accepted.status).toBe(201);
-		const job = requireRecord((await jsonRecord(accepted)).job, "job");
-		const jobId = requireString(job.id, "job id");
-		const inputs = requireArray(jobs.get(jobId)?.params.inputs, "params.inputs");
-		expect(inputs).toHaveLength(1);
-		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 	});
 
 	test("hands each caller one body-read slot and refuses a body when the slots are full", async () => {
@@ -684,7 +620,7 @@ describe("video submission", () => {
 	});
 
 	test("cancels the body of a submission it refuses before reading it", async () => {
-		const full = makeContext(store, jobs, {
+		const full = makeContext(jobs, {
 			accounts: harness.accounts,
 			constants: makeConstants({ queue: { maxDepth: 1, defaultTimeoutSec: 3600, maxAttempts: 5 } }),
 		});
@@ -713,7 +649,7 @@ describe("video submission", () => {
 		inFlight.finish(videoBody());
 		expect((await Promise.all(held)).map((res) => res.status)).toEqual([202]);
 
-		const clocked = makeContext(store, jobs, { accounts: harness.accounts, now: () => 1_800_000_000_000 });
+		const clocked = makeContext(jobs, { accounts: harness.accounts, now: () => 1_800_000_000_000 });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			expect((await windowed.handle(postVideo(), clocked.context)).status).toBe(202);
@@ -732,7 +668,7 @@ describe("video submission", () => {
 	test("answers a submission whose body read reaches its deadline with the documented 400", async () => {
 		// The clock steps five minutes per read, past the two-minute body-read deadline, so the read ends without two minutes of wall time.
 		let clock = 1_800_000_000_000;
-		const pastDeadline = makeContext(store, jobs, {
+		const pastDeadline = makeContext(jobs, {
 			accounts: harness.accounts,
 			now: () => {
 				clock += 5 * 60_000;
@@ -766,7 +702,7 @@ describe("video submission", () => {
 			sizeOf: (ref0: string): number | null =>
 				ref0 === ref ? MAX_STAGED_INPUT_BYTES : harness.stagedInputs.sizeOf(ref0),
 		};
-		const capped = makeContext(store, jobs, { accounts: harness.accounts, stagedInputs: heldAtCap }).context;
+		const capped = makeContext(jobs, { accounts: harness.accounts, stagedInputs: heldAtCap }).context;
 
 		const overCap = await facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), capped);
 		expect(overCap.status).toBe(429);
@@ -788,54 +724,6 @@ describe("video submission", () => {
 		);
 		expect(other.status).toBe(202);
 		expect(stored).toHaveLength(1);
-	});
-
-	test("refuses new videos once a user's retained outputs fill the byte cap, and frees the budget when they are deleted", async () => {
-		grantSession(harness.sessions, ownerId, "owner-session");
-		const retained = "/tmp/control-test/outputs/held.mp4";
-		harness.files.files.set(retained, new Uint8Array());
-		harness.files.sizes.set(retained, MAX_RETAINED_OUTPUT_BYTES - MAX_MEDIA_BYTES + 1);
-		const held = store.upsertOutput({
-			jobId: null,
-			ownerUserId: ownerId,
-			model: "tela",
-			filename: "held.mp4",
-			mime: "video/mp4",
-			sizeBytes: 8,
-			state: "available",
-			localPath: retained,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		const overCap = await facade.handle(postVideo(videoBody({ first_frame: PNG_URI })), context);
-		expect(overCap.status).toBe(429);
-		expectCors(overCap);
-		expect(requireRecord((await jsonRecord(overCap)).error, "error").code).toBe("too_many_requests");
-		// A refused request stages nothing and queues nothing.
-		expect(jobs.list({ ownerUserId: ownerId })).toHaveLength(0);
-		expect(harness.files.files.size).toBe(1);
-
-		// Another holder's retained outputs are their own budget.
-		const other = await facade.handle(
-			withSecret("bob-secret", "/v1/videos", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: videoBody(),
-			}),
-			context,
-		);
-		expect(other.status).toBe(202);
-
-		// Deleting the retained output returns its bytes to the budget.
-		const deleted = await context.router.handle(
-			new Request(`https://control.example/api/outputs/${held.id}`, {
-				method: "DELETE",
-				headers: { cookie: `${COOKIE_NAME}=owner-session`, [CSRF_HEADER]: "1" },
-			}),
-		);
-		expect(deleted.status).toBe(200);
-		const accepted = await facade.handle(postVideo(), context);
-		expect(accepted.status).toBe(202);
 	});
 
 	test("spends an admission on a malformed body but not on a body refused because the slots are held", async () => {
@@ -868,7 +756,7 @@ describe("video submission", () => {
 
 	test("spends an admission on a malformed body it reads", async () => {
 		// A fresh context keeps the window empty while the accounts and Tela secrets stay in the shared accounts store.
-		const fresh = makeContext(store, jobs, { accounts: harness.accounts });
+		const fresh = makeContext(jobs, { accounts: harness.accounts });
 		const windowed = createTelaFacade();
 		for (let count = 0; count < TELA_SUBMISSION_LIMIT; count += 1) {
 			const malformed = await windowed.handle(
@@ -1019,111 +907,27 @@ describe("video status", () => {
 		expect(context.queue.next()).toBeNull();
 	});
 
-	test("still deletes the video when staged-input cleanup fails", async () => {
-		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
-		harness.files.removeFailure = "device busy";
-		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
-		expect(res.status).toBe(200);
-		expect(jobs.get(id)?.status).toBe("cancelled");
-	});
-
-	test("removes a collected output file and row when the video is deleted", async () => {
+	test("removes a completed video's output when the video is deleted", async () => {
 		const id = await createVideo();
-		const path = recordedOutput(id);
-		const outputId = jobs.get(id)?.outputId ?? null;
-		if (outputId === null) throw new Error("expected a recorded output");
-		expect(harness.files.files.has(path)).toBe(true);
+		const videoId = completeVideo(id, "video-delete");
+		const job = jobs.get(id);
+		if (job?.outputId === null || job?.outputId === undefined) throw new Error("expected a derived output");
 
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
+
 		expect(res.status).toBe(200);
-		expect(harness.files.files.has(path)).toBe(false);
-		expect(store.getOutput(outputId)).toBeNull();
-	});
-
-	test("answers 500 with the video still visible when the stored file cannot be removed, and a retry reclaims it", async () => {
-		const id = await createVideo();
-		const path = recordedOutput(id);
-		const outputId = jobs.get(id)?.outputId ?? null;
-		if (outputId === null) throw new Error("expected a recorded output");
-		harness.files.removeFailure = "device busy: token=vendor-delete-token";
-
-		const failed = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
-
-		expect(failed.status).toBe(500);
-		const envelope = requireRecord((await jsonRecord(failed)).error, "error");
-		const message = requireString(envelope.message, "error message");
-		expect(message).toContain("device busy");
-		expect(message).not.toContain("vendor-delete-token");
-		expect(store.getOutput(outputId)).not.toBeNull();
-		expect(harness.files.files.has(path)).toBe(true);
-		expect(jobs.get(id)?.deletedAt).toBeNull();
-		const stillVisible = await facade.handle(authed(`/v1/videos/${id}`), context);
-		expect(stillVisible.status).toBe(200);
-
-		harness.files.removeFailure = null;
-		const retried = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
-
-		expect(retried.status).toBe(200);
-		expect(store.getOutput(outputId)).toBeNull();
-		expect(harness.files.files.has(path)).toBe(false);
+		expect(jobs.get(id)?.status).toBe("completed");
 		expect(jobs.get(id)?.deletedAt).not.toBeNull();
-	});
-
-	test("settles the job before removing its output so a racing collect cannot leave a row behind the delete", async () => {
-		const id = await createVideo();
-		const path = `/tmp/control-test/outputs/${id}.mp4`;
-		const recorded = store.upsertOutput({
-			jobId: id,
-			ownerUserId: ownerId,
-			model: "tela",
-			filename: `${id}.mp4`,
-			mime: "video/mp4",
-			sizeBytes: 8,
-			state: "copying",
-			localPath: path,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		harness.files.files.set(path, new TextEncoder().encode("mp4bytes"));
-		let collectSettled = true;
-		const removeTree = harness.files.removeTree.bind(harness.files);
-		// The collect finishes while the delete awaits the file removal, which is the window the delete must already have closed.
-		harness.files.removeTree = async (target) => {
-			collectSettled = context.queue.settle(id, "completed", {
-				outputId: recorded.id,
-				finishedAt: "2026-01-02T00:00:00.000Z",
-			});
-			return removeTree(target);
-		};
-
-		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
-
-		expect(res.status).toBe(200);
-		expect(collectSettled).toBe(false);
-		expect(jobs.get(id)?.status).toBe("cancelled");
-		expect(jobs.get(id)?.deletedAt).not.toBeNull();
-		expect(store.listOutputs({ jobId: id })).toEqual([]);
-		expect(harness.files.files.has(path)).toBe(false);
+		expect(listOutputs(jobs, { jobId: id })).toEqual([]);
+		expect(videoId).toBe("video-delete");
 	});
 
 	test("answers 409 for a running video without touching it, and deletes it once the run stops", async () => {
 		const id = await createVideo(postVideo(videoBody({ first_frame: PNG_URI })));
 		const inputs = requireArray(jobs.get(id)?.params.inputs, "params.inputs");
 		const ref = requireString(requireRecord(inputs[0], "inputs[0]").ref, "ref");
-		context.queue.setStatus(id, "running");
+		context.queue.setStatus(id, "running", { remoteId: "video-1" });
 		harness.dispatcher.activeJobIds.add(id);
-		const path = `/tmp/control-test/outputs/${id}.mp4`;
-		const recorded = store.upsertOutput({
-			jobId: id,
-			ownerUserId: ownerId,
-			model: "tela",
-			filename: `${id}.mp4`,
-			mime: "video/mp4",
-			sizeBytes: 8,
-			state: "copying",
-			localPath: path,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		harness.files.files.set(path, new TextEncoder().encode("mp4bytes"));
 
 		const res = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
@@ -1132,27 +936,23 @@ describe("video status", () => {
 		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("video_not_ready");
 		expect(jobs.get(id)?.status).toBe("running");
 		expect(jobs.get(id)?.deletedAt).toBeNull();
-		expect(store.getOutput(recorded.id)).not.toBeNull();
-		expect(harness.files.files.has(path)).toBe(true);
 		expect(harness.stagedInputs.read(ref)).not.toBeNull();
 		const visible = await facade.handle(authed(`/v1/videos/${id}`), context);
 		expect(visible.status).toBe(200);
 
 		// The dispatcher settles the run it owns, after which the retried delete reclaims the video.
 		harness.dispatcher.activeJobIds.delete(id);
-		context.queue.settle(id, "cancelled", { error: null, finishedAt: "2026-01-02T00:00:00.000Z" });
+		context.queue.settle(id, "cancelled", { error: null, finishedAt: "2026-01-01T00:00:00.000Z" });
 		const retried = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 
 		expect(retried.status).toBe(200);
 		expect(jobs.get(id)?.deletedAt).not.toBeNull();
-		expect(store.getOutput(recorded.id)).toBeNull();
-		expect(harness.files.files.has(path)).toBe(false);
 		expect(harness.stagedInputs.read(ref)).toBeNull();
 	});
 
 	test("answers 404 for a deleted completed video on both status and content", async () => {
 		const id = await createVideo();
-		recordedOutput(id);
+		completeVideo(id, "video-1");
 		expect(jobs.get(id)?.status).toBe("completed");
 
 		const removed = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
@@ -1170,6 +970,7 @@ describe("video status", () => {
 		const content = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(content.status).toBe(404);
 		expect(requireRecord((await jsonRecord(content)).error, "error").code).toBe("not_found");
+		expect(harness.fetch.calls).toHaveLength(0);
 
 		const again = await facade.handle(authed(`/v1/videos/${id}`, { method: "DELETE" }), context);
 		expect(again.status).toBe(404);
@@ -1212,58 +1013,57 @@ describe("video status", () => {
 });
 
 describe("video content", () => {
-	test("answers 409 until the output is collected, then streams the mp4", async () => {
+	test("answers 409 until the job completes, then proxies the mp4 with the proxy's own headers", async () => {
 		const id = await createVideo();
 		const queued = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(queued.status).toBe(409);
 		expectCors(queued);
 		expect(requireRecord((await jsonRecord(queued)).error, "error").code).toBe("video_not_ready");
 
-		context.queue.setStatus(id, "running");
+		context.queue.setStatus(id, "running", { remoteId: "video:1" });
 		const running = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(running.status).toBe(409);
+		expect(harness.fetch.calls).toHaveLength(0);
 
-		recordedOutput(id);
-		const collected = await jsonRecord(await facade.handle(authed(`/v1/videos/${id}`), context));
-		expect(collected.status).toBe("completed");
-		expect(collected.completed_at).toBe(Math.floor(Date.parse("2026-01-01T00:10:00.000Z") / 1000));
-		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
+		context.queue.settle(id, "completed", { finishedAt: "2026-01-01T00:10:00.000Z" });
+		const completed = await jsonRecord(await facade.handle(authed(`/v1/videos/${id}`), context));
+		expect(completed.status).toBe("completed");
+		expect(completed.completed_at).toBe(Math.floor(Date.parse("2026-01-01T00:10:00.000Z") / 1000));
+
+		harness.fetch.response = new Response("mp4bytes", {
+			headers: {
+				"content-type": "text/html",
+				"set-cookie": "session=engine",
+				location: "https://elsewhere.test/",
+				"content-encoding": "gzip",
+				"content-length": "8",
+			},
+		});
+		const res = await facade.handle(
+			withSecret(SECRET, `/v1/videos/${id}/content`, { headers: { "x-client-header": "do-not-forward" } }),
+			context,
+		);
+
 		expect(res.status).toBe(200);
 		expectCors(res);
 		expect(res.headers.get("content-type")).toBe("video/mp4");
 		expect(res.headers.get("content-disposition")).toBe(`attachment; filename="${id}.mp4"`);
 		expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-		expect(res.headers.get("content-length")).toBe("8");
 		expect(res.headers.get("cache-control")).toBe("private, max-age=0");
+		expect(res.headers.get("set-cookie")).toBeNull();
+		expect(res.headers.get("location")).toBeNull();
+		expect(res.headers.get("content-encoding")).toBeNull();
+		expect(res.headers.get("x-client-header")).toBeNull();
 		expect(await res.text()).toBe("mp4bytes");
 		expect(harness.watchdog.touches).toContainEqual({ userId: ownerId, kind: "output-view" });
-	});
 
-	test("does not relabel a non-video output as video/mp4", async () => {
-		const id = await createVideo();
-		const path = `/tmp/control-test/outputs/${id}.png`;
-		const output = store.upsertOutput({
-			jobId: id,
-			ownerUserId: ownerId,
-			model: "tela",
-			filename: `${id}.png`,
-			mime: "image/png",
-			sizeBytes: 8,
-			state: "available",
-			localPath: path,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		harness.files.files.set(path, new TextEncoder().encode("pngbytes"));
-		context.queue.settle(id, "completed", {
-			outputId: output.id,
-			finishedAt: "2026-01-01T00:10:00.000Z",
-		});
-
-		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
-
-		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toBe("image/png");
-		expect(await res.text()).toBe("pngbytes");
+		const upstream = harness.fetch.calls[0];
+		if (upstream === undefined) throw new Error("expected an upstream content request");
+		expect(upstream.url).toBe("http://tela.test/v1/videos/video%3A1/content");
+		const upstreamHeaders = new Headers(upstream.init?.headers);
+		expect([...upstreamHeaders.keys()]).toEqual(["authorization"]);
+		expect(upstreamHeaders.get("authorization")).toBe("Bearer engine-test-key");
+		expect(upstream.init?.redirect).toBe("manual");
 	});
 
 	test("answers 400 with the video_failed code when the job failed", async () => {
@@ -1277,59 +1077,58 @@ describe("video content", () => {
 		expect(error.message).toBe("renderer crashed");
 	});
 
-	test("answers 400 rather than 409 when a completed video has no collected output", async () => {
+	test("answers 400 rather than 409 when a completed video has no output", async () => {
 		const id = await createVideo();
-		const path = recordedOutput(id);
+		completeVideo(id, "video-1");
 		const outputId = jobs.get(id)?.outputId ?? null;
-		if (outputId === null) throw new Error("expected a recorded output");
-		store.deleteOutput(outputId);
-		harness.files.files.delete(path);
+		if (outputId === null) throw new Error("expected a derived output");
+		jobs.updateJob(id, { outputId: null });
 
 		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 		expect(res.status).toBe(400);
 		const error = requireRecord((await jsonRecord(res)).error, "error");
 		expect(error.code).toBe("video_failed");
-		expect(requireString(error.message, "message")).not.toContain("not been collected");
+		expect(requireString(error.message, "message")).toContain("no output");
+		expect(harness.fetch.calls).toHaveLength(0);
 	});
 
-	test("refuses an output owned by another member before resolving it", async () => {
+	test("refuses another member's content request before asking the engine", async () => {
 		const id = await createVideo();
-		const output = store.upsertOutput({
-			jobId: id,
-			ownerUserId: otherId,
-			model: "tela",
-			filename: `${id}.mp4`,
-			mime: "video/mp4",
-			sizeBytes: 8,
-			state: "available",
-			localPath: `/tmp/control-test/outputs/${id}.mp4`,
-			createdAt: "2026-01-01T00:00:00.000Z",
-		});
-		context.queue.settle(id, "completed", {
-			outputId: output.id,
-			finishedAt: "2026-01-01T00:10:00.000Z",
-		});
-		const emitted = harness.sse.bufferedCount;
+		completeVideo(id, "video-1");
+
+		const res = await facade.handle(withSecret("bob-secret", `/v1/videos/${id}/content`), context);
+
+		expect(res.status).toBe(404);
+		expect(harness.fetch.calls).toHaveLength(0);
+	});
+
+	test("answers unavailable with the reason when the engine no longer holds the video", async () => {
+		const id = await createVideo();
+		completeVideo(id, "video-1");
+		harness.fetch.response = new Response("", { status: 404 });
 
 		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
 
 		expect(res.status).toBe(400);
-		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("video_failed");
-		expect(store.getOutput(output.id)?.state).toBe("available");
-		expect(harness.sse.bufferedCount).toBe(emitted);
-	});
-
-	test("answers 400 and marks the output lost when the collected file is missing", async () => {
-		const id = await createVideo();
-		const path = recordedOutput(id);
-		const outputId = jobs.get(id)?.outputId ?? null;
-		if (outputId === null) throw new Error("expected a recorded output");
-		harness.files.files.delete(path);
-		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
-		expect(res.status).toBe(400);
-		expect(requireRecord((await jsonRecord(res)).error, "error").code).toBe("video_failed");
-		expect(store.getOutput(outputId)?.state).toBe("lost");
+		const error = requireRecord((await jsonRecord(res)).error, "error");
+		expect(error.code).toBe("video_failed");
+		expect(requireString(error.message, "message")).toContain("no longer");
 		expect(jobs.get(id)?.status).toBe("completed");
+	});
+
+	test("refuses to proxy a video the engine declares over the media cap", async () => {
+		const id = await createVideo();
+		completeVideo(id, "video-1");
+		harness.fetch.response = new Response("mp4bytes", {
+			headers: { "content-length": String(Number.MAX_SAFE_INTEGER) },
+		});
+
+		const res = await facade.handle(authed(`/v1/videos/${id}/content`), context);
+
+		expect(res.status).toBe(400);
+		const error = requireRecord((await jsonRecord(res)).error, "error");
+		expect(error.code).toBe("video_failed");
+		expect(requireString(error.message, "message")).toContain("exceeds");
 	});
 });
 
@@ -1354,7 +1153,7 @@ describe("watchdog activity", () => {
 			clock: () => now,
 			sleep: immediateSleep,
 		});
-		const standalone = makeContext(store, jobs, { accounts: harness.accounts, watchdog });
+		const standalone = makeContext(jobs, { accounts: harness.accounts, watchdog });
 		expect(watchdog.evaluate(now).action).toBe("teardown");
 
 		const created = await createTelaFacade().handle(postVideo(), standalone.context);

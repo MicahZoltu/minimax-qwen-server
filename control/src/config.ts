@@ -11,7 +11,6 @@ export interface Paths {
 	control: string;
 	data: string;
 	secrets: string;
-	outputs: string;
 	host: string;
 	dbPath: string;
 	runtimeConfigPath: string;
@@ -43,7 +42,6 @@ function resolvePaths(root: string): Paths {
 		control,
 		data,
 		secrets,
-		outputs: join(data, "outputs"),
 		host: join(root, "host"),
 		dbPath: join(data, "control.sqlite"),
 		runtimeConfigPath: join(data, "config", "runtime.json"),

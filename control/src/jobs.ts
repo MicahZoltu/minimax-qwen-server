@@ -13,7 +13,7 @@ import { isTerminalJobStatus } from "./types.ts";
 
 // The job and queue store holds every job in memory only: a control-plane restart clears the queue and the jobs it held, which the design accepts, and nothing about a job is written to the control plane's disk.
 export interface JobStore extends QueueStore {
-	// The writer of a job's fields other than its status. A job the store does not hold fails fast, because every caller reads the job before it writes; the guarded writers below refuse to move a job that reached a terminal status, so a late collect, cancel, or retry cannot resurrect one.
+	// The writer of a job's fields other than its status. A job the store does not hold fails fast, because every caller reads the job before it writes; the guarded writers below refuse to move a job that reached a terminal status, so a late settlement, cancel, or retry cannot resurrect one.
 	updateJob(id: string, patch: JobPatch): void;
 	// Marks a job deleted and reclaims it in the same step: a deleted job retains neither its request nor its staged-input references, and the queue never runs it again.
 	markJobDeleted(id: string): Job | null;
@@ -36,6 +36,11 @@ export function createJobStore(options: { now: () => number }): JobStore {
 	const jobs = new Map<string, Job>();
 	const ids = createIdGenerator({ now: options.now, randomBits: randomIdBits });
 	const nowIso = (): string => new Date(options.now()).toISOString();
+	let lastOutputId = 0;
+	const nextOutputId = (): number => {
+		lastOutputId += 1;
+		return lastOutputId;
+	};
 
 	const ordered = (matching: readonly Job[]): Job[] => [...matching].sort(compareOrder);
 
@@ -166,8 +171,13 @@ export function createJobStore(options: { now: () => number }): JobStore {
 			return move(id, status, patch);
 		},
 
+		// A completed job holding an engine video id is an output, so the job receives the listing id the output is derived under unless the caller named one itself.
 		settle(id: string, status: TerminalJobStatus, patch: JobPatch = {}): boolean {
-			return move(id, status, patch);
+			const job = jobs.get(id);
+			if (job === undefined || isTerminalJobStatus(job.status)) return false;
+			const remoteId = patch.remoteId !== undefined ? patch.remoteId : job.remoteId;
+			const assigned = status === "completed" && patch.outputId === undefined && job.deletedAt === null && remoteId !== null ? { outputId: nextOutputId() } : {};
+			return move(id, status, { ...assigned, ...patch });
 		},
 
 		// A queued, interrupted, or running job is cancelled outright; the dispatcher owns an in-flight run and is asked to stop it before this writer is reached.

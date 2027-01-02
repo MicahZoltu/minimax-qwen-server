@@ -1,23 +1,7 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-
-// The model adapters persist collected output bytes through node:fs/promises; this in-memory stand-in keeps the end-to-end run off the filesystem.
-let writeFailure: Error | null = null;
-mock.module("node:fs/promises", () => ({
-	mkdir: async (): Promise<void> => {},
-	rename: async (): Promise<void> => {},
-	unlink: async (): Promise<void> => {},
-	open: async () => ({
-		writeFile: async (): Promise<void> => {
-			if (writeFailure !== null) throw writeFailure;
-		},
-		sync: async (): Promise<void> => {},
-		close: async (): Promise<void> => {},
-	}),
-}));
-
 import { createActivityRing } from "../src/activity.ts";
-import { Store } from "../src/db.ts";
+import { listOutputs } from "../src/outputs.ts";
 import { buildApp, type App } from "../src/index.ts";
 import { Logger } from "../src/logger.ts";
 import { createLogBuffer } from "../src/log-buffer.ts";
@@ -40,6 +24,7 @@ import {
 	makeRuntimeSettingsStore,
 	RecordingFetch,
 	requireArray,
+	requireNumber,
 	requireRecord,
 	requireString,
 	WEB_DIR,
@@ -63,7 +48,6 @@ class FakeClock {
 }
 
 interface E2E {
-	store: Store;
 	massed: MockMassed;
 	tela: MockTela;
 	ssh: FakeHostSsh;
@@ -83,7 +67,6 @@ function seedMassed(massed: MockMassed): void {
 }
 
 async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
-	const store = Store.open(":memory:");
 	const massed = new MockMassed({ sleep: immediateSleep });
 	const tela = new MockTela({ statuses });
 	seedMassed(massed);
@@ -128,7 +111,6 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 		webDir: WEB_DIR,
 		files,
 		logs: createLogBuffer(),
-		store,
 		ssh,
 		tunnels,
 		massed: massedClient,
@@ -139,12 +121,11 @@ async function setup(statuses: string[] = ["completed"]): Promise<E2E> {
 	});
 	const admin = app.context.accounts.getUserByUsername("admin");
 	if (admin !== null) app.context.accounts.updateUser(admin.id, { mustChangePassword: false });
-	return { store, massed, tela, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
+	return { massed, tela, ssh, tunnels, fetch: recordingFetch, settings, constants, app };
 }
 
 async function teardown(e2e: E2E): Promise<void> {
 	await e2e.app.stop();
-	e2e.store.close();
 }
 
 function request(path: string, init: RequestInit = {}): Request {
@@ -203,7 +184,6 @@ let e2e: E2E | null = null;
 
 beforeEach(() => {
 	e2e = null;
-	writeFailure = null;
 });
 
 afterEach(async () => {
@@ -289,9 +269,9 @@ describe("e2e: queue with real adapters", () => {
 		expect(adapterPaths).toContain("/health");
 		expect(adapterPaths).toContain("/v1/videos");
 		expect(adapterPaths.some((path) => path.startsWith("/v1/videos/video-"))).toBe(true);
-		expect(adapterPaths.some((path) => path.endsWith("/content"))).toBe(true);
+		expect(adapterPaths.some((path) => path.endsWith("/content"))).toBe(false);
 
-		const outputs = e2e.store.listOutputs();
+		const outputs = listOutputs(queue);
 		expect(outputs).toHaveLength(2);
 		const byJob = new Map(outputs.map((output) => [output.jobId, output]));
 		const firstOutput = byJob.get(first.id);
@@ -321,35 +301,13 @@ describe("e2e: queue with real adapters", () => {
 		expect(queue.get(job.id)?.status).toBe("completed");
 		expect(e2e.tela.requests.some((entry) => entry.method === "POST" && entry.path === "/v1/videos")).toBe(true);
 		expect(e2e.tela.requests.some((entry) => entry.path.startsWith("/v1/videos/video-"))).toBe(true);
-		expect(e2e.tela.requests.some((entry) => entry.path.endsWith("/content"))).toBe(true);
+		expect(e2e.tela.requests.some((entry) => entry.path.endsWith("/content"))).toBe(false);
 
-		const outputs = e2e.store.listOutputs({ jobId: job.id });
+		const outputs = listOutputs(queue, { jobId: job.id });
 		expect(outputs).toHaveLength(1);
 		expect(outputs[0]?.mime).toBe("video/mp4");
 		expect(outputs[0]?.filename).toBe(`${job.id}.mp4`);
 		expect(e2e.app.context.accounts.getUser(outputs[0]?.ownerUserId ?? 0)?.username).toBe("carol");
-	});
-
-	test("fails the job and marks the output lost when the durable write fails", async () => {
-		e2e = await setup();
-		await e2e.app.context.provisioner.ensureInstance();
-		const dave = e2e.app.context.accounts.createUser({ username: "dave", passwordHash: "h" }).id;
-		const queue = e2e.app.context.queue;
-		const job = queue.enqueue({
-			ownerUserId: dave,
-			model: "tela",
-			kind: "t2i",
-			params: { request: { prompt: "x" } },
-		});
-		writeFailure = new Error("disk full");
-		Object.assign(writeFailure, { code: "ENOSPC" });
-
-		await drain(e2e);
-
-		expect(queue.get(job.id)?.status).toBe("failed");
-		const outputs = e2e.store.listOutputs({ jobId: job.id });
-		expect(outputs).toHaveLength(1);
-		expect(outputs[0]?.state).toBe("lost");
 	});
 });
 
@@ -478,6 +436,16 @@ describe("e2e: HTTP surface", () => {
 		expect(outputs[0]?.owner).toBe("admin");
 		expect(outputs[0]?.model).toBe("tela");
 		expect(outputs[0]?.mime).toBe("video/mp4");
+
+		const outputId = requireNumber(outputs[0]?.id, "output id");
+		const content = await context.router.handle(
+			request(`/api/outputs/${outputId}/content`, { headers: { cookie } }),
+		);
+		expect(content.status).toBe(200);
+		expect(content.headers.get("content-type")).toBe("video/mp4");
+		expect(content.headers.get("content-disposition")).toBe(`attachment; filename="${jobId}.mp4"`);
+		expect(await content.text()).toBe("mock-mp4");
+		expect(e2e.fetch.calls.some((url) => new URL(url).pathname.endsWith("/content"))).toBe(true);
 	});
 
 	test("answers a restart refusal with the redacted Massed transport failure", async () => {

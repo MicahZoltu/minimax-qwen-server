@@ -215,7 +215,6 @@ export interface ModelAdapter {
 	submit(job: Job, ctx: AdapterContext): Promise<AdapterHandle>;
 	poll(handle: AdapterHandle): Promise<AdapterProgress>;
 	cancel(handle: AdapterHandle): Promise<void>;
-	collect(handle: AdapterHandle): Promise<OutputRef[]>;
 	resume?(job: Job, ctx: AdapterContext): AdapterHandle | null;
 	release?(handle: AdapterHandle): void;
 }
@@ -307,22 +306,18 @@ export type JobFilter = {
 	ownerUserId?: number;
 };
 
-export interface OutputRef {
+// What every API surface carries about an output: the engine video id behind it is hidden implementation, so no response and no event names it.
+export interface OutputView {
 	id: number;
-	jobId: string | null;
+	jobId: string;
 	ownerUserId: number;
+	owner: string;
 	model: ModelId;
 	filename: string;
 	mime: string;
 	sizeBytes: number | null;
-	state: "copying" | "available" | "lost";
-	localPath: string | null;
+	state: OutputState;
 	createdAt: string;
-}
-
-// What every API surface carries about an output: the control plane's stored path is hidden implementation, so no response and no event names where the media lives.
-export interface OutputView extends Omit<OutputRef, "localPath"> {
-	owner: string;
 }
 
 export interface JobView extends Job {
@@ -379,7 +374,6 @@ export interface StatusSnapshot {
 }
 
 export interface AdapterContext {
-	outputsDir: string;
 	fetch: typeof fetch;
 	now(): string;
 	signal: AbortSignal;
@@ -436,8 +430,7 @@ export type DispatcherPhase =
 	| { phase: "idle"; instance: InstanceStatus | "absent" }
 	| { phase: "admission_wait"; jobId: string; reason: string; retryAt: string }
 	| { phase: "dispatching"; jobId: string }
-	| { phase: "awaiting"; jobId: string; remoteId: string | null }
-	| { phase: "collecting"; jobId: string };
+	| { phase: "awaiting"; jobId: string; remoteId: string | null };
 
 export interface User {
 	id: number;
@@ -466,17 +459,18 @@ export interface LoginAttempt {
 	lockedUntil: string | null;
 }
 
+// An output is a completed job holding its engine video id: the control plane stores no bytes, so the output list is derived from the jobs and the content routes proxy to that video id.
 export interface Output {
 	id: number;
-	jobId: string | null;
+	jobId: string;
 	ownerUserId: number;
 	model: ModelId;
 	filename: string;
 	mime: string;
 	sizeBytes: number | null;
 	state: OutputState;
-	localPath: string | null;
 	createdAt: string;
+	videoId: string;
 }
 
 export type OutputFilter = {

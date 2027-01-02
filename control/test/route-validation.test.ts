@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import type { AppContext } from "../src/context.ts";
-import { Store } from "../src/db.ts";
 import { createJobStore, type JobStore } from "../src/jobs.ts";
 import { Logger } from "../src/logger.ts";
 import { MassedTransportError } from "../src/massed/types.ts";
@@ -17,7 +16,6 @@ import {
 	type Harness,
 } from "./fakes.ts";
 
-let store: Store;
 let jobs: JobStore;
 let harness: Harness;
 let context: AppContext;
@@ -50,17 +48,12 @@ async function submitJob(): Promise<string> {
 }
 
 beforeEach(async () => {
-	store = Store.open(":memory:");
 	jobs = createJobStore({ now: () => Date.now() });
-	harness = makeContext(store, jobs);
+	harness = makeContext(jobs);
 	context = harness.context;
 	registerRoutes(context.router);
 	const admin = await context.auth.createUser("admin", "secret", true);
 	grantSession(harness.sessions, admin.id, ADMIN_TOKEN);
-});
-
-afterEach(() => {
-	store.close();
 });
 
 describe("queue reorder guards", () => {
@@ -131,7 +124,7 @@ describe("host status error classification", () => {
 
 	test("names the failed host status read in the snapshot and the log instead of reporting no models silently", async () => {
 		const lines: string[] = [];
-		const logged = makeContext(store, jobs, {
+		const logged = makeContext(jobs, {
 			accounts: harness.accounts,
 			sessions: harness.sessions,
 			logger: new Logger("warn", (line) => lines.push(line), null),

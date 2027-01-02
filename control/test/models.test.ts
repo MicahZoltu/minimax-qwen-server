@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { readBoundedBody, type ReadDeadline } from "../src/bounded-body.ts";
-import { MAX_MEDIA_BYTES } from "../src/constants.ts";
 import { Logger } from "../src/logger.ts";
-import type { OutputRecordInput, OutputRecorder, OutputWriter } from "../src/models/support.ts";
 import {
 	AdapterError,
 	MAX_ENGINE_RESPONSE_EXCERPT_CHARS,
@@ -13,11 +10,10 @@ import {
 } from "../src/models/support.ts";
 import { TelaAdapter, createTelaHealthProbe, type StagedInputReader } from "../src/models/tela.ts";
 import { parseTelaRequest } from "../src/tela-request.ts";
-import type { AdapterContext, Job, OutputRef } from "../src/types.ts";
+import type { AdapterContext, Job } from "../src/types.ts";
 import { defineFetch, requestUrl, requireRecord } from "./fakes.ts";
 import { MockTela } from "./mock-tela.ts";
 
-const OUTPUTS_DIR = "/control-test/outputs";
 const API_KEY = "tela-secret-key";
 const silentLog = new Logger("error", () => {}, null);
 
@@ -25,7 +21,6 @@ const silentLog = new Logger("error", () => {}, null);
 const excerptDeadlineNotDue: () => ReadDeadline = () => engineExcerptDeadline(() => 0);
 const excerptDeadlineDue: () => ReadDeadline = () => ({ at: 0, now: () => 0 });
 
-const writtenFiles = new Map<string, Uint8Array>();
 const stagedFiles = new Map<string, Uint8Array>();
 
 // The adapter reaches the staged bytes only through the reader it is given, so the test supplies its own map instead of reaching for the control plane's.
@@ -33,14 +28,7 @@ const stagedInputFiles: StagedInputReader = {
 	read: (ref) => stagedFiles.get(ref) ?? null,
 };
 
-const outputWriter: OutputWriter = async (dir, filename, bytes) => {
-	const path = join(dir, filename);
-	writtenFiles.set(path, bytes);
-	return { kind: "written", path };
-};
-
 beforeEach(() => {
-	writtenFiles.clear();
 	stagedFiles.clear();
 });
 
@@ -69,29 +57,8 @@ function fakeFetch(routes: Route[], captured: Captured[] = []): typeof fetch {
 	});
 }
 
-function recorder(): { recorder: OutputRecorder; recorded: OutputRecordInput[] } {
-	const recorded: OutputRecordInput[] = [];
-	let next = 1;
-	return {
-		recorded,
-		recorder: {
-			record: (input: OutputRecordInput): OutputRef => {
-				recorded.push(input);
-				return { id: next++, ...input };
-			},
-		},
-	};
-}
-
-function storedBytes(path: string): Uint8Array {
-	const bytes = writtenFiles.get(path);
-	if (bytes === undefined) throw new Error(`no in-memory file at ${path}`);
-	return bytes;
-}
-
 function makeCtx(fetchImpl: typeof fetch): AdapterContext {
 	return {
-		outputsDir: OUTPUTS_DIR,
 		fetch: fetchImpl,
 		now: () => "2026-01-01T00:00:00.000Z",
 		signal: new AbortController().signal,
@@ -124,38 +91,30 @@ function makeAdapter(
 	fetchImpl: typeof fetch,
 	overrides: {
 		apiKey?: () => string | null;
-		sleep?: (ms: number) => Promise<void>;
 		logger?: Logger;
 		stagedInputs?: StagedInputReader;
 		excerptReadDeadline?: () => ReadDeadline;
 	} = {},
 ): TelaAdapter {
 	return new TelaAdapter({
-		recorder: recorder().recorder,
 		baseUrl: () => "http://x",
 		apiKey: overrides.apiKey ?? (() => API_KEY),
 		fetch: fetchImpl,
-		sleep: overrides.sleep ?? (async () => {}),
 		stagedInputs: overrides.stagedInputs ?? stagedInputFiles,
 		excerptReadDeadline: overrides.excerptReadDeadline ?? excerptDeadlineNotDue,
-		writeOutput: outputWriter,
 		logger: overrides.logger ?? silentLog,
 	});
 }
 
 describe("tela adapter", () => {
-	test("submits, polls queued to in_progress to completed, and collects an mp4", async () => {
+	test("submits and polls queued to in_progress to completed", async () => {
 		const tela = new MockTela({ statuses: ["queued", "in_progress", "completed"], apiKey: API_KEY });
-		const rec = recorder();
 		const adapter = new TelaAdapter({
-			recorder: rec.recorder,
 			baseUrl: () => "http://x",
 			apiKey: () => API_KEY,
 			fetch: tela.fetch,
-			sleep: async () => {},
-				stagedInputs: stagedInputFiles,
+			stagedInputs: stagedInputFiles,
 			excerptReadDeadline: excerptDeadlineNotDue,
-			writeOutput: outputWriter,
 			logger: silentLog,
 		});
 
@@ -173,16 +132,6 @@ describe("tela adapter", () => {
 		const completed = await adapter.poll(handle);
 		expect(completed.status).toBe("completed");
 		expect(completed.current).toBe(100);
-
-		const outputs = await adapter.collect(handle);
-		expect(outputs).toHaveLength(1);
-		expect(rec.recorded).toHaveLength(2);
-		const recorded = rec.recorded.at(-1);
-		if (recorded === undefined) throw new Error("no output recorded");
-		expect(recorded.filename).toBe("job-1.mp4");
-		expect(recorded.mime).toBe("video/mp4");
-		expect(recorded.state).toBe("available");
-		expect(storedBytes(join(OUTPUTS_DIR, "job-1.mp4"))).toEqual(new TextEncoder().encode("mock-mp4"));
 
 		const post = tela.requests.find((entry) => entry.method === "POST");
 		expect(post?.path).toBe("/v1/videos");
@@ -442,199 +391,6 @@ describe("tela adapter", () => {
 		const handle = adapter.resume(makeJob({ remoteId: "vid-2" }), makeCtx(fetchImpl));
 		if (handle === null) throw new Error("expected a resumed handle");
 		expect((await adapter.poll(handle)).status).toBe("failed");
-	});
-
-	test("retries a content 409 exactly three times before failing", async () => {
-		let contentCalls = 0;
-		const sleeps: number[] = [];
-		const fetchImpl = fakeFetch([
-			[
-				/\/v1\/videos\/vid-3\/content$/,
-				() => {
-					contentCalls += 1;
-					return new Response("", { status: 409 });
-				},
-			],
-		]);
-		const adapter = makeAdapter(fetchImpl, {
-			sleep: async (ms) => {
-				sleeps.push(ms);
-			},
-		});
-		const handle = adapter.resume(makeJob({ remoteId: "vid-3" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
-
-		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
-		expect(error).toBeInstanceOf(AdapterError);
-		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.status).toBe(409);
-		expect(contentCalls).toBe(4);
-		expect(sleeps).toEqual([1500, 1500, 1500]);
-	});
-
-	test("collects after a content 409 sequence", async () => {
-		let contentCalls = 0;
-		const sleeps: number[] = [];
-		const fetchImpl = fakeFetch([
-			[
-				/\/v1\/videos\/vid-4\/content$/,
-				() => {
-					contentCalls += 1;
-					if (contentCalls <= 2) return new Response("", { status: 409 });
-					return new Response(new Uint8Array([9, 8]), { headers: { "content-type": "video/mp4" } });
-				},
-			],
-		]);
-		const adapter = makeAdapter(fetchImpl, {
-			sleep: async (ms) => {
-				sleeps.push(ms);
-			},
-		});
-		const handle = adapter.resume(makeJob({ remoteId: "vid-4" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
-
-		const outputs = await adapter.collect(handle);
-		expect(outputs).toHaveLength(1);
-		expect(contentCalls).toBe(3);
-		expect(sleeps).toEqual([1500, 1500]);
-	});
-
-	test("stops a cancelled collect during the content retry delay instead of issuing another request", async () => {
-		let contentCalls = 0;
-		const controller = new AbortController();
-		const fetchImpl = fakeFetch([
-			[
-				/\/v1\/videos\/vid-7\/content$/,
-				() => {
-					contentCalls += 1;
-					return new Response("", { status: 409 });
-				},
-			],
-		]);
-		const adapter = makeAdapter(fetchImpl, {
-			sleep: async () => {
-				controller.abort();
-			},
-		});
-		const handle = adapter.resume(makeJob({ remoteId: "vid-7" }), {
-			...makeCtx(fetchImpl),
-			signal: controller.signal,
-		});
-		if (handle === null) throw new Error("expected a resumed handle");
-
-		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
-
-		expect(error).toBeInstanceOf(AdapterError);
-		expect(contentCalls).toBe(1);
-	});
-
-	test("stores only an allowlisted media type with the matching filename extension and falls back to video/mp4 for another engine header", async () => {
-		for (const [header, stored, extension] of [
-			["video/webm", "video/webm", ".webm"],
-			["video/mp4; codecs=avc1", "video/mp4", ".mp4"],
-			["text/html", "video/mp4", ".mp4"],
-		] as const) {
-			const fetchImpl = fakeFetch([
-				[
-					/\/v1\/videos\/vid-8\/content$/,
-					() => new Response(new Uint8Array([9, 8]), { headers: { "content-type": header } }),
-				],
-			]);
-			const rec = recorder();
-			const adapter = new TelaAdapter({
-				recorder: rec.recorder,
-				baseUrl: () => "http://x",
-				apiKey: () => API_KEY,
-				fetch: fetchImpl,
-				sleep: async () => {},
-						stagedInputs: stagedInputFiles,
-				excerptReadDeadline: excerptDeadlineNotDue,
-				writeOutput: outputWriter,
-				logger: silentLog,
-			});
-			const handle = adapter.resume(makeJob({ remoteId: "vid-8" }), makeCtx(fetchImpl));
-			if (handle === null) throw new Error("expected a resumed handle");
-
-			await adapter.collect(handle);
-
-			const recorded = rec.recorded.at(-1);
-			expect(recorded?.mime).toBe(stored);
-			expect(recorded?.filename).toBe(`job-1${extension}`);
-		}
-	});
-
-	test("refuses to collect content over the media cap instead of storing it", async () => {
-		const fetchImpl = fakeFetch([
-			[
-				/\/v1\/videos\/vid-6\/content$/,
-				() =>
-					new Response(new Uint8Array(4), {
-						headers: {
-							"content-type": "video/mp4",
-							"content-length": String(MAX_MEDIA_BYTES + 1),
-						},
-					}),
-			],
-		]);
-		const rec = recorder();
-		const adapter = new TelaAdapter({
-			recorder: rec.recorder,
-			baseUrl: () => "http://x",
-			apiKey: () => API_KEY,
-			fetch: fetchImpl,
-			sleep: async () => {},
-				stagedInputs: stagedInputFiles,
-			excerptReadDeadline: excerptDeadlineNotDue,
-			writeOutput: outputWriter,
-			logger: silentLog,
-		});
-		const handle = adapter.resume(makeJob({ remoteId: "vid-6" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
-
-		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
-		expect(error).toBeInstanceOf(AdapterError);
-		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.retryable).toBe(false);
-		expect(error.message).toContain(`${MAX_MEDIA_BYTES / (1024 * 1024)} MiB`);
-		expect(rec.recorded).toHaveLength(0);
-		expect(writtenFiles.size).toBe(0);
-	});
-
-	test("keeps filesystem detail out of the job error when an output write fails", async () => {
-		const lines: string[] = [];
-		const fetchImpl = fakeFetch([
-			[
-				/\/v1\/videos\/vid-9\/content$/,
-				() => new Response(new Uint8Array([1, 2]), { headers: { "content-type": "video/mp4" } }),
-			],
-		]);
-		const rec = recorder();
-		const writeOutput: OutputWriter = async () => ({
-			kind: "failed",
-			description: "Error: EACCES: permission denied, open '/var/lib/control/outputs/job-1.mp4'",
-		});
-		const adapter = new TelaAdapter({
-			recorder: rec.recorder,
-			baseUrl: () => "http://x",
-			apiKey: () => API_KEY,
-			fetch: fetchImpl,
-			sleep: async () => {},
-				stagedInputs: stagedInputFiles,
-			excerptReadDeadline: excerptDeadlineNotDue,
-			writeOutput,
-			logger: new Logger("warn", (line) => lines.push(line), null),
-		});
-		const handle = adapter.resume(makeJob({ remoteId: "vid-9" }), makeCtx(fetchImpl));
-		if (handle === null) throw new Error("expected a resumed handle");
-
-		const error: unknown = await adapter.collect(handle).catch((caught: unknown) => caught);
-
-		expect(error).toBeInstanceOf(AdapterError);
-		if (!(error instanceof AdapterError)) throw new Error("expected an AdapterError");
-		expect(error.message).toContain("job-1.mp4");
-		expect(error.message).not.toContain("/var/lib/control");
-		expect(lines.some((line) => line.includes("/var/lib/control/outputs/job-1.mp4"))).toBe(true);
-		expect(rec.recorded.at(-1)?.state).toBe("lost");
 	});
 
 	test("cancel sends DELETE and treats a 409 as accepted", async () => {
