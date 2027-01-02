@@ -2685,6 +2685,29 @@ describe("InstanceProvisioner lifecycle logs", () => {
 		expect(settledLine).toContain("SSH key");
 		expect(settledLine).toContain("tela control");
 	});
+
+	test("logs why a running instance is torn down when the deployment holds no engine API key", async () => {
+		const lines: string[] = [];
+		massed.instance = massedInstance();
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const first = makeProvisioner({}, emptyTelaApiKey(() => FIRST_MINTED_ENGINE_KEY));
+		await first.ensureInstance();
+
+		massed.launchResults.push({ uuid: "uuid-2" });
+		ssh.statusQueue.push({ code: 0, stdout: readyStatus(), stderr: "" });
+		const restarted = makeProvisioner(
+			{},
+			emptyTelaApiKey(() => SECOND_MINTED_ENGINE_KEY),
+			new Logger("info", (line) => lines.push(line), null),
+		);
+
+		const record = await restarted.ensureInstance();
+
+		expect(record.uuid).toBe("uuid-2");
+		const teardownLine = lines.find((line) => line.includes("engine API key"));
+		if (teardownLine === undefined) throw new Error("no log line naming the engine API key");
+		expect(teardownLine).toContain("uuid-1");
+	});
 });
 
 describe("InstanceProvisioner host delivery", () => {

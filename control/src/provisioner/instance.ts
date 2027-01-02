@@ -487,7 +487,7 @@ export class InstanceProvisioner implements Provisioner {
 		const live = this.liveRecord();
 		if (live === null) return this.launch(requestedRegion);
 		if (live.status === "tearing-down") return live;
-		if (!this.hasTelaApiKey()) return this.launchFresh("tela api key unavailable", requestedRegion);
+		if (!this.hasTelaApiKey()) return this.launchFresh(requestedRegion);
 		if (live.status === "ready") return live;
 		if (live.status === "booting" && live.uuid.length > 0) return this.awaitReady();
 		return this.launch(requestedRegion);
@@ -537,7 +537,7 @@ export class InstanceProvisioner implements Provisioner {
 			}
 			return terminated;
 		}
-		if (!this.hasTelaApiKey()) return this.launchFresh("tela api key unavailable", undefined);
+		if (!this.hasTelaApiKey()) return this.launchFresh(undefined);
 		if (record.status === "ready") return this.adoptRecord(instance, stamp);
 		return this.persist({
 			ip: instance.ip,
@@ -1116,7 +1116,10 @@ export class InstanceProvisioner implements Provisioner {
 		return this.telaApiKey.telaApiKey() !== null;
 	}
 
-	private async launchFresh(reason: string, requestedRegion: string | undefined): Promise<InstanceRecord> {
+	// A teardown of a record that holds a vendor uuid keeps no reason on the record and the launch that follows replaces it, so the cause of this replacement reaches the operator in the log.
+	private async launchFresh(requestedRegion: string | undefined): Promise<InstanceRecord> {
+		const reason = "the deployment holds no engine API key, so a running instance cannot be reached";
+		this.log.warn("instance teardown requested", { reason, uuid: this.record?.uuid ?? null });
 		await this.terminate(reason);
 		return this.launch(requestedRegion);
 	}

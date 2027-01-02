@@ -378,7 +378,8 @@ function completedAt(job: Job): number | null {
 	return epochSeconds(job.finishedAt);
 }
 
-// A job that a control-plane restart interrupted is still pending — the dispatcher's poll loop resumes or requeues it — so the façade reports it as queued for the client to poll rather than as a permanent failure.
+// The job list lives in memory, so a control-plane restart clears it and an interrupted job can only come from an instance restart inside a live process.
+// Such a job is still pending — the dispatcher's poll loop resumes or requeues it — so the façade reports it as queued for the client to poll rather than as a permanent failure.
 function telaStatusOf(status: JobStatus): "queued" | "in_progress" | "completed" | "failed" {
 	switch (status) {
 		case "queued":
